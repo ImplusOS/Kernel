@@ -10,6 +10,8 @@ int32_t syscall_file_creat(const char *path);
 /* creat() the file, then open it with `flags` -- the create half of
  * open(path, ...|O_CREAT) on a path that does not exist yet. */
 int32_t syscall_file_creat_ex(const char *path, uint64_t flags);
+/* open(O_CREAT|O_EXCL): OS_STATUS_ALREADY_EXISTS when the name is taken. */
+int32_t syscall_file_creat_excl(const char *path, uint64_t flags);
 
 /* fcntl(F_ADD_SEALS) / fcntl(F_GET_SEALS) on a memfd. */
 int32_t syscall_memfd_add_seals(int32_t fd, uint32_t seals);

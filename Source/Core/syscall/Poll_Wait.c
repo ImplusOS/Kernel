@@ -166,6 +166,78 @@ int poll_wait_park(uint64_t generation, uint32_t ms)
  * an unbounded run of process_wake_pid() calls. */
 #define POLL_WAIT_WAKE_BATCH 32u
 
+/* ---- wait channels ------------------------------------------------------ */
+
+uint64_t poll_wait_chan_seq(const poll_wait_chan_t *ch)
+{
+    return __atomic_load_n(&ch->seq, __ATOMIC_ACQUIRE);
+}
+
+int poll_wait_park_chan(poll_wait_chan_t *ch, uint64_t seq, uint32_t ms)
+{
+    int32_t pid = process_get_current_tid();
+    if (ch == NULL || pid < 0 || (uint32_t)pid >= (uint32_t)OS_CONFIG_PROCESS_MAX_COUNT ||
+        ms == 0u) {
+        return 0;
+    }
+    const uint32_t word = (uint32_t)pid / 64u;
+    const uint64_t bit = 1ULL << ((uint32_t)pid % 64u);
+
+    uint64_t flags = poll_lock_irq();
+    if (__atomic_load_n(&ch->seq, __ATOMIC_ACQUIRE) != seq) {
+        /* the object changed since the caller looked: look again */
+        ch->mask[word] &= ~bit;
+        poll_unlock_irq(flags);
+        return 0;
+    }
+    ch->mask[word] |= bit;
+    poll_unlock_irq(flags);
+
+    const int slept = (process_sleep_current_ms(ms) == 0);
+
+    int missed = 0;
+    flags = poll_lock_irq();
+    if (slept) {
+        /* A notify that ran between the unlock above and reaching BLOCKED
+         * found us runnable and woke nothing; it took the bit, so undo the
+         * sleep (the same last window poll_wait_park() closes). */
+        missed = ((ch->mask[word] & bit) == 0u);
+    } else {
+        ch->mask[word] &= ~bit;
+    }
+    poll_unlock_irq(flags);
+    if (missed) {
+        (void)process_wake_pid(pid);
+    }
+    return 1;
+}
+
+void poll_wait_notify_chan(poll_wait_chan_t *ch)
+{
+    if (ch == NULL) {
+        return;
+    }
+    int32_t batch[POLL_WAIT_WAKE_BATCH];
+    uint32_t count;
+    __atomic_add_fetch(&ch->seq, 1u, __ATOMIC_RELEASE);
+    do {
+        count = 0u;
+        uint64_t flags = poll_lock_irq();
+        for (uint32_t word = 0;
+             word < POLL_WAIT_MASK_WORDS && count < POLL_WAIT_WAKE_BATCH; ++word) {
+            while (ch->mask[word] != 0u && count < POLL_WAIT_WAKE_BATCH) {
+                const uint32_t bit = (uint32_t)__builtin_ctzll(ch->mask[word]);
+                ch->mask[word] &= ch->mask[word] - 1u;
+                batch[count++] = (int32_t)(word * 64u + bit);
+            }
+        }
+        poll_unlock_irq(flags);
+        for (uint32_t i = 0; i < count; ++i) {
+            (void)process_wake_pid(batch[i]);
+        }
+    } while (count == POLL_WAIT_WAKE_BATCH);
+}
+
 /* ---- idle backoff ---------------------------------------------------- */
 
 /* Consecutive empty waits per thread, as a power-of-two shift applied to the

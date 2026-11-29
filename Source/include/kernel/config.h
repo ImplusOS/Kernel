@@ -66,8 +66,14 @@
 /* Tasks, not processes: every thread takes a slot. 256 ran out while
  * browsing -- each Chromium renderer has ~25 threads, and a few tabs plus the
  * GPU/network/audio/storage processes crossed it; pthread_create() then
- * failed and the new process died on CHECK(io_thread_->StartWithOptions()). */
-#define OS_CONFIG_PROCESS_MAX_COUNT 512
+ * failed and the new process died on CHECK(io_thread_->StartWithOptions()).
+ * 512 ran out with Firefox, Chromium and Wine open together: the two
+ * browsers alone hold ~500 tasks (slots are handed out lowest-free, and pid
+ * 506 was in use), and Wine's server and services crossed it -- Chromium's
+ * pthread_create() got EAGAIN and Firefox died on a NULL write right after
+ * failing to start a thread. 1024 is the supported ceiling
+ * (OS_CONFIG_PROCESS_MAX_COUNT_MAX). */
+#define OS_CONFIG_PROCESS_MAX_COUNT 1024
 #endif
 #endif
 
@@ -285,6 +291,51 @@
 #endif
 #ifndef OS_CONFIG_LINUX_I386_WINDOW_SIZE
 #define OS_CONFIG_LINUX_I386_WINDOW_SIZE (256ULL * 1024ULL * 1024ULL)
+#endif
+
+/* 32-bit Windows programs (Wine WoW64) on the arm64 kernel: address space
+ * above 2 GiB.
+ *
+ * A large-address-aware 32-bit Windows program may use all of the low 4 GiB,
+ * but on arm64 every address space carries the kernel's identity map of it,
+ * and RAM starts at 1 GiB. A process only gets the windows it may shadow
+ * (Arch/arm64/mmu/Paging_Main.h): 128 MiB at the bottom, ~736 MiB in the
+ * PCIe aperture and 256 MiB below 2 GiB -- about 1.1 GiB in three pieces,
+ * where 64-bit Windows gives such a program 4 GiB. Steam's client update
+ * asks for a single 331 MiB block on top of what it already holds, did not
+ * get it, and died. This window is RAM in [2 GiB, 4 GiB) withheld from the
+ * allocator at boot, as the 256 MiB below 2 GiB already is, so a process
+ * may map private pages there.
+ *
+ * The cost is the window's size in RAM whether or not Wine ever runs, so it
+ * is only taken on a machine with at least ..._MIN_RAM_MB of RAM, and only
+ * where every frame is still free RAM at boot (in 16 MiB steps: the largest
+ * free run up to the size). 0 disables it. Only 32-bit programs marked large
+ * address aware can use it -- Wine keeps the others below 2 GiB. */
+#ifndef OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB
+#define OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB 1024u
+#endif
+#ifndef OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MIN_RAM_MB
+#define OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MIN_RAM_MB 6144u
+#endif
+
+/* 64-bit Windows programs (Wine) on the arm64 kernel: address space at
+ * 4 GiB.
+ *
+ * Wine looks for some of a 64-bit process's memory upward from 4 GiB (its
+ * per-thread kernel stacks; a 64-bit image whose preferred base is taken).
+ * On arm64 that is the kernel's identity map of RAM, so the search stopped at
+ * once and Wine fell back on its one reserved area above 4 GiB, 32 MiB at
+ * 128 TiB. That area is also where a program built for high-entropy ASLR
+ * gets its ordinary heap and stacks first, above 8 TiB, which Windows never
+ * does: the 64-bit Steam client packs pointers into 43 bits and crashed.
+ * This window is RAM from exactly 4 GiB, withheld at boot like the others
+ * (Arch/arm64/mmu/Paging_Main.h), so the search succeeds where it starts;
+ * the translator then keeps the 128 TiB area from Wine (Userland/Application/
+ * Translator/README.md). Taken only with at least ..._MIN_RAM_MB of RAM and
+ * when every frame is free at boot; 0 disables it. */
+#ifndef OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB
+#define OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB 256u
 #endif
 
 /* Where the init process lives inside the image, as the kernel sees it in

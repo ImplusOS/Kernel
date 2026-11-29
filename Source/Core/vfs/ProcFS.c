@@ -5,10 +5,13 @@
 #include <string.h>
 
 #include "Core/process/ProcessManager.h"
+#include "Core/process/ProcessScheduler.h"
 #include "Core/syscall/Syscall_File.h"
 #include "Core/syscall/Syscall_Socket.h"
 #include "IPC/UnixSocket.h"
 #include "Core/timer/Timer.h"
+#include "Core/random/Random.h"
+#include "Core/sync/Spinlock.h"
 #include "MemoryManagement/Memory_Main.h"
 #include "mmu/Paging_Main.h"
 #include "kernel/config.h"
@@ -28,6 +31,15 @@ void procfs_set_fd_hooks(int32_t (*translate)(int32_t pid, int32_t fd),
 {
     g_procfs_fd_translate = translate;
     g_procfs_fd_next = next;
+}
+
+static bool (*g_procfs_net_gen)(const char *name, char *buf, uint32_t cap,
+                                uint32_t *size_out);
+
+void procfs_set_net_hook(bool (*gen)(const char *name, char *buf, uint32_t cap,
+                                     uint32_t *size_out))
+{
+    g_procfs_net_gen = gen;
 }
 
 /* The kernel-global descriptor behind `fd` as `pid` sees it, or -1. */
@@ -264,13 +276,42 @@ static uint32_t procfs_build_stat(int32_t pid, char *buf, uint32_t cap)
     procfs_pid_name(pid, name, sizeof(name));
     int32_t ppid = process_get_parent_pid(pid);
     uint64_t ticks = timer_ticks();
+
+    /* state, minflt and utime are real (ps/top read them; utime is in
+     * USER_HZ = 100 ticks per second, like Linux). The kernel does not split
+     * user from system time, so all of it is reported as utime. */
+    process_perf_info_t perf;
+    char state = 'S';
+    unsigned long long minflt = 0;
+    unsigned long long utime = 0;
+    if (process_get_perf_info(pid, &perf) == 0) {
+        switch (perf.state) {
+        case PROCESS_STATE_READY:
+        case PROCESS_STATE_RUNNING:
+        case PROCESS_STATE_INIT:
+            state = 'R';
+            break;
+        case PROCESS_STATE_ZOMBIE:
+            state = 'Z';
+            break;
+        case PROCESS_STATE_DEAD:
+            state = 'X';
+            break;
+        default:
+            state = 'S';
+            break;
+        }
+        minflt = (unsigned long long)perf.page_fault_count;
+        utime = (unsigned long long)(perf.runtime_ns / 10000000ull);
+    }
     return (uint32_t)snprintf(buf, cap,
-        "%d (%s) R %d %d %d 0 -1 4194304 0 0 0 0 0 0 0 0 0 0 1 0 %llu "
+        "%d (%s) %c %d %d %d 0 -1 4194304 %llu 0 0 0 %llu 0 0 0 0 0 1 0 %llu "
         "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-        process_pid_as_seen_by_current(pid), name,
+        process_pid_as_seen_by_current(pid), name, state,
         ppid > 0 ? process_pid_as_seen_by_current(ppid) : 0,
         process_pid_as_seen_by_current(pid),
-        process_pid_as_seen_by_current(pid), (unsigned long long)ticks);
+        process_pid_as_seen_by_current(pid), minflt, utime,
+        (unsigned long long)ticks);
 }
 
 static uint32_t procfs_build_cmdline(int32_t pid, char *buf, uint32_t cap)
@@ -403,8 +444,30 @@ static uint32_t procfs_build_version(char *buf, uint32_t cap)
 
 static uint32_t procfs_build_boot_id(char *buf, uint32_t cap)
 {
+    static spinlock_t boot_id_lock;
+    static uint8_t boot_id[16];
+    static uint8_t boot_id_ready;
+
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&boot_id_lock);
+    if (boot_id_ready == 0u) {
+        kernel_random_bytes(boot_id, sizeof(boot_id));
+        /* RFC 4122 variant + v4 format.  Linux's boot_id is documented as a
+         * UUID and Chromium can safely cache it for its process lifetime. */
+        boot_id[6] = (uint8_t)((boot_id[6] & 0x0fu) | 0x40u);
+        boot_id[8] = (uint8_t)((boot_id[8] & 0x3fu) | 0x80u);
+        boot_id_ready = 1u;
+    }
+    uint8_t id[16];
+    memcpy(id, boot_id, sizeof(id));
+    spinlock_unlock(&boot_id_lock);
+    irq_restore(irq_flags);
+
     return (uint32_t)snprintf(buf, cap,
-        "00000000-0000-0000-0000-000000000000\n");
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-"
+        "%02x%02x-%02x%02x%02x%02x%02x%02x\n",
+        id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7],
+        id[8], id[9], id[10], id[11], id[12], id[13], id[14], id[15]);
 }
 
 static uint32_t procfs_build_overcommit_memory(char *buf, uint32_t cap)
@@ -527,6 +590,15 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
 {
     const char *suffix = NULL;
     int32_t pid = procfs_resolve_pid(path, &suffix);
+    /* /proc/net is /proc/self/net on Linux; both name the same files. */
+    if (g_procfs_net_gen != NULL) {
+        if (strncmp(path, "/proc/net/", 10) == 0) {
+            return g_procfs_net_gen(path + 10, buf, cap, size_out);
+        }
+        if (pid >= 0 && strncmp(suffix, "net/", 4) == 0) {
+            return g_procfs_net_gen(suffix + 4, buf, cap, size_out);
+        }
+    }
     if (pid >= 0) {
         if (strcmp(suffix, "maps") == 0) {
             *size_out = procfs_build_maps(pid, buf, cap);
@@ -646,6 +718,11 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
      * the same breakdown an out-of-memory fault prints, on demand. */
     if (strcmp(path, "/proc/memdebug") == 0) {
         process_debug_memory_report("/proc/memdebug", 1);
+        *size_out = (uint32_t)snprintf(buf, cap, "see the serial log\n");
+        return true;
+    }
+    if (strcmp(path, "/proc/taskdebug") == 0) { /* XLTDBG */
+        process_debug_task_report();
         *size_out = (uint32_t)snprintf(buf, cap, "see the serial log\n");
         return true;
     }

@@ -64,6 +64,28 @@ int poll_wait_park(uint64_t generation, uint32_t ms);
  * safe to call from any context, including a timer or device interrupt. */
 void poll_wait_notify(void);
 
+/* A wait channel: threads blocked on one object (a pipe end) park here
+ * instead of in the global set, and only a notify on the channel wakes them.
+ * poll_wait_notify() wakes every thread parked anywhere: a thread blocked in
+ * read() on a pipe was woken by every pipe write and socket event in the
+ * system, re-ran its read and parked again. Each Wine thread waits for the
+ * server that way (a blocking read on its wakeup pipe), and with a Wine
+ * session's ~40 idle threads that churn took four of six CPUs. Zeroed is the
+ * empty state. */
+#include "kernel/config.h"
+typedef struct {
+    uint64_t seq;
+    uint64_t mask[(OS_CONFIG_PROCESS_MAX_COUNT + 63) / 64];
+} poll_wait_chan_t;
+
+/* Read before checking the object, like poll_wait_generation(). */
+uint64_t poll_wait_chan_seq(const poll_wait_chan_t *ch);
+/* Park the calling thread on `ch` for up to `ms` unless the channel was
+ * notified since `seq` was read (then 0: check again at once). */
+int poll_wait_park_chan(poll_wait_chan_t *ch, uint64_t seq, uint32_t ms);
+/* Wake every thread parked on `ch`. */
+void poll_wait_notify_chan(poll_wait_chan_t *ch);
+
 /* ---- idle backoff ---------------------------------------------------- */
 
 /* The slice the calling thread should park for on its *next* wait, given the

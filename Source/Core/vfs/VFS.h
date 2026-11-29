@@ -58,6 +58,11 @@ uint32_t vfs_get_file_size(vfs_file_t *file);
 bool vfs_close_file(vfs_file_t *file);
 void vfs_list_root(void);
 bool vfs_creat(const char *path);
+/* Create `path` with `size` bytes of `data` only if nothing exists there,
+ * atomically where the filesystem supports it (vfs_driver_t::creat_excl).
+ * Returns 0 created, -17 (EEXIST) when the name is taken, another negative
+ * value on failure. */
+int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size);
 bool vfs_mkdir(const char *path);
 int32_t vfs_opendir(const char *path);
 /* Whether new files can be created under `path` (a directory). Resolves the
@@ -81,7 +86,25 @@ int32_t vfs_readlink(const char *path, char *buf, uint32_t size);
  * caller should then use its own default. */
 bool vfs_set_mode(const char *path, uint32_t mode);
 int32_t vfs_get_mode(const char *path);
+/* The same for an open file (fstat), -1 when its filesystem keeps none. */
+int32_t vfs_get_file_mode(vfs_file_t *file);
 bool vfs_rename(const char *old_path, const char *new_path);
+/* Timestamps (vfs_driver_t::get_times / ::set_times). `file` (a file
+ * vfs_find_file() returned, or an fd's) is asked first when given, else the
+ * filesystems that resolve `path`; a path is not followed through a symlink.
+ * vfs_get_times() always fills *out: when no filesystem records times for the
+ * node -- the generated ones (/proc, /sys, /dev) and objects with no file
+ * behind them -- with the boot time, which is when their content came to be
+ * as far as anybody can tell, and which never moves. It returns whether a
+ * filesystem answered. vfs_set_times() returns false when nothing could
+ * store them (no such node, read-only media). */
+bool vfs_get_times(const char *path, vfs_file_t *file, vfs_times_t *out);
+bool vfs_set_times(const char *path, vfs_file_t *file,
+                   const vfs_timespec_t *atime, const vfs_timespec_t *mtime);
+/* The wall clock as a vfs_timespec_t, for filesystems stamping a change. */
+void vfs_time_now(vfs_timespec_t *out);
+/* The boot time in all four fields (VFS_TIMES_HAS_BTIME clear). */
+void vfs_boot_times(vfs_times_t *out);
 void vfs_set_case_sensitive(bool enabled);
 bool vfs_get_case_sensitive(void);
 bool vfs_set_default_fs(const char *fs_type);

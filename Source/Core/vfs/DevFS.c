@@ -5,8 +5,7 @@
 
 #include "Core/process/ProcessManager.h"
 #include "Core/syscall/Syscall_File.h"
-#include "Core/timer/Timer.h"
-#include "Crypto/Crypto.h"
+#include "Core/random/Random.h"
 #include "Debug/serial/Serial.h"
 #include "Core/drm/DRM_Kms.h"
 #include "Core/tty/Pty.h"
@@ -142,33 +141,7 @@ static const devfs_entry_t *devfs_lookup(const char *path)
 
 static void devfs_fill_random(uint8_t *buffer, uint32_t length)
 {
-    static volatile uint64_t generation;
-    uint32_t produced = 0;
-    while (produced < length) {
-        struct {
-            uint64_t ticks;
-            uint64_t generation;
-            uint64_t cr3;
-            const void *stack_address;
-            int32_t pid;
-            int32_t tid;
-        } seed;
-        seed.ticks = timer_ticks();
-        seed.generation = __sync_add_and_fetch(&generation, 1u);
-        seed.cr3 = process_get_current_cr3();
-        seed.stack_address = &seed;
-        seed.pid = process_get_current_pid();
-        seed.tid = process_get_current_tid();
-
-        uint8_t digest[32];
-        crypto_sha256((const uint8_t *)&seed, sizeof(seed), digest);
-        uint32_t chunk = length - produced;
-        if (chunk > sizeof(digest)) {
-            chunk = sizeof(digest);
-        }
-        memcpy(buffer + produced, digest, chunk);
-        produced += chunk;
-    }
+    kernel_random_bytes(buffer, length);
 }
 
 /* Stand-in entry for the slave nodes, which are not in the static table:

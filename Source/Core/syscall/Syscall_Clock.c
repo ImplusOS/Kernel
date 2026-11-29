@@ -97,8 +97,30 @@ int64_t clock_realtime_ns(void)
         spinlock_unlock(&g_realtime_base_lock);
         irq_restore(irq_flags);
     }
-    return g_realtime_base_ns +
-           (int64_t)(timer_monotonic_ns() - g_realtime_base_mono_ns);
+
+    /* clock_settime() can replace the base while another CPU is reading it.
+     * Copy both halves under the same lock so a reader never combines the
+     * new epoch with the old monotonic origin (or vice versa). */
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_realtime_base_lock);
+    int64_t base_ns = g_realtime_base_ns;
+    uint64_t base_mono_ns = g_realtime_base_mono_ns;
+    spinlock_unlock(&g_realtime_base_lock);
+    irq_restore(irq_flags);
+
+    return base_ns + (int64_t)(timer_monotonic_ns() - base_mono_ns);
+}
+
+void clock_realtime_set_ns(int64_t realtime_ns)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_realtime_base_lock);
+    /* Keep the base pair coherent with clock_realtime_ns() readers. */
+    g_realtime_base_mono_ns = timer_monotonic_ns();
+    g_realtime_base_ns = realtime_ns;
+    __atomic_store_n(&g_realtime_base_ready, 1u, __ATOMIC_RELEASE);
+    spinlock_unlock(&g_realtime_base_lock);
+    irq_restore(irq_flags);
 }
 
 static void clock_realtime_now(kernel_timespec_t *out)
@@ -139,6 +161,26 @@ int64_t syscall_clock_gettime(int32_t clk_id, uint64_t tp_ptr)
             return -22;
     }
     return (copy_to_user(tp, &value, sizeof(value)) == 0u) ? 0 : -14;
+}
+
+int64_t syscall_clock_settime(int32_t clk_id, uint64_t tp_ptr)
+{
+    const kernel_timespec_t *tp = (const kernel_timespec_t *)(uintptr_t)tp_ptr;
+    kernel_timespec_t value;
+    if (clk_id != CLOCK_REALTIME) {
+        return -22;
+    }
+    if (tp == NULL || !process_user_buffer_is_valid(tp, sizeof(value)) ||
+        copy_from_user(&value, tp, sizeof(value)) != 0) {
+        return -14;
+    }
+    if (value.tv_sec < 0 || value.tv_nsec < 0 ||
+        value.tv_nsec >= 1000000000LL ||
+        value.tv_sec > (INT64_MAX - value.tv_nsec) / 1000000000LL) {
+        return -22;
+    }
+    clock_realtime_set_ns(value.tv_sec * 1000000000LL + value.tv_nsec);
+    return 0;
 }
 
 int64_t syscall_clock_getres(int32_t clk_id, uint64_t res_ptr)

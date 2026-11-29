@@ -114,12 +114,74 @@ int paging_access_is_now_permitted(uint64_t address_space, uint64_t vaddr,
 extern volatile uint64_t g_paging_win_low_base;
 void paging_win_low_window_set(uint64_t base);
 
+/* A second window, for the program itself: 32-bit Windows executables are
+ * linked to load at 0x400000 and most -- SteamSetup.exe among them -- have
+ * their relocations stripped, so Wine's WoW64 must map them exactly there.
+ * On QEMU virt everything below 0x08000000 is the two flash banks, which
+ * the kernel never touches after the firmware hands over (the GIC starts at
+ * 0x08000000), so a process may shadow this range too; there is no RAM
+ * behind it and nothing to withhold. Enabled by kernel_main
+ * (paging_win_exe_window_set) for that memory map only. */
+#define PAGING_WIN_EXE_BASE          0x00010000ULL
+#define PAGING_WIN_EXE_LIMIT         0x08000000ULL
+extern volatile int g_paging_win_exe_window;
+void paging_win_exe_window_set(int enabled);
+
+/* A third window, for memory: QEMU virt's 32-bit PCIe MMIO aperture
+ * (0x10000000..0x3EFF0000) is address space with no RAM behind it, so
+ * there is nothing to withhold, but the firmware puts the 32-bit BARs
+ * there. kernel_main (after the PCI scan, before the first process) enables
+ * the largest stretch the BARs leave free: under EDK2 they sit at the
+ * bottom, and the window is then about 736 MiB. Without it a 32-bit Windows
+ * program had 128 MiB + 256 MiB of address space in all, the 256 MiB with
+ * Wine's 32-bit DLLs in its top half -- Steam's bootstrapper buffers each
+ * package it downloads in memory and ran out. 0/0: none. */
+#define PAGING_WIN_HOLE_FIRST        0x10000000ULL
+#define PAGING_WIN_HOLE_LIMIT        0x3EFF0000ULL
+extern volatile uint64_t g_paging_win_hole_base;
+extern volatile uint64_t g_paging_win_hole_limit;
+void paging_win_hole_window_set(uint64_t base, uint64_t limit);
+
+/* A fourth, for 32-bit programs marked large address aware: RAM in
+ * [2 GiB, 4 GiB), withheld at boot like the low window's
+ * (OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB in kernel/config.h). 0/0: none. */
+#define PAGING_WIN_HIGH_FIRST        0x80000000ULL
+#define PAGING_WIN_HIGH_LIMIT        0x100000000ULL
+extern volatile uint64_t g_paging_win_high_base;
+extern volatile uint64_t g_paging_win_high_limit;
+void paging_win_high_window_set(uint64_t base, uint64_t limit);
+/* A fifth, for 64-bit Windows programs: RAM from exactly 4 GiB, withheld at
+ * boot (OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB in kernel/config.h). 0/0: none. */
+#define PAGING_WIN_4G_BASE           0x100000000ULL
+extern volatile uint64_t g_paging_win_4g_limit;
+void paging_win_4g_window_set(uint64_t limit);
 /* Identity-mapped ranges a process may shadow with private pages. */
 static inline int paging_is_user_shadow_window(uint64_t va)
 {
     const uint64_t base = g_paging_win_low_base;
-    return base != 0u && va >= base && va < PAGING_WIN_LOW_LIMIT;
+    return (base != 0u && va >= base && va < PAGING_WIN_LOW_LIMIT) ||
+           (g_paging_win_exe_window &&
+            va >= PAGING_WIN_EXE_BASE && va < PAGING_WIN_EXE_LIMIT) ||
+           (va >= g_paging_win_hole_base && va < g_paging_win_hole_limit) ||
+           (va >= g_paging_win_high_base && va < g_paging_win_high_limit) ||
+           (va >= PAGING_WIN_4G_BASE && va < g_paging_win_4g_limit);
 }
+
+/* An anonymous mapping a process places in a shadow window, committed
+ * lazily: each page is marked reserved and the demand-zero fault fills it
+ * on first touch. -1 if [start, start + size) is not all shadow window or
+ * tables cannot be had. Committing every page up front cost each 64-bit
+ * Wine process ~128 MiB of RAM for the PROT_NONE reservation it makes of
+ * the exe window at start. `accessible` 0 is PROT_NONE: those pages fault
+ * (Wine's guard pages) until mprotect() opens them, which then only
+ * changes the mark. */
+int paging_reserve_shadow_range(uint64_t address_space, uint64_t start, uint64_t size,
+                                int accessible);
+/* Is `va` a reserved, not yet touched page of the process in a shadow
+ * window? 1: yes, accessible (a system call may use it as a buffer: the
+ * kernel-mode fault fills it), 2: yes, PROT_NONE, 0: no. Either way
+ * MAP_FIXED_NOREPLACE must take it as occupied. */
+int paging_shadow_page_reserved(uint64_t address_space, uint64_t va);
 
 /* May a process place a fixed-address mapping at [addr, addr + len)?
  * Outside the user windows (code/heap/stack, mmap arena) and the shadow

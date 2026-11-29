@@ -171,6 +171,10 @@ void process_scheduler_set_current_pid(int32_t pid)
     smp_set_current_pid(pid);
 }
 
+/* One past the highest process slot in use, kept by find_free_slot() under
+ * the process table lock (0 until the table exists). */
+int32_t g_process_slot_limit;
+
 int32_t process_scheduler_pick_next(process_t *processes,
                                     int32_t capacity,
                                     int32_t current_pid)
@@ -178,54 +182,68 @@ int32_t process_scheduler_pick_next(process_t *processes,
     if (processes == 0 || capacity <= 0) {
         return -1;
     }
+    /* Only slots below the allocator's high-water mark can be in use (see
+     * g_process_slot_limit). process_t is ~3.7 KB, so every slot looked at is
+     * a cache miss and nearly always a TLB miss: three passes over all 1024
+     * slots took 60-90 us a pick, under the process table lock, on every
+     * context switch. */
+    int32_t scan = capacity;
+    if (g_process_slot_limit >= 2 && g_process_slot_limit < scan) {
+        scan = g_process_slot_limit;
+    }
 
     uint32_t cpu = scheduler_cpu_id();
     int32_t start = current_pid;
-    if (start < 0 || start >= capacity) {
+    if (start < 0 || start >= scan) {
         start = g_last_pick_per_cpu[cpu];
     }
-    if (start < 0 || start >= capacity) {
+    if (start < 0 || start >= scan) {
         uint32_t online = smp_get_cpu_count();
         if (online == 0u) {
             online = 1u;
         }
-        start = (int32_t)(((uint64_t)capacity * cpu) / online);
-        if (start >= capacity) {
-            start = capacity - 1;
+        start = (int32_t)(((uint64_t)scan * cpu) / online);
+        if (start >= scan) {
+            start = scan - 1;
         }
     }
 
     /* Real-time tasks first, then tasks just woken from a block, then the
-     * ordinary round robin. Each class is scanned from the same rotating
-     * start, so tasks within a class still take turns. */
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int32_t step = 1; step <= capacity; ++step) {
-            int32_t idx = (start + step) % capacity;
-            const process_t *c = &processes[idx];
-            if (c->state != PROCESS_STATE_READY) continue;
-            if (pass == 0 ? c->rt_policy == 0u : c->wake_boost == 0u) continue;
-            if (scheduler_pid_held_for_fork(processes, capacity, idx) ||
-                scheduler_pid_running_on_other_cpu(processes, capacity, idx, cpu)) {
-                continue;
-            }
-            if (cpu != 0u && (idx == 0 || idx == 1)) {
-                continue;
-            }
+     * ordinary round robin, each class in turn from the same rotating start
+     * so tasks within a class still take turns. One pass finds all three:
+     * the first eligible real-time task ends it, and the first woken and the
+     * first of any class are remembered on the way. */
+    int32_t first_woken = -1;
+    int32_t first_any = -1;
+    for (int32_t step = 1; step <= scan; ++step) {
+        int32_t idx = (start + step) % scan;
+        const process_t *c = &processes[idx];
+        if (c->state != PROCESS_STATE_READY) continue;
+        if (cpu != 0u && (idx == 0 || idx == 1)) continue;
+        const int rt = c->rt_policy != 0u;
+        const int woken = c->wake_boost != 0u;
+        if (!rt && (first_woken >= 0 || !woken) && first_any >= 0) {
+            continue; /* cannot beat what is already found */
+        }
+        if (scheduler_pid_held_for_fork(processes, capacity, idx) ||
+            scheduler_pid_running_on_other_cpu(processes, capacity, idx, cpu)) {
+            continue;
+        }
+        if (rt) {
             return idx;
+        }
+        if (woken && first_woken < 0) {
+            first_woken = idx;
+        }
+        if (first_any < 0) {
+            first_any = idx;
         }
     }
-
-    for (int32_t step = 1; step <= capacity; ++step) {
-        int32_t idx = (start + step) % capacity;
-        if (processes[idx].state == PROCESS_STATE_READY &&
-            !scheduler_pid_held_for_fork(processes, capacity, idx) &&
-            !scheduler_pid_running_on_other_cpu(processes, capacity,
-                                                idx, cpu)) {
-            if (cpu != 0u && (idx == 0 || idx == 1)) {
-                continue;
-            }
-            return idx;
-        }
+    if (first_woken >= 0) {
+        return first_woken;
+    }
+    if (first_any >= 0) {
+        return first_any;
     }
 
     if (current_pid >= 0 && current_pid < capacity &&

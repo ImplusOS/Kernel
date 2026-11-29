@@ -4,16 +4,31 @@
 #include <stdint.h>
 
 #define TCP_PROTOCOL_NUMBER  6u
-/* Chromium alone keeps dozens of connections open (a YouTube page talks to
- * a dozen hosts), and each closed one sits in TIME_WAIT for a while; 32 ran
- * out, and connect() then failed with no obvious cause. */
-#define TCP_MAX_CONNECTIONS  128u
+/* Connections the stack can track at once, system-wide. Browsers keep every
+ * connection they may reuse open (idle HTTP/1.1 keep-alive and HTTP/2
+ * connections stay pooled for minutes): Chromium held 123 with seven
+ * ordinary tabs open and all 128 of the old table with a dozen, every one of
+ * them ESTABLISHED. From then on each new connect() failed at once, so
+ * pages and the requests inside them failed at random. 32 had run out
+ * before that. Linux has no limit of this size; 1024 leaves room for both
+ * browsers. The buffers are allocated per connection (TCP_RECV_BUF_SIZE +
+ * TCP_SEND_BUF_SIZE from the kernel heap), so an unused slot costs only
+ * the bookkeeping. */
+#define TCP_MAX_CONNECTIONS  1024u
 #define TCP_RECV_BUF_SIZE    32768u
 #define TCP_SEND_BUF_SIZE    16384u
 #define TCP_MAX_SEGMENT_DATA 1460u
 #define TCP_DEFAULT_WINDOW   32768u
 #define TCP_RETRANSMIT_MS    1000u
-#define TCP_MAX_RETRANSMITS  5u
+/* Retransmissions before a connection is given up. The timeout doubles each
+ * time (1, 2, 4 ... s, capped at 2^TCP_MAX_BACKOFF_SHIFT s).
+ *  - SYN: 6 like Linux's tcp_syn_retries, about 2 minutes in all. It was 5
+ *    tries one second apart: any stall of 5 s on the path (a busy Wi-Fi, a
+ *    slow NAT, a server under load) failed the connect with ETIMEDOUT.
+ *  - Data: 8, about 3 minutes. It was 5, 31 s. */
+#define TCP_SYN_RETRIES      6u
+#define TCP_MAX_RETRANSMITS  8u
+#define TCP_MAX_BACKOFF_SHIFT 6u
 #define TCP_TIME_WAIT_MS     2000u
 /* How long a connection whose socket is already closed may sit in
  * FIN_WAIT_2 waiting for the peer's FIN (Linux's tcp_fin_timeout). A peer
@@ -63,13 +78,15 @@ typedef struct {
     uint32_t irs;        
 
     
-    uint8_t  recv_buf[TCP_RECV_BUF_SIZE];
+    /* TCP_RECV_BUF_SIZE / TCP_SEND_BUF_SIZE bytes, one heap block allocated
+     * with the slot and freed when the slot is (tcp_slot_free_locked). */
+    uint8_t *recv_buf;
     uint16_t recv_head;
     uint16_t recv_tail;
     uint16_t recv_count;
 
     
-    uint8_t  send_buf[TCP_SEND_BUF_SIZE];
+    uint8_t *send_buf;
     uint16_t send_head;
     uint16_t send_tail;
     uint16_t send_count;
@@ -126,6 +143,8 @@ typedef void (*tcp_accept_callback_t)(int32_t conn_id);
 void tcp_init(void);
 
 
+/* local_port == 0 selects and reserves an ephemeral port atomically with the
+ * connection slot. */
 int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_port);
 
 /* The positive errno a dead connection failed with (tcp_connection_t.error),

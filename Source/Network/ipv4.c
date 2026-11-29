@@ -190,6 +190,26 @@ void ipv4_set_address(uint32_t local_ipv4_addr,
     arp_set_local_ipv4(local_ipv4_addr);
 }
 
+uint32_t ipv4_subnet_mask(void)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_ipv4_lock);
+    uint32_t mask = g_ipv4_subnet_mask;
+    spinlock_unlock(&g_ipv4_lock);
+    irq_restore(irq_flags);
+    return mask;
+}
+
+uint32_t ipv4_gateway(void)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_ipv4_lock);
+    uint32_t gw = g_ipv4_gateway;
+    spinlock_unlock(&g_ipv4_lock);
+    irq_restore(irq_flags);
+    return gw;
+}
+
 uint32_t ipv4_local_address(void)
 {
     uint64_t irq_flags = irq_save_disable();

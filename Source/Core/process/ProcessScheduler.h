@@ -194,6 +194,16 @@ typedef struct __attribute__((aligned(16))) {
      * to spawned and forked children and kept across execve. */
     uint32_t uid;
     uint32_t gid;
+    /* Saved set-user/group-ID (POSIX). `uid`/`gid` stand for both the real
+     * and the effective id; these are what a process may go back to. A
+     * process whose uid is not 0 may only set its ids to uid or suid (gid or
+     * sgid) -- see process_linux_set_ids(). Inherited like uid/gid. */
+    uint32_t suid;
+    uint32_t sgid;
+    /* Entered a user namespace of its own (clone/unshare CLONE_NEWUSER):
+     * it is root inside it and may set any id there, as on Linux --
+     * Chromium's namespace sandbox does. Inherited. */
+    uint8_t  userns;
     /* Absolute path the process was exec'd from. Backs /proc/self/exe (glibc /
      * Chromium read it via readlink to locate their own asset directory) and
      * argv[0] for Linux-ABI binaries. Empty for the idle/kernel tasks. */
@@ -221,7 +231,13 @@ typedef struct __attribute__((aligned(16))) {
     uint8_t  pdeath_signal;
     uint64_t thread_stack_region_base;
     uint64_t thread_stack_region_size;
-    user_alloc_t user_allocs[PROCESS_USER_ALLOC_MAX];
+    /* The process's allocation table, PROCESS_USER_ALLOC_MAX entries (96 KiB),
+     * on the heap. NULL until the process first allocates (or inherits one
+     * through fork), and always NULL for a thread -- every user of it goes
+     * through the memory owner. It used to be an array inside process_t,
+     * which made the table 100 KiB per *slot*: every thread carried an
+     * unused copy, ~50 MiB of kernel heap at 512 slots. */
+    user_alloc_t *user_allocs;
     uint64_t signal_handlers[PROCESS_SIGNAL_MAX];
     /* Extended per-signal sigaction(2) state (TODO_Chromium_LinuxABI.md
      * 3.5): flags (SA_SIGINFO/SA_ONSTACK/SA_RESTART/SA_NODEFER/...),
@@ -242,8 +258,15 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t robust_list_length;
     uint64_t rseq_area;
     uint32_t rseq_sig;
+    /* A blocking write(2)/writev(2) to a pipe that filled the pipe and is
+     * being restarted to wait for room: which call (a hash of its number and
+     * arguments) and how many bytes it has already written. See
+     * linux_pipe_write_all() in Compat/Linux/Syscall_LinuxCompat.c. */
+    uint64_t lx_write_key;
+    uint64_t lx_write_done;
 
     uint64_t page_fault_count;
+    uint64_t dbg_sys[4]; /* XLTDBG: last syscall nr + 3 args */
     uint64_t last_pf_addr;
     uint64_t last_pf_rip;
     uint32_t last_pf_error;
@@ -271,6 +294,10 @@ void process_scheduler_tick_cpu(void);
 /* Idle this CPU until an interrupt (sti; hlt), marked as idle meanwhile. */
 void process_scheduler_idle_wait(void);
 /* A task just became ready: wake one idle CPU (if any) to run it. */
+/* One past the highest process-table slot in use: slots at or above it are
+ * all UNUSED, so the scheduler's pick scans only below it. Maintained by
+ * find_free_slot() under the process table lock. */
+extern int32_t g_process_slot_limit;
 void process_scheduler_kick_idle_cpu(void);
 /* Like process_scheduler_kick_idle_cpu(), for a real-time task: with no CPU
  * idle, preempt one that is running a non-real-time task. */

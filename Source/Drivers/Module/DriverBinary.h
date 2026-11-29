@@ -9,7 +9,7 @@
 #include "kernel/interfaces/vfs_file.h"
 
 #define DRIVER_API_VERSION_MAJOR 2u
-#define DRIVER_API_VERSION_MINOR 3u
+#define DRIVER_API_VERSION_MINOR 4u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -42,6 +42,10 @@ typedef struct {
     uint32_t (*hz)(void);
     uint64_t (*ticks)(void);
     uint64_t (*monotonic_ns)(void);
+    /* API 2.4: CLOCK_REALTIME, nanoseconds since the Unix epoch -- what a
+     * filesystem stamps a file it changes with (FAT32's directory-entry
+     * times). */
+    int64_t (*realtime_ns)(void);
 } driver_api_timer_t;
 
 typedef struct {

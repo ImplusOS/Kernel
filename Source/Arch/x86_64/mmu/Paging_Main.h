@@ -84,6 +84,20 @@ static inline int paging_is_user_shadow_window(uint64_t va)
             va < OS_CONFIG_LINUX_I386_WINDOW_BASE + OS_CONFIG_LINUX_I386_WINDOW_SIZE);
 }
 
+/* arm64 only (see its Paging_Main.h): shadow windows here are committed
+ * eagerly. */
+static inline int paging_reserve_shadow_range(uint64_t address_space, uint64_t start,
+                                              uint64_t size, int accessible)
+{
+    (void)address_space; (void)start; (void)size; (void)accessible;
+    return -1;
+}
+static inline int paging_shadow_page_reserved(uint64_t address_space, uint64_t va)
+{
+    (void)address_space; (void)va;
+    return 0;
+}
+
 /* May a process place a fixed-address mapping at [addr, addr + len)? On
  * x86_64 the low identity map is policed per page by the leaf mapper (only
  * free identity frames and the shadow windows can be taken). */

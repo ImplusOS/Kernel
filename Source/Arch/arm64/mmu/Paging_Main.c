@@ -30,6 +30,20 @@
  * the first write gets a private copy (paging_handle_cow_fault). */
 #define ARM64_DESC_COW              (1ULL << 56)
 #define ARM64_DESC_ADDR_MASK        0x0000FFFFFFFFF000ULL
+/* Not a descriptor (bit 0 clear, so the MMU ignores the rest): a page of a
+ * process's lazily committed reservation in a shadow window
+ * (paging_reserve_shadow_range). Demand-zero fills it like any absent
+ * page; MAP_FIXED_NOREPLACE takes it as occupied; munmap gives the page
+ * back to the identity map; fork passes it on. */
+#define ARM64_PTE_SHADOW_RESERVED   (1ULL << 58)
+/* The same, PROT_NONE: the fault is the program's (Wine's guard pages),
+ * until mprotect() makes it accessible. */
+#define ARM64_PTE_SHADOW_NOACCESS   (ARM64_PTE_SHADOW_RESERVED | (1ULL << 57))
+
+static inline int pte_is_shadow_reserved(uint64_t d)
+{
+    return d == ARM64_PTE_SHADOW_RESERVED || d == ARM64_PTE_SHADOW_NOACCESS;
+}
 
 #define ARM64_L0_SHIFT              39U
 #define ARM64_L1_SHIFT              30U
@@ -142,6 +156,29 @@ static inline uint64_t level_index(uint64_t va, unsigned shift)
 static inline int desc_is_valid(uint64_t desc)
 {
     return (desc & ARM64_DESC_VALID) != 0;
+}
+
+/* In a shadow window (the identity map below the user windows, where a
+ * process may map pages of its own -- paging_is_user_shadow_window), whether
+ * the entry at `va` is the process's page rather than the kernel's identity
+ * entry. Not by the access bits alone: a PROT_NONE page of the process is
+ * EL1-only exactly like an identity entry, and taking it for one left it
+ * out of mprotect() -- Wine's protection change of a committed page in the
+ * exe window never reached the entry, and SteamSetup.exe faulted on memory
+ * Wine had already made writable. By the frame: the identity entry maps
+ * `va` to itself, and no frame a process is given can equal its address
+ * there (the exe window is flash and MMIO on QEMU virt; the Wine window's
+ * RAM is withheld at boot). */
+static inline int shadow_desc_is_process(uint64_t desc, uint64_t va)
+{
+    if ((desc & ARM64_DESC_VALID) == 0u) {
+        return 0;
+    }
+    const uint64_t ap = desc & (3ULL << 6);
+    if (ap == ARM64_DESC_AP_EL0_RW || ap == ARM64_DESC_AP_EL0_RO) {
+        return 1;
+    }
+    return (desc & ARM64_DESC_ADDR_MASK) != (va & ~(PAGE_SIZE - 1ULL));
 }
 
 static inline int desc_is_table(uint64_t desc, unsigned level)
@@ -633,6 +670,43 @@ void paging_switch_cr3(uint64_t address_space)
 }
 
 volatile uint64_t g_paging_win_low_base;
+volatile int g_paging_win_exe_window;
+volatile uint64_t g_paging_win_hole_base;
+volatile uint64_t g_paging_win_hole_limit;
+
+void paging_win_hole_window_set(uint64_t base, uint64_t limit)
+{
+    if (limit <= base) {
+        base = limit = 0u;
+    }
+    /* limit first going down, base first going up: never a moment where
+     * the range reads as larger than either value says */
+    g_paging_win_hole_limit = 0u;
+    g_paging_win_hole_base = base;
+    g_paging_win_hole_limit = limit;
+}
+
+void paging_win_exe_window_set(int enabled)
+{
+    g_paging_win_exe_window = enabled ? 1 : 0;
+}
+
+volatile uint64_t g_paging_win_4g_limit;
+
+void paging_win_4g_window_set(uint64_t limit)
+{
+    g_paging_win_4g_limit = limit;
+}
+
+volatile uint64_t g_paging_win_high_base;
+volatile uint64_t g_paging_win_high_limit;
+
+void paging_win_high_window_set(uint64_t base, uint64_t limit)
+{
+    g_paging_win_high_limit = 0u;
+    g_paging_win_high_base = base;
+    g_paging_win_high_limit = limit;
+}
 
 void paging_win_low_window_set(uint64_t base)
 {
@@ -759,8 +833,8 @@ void paging_destroy_process_space(uint64_t address_space)
         free_l1_subtree(space->l1, ARM64_USER_L1_FIRST, ARM64_USER_L1_LIMIT);
         /* Identity 1 GiB blocks this process split to shadow part of them
          * (paging_is_user_shadow_window): the tables are its own, and of the
-         * pages they map only the EL0 ones -- the identity entries are the
-         * kernel's memory. */
+         * pages they map only the process's (shadow_desc_is_process) -- the
+         * identity entries are the kernel's memory. */
         for (uint32_t i = 0; i < ARM64_USER_L1_FIRST; ++i) {
             uint64_t d1 = space->l1[i];
             if (d1 == g_kernel_l1[i] || !desc_is_table(d1, 1)) {
@@ -776,9 +850,10 @@ void paging_destroy_process_space(uint64_t address_space)
                 }
                 uint64_t *l3 = desc_to_table(l2[j]);
                 for (uint32_t k = 0; k < ARM64_TABLE_ENTRIES; ++k) {
-                    uint64_t ap = l3[k] & (3ULL << 6);
-                    if (desc_is_valid(l3[k]) &&
-                        (ap == ARM64_DESC_AP_EL0_RW || ap == ARM64_DESC_AP_EL0_RO) &&
+                    const uint64_t va = ((uint64_t)i << ARM64_L1_SHIFT) |
+                                        ((uint64_t)j << ARM64_L2_SHIFT) |
+                                        ((uint64_t)k << ARM64_L3_SHIFT);
+                    if (shadow_desc_is_process(l3[k], va) &&
                         (l3[k] & ARM64_DESC_EXTERNAL) == 0u) {
                         free_page((void *)(uintptr_t)(l3[k] & ARM64_DESC_ADDR_MASK));
                     }
@@ -860,9 +935,15 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
 
     for (uint64_t va = start; va < end; va += PAGE_SIZE) {
         uint64_t *pte = walk_l3_preserve_blocks(address_space, va, 0);
-        if (low && pte != NULL && desc_is_valid(*pte)) {
-            uint64_t ap0 = *pte & (3ULL << 6);
-            if (ap0 != ARM64_DESC_AP_EL0_RW && ap0 != ARM64_DESC_AP_EL0_RO) continue;
+        if (low && pte != NULL && desc_is_valid(*pte) &&
+            !shadow_desc_is_process(*pte, va)) {
+            continue; /* the kernel's identity entry */
+        }
+        if (pte != NULL && pte_is_shadow_reserved(*pte)) {
+            /* still lazy: only whether its first touch may fill it */
+            *pte = (flags & PAGE_USER) != 0u ? ARM64_PTE_SHADOW_RESERVED
+                                             : ARM64_PTE_SHADOW_NOACCESS;
+            continue;
         }
         /* A page not faulted in yet (an anonymous mmap is committed lazily)
          * takes its protection at the demand-zero fault: skip it, as the
@@ -904,6 +985,11 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
 
     for (uint64_t va = start & ~(PAGE_SIZE - 1ULL); va < end; va += PAGE_SIZE) {
         uint64_t *pte = walk_l3(address_space, va, 0);
+        if (pte != NULL && pte_is_shadow_reserved(*pte)) {
+            /* reserved, never touched: straight back to the identity map */
+            *pte = block_or_page_desc(va, PAGE_RW | PAGE_NX, 0);
+            continue;
+        }
         if (pte == NULL || !desc_is_valid(*pte)) {
             continue;
         }
@@ -911,8 +997,7 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
             /* A split identity block: the kernel's entries stay; a page the
              * process mapped over a shadow window goes back to the
              * identity frame (withheld, so never in use). */
-            uint64_t ap = *pte & (3ULL << 6);
-            if (ap != ARM64_DESC_AP_EL0_RW && ap != ARM64_DESC_AP_EL0_RO) {
+            if (!shadow_desc_is_process(*pte, va)) {
                 continue;
             }
             if ((*pte & ARM64_DESC_EXTERNAL) == 0u) {
@@ -1005,6 +1090,86 @@ static int shadow_unshare_path(uint64_t *l1, uint64_t va)
     return changed;
 }
 
+/* The L3 entry for a page the process maps into a shadow window: its own
+ * tables on the way (shadow_unshare_path), the identity block split around
+ * it with every other entry kept, and a page the process had there before
+ * freed -- an identity entry (kernel-only) is left alone, its frame being
+ * withheld or not RAM at all. NULL when the page is not in a shadow window
+ * or tables cannot be had. */
+static uint64_t *shadow_pte_for_map(uint64_t address_space, uint64_t virt_addr)
+{
+    if (!paging_is_user_shadow_window(virt_addr) || address_space == g_kernel_ttbr) {
+        return NULL;
+    }
+    uint64_t *l0 = (uint64_t *)(uintptr_t)(address_space & PAGE_MASK);
+    uint64_t *l1 = desc_to_table(l0[0]);
+    const uint64_t i1 = level_index(virt_addr, ARM64_L1_SHIFT);
+    const int unshared = shadow_unshare_path(l1, virt_addr);
+    if (unshared < 0) {
+        return NULL;
+    }
+    const int split = unshared > 0 || !desc_is_table(l1[i1], 1) ||
+        !desc_is_table(desc_to_table(l1[i1])[level_index(virt_addr, ARM64_L2_SHIFT)], 2);
+    uint64_t *spte = walk_l3_preserve_blocks(address_space, virt_addr, 1);
+    if (spte == NULL) {
+        return NULL;
+    }
+    if (split) {
+        __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+    }
+    if (shadow_desc_is_process(*spte, virt_addr) &&
+        (*spte & ARM64_DESC_EXTERNAL) == 0u) {
+        free_page((void *)(uintptr_t)(*spte & ARM64_DESC_ADDR_MASK));
+    }
+    return spte;
+}
+
+int paging_reserve_shadow_range(uint64_t address_space, uint64_t start, uint64_t size,
+                                int accessible)
+{
+    if (address_space == 0 || address_space == g_kernel_ttbr || size == 0 ||
+        (start & (PAGE_SIZE - 1ULL)) != 0) {
+        return -1;
+    }
+    const uint64_t end = (start + size + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
+    if (end <= start) {
+        return -1;
+    }
+    for (uint64_t va = start; va < end; va += PAGE_SIZE) {
+        if (!paging_is_user_shadow_window(va)) {
+            return -1;
+        }
+    }
+    int rc = 0;
+    uint64_t irq_flags = hal_cpu_save_interrupts();
+    spinlock_lock(&g_demand_fault_lock);
+    for (uint64_t va = start; va < end; va += PAGE_SIZE) {
+        /* the tables made the process's own, a page it had here freed */
+        uint64_t *spte = shadow_pte_for_map(address_space, va);
+        if (spte == NULL) {
+            rc = -1;
+            break;
+        }
+        *spte = accessible ? ARM64_PTE_SHADOW_RESERVED : ARM64_PTE_SHADOW_NOACCESS;
+    }
+    spinlock_unlock(&g_demand_fault_lock);
+    hal_cpu_restore_interrupts(irq_flags);
+    __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+    return rc;
+}
+
+int paging_shadow_page_reserved(uint64_t address_space, uint64_t va)
+{
+    if (address_space == 0 || !paging_is_user_shadow_window(va)) {
+        return 0;
+    }
+    uint64_t *pte = walk_l3(address_space, va & PAGE_MASK, 0);
+    if (pte == NULL) {
+        return 0;
+    }
+    return *pte == ARM64_PTE_SHADOW_RESERVED ? 1 : *pte == ARM64_PTE_SHADOW_NOACCESS ? 2 : 0;
+}
+
 int paging_map_user_page(uint64_t address_space, uint64_t virt_addr, uint64_t phys_addr, uint64_t flags)
 {
     if (address_space == 0) {
@@ -1022,27 +1187,9 @@ int paging_map_user_page(uint64_t address_space, uint64_t virt_addr, uint64_t ph
             address_space == g_kernel_ttbr) {
             return -1;
         }
-        uint64_t *l0 = (uint64_t *)(uintptr_t)(address_space & PAGE_MASK);
-        uint64_t *l1 = desc_to_table(l0[0]);
-        const uint64_t i1 = level_index(virt_addr, ARM64_L1_SHIFT);
-        const int unshared = shadow_unshare_path(l1, virt_addr);
-        if (unshared < 0) {
-            return -1;
-        }
-        const int split = unshared > 0 || !desc_is_table(l1[i1], 1) ||
-            !desc_is_table(desc_to_table(l1[i1])[level_index(virt_addr, ARM64_L2_SHIFT)], 2);
-        uint64_t *spte = walk_l3_preserve_blocks(address_space, virt_addr, 1);
+        uint64_t *spte = shadow_pte_for_map(address_space, virt_addr);
         if (spte == NULL) {
             return -1;
-        }
-        if (split) {
-            __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
-        }
-        uint64_t ap = *spte & (3ULL << 6);
-        if (desc_is_valid(*spte) &&
-            (ap == ARM64_DESC_AP_EL0_RW || ap == ARM64_DESC_AP_EL0_RO) &&
-            (*spte & ARM64_DESC_EXTERNAL) == 0u) {
-            free_page((void *)(uintptr_t)(*spte & ARM64_DESC_ADDR_MASK));
         }
         *spte = block_or_page_desc(phys_addr, flags, 1);
         hal_mmu_invalidate_tlb(virt_addr & PAGE_MASK);
@@ -1067,16 +1214,25 @@ int paging_map_user_page(uint64_t address_space, uint64_t virt_addr, uint64_t ph
 int paging_map_user_page_cow(uint64_t address_space, uint64_t virt_addr,
                              uint64_t phys_addr, uint64_t flags)
 {
-    if (address_space == 0 || !va_in_user_window(virt_addr)) {
+    if (address_space == 0) {
         return -1;
     }
-    uint64_t *pte = walk_l3(address_space, virt_addr, 1);
-    if (pte == NULL) {
-        return -1;
-    }
-    if (desc_is_valid(*pte) && (*pte & ARM64_DESC_ADDR_MASK) != 0 &&
-        (*pte & ARM64_DESC_EXTERNAL) == 0u) {
-        free_page((void *)(uintptr_t)(*pte & ARM64_DESC_ADDR_MASK));
+    uint64_t *pte;
+    if (va_in_user_window(virt_addr)) {
+        pte = walk_l3(address_space, virt_addr, 1);
+        if (pte == NULL) {
+            return -1;
+        }
+        if (desc_is_valid(*pte) && (*pte & ARM64_DESC_ADDR_MASK) != 0 &&
+            (*pte & ARM64_DESC_EXTERNAL) == 0u) {
+            free_page((void *)(uintptr_t)(*pte & ARM64_DESC_ADDR_MASK));
+        }
+    } else {
+        /* a shared file page in a shadow window (Wine's NLS tables) */
+        pte = shadow_pte_for_map(address_space, virt_addr);
+        if (pte == NULL) {
+            return -1;
+        }
     }
     /* One store: read-only and COW together, so another thread's write
      * never meets the page read-only without the COW mark (which would be
@@ -1309,6 +1465,12 @@ again:;
     spinlock_lock(&g_demand_fault_lock);
 
     uint64_t *pte = walk_l3(address_space, va, 0);
+    if (pte != NULL && *pte == ARM64_PTE_SHADOW_NOACCESS) {
+        /* PROT_NONE reservation: a guard page, the program's to handle */
+        spinlock_unlock(&g_demand_fault_lock);
+        hal_cpu_restore_interrupts(irq_flags);
+        return 0;
+    }
     if (pte != NULL && desc_is_valid(*pte)) {
         uint64_t ap = *pte & (3ULL << 6);
         if (ap != ARM64_DESC_AP_EL0_RW && ap != ARM64_DESC_AP_EL0_RO) {
@@ -1564,6 +1726,16 @@ int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                     const uint64_t v = base2 | (l << ARM64_L3_SHIFT);
                     if (v < first || v > last) continue;
                     const uint64_t d3 = l3[l];
+                    if (pte_is_shadow_reserved(d3)) {
+                        /* the child inherits the reservation, still lazy */
+                        uint64_t *cpte = shadow_pte_for_map(child_ttbr0, v);
+                        if (cpte == NULL) {
+                            rc = -1;
+                        } else {
+                            *cpte = d3;
+                        }
+                        continue;
+                    }
                     if (!desc_is_valid(d3)) continue;
                     const uint64_t ap = d3 & (3ULL << 6);
                     if (ap != ARM64_DESC_AP_EL0_RW && ap != ARM64_DESC_AP_EL0_RO) continue;

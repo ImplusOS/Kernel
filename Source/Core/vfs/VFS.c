@@ -1,6 +1,8 @@
 #include "VFS.h"
 #include <string.h>
 #include "Core/sync/Spinlock.h"
+#include "Core/syscall/Syscall_Clock.h"
+#include "Core/timer/Timer.h"
 #include "Debug/serial/Serial.h"
 
 static vfs_driver_t g_vfs_drivers[16];
@@ -402,6 +404,33 @@ bool vfs_creat(const char *path) {
     return false;
 }
 
+int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size) {
+    char norm[VFS_PATH_MAX];
+    path = vfs_normalize_path(path, norm, sizeof(norm));
+    /* Taken on any filesystem that answers for this path, not only on the
+     * one that would create it. */
+    vfs_file_t existing;
+    if (vfs_find_file(path, &existing)) return -17;
+    const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+    int n = vfs_resolve_candidates(path, candidates);
+    for (int i = 0; i < n; i++) {
+        if (candidates[i]->creat_excl == NULL) continue;
+        int32_t rc = candidates[i]->creat_excl(path, data, size);
+        if (rc == 0 || rc == -17) return rc;
+    }
+    /* No filesystem here can do it in one step: check, then create. */
+    if (!vfs_creat(path)) return -5;
+    if (size != 0u) {
+        vfs_file_t created;
+        if (!vfs_find_file(path, &created) ||
+            !vfs_write_at(&created, 0u, data, size)) {
+            (void)vfs_unlink(path);
+            return -5;
+        }
+    }
+    return 0;
+}
+
 bool vfs_mkdir(const char *path) {
     char norm[VFS_PATH_MAX];
     path = vfs_normalize_path(path, norm, sizeof(norm));
@@ -579,12 +608,21 @@ int32_t vfs_get_mode(const char *path)
         if (candidates[i]->get_mode == NULL) {
             continue;
         }
-        int32_t mode = candidates[i]->get_mode(path);
+        int32_t mode = candidates[i]->get_mode(path, NULL);
         if (mode >= 0) {
             return mode;
         }
     }
     return -1;
+}
+
+int32_t vfs_get_file_mode(vfs_file_t *file)
+{
+    if (file == NULL || file->fs_driver == NULL ||
+        file->fs_driver->get_mode == NULL) {
+        return -1;
+    }
+    return file->fs_driver->get_mode(NULL, file);
 }
 
 bool vfs_rename(const char *old_path, const char *new_path)
@@ -636,6 +674,14 @@ bool vfs_rename(const char *old_path, const char *new_path)
         offset += chunk;
     }
     if (ok) ok = vfs_truncate(&destination, size);
+    /* rename(2) moves the inode, times and all; this copy has just written
+     * the new name, so carry the old access and modification times over.
+     * Programs that write a temporary, set its mtime and rename it into place
+     * (rsync, tar, package managers) depend on the mtime surviving. */
+    vfs_times_t times;
+    if (ok && vfs_get_times(old_path, &source, &times)) {
+        (void)vfs_set_times(new_path, &destination, &times.atime, &times.mtime);
+    }
     (void)vfs_close_file(&source);
     (void)vfs_close_file(&destination);
     if (!ok) {
@@ -647,6 +693,87 @@ bool vfs_rename(const char *old_path, const char *new_path)
         return false;
     }
     return true;
+}
+
+void vfs_time_now(vfs_timespec_t *out)
+{
+    int64_t ns = clock_realtime_ns();
+    out->sec = ns / 1000000000LL;
+    out->nsec = (uint32_t)(ns % 1000000000LL);
+}
+
+/* Taken once: the wall clock at boot is CLOCK_REALTIME minus the time since,
+ * and a later clock_settime() must not make every generated file appear to
+ * change. */
+void vfs_boot_times(vfs_times_t *out)
+{
+    static volatile uint8_t ready;
+    static vfs_timespec_t boot;
+    if (__atomic_load_n(&ready, __ATOMIC_ACQUIRE) == 0u) {
+        int64_t ns = clock_realtime_ns() - (int64_t)timer_monotonic_ns();
+        vfs_timespec_t t = { ns / 1000000000LL,
+                             (uint32_t)(ns % 1000000000LL) };
+        spinlock_lock(&g_vfs_lock);
+        if (ready == 0u) {
+            boot = t;
+            __atomic_store_n(&ready, 1u, __ATOMIC_RELEASE);
+        }
+        spinlock_unlock(&g_vfs_lock);
+    }
+    out->atime = boot;
+    out->mtime = boot;
+    out->ctime = boot;
+    out->btime = boot;
+    out->flags = 0u;
+}
+
+bool vfs_get_times(const char *path, vfs_file_t *file, vfs_times_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    if (file != NULL && file->fs_driver != NULL &&
+        file->fs_driver->get_times != NULL &&
+        file->fs_driver->get_times(path, file, out)) {
+        return true;
+    }
+    if (file == NULL && path != NULL && path[0] != '\0') {
+        char norm[VFS_PATH_MAX];
+        path = vfs_normalize_path(path, norm, sizeof(norm));
+        const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+        int n = vfs_resolve_candidates(path, candidates);
+        for (int i = 0; i < n; i++) {
+            if (candidates[i]->get_times != NULL &&
+                candidates[i]->get_times(path, NULL, out)) {
+                return true;
+            }
+        }
+    }
+    vfs_boot_times(out);
+    return false;
+}
+
+bool vfs_set_times(const char *path, vfs_file_t *file,
+                   const vfs_timespec_t *atime, const vfs_timespec_t *mtime)
+{
+    if (file != NULL) {
+        return file->fs_driver != NULL && file->fs_driver->set_times != NULL &&
+               file->fs_driver->set_times(path, file, atime, mtime);
+    }
+    if (path == NULL || path[0] == '\0') {
+        return false;
+    }
+    char norm[VFS_PATH_MAX];
+    path = vfs_normalize_path(path, norm, sizeof(norm));
+    const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+    int n = vfs_resolve_candidates(path, candidates);
+    for (int i = 0; i < n; i++) {
+        if (candidates[i]->set_times != NULL &&
+            candidates[i]->set_times(path, NULL, atime, mtime)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 int vfs_driver_count_get(void) {

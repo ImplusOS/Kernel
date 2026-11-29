@@ -5,9 +5,12 @@
 #include "Network/tcp/TCP.h"
 #include "Network/udp/UDP.h"
 #include "Core/timer/Timer.h"
+#include "Debug/serial/Serial.h"
+#include "kernel/config.h"
 #include "kernel/status.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 /* Deliberately numerically identical to Linux's SOCK_STREAM/SOCK_DGRAM
@@ -26,10 +29,32 @@
 #define SOCKET_POLL_ERR  0x0008u
 #define SOCKET_POLL_HUP  0x0010u
 
+/* One bit per process. */
+#define SOCKET_HOLDER_BYTES ((OS_CONFIG_PROCESS_MAX_COUNT + 7u) / 8u)
+
 typedef struct {
     uint8_t used;
     uint8_t type;
-    int32_t owner_pid;
+    /* The processes holding a descriptor for this socket: its creator, the
+     * children it forked, and whoever received it over SCM_RIGHTS. Any of
+     * them may use it; close() and exit drop only the caller's bit.
+     *
+     * This used to be a single owner_pid that every call had to match, so a
+     * socket could not outlive or leave the process that created it: a
+     * forked child got EBADF on the socket it inherited, and SCM_RIGHTS could
+     * not carry one. Wine depends on both -- wineserver creates every
+     * Windows socket, binds and connects it itself, and hands the descriptor
+     * to the program over SCM_RIGHTS for send/recv/setsockopt (PuTTY's
+     * "Network error: Invalid argument"; 0xC000011F, STATUS_TOO_MANY_OPENED_
+     * FILES, is how Wine reports the fd that never arrived). */
+    uint8_t holders[SOCKET_HOLDER_BYTES];
+    /* Sent in an SCM_RIGHTS message on an AF_UNIX socket and not received
+     * yet. Keeps the socket alive after the sender closes its descriptor. */
+    uint16_t inflight;
+    /* bind() to port 0 on a stream socket: the port is chosen by connect()
+     * or listen() (connect picks under the TCP table's lock, see
+     * syscall_socket_connect()). Only makes a second bind() fail. */
+    uint8_t bound_any;
     int32_t connection_id;   /* TCP only; always -1 for SOCKET_TYPE_DGRAM. */
     uint16_t bound_port;
     uint16_t backlog;
@@ -51,6 +76,7 @@ typedef struct {
 static kernel_socket_t g_sockets[SOCKET_TABLE_SIZE];
 static spinlock_t g_socket_lock;
 static int g_socket_initialized;
+static uint32_t g_socket_high_water;
 
 static void socket_ensure_initialized(void)
 {
@@ -60,10 +86,133 @@ static void socket_ensure_initialized(void)
     g_socket_initialized = 1;
 }
 
+/* Slot <-> global descriptor (Syscall_Socket.h describes the two ranges). */
 static int32_t socket_index(int32_t fd)
 {
-    int32_t index = fd - SOCKET_FD_BASE;
-    return index >= 0 && index < SOCKET_TABLE_SIZE ? index : -1;
+    if (fd >= SOCKET_FD_BASE && fd < SOCKET_FD_BASE + SOCKET_LOW_MAX) {
+        return fd - SOCKET_FD_BASE;
+    }
+    if (fd >= SOCKET_HIGH_FD_BASE &&
+        fd < SOCKET_HIGH_FD_BASE + (SOCKET_TABLE_SIZE - SOCKET_LOW_MAX)) {
+        return SOCKET_LOW_MAX + (fd - SOCKET_HIGH_FD_BASE);
+    }
+    return -1;
+}
+
+static int32_t socket_slot_fd(int32_t index)
+{
+    return index < SOCKET_LOW_MAX ? SOCKET_FD_BASE + index
+                                  : SOCKET_HIGH_FD_BASE + (index - SOCKET_LOW_MAX);
+}
+
+static int socket_holder_test(const kernel_socket_t *s, int32_t pid)
+{
+    if (pid < 0 || pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) return 0;
+    return (s->holders[pid >> 3] & (uint8_t)(1u << (pid & 7))) != 0u;
+}
+
+static void socket_holder_set(kernel_socket_t *s, int32_t pid)
+{
+    if (pid < 0 || pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) return;
+    s->holders[pid >> 3] |= (uint8_t)(1u << (pid & 7));
+}
+
+static void socket_holder_clear(kernel_socket_t *s, int32_t pid)
+{
+    if (pid < 0 || pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) return;
+    s->holders[pid >> 3] &= (uint8_t)~(1u << (pid & 7));
+}
+
+/* Alive while a process holds it or an SCM_RIGHTS message carries it. */
+static int socket_alive(const kernel_socket_t *s)
+{
+    if (s->inflight != 0u) return 1;
+    for (uint32_t i = 0; i < SOCKET_HOLDER_BYTES; ++i) {
+        if (s->holders[i] != 0u) return 1;
+    }
+    return 0;
+}
+
+/* The key a datagram socket's port binding is filed under in the UDP layer's
+ * user-binding table (udp_user_bind() and friends call it owner_pid). It used
+ * to be the owning pid; with several holders it names the socket instead.
+ * Negative, so it never equals a pid: udp_user_release_all(pid) at exit
+ * still sweeps the bindings the native UDP syscalls make per pid, but leaves
+ * alone a socket some other process holds. */
+static int32_t socket_udp_key(const kernel_socket_t *s)
+{
+    return -2 - (int32_t)(s - g_sockets);
+}
+
+/* What is left to release once a socket's slot is given back -- done outside
+ * g_socket_lock (tcp_close and the UDP layer take their own locks). */
+typedef struct {
+    int32_t connection_id;
+    int32_t udp_key;
+    uint16_t udp_port;
+} socket_remains_t;
+
+/* Free the slot of a socket nobody holds any more. Caller holds the lock. */
+static void socket_retire_locked(kernel_socket_t *s, socket_remains_t *out)
+{
+    out->connection_id = s->connection_id;
+    out->udp_key = socket_udp_key(s);
+    out->udp_port = (s->type == SOCKET_TYPE_DGRAM) ? s->bound_port : 0u;
+    memset(s, 0, sizeof(*s));
+}
+
+static void socket_remains_release(const socket_remains_t *r)
+{
+    if (r->connection_id >= 0) (void)tcp_close(r->connection_id);
+    if (r->udp_port != 0u) (void)udp_user_unbind(r->udp_key, r->udp_port);
+}
+
+/* A free slot for a socket owned by the calling process, or -1. Native
+ * processes only get low slots; Linux-ABI processes prefer high ones so the
+ * low range stays available to native programs. Caller holds g_socket_lock. */
+static int32_t socket_find_free_slot_locked(void)
+{
+    int linux_abi = PROCESS_ABI_IS_LINUX(process_get_current_abi_mode());
+    if (linux_abi) {
+        for (int32_t index = SOCKET_LOW_MAX; index < SOCKET_TABLE_SIZE; ++index) {
+            if (g_sockets[index].used == 0u) return index;
+        }
+    }
+    for (int32_t index = 0; index < SOCKET_LOW_MAX; ++index) {
+        if (g_sockets[index].used == 0u) return index;
+    }
+    return -1;
+}
+
+/* After a slot was claimed (or could not be): a line when the number in use
+ * reaches a new high that is a multiple of 64, or when the table is full.
+ * Built under g_socket_lock, printed by the caller after releasing it. */
+static void socket_report_usage_locked(char *line, uint32_t cap, int failed)
+{
+    uint32_t used = 0u;
+    for (int32_t i = 0; i < SOCKET_TABLE_SIZE; ++i) {
+        used += g_sockets[i].used;
+    }
+    line[0] = '\0';
+    if (failed) {
+        static uint64_t last_full_ms;
+        uint64_t now_ms = timer_monotonic_ns() / 1000000ull;
+        if (last_full_ms == 0u || now_ms - last_full_ms >= 10000u) {
+            last_full_ms = now_ms;
+            (void)snprintf(line, cap,
+                           "[inet] no free socket for pid %d at %llu ms (%u/%u in use)\n",
+                           process_get_current_pid(), (unsigned long long)now_ms,
+                           used, (unsigned)SOCKET_TABLE_SIZE);
+        }
+    } else if (used > g_socket_high_water) {
+        g_socket_high_water = used;
+        if ((used % 64u) == 0u) {
+            (void)snprintf(line, cap,
+                           "[inet] %u/%u sockets in use at %llu ms (new high)\n",
+                           used, (unsigned)SOCKET_TABLE_SIZE,
+                           (unsigned long long)(timer_monotonic_ns() / 1000000ull));
+        }
+    }
 }
 
 /* Ascending walk of a process's AF_INET sockets; -1 to start, -1 when done.
@@ -72,17 +221,15 @@ static int32_t socket_index(int32_t fd)
 int32_t syscall_socket_next_open_fd(int32_t pid, int32_t after)
 {
     socket_ensure_initialized();
-    int32_t start = (after < SOCKET_FD_BASE) ? 0 :
-                    (after - SOCKET_FD_BASE) + 1;
-    if (start < 0) {
-        start = 0;
-    }
+    /* Slot order is descriptor order (the low range lies below the high one),
+     * so walk the slots and skip those numbered at or below `after`. */
     int32_t found = -1;
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_socket_lock);
-    for (int32_t i = start; i < SOCKET_TABLE_SIZE; ++i) {
-        if (g_sockets[i].used && g_sockets[i].owner_pid == pid) {
-            found = SOCKET_FD_BASE + i;
+    for (int32_t i = 0; i < SOCKET_TABLE_SIZE; ++i) {
+        if (socket_slot_fd(i) <= after) continue;
+        if (g_sockets[i].used && socket_holder_test(&g_sockets[i], pid)) {
+            found = socket_slot_fd(i);
             break;
         }
     }
@@ -91,25 +238,15 @@ int32_t syscall_socket_next_open_fd(int32_t pid, int32_t after)
     return found;
 }
 
-static kernel_socket_t *socket_owned_locked(int32_t fd)
+/* The socket behind `fd` if the calling process holds it, else NULL. */
+static kernel_socket_t *socket_held_locked(int32_t fd)
 {
     int32_t index = socket_index(fd);
     int32_t pid = process_get_current_pid();
     if (index < 0 || pid < 0 || g_sockets[index].used == 0u ||
-        g_sockets[index].owner_pid != pid)
+        !socket_holder_test(&g_sockets[index], pid))
         return NULL;
     return &g_sockets[index];
-}
-
-static uint16_t allocate_ephemeral_port(void)
-{
-    uint32_t start = (uint32_t)(timer_ticks() % 16384u);
-    for (uint32_t attempt = 0; attempt < 16384u; ++attempt) {
-        uint16_t candidate =
-            (uint16_t)(49152u + ((start + attempt) % 16384u));
-        if (!tcp_local_port_in_use(candidate)) return candidate;
-    }
-    return 0u;
 }
 
 /* Binds `socket` to an ephemeral UDP port if it does not already have
@@ -123,12 +260,34 @@ static int32_t socket_udp_auto_bind_locked(kernel_socket_t *socket)
     uint32_t start = (uint32_t)(timer_ticks() % 16384u);
     for (uint32_t attempt = 0; attempt < 4096u; ++attempt) {
         uint16_t candidate = (uint16_t)(49152u + ((start + attempt) % 16384u));
-        if (udp_user_bind(socket->owner_pid, candidate) == 0) {
+        if (udp_user_bind(socket_udp_key(socket), candidate) == 0) {
             socket->bound_port = candidate;
             return 0;
         }
     }
     return -1;
+}
+
+/* A free TCP port for listen() on a socket that was never given one. Caller
+ * holds g_socket_lock (the same socket -> TCP lock order bind() uses). */
+static uint16_t socket_pick_tcp_port_locked(void)
+{
+    uint32_t start = (uint32_t)(timer_ticks() % 16384u);
+    for (uint32_t attempt = 0; attempt < 16384u; ++attempt) {
+        uint16_t candidate = (uint16_t)(49152u + ((start + attempt) % 16384u));
+        if (tcp_local_port_in_use(candidate)) continue;
+        int taken = 0;
+        for (int32_t i = 0; i < SOCKET_TABLE_SIZE; ++i) {
+            if (g_sockets[i].used != 0u &&
+                g_sockets[i].type == SOCKET_TYPE_STREAM &&
+                g_sockets[i].bound_port == candidate) {
+                taken = 1;
+                break;
+            }
+        }
+        if (!taken) return candidate;
+    }
+    return 0u;
 }
 
 int32_t syscall_socket_create(int32_t type)
@@ -140,26 +299,27 @@ int32_t syscall_socket_create(int32_t type)
     if (pid < 0) return (int32_t)OS_STATUS_ACCESS_DENIED;
 
     socket_ensure_initialized();
+    char report[128];
     spinlock_lock(&g_socket_lock);
-    for (int32_t index = 0; index < SOCKET_TABLE_SIZE; ++index) {
-        if (g_sockets[index].used != 0u) continue;
+    int32_t index = socket_find_free_slot_locked();
+    if (index >= 0) {
         memset(&g_sockets[index], 0, sizeof(g_sockets[index]));
         g_sockets[index].used = 1u;
         g_sockets[index].type = (uint8_t)type;
-        g_sockets[index].owner_pid = pid;
+        socket_holder_set(&g_sockets[index], pid);
         g_sockets[index].connection_id = -1;
-        spinlock_unlock(&g_socket_lock);
-        return SOCKET_FD_BASE + index;
     }
+    socket_report_usage_locked(report, sizeof(report), index < 0);
     spinlock_unlock(&g_socket_lock);
-    return (int32_t)OS_STATUS_LIMIT_REACHED;
+    if (report[0] != '\0') serial_write_string(report);
+    return index >= 0 ? socket_slot_fd(index) : (int32_t)OS_STATUS_LIMIT_REACHED;
 }
 
 int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL || ip == 0u || port == 0u) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -185,42 +345,64 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
     uint16_t local_port = socket->bound_port;
     spinlock_unlock(&g_socket_lock);
 
-    if (local_port == 0u) local_port = allocate_ephemeral_port();
-    if (local_port == 0u) return (int32_t)OS_STATUS_LIMIT_REACHED;
+    /* An unbound TCP socket passes 0 to tcp_connect().  It selects and
+     * reserves a port under the TCP table lock, avoiding the TOCTOU race
+     * where browser connection bursts all chose the same port. */
     int32_t connection_id = tcp_connect(ip, port, local_port);
     if (connection_id < 0) {
         spinlock_lock(&g_socket_lock);
-        socket = socket_owned_locked(fd);
-        if (socket != NULL) socket->last_error = 5;
+        socket = socket_held_locked(fd);
+        if (socket != NULL) socket->last_error = 24;
         spinlock_unlock(&g_socket_lock);
+        return (int32_t)OS_STATUS_LIMIT_REACHED;
+    }
+
+    tcp_connection_info_t tcp_info;
+    if (tcp_get_connection_info(connection_id, &tcp_info) < 0) {
+        (void)tcp_close(connection_id);
         return (int32_t)OS_STATUS_IO_ERROR;
     }
 
     spinlock_lock(&g_socket_lock);
-    socket = socket_owned_locked(fd);
+    socket = socket_held_locked(fd);
     if (socket == NULL || socket->connection_id >= 0) {
         spinlock_unlock(&g_socket_lock);
         (void)tcp_close(connection_id);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     socket->connection_id = connection_id;
-    socket->bound_port = local_port;
+    socket->bound_port = tcp_info.local_port;
     spinlock_unlock(&g_socket_lock);
     return 0;
 }
 
 int32_t syscall_socket_bind(int32_t fd, uint16_t port)
 {
-    if (port == 0u) return (int32_t)OS_STATUS_INVALID_ARG;
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
-    if (socket == NULL || socket->connection_id >= 0 || socket->bound_port != 0u) {
+    kernel_socket_t *socket = socket_held_locked(fd);
+    if (socket == NULL || socket->connection_id >= 0 || socket->bound_port != 0u ||
+        socket->bound_any != 0u) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
+    /* Port 0: "any free port", as on Linux. It used to be EINVAL, and
+     * programs that bind before connecting -- PuTTY binds every outgoing
+     * connection to 0.0.0.0:0 -- could not connect at all. */
+    if (port == 0u) {
+        int32_t rc = 0;
+        if (socket->type == SOCKET_TYPE_DGRAM) {
+            if (socket_udp_auto_bind_locked(socket) < 0) {
+                rc = (int32_t)OS_STATUS_LIMIT_REACHED;
+            }
+        } else {
+            socket->bound_any = 1u;
+        }
+        spinlock_unlock(&g_socket_lock);
+        return rc;
+    }
     if (socket->type == SOCKET_TYPE_DGRAM) {
-        if (udp_user_bind(socket->owner_pid, port) < 0) {
+        if (udp_user_bind(socket_udp_key(socket), port) < 0) {
             spinlock_unlock(&g_socket_lock);
             return (int32_t)OS_STATUS_ACCESS_DENIED;
         }
@@ -261,10 +443,21 @@ int32_t syscall_socket_listen_with_backlog(int32_t fd, int32_t backlog)
     }
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
-    if (socket == NULL || socket->connection_id >= 0 || socket->bound_port == 0u) {
+    kernel_socket_t *socket = socket_held_locked(fd);
+    if (socket == NULL || socket->type != SOCKET_TYPE_STREAM ||
+        socket->connection_id >= 0) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    /* Never bound, or bound to port 0: listen() picks the port, as Linux
+     * does. */
+    if (socket->bound_port == 0u) {
+        uint16_t picked = socket_pick_tcp_port_locked();
+        if (picked == 0u) {
+            spinlock_unlock(&g_socket_lock);
+            return (int32_t)OS_STATUS_LIMIT_REACHED;
+        }
+        socket->bound_port = picked;
     }
     uint16_t port = socket->bound_port;
     spinlock_unlock(&g_socket_lock);
@@ -277,7 +470,7 @@ int32_t syscall_socket_listen_with_backlog(int32_t fd, int32_t backlog)
     }
 
     spinlock_lock(&g_socket_lock);
-    socket = socket_owned_locked(fd);
+    socket = socket_held_locked(fd);
     if (socket == NULL || socket->connection_id >= 0) {
         spinlock_unlock(&g_socket_lock);
         (void)tcp_close(connection_id);
@@ -293,32 +486,34 @@ int32_t syscall_socket_accept(int32_t fd)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *listener = socket_owned_locked(fd);
+    kernel_socket_t *listener = socket_held_locked(fd);
     if (listener == NULL || listener->connection_id < 0) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     int32_t listener_id = listener->connection_id;
-    int32_t owner_pid = listener->owner_pid;
+    /* The accepted socket belongs to whoever called accept(), which with a
+     * shared listener need not be the process that created it. */
+    int32_t caller_pid = process_get_current_pid();
     spinlock_unlock(&g_socket_lock);
 
     int32_t connection_id = tcp_accept(listener_id);
     if (connection_id < 0) return -11;
 
     spinlock_lock(&g_socket_lock);
-    for (int32_t index = 0; index < SOCKET_TABLE_SIZE; ++index) {
-        if (g_sockets[index].used != 0u) continue;
+    int32_t index = socket_find_free_slot_locked();
+    if (index >= 0) {
         memset(&g_sockets[index], 0, sizeof(g_sockets[index]));
         g_sockets[index].used = 1u;
         g_sockets[index].type = SOCKET_TYPE_STREAM;
-        g_sockets[index].owner_pid = owner_pid;
+        socket_holder_set(&g_sockets[index], caller_pid);
         g_sockets[index].connection_id = connection_id;
         tcp_connection_info_t info;
         if (tcp_get_connection_info(connection_id, &info) == 0) {
             g_sockets[index].bound_port = info.local_port;
         }
         spinlock_unlock(&g_socket_lock);
-        return SOCKET_FD_BASE + index;
+        return socket_slot_fd(index);
     }
     spinlock_unlock(&g_socket_lock);
     (void)tcp_close(connection_id);
@@ -329,7 +524,7 @@ static int32_t socket_connection_id(int32_t fd)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     int32_t connection_id = socket != NULL ? socket->connection_id : -1;
     spinlock_unlock(&g_socket_lock);
     return connection_id;
@@ -367,13 +562,18 @@ static int32_t socket_tcp_failure(int32_t connection_id)
 }
 
 /* sendto(2)/UDP: if dst_ip/dst_port are both 0, falls back to the
- * connect(2)-recorded default peer (matches plain send()). */
-int32_t syscall_socket_sendto(int32_t fd, const void *data, uint16_t length,
-                              uint32_t dst_ip, uint16_t dst_port)
+ * connect(2)-recorded default peer (matches plain send()).
+ * `kernel_buffer`: `data` is a kernel copy the caller already took from user
+ * memory (the Linux layer's sendmsg staging buffer), so the datagram must not
+ * go through udp_syscall_send()'s user-range check -- it refused every such
+ * buffer and UDP sendmsg()/sendmmsg() failed with EIO. */
+static int32_t socket_sendto_common(int32_t fd, const void *data,
+                                    uint16_t length, uint32_t dst_ip,
+                                    uint16_t dst_port, bool kernel_buffer)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -395,9 +595,11 @@ int32_t syscall_socket_sendto(int32_t fd, const void *data, uint16_t length,
         }
         uint16_t local_port = socket->bound_port;
         spinlock_unlock(&g_socket_lock);
-        return udp_syscall_send(effective_ip, local_port, effective_port,
-                                data, length) ?
-            (int32_t)length : (int32_t)OS_STATUS_IO_ERROR;
+        bool sent = kernel_buffer
+            ? udp_send(effective_ip, local_port, effective_port, data, length)
+            : udp_syscall_send(effective_ip, local_port, effective_port,
+                               data, length);
+        return sent ? (int32_t)length : (int32_t)OS_STATUS_IO_ERROR;
     }
     if (socket->shutdown_write != 0u) {
         spinlock_unlock(&g_socket_lock);
@@ -424,6 +626,19 @@ int32_t syscall_socket_sendto(int32_t fd, const void *data, uint16_t length,
     return result;
 }
 
+int32_t syscall_socket_sendto(int32_t fd, const void *data, uint16_t length,
+                              uint32_t dst_ip, uint16_t dst_port)
+{
+    return socket_sendto_common(fd, data, length, dst_ip, dst_port, false);
+}
+
+int32_t syscall_socket_sendto_kernel(int32_t fd, const void *data,
+                                     uint16_t length, uint32_t dst_ip,
+                                     uint16_t dst_port)
+{
+    return socket_sendto_common(fd, data, length, dst_ip, dst_port, true);
+}
+
 /* recvfrom(2)/UDP: reports the datagram's real source via *src_ip_out /
  * *src_port_out (either may be NULL, matching plain recv()). For a
  * SOCKET_TYPE_STREAM socket these instead report the connected peer. */
@@ -442,13 +657,13 @@ int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
     int peek = (flags & SYSCALL_SOCKET_RECV_PEEK) != 0u;
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     if (socket->type == SOCKET_TYPE_DGRAM) {
-        int32_t owner_pid = socket->owner_pid;
+        int32_t udp_key = socket_udp_key(socket);
         uint16_t port = socket->bound_port;
         spinlock_unlock(&g_socket_lock);
         if (port == 0u) {
@@ -459,7 +674,7 @@ int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
         uint8_t staging[UDP_USER_HEADER_BYTES + 1472u];
         uint32_t want = (uint32_t)length + UDP_USER_HEADER_BYTES;
         if (want > sizeof(staging)) want = sizeof(staging);
-        int32_t got = udp_user_recv_ex(owner_pid, port, staging, want, peek);
+        int32_t got = udp_user_recv_ex(udp_key, port, staging, want, peek);
         if (got < (int32_t)UDP_USER_HEADER_BYTES) {
             if (got < 0) return (int32_t)OS_STATUS_IO_ERROR;
             /* An empty queue on a non-blocking socket is EAGAIN, as on the
@@ -522,27 +737,99 @@ int32_t syscall_socket_close(int32_t fd)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    int32_t connection_id = socket->connection_id;
-    int32_t owner_pid = socket->owner_pid;
-    uint16_t bound_port = socket->bound_port;
-    uint8_t is_dgram = (socket->type == SOCKET_TYPE_DGRAM);
-    memset(socket, 0, sizeof(*socket));
+    /* Drop the caller's hold; the connection itself only goes with the last
+     * holder, as on Linux, where a forked child or an SCM_RIGHTS receiver
+     * keeps it open after the creator closes its descriptor. */
+    socket_holder_clear(socket, process_get_current_pid());
+    socket_remains_t remains = { -1, 0, 0u };
+    int dead = !socket_alive(socket);
+    if (dead) socket_retire_locked(socket, &remains);
     spinlock_unlock(&g_socket_lock);
-    if (connection_id >= 0) (void)tcp_close(connection_id);
-    if (is_dgram && bound_port != 0u) (void)udp_user_unbind(owner_pid, bound_port);
+    if (dead) socket_remains_release(&remains);
     return 0;
+}
+
+/* fork(): the child holds every socket its parent held. Called from
+ * process_fork() beside unix_socket_fork_inherit(), before the child runs. */
+void syscall_socket_fork_inherit(int32_t parent_pid, int32_t child_pid)
+{
+    if (parent_pid < 0 || child_pid < 0 ||
+        child_pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) {
+        return;
+    }
+    socket_ensure_initialized();
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_socket_lock);
+    for (int32_t i = 0; i < SOCKET_TABLE_SIZE; ++i) {
+        if (g_sockets[i].used != 0u &&
+            socket_holder_test(&g_sockets[i], parent_pid)) {
+            socket_holder_set(&g_sockets[i], child_pid);
+        }
+    }
+    spinlock_unlock(&g_socket_lock);
+    irq_restore(irq_flags);
+}
+
+int32_t syscall_socket_pass_capture(int32_t fd)
+{
+    socket_ensure_initialized();
+    spinlock_lock(&g_socket_lock);
+    kernel_socket_t *socket = socket_held_locked(fd);
+    int32_t rc = (int32_t)OS_STATUS_INVALID_ARG;
+    if (socket != NULL && socket->inflight < 0xFFFFu) {
+        ++socket->inflight;
+        rc = 0;
+    }
+    spinlock_unlock(&g_socket_lock);
+    return rc;
+}
+
+int32_t syscall_socket_pass_adopt(int32_t fd)
+{
+    int32_t index = socket_index(fd);
+    int32_t pid = process_get_current_pid();
+    if (index < 0 || pid < 0) return (int32_t)OS_STATUS_INVALID_ARG;
+    socket_ensure_initialized();
+    spinlock_lock(&g_socket_lock);
+    kernel_socket_t *socket = &g_sockets[index];
+    int32_t rc = (int32_t)OS_STATUS_INVALID_ARG;
+    if (socket->used != 0u && socket->inflight != 0u) {
+        --socket->inflight;
+        socket_holder_set(socket, pid);
+        rc = fd;
+    }
+    spinlock_unlock(&g_socket_lock);
+    return rc;
+}
+
+void syscall_socket_pass_release(int32_t fd)
+{
+    int32_t index = socket_index(fd);
+    if (index < 0) return;
+    socket_ensure_initialized();
+    spinlock_lock(&g_socket_lock);
+    kernel_socket_t *socket = &g_sockets[index];
+    socket_remains_t remains = { -1, 0, 0u };
+    int dead = 0;
+    if (socket->used != 0u && socket->inflight != 0u) {
+        --socket->inflight;
+        dead = !socket_alive(socket);
+        if (dead) socket_retire_locked(socket, &remains);
+    }
+    spinlock_unlock(&g_socket_lock);
+    if (dead) socket_remains_release(&remains);
 }
 
 int32_t syscall_socket_get_type(int32_t fd)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     int32_t type = socket != NULL ? (int32_t)socket->type : -1;
     spinlock_unlock(&g_socket_lock);
     return type;
@@ -553,7 +840,7 @@ int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out)
     if (info_out == NULL) return (int32_t)OS_STATUS_INVALID_ARG;
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -585,7 +872,7 @@ int32_t syscall_socket_set_option(int32_t fd, int32_t level,
     }
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL || socket->bound_port != 0u ||
         socket->connection_id >= 0) {
         spinlock_unlock(&g_socket_lock);
@@ -604,7 +891,7 @@ int32_t syscall_socket_get_option(int32_t fd, int32_t level,
     }
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -642,7 +929,7 @@ int32_t syscall_socket_shutdown(int32_t fd, int32_t how)
     if (how < 0 || how > 2) return (int32_t)OS_STATUS_INVALID_ARG;
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL || socket->connection_id < 0) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -665,17 +952,17 @@ int64_t syscall_socket_available(int32_t fd)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
     if (socket->type == SOCKET_TYPE_DGRAM) {
-        int32_t owner_pid = socket->owner_pid;
+        int32_t udp_key = socket_udp_key(socket);
         uint16_t port = socket->bound_port;
         spinlock_unlock(&g_socket_lock);
         if (port == 0u) return 0;
-        int32_t count = udp_user_available(owner_pid, port);
+        int32_t count = udp_user_available(udp_key, port);
         /* Datagram count, not byte count, but callers (FIONREAD/select)
          * only use this as a "is there something to read" signal. */
         return count > 0 ? (int64_t)count : 0;
@@ -694,17 +981,17 @@ uint32_t syscall_socket_poll(int32_t fd, uint32_t events)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return SOCKET_POLL_ERR;
     }
     if (socket->type == SOCKET_TYPE_DGRAM) {
-        int32_t owner_pid = socket->owner_pid;
+        int32_t udp_key = socket_udp_key(socket);
         uint16_t port = socket->bound_port;
         spinlock_unlock(&g_socket_lock);
         uint32_t ready = SOCKET_POLL_OUT; /* UDP send is never backpressured here. */
-        if (port != 0u && udp_user_available(owner_pid, port) > 0) {
+        if (port != 0u && udp_user_available(udp_key, port) > 0) {
             ready |= SOCKET_POLL_IN;
         }
         return ready & events;
@@ -724,7 +1011,7 @@ int32_t syscall_socket_set_nonblocking(int32_t fd, int32_t enabled)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -738,7 +1025,7 @@ int32_t syscall_socket_get_status_flags(int32_t fd)
 {
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
-    kernel_socket_t *socket = socket_owned_locked(fd);
+    kernel_socket_t *socket = socket_held_locked(fd);
     if (socket == NULL) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -758,27 +1045,32 @@ void syscall_socket_close_all_for_pid(int32_t pid)
 {
     if (pid < 0) return;
     socket_ensure_initialized();
+    /* Drop the exiting process's hold on everything; a socket another
+     * process still holds stays as it is. One socket released per pass, with
+     * the lock dropped around its teardown. */
+    int32_t next = 0;
     for (;;) {
-        int32_t connection_id = -1;
-        uint16_t bound_port = 0u;
-        uint8_t is_dgram = 0u;
-        int found = 0;
+        socket_remains_t remains = { -1, 0, 0u };
+        int dead = 0;
         spinlock_lock(&g_socket_lock);
-        for (int32_t index = 0; index < SOCKET_TABLE_SIZE; ++index) {
-            if (g_sockets[index].used == 0u ||
-                g_sockets[index].owner_pid != pid)
+        for (; next < SOCKET_TABLE_SIZE; ++next) {
+            kernel_socket_t *socket = &g_sockets[next];
+            if (socket->used == 0u || !socket_holder_test(socket, pid)) {
                 continue;
-            connection_id = g_sockets[index].connection_id;
-            bound_port = g_sockets[index].bound_port;
-            is_dgram = (g_sockets[index].type == SOCKET_TYPE_DGRAM);
-            memset(&g_sockets[index], 0, sizeof(g_sockets[index]));
-            found = 1;
-            break;
+            }
+            socket_holder_clear(socket, pid);
+            if (!socket_alive(socket)) {
+                socket_retire_locked(socket, &remains);
+                dead = 1;
+                ++next;
+                break;
+            }
         }
         spinlock_unlock(&g_socket_lock);
-        if (!found) break;
-        if (connection_id >= 0) (void)tcp_close(connection_id);
-        if (is_dgram && bound_port != 0u) (void)udp_user_unbind(pid, bound_port);
+        if (!dead) break;
+        socket_remains_release(&remains);
     }
-    udp_user_release_all(pid); /* Belt-and-suspenders against any leaked binding. */
+    /* The bindings the native UDP syscalls make in the exiting pid's name
+     * (sockets' bindings are filed under a socket key, never a pid). */
+    udp_user_release_all(pid);
 }

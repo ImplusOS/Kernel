@@ -17,6 +17,9 @@ static const driver_binary_t *g_driver_api = NULL;
 #define disk_read           g_driver_api->hw.disk_read
 #define disk_write          g_driver_api->hw.disk_write
 #define disk_get_partition_lba g_driver_api->hw.disk_get_partition_lba
+#define fat32_realtime_ns() \
+    ((g_driver_api != NULL && g_driver_api->timer.realtime_ns != NULL) \
+         ? g_driver_api->timer.realtime_ns() : 0)
 
 typedef struct { volatile int locked; } spinlock_t;
 static inline void spinlock_init(spinlock_t *l)   { l->locked = 0; }
@@ -48,7 +51,9 @@ void *memset(void *s, int c, size_t n) {
 
 #else
 #include "Core/sync/Spinlock.h"
+#include "Core/syscall/Syscall_Clock.h"
 #include "Platform/io/IO_Main.h"
+#define fat32_realtime_ns() clock_realtime_ns()
 #endif
 
 #define FAT32_ATTR_VOLUME_ID        0x08u
@@ -101,7 +106,8 @@ static bool     fat_set_next_cluster(uint32_t cluster, uint32_t next);
 static bool     fat32_free_cluster_chain(uint32_t first_cluster);
 static bool     fat32_ensure_cluster_count(FAT32_FILE *file, uint32_t required_clusters);
 static bool     fat32_get_cluster_at_index_cached(const FAT32_FILE *file, uint32_t index, uint32_t *cluster_out);
-static bool     fat32_update_file_directory_entry(const FAT32_FILE *file);
+static bool     fat32_update_file_directory_entry(FAT32_FILE *file);
+static void     fat32_note_write(FAT32_FILE *file);
 static uint32_t cluster_to_lba(uint32_t cluster);
 static uint32_t fat32_cluster_size_bytes(void);
 static bool     fat32_zero_fill_range(FAT32_FILE *file, uint32_t offset, uint32_t size);
@@ -138,6 +144,93 @@ static uint64_t read_u64(const uint8_t *p) {
            ((uint64_t)p[6] << 48) |
            ((uint64_t)p[7] << 56);
 }
+
+/* ---- directory-entry times ----
+ * A FAT entry keeps a creation time (2 s steps plus a 10 ms byte), a
+ * modification time (2 s steps) and an access *date*. FAT stores local time;
+ * this system's clock is UTC (as Linux's vfat assumes with tz=UTC), so they
+ * are UTC here. Linux has no ctime on FAT either and reports the modification
+ * time for it. A date word of 0 means "never recorded" -- every file this
+ * driver created before it kept times. */
+typedef struct {
+    uint16_t date;
+    uint16_t time;
+    uint8_t  tenth;   /* 10 ms units, 0-199: the odd second and below */
+} fat32_stamp_t;
+
+static void fat32_stamp_from(int64_t sec, uint32_t nsec, fat32_stamp_t *out) {
+    if (sec < 315532800) {            /* before 1980-01-01, FAT's epoch */
+        sec = 315532800;
+        nsec = 0u;
+    } else if (sec > 4354819198LL) {  /* after 2107-12-31 23:59:58 */
+        sec = 4354819198LL;
+        nsec = 0u;
+    }
+    int64_t year;
+    uint32_t month, day;
+    vfs_civil_from_days(sec / 86400, &year, &month, &day);
+    uint32_t rem = (uint32_t)(sec % 86400);
+    out->date = (uint16_t)(((uint32_t)(year - 1980) << 9) | (month << 5) | day);
+    out->time = (uint16_t)(((rem / 3600u) << 11) | (((rem % 3600u) / 60u) << 5) |
+                           ((rem % 60u) / 2u));
+    out->tenth = (uint8_t)((rem % 2u) * 100u + nsec / 10000000u);
+}
+
+static void fat32_stamp_now(fat32_stamp_t *out) {
+    int64_t ns = fat32_realtime_ns();
+    fat32_stamp_from(ns / 1000000000LL, (uint32_t)(ns % 1000000000LL), out);
+}
+
+static bool fat32_stamp_to_unix(uint16_t date, uint16_t time, uint8_t tenth,
+                                vfs_timespec_t *out) {
+    uint32_t day = date & 0x1Fu, month = (date >> 5) & 0x0Fu;
+    uint32_t sec2 = time & 0x1Fu, minute = (time >> 5) & 0x3Fu, hour = time >> 11;
+    if (day == 0u || month == 0u || month > 12u ||
+        hour > 23u || minute > 59u || sec2 > 29u) {
+        return false;
+    }
+    if (tenth > 199u) tenth = 0u;
+    out->sec = vfs_days_from_civil(1980 + (int64_t)(date >> 9), month, day) * 86400 +
+               (int64_t)hour * 3600 + (int64_t)minute * 60 + (int64_t)sec2 * 2 +
+               (int64_t)(tenth / 100u);
+    out->nsec = (uint32_t)(tenth % 100u) * 10000000u;
+    return true;
+}
+
+static void fat32_put_u16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+/* Modification time and access date; `created` also sets the creation time. */
+static void fat32_entry_put_stamp(uint8_t *entry, const fat32_stamp_t *st,
+                                  bool created) {
+    if (created) {
+        entry[13] = st->tenth;
+        fat32_put_u16(&entry[14], st->time);
+        fat32_put_u16(&entry[16], st->date);
+    }
+    fat32_put_u16(&entry[18], st->date);
+    fat32_put_u16(&entry[22], st->time);
+    fat32_put_u16(&entry[24], st->date);
+}
+
+static bool fat32_file_times(const FAT32_FILE *file, vfs_times_t *out) {
+    if (!fat32_stamp_to_unix(file->wrt_date, file->wrt_time, 0u, &out->mtime)) {
+        return false;
+    }
+    out->ctime = out->mtime;
+    if (!fat32_stamp_to_unix(file->acc_date, 0u, 0u, &out->atime)) {
+        out->atime = out->mtime;
+    }
+    out->flags = 0u;
+    if (fat32_stamp_to_unix(file->crt_date, file->crt_time, file->crt_tenth,
+                            &out->btime)) {
+        out->flags = VFS_TIMES_HAS_BTIME;
+    }
+    return true;
+}
+
 
 static bool is_guid_zero(const uint8_t *guid) {
     if (!guid) return true;
@@ -426,7 +519,11 @@ static bool _fat32_truncate(FAT32_FILE *file, uint32_t new_size) {
 
 bool fat32_truncate(FAT32_FILE *file, uint32_t new_size) {
     spinlock_lock(&g_fat32_lock);
+    /* ftruncate()/open(O_TRUNC) count as a modification even when the size
+     * stays; _fat32_truncate() only rewrites the entry when it changes. */
+    bool unchanged = file != NULL && new_size == file->size;
     bool ret = _fat32_truncate(file, new_size);
+    if (ret && unchanged) fat32_note_write(file);
     spinlock_unlock(&g_fat32_lock);
     return ret;
 }
@@ -1211,6 +1308,9 @@ static bool fat32_write_entry_sequence(uint32_t    first_sector,
     memset(entry, 0, FAT32_DIR_ENTRY_SIZE);
     memcpy(entry, short_name83, 11u);
     entry[11] = attr;
+    fat32_stamp_t now;
+    fat32_stamp_now(&now);
+    fat32_entry_put_stamp(entry, &now, true);
 
     entry[20] = (uint8_t)((first_cluster >> 16) & 0xFFu);
     entry[21] = (uint8_t)((first_cluster >> 24) & 0xFFu);
@@ -1264,16 +1364,28 @@ static void fat32_fill_file_from_entry(const uint8_t *entry,
     file->dir_cluster      = dir_cluster;
     file->cached_cluster_index = 0;
     file->cached_cluster_value = 0;
+    file->crt_tenth = entry[13];
+    file->crt_time  = read_u16(&entry[14]);
+    file->crt_date  = read_u16(&entry[16]);
+    file->acc_date  = read_u16(&entry[18]);
+    file->wrt_time  = read_u16(&entry[22]);
+    file->wrt_date  = read_u16(&entry[24]);
     string_copy_limit(file->name, sizeof(file->name), resolved_name);
 }
 
-static bool fat32_update_file_directory_entry(const FAT32_FILE *file) {
+/* Write the file's cluster and size back to its directory entry. Every caller
+ * is recording a change to the content, so this also stamps the
+ * modification time (and the access date, as Linux's vfat does). */
+static bool fat32_update_file_directory_entry(FAT32_FILE *file) {
     if (!file || file->dir_entry_sector == 0u ||
         file->dir_entry_offset + FAT32_DIR_ENTRY_SIZE > bpb.bytes_per_sector)
         return false;
     if (!disk_read(file->dir_entry_sector, g_sector_buffer, 1)) return false;
 
+    fat32_stamp_t now;
+    fat32_stamp_now(&now);
     uint8_t *entry = &g_sector_buffer[file->dir_entry_offset];
+    fat32_entry_put_stamp(entry, &now, false);
     entry[20] = (uint8_t)((file->first_cluster >> 16) & 0xFFu);
     entry[21] = (uint8_t)((file->first_cluster >> 24) & 0xFFu);
     entry[26] = (uint8_t)( file->first_cluster        & 0xFFu);
@@ -1282,6 +1394,45 @@ static bool fat32_update_file_directory_entry(const FAT32_FILE *file) {
     entry[29] = (uint8_t)((file->size >>  8) & 0xFFu);
     entry[30] = (uint8_t)((file->size >> 16) & 0xFFu);
     entry[31] = (uint8_t)((file->size >> 24) & 0xFFu);
+    if (!disk_write(file->dir_entry_sector, g_sector_buffer, 1)) return false;
+    file->wrt_time = now.time;
+    file->wrt_date = now.date;
+    file->acc_date = now.date;
+    return true;
+}
+
+/* A write that left the size alone did not touch the entry: stamp it, at
+ * most once per FAT time step (2 s) for each open file, since it costs a
+ * sector read and write. */
+static void fat32_note_write(FAT32_FILE *file) {
+    fat32_stamp_t now;
+    fat32_stamp_now(&now);
+    if (now.date != file->wrt_date || now.time != file->wrt_time) {
+        (void)fat32_update_file_directory_entry(file);
+    }
+}
+
+/* utimensat(2): a NULL time is left as it is. */
+static bool fat32_apply_times(FAT32_FILE *file, const vfs_timespec_t *atime,
+                              const vfs_timespec_t *mtime) {
+    if (file->dir_entry_sector == 0u ||
+        file->dir_entry_offset + FAT32_DIR_ENTRY_SIZE > bpb.bytes_per_sector)
+        return false;
+    if (!disk_read(file->dir_entry_sector, g_sector_buffer, 1)) return false;
+    uint8_t *entry = &g_sector_buffer[file->dir_entry_offset];
+    fat32_stamp_t st;
+    if (mtime != NULL) {
+        fat32_stamp_from(mtime->sec, mtime->nsec, &st);
+        fat32_put_u16(&entry[22], st.time);
+        fat32_put_u16(&entry[24], st.date);
+        file->wrt_time = st.time;
+        file->wrt_date = st.date;
+    }
+    if (atime != NULL) {
+        fat32_stamp_from(atime->sec, atime->nsec, &st);
+        fat32_put_u16(&entry[18], st.date);
+        file->acc_date = st.date;
+    }
     return disk_write(file->dir_entry_sector, g_sector_buffer, 1);
 }
 
@@ -1755,7 +1906,9 @@ static bool _fat32_write_at(FAT32_FILE *file, uint32_t offset, const uint8_t *bu
         }
     }
     if (offset > file->size || size > file->size - offset) return false;
-    return fat32_write_existing_range(file, offset, buffer, size);
+    if (!fat32_write_existing_range(file, offset, buffer, size)) return false;
+    fat32_note_write(file);
+    return true;
 }
 
 bool fat32_write_at(FAT32_FILE *file, uint32_t offset, const uint8_t *buffer, uint32_t size) {
@@ -1869,6 +2022,17 @@ bool fat32_find_file(const char *filename, FAT32_FILE *file) {
     return ret;
 }
 
+/* A name was added to or removed from directory `parent` (a path): stamp the
+ * directory's own entry, which sits in its parent. The root has none. */
+static void fat32_touch_directory(const char *parent) {
+    const char *clean = skip_path_separators(parent);
+    if (!clean || clean[0] == '\0') return;
+    FAT32_FILE dir;
+    if (!fat32_lookup_path(parent, &dir) ||
+        (dir.attributes & FAT32_ATTR_DIRECTORY) == 0u) return;
+    (void)fat32_update_file_directory_entry(&dir);
+}
+
 static bool _fat32_creat(const char *path)
 {
     if (!path || path[0] == '\0') return false;
@@ -1907,9 +2071,13 @@ static bool _fat32_creat(const char *path)
         return false;
     }
 
-    return fat32_write_entry_sequence(first_sector, first_offset,
-                                       name, short_name83,
-                                       FAT32_ATTR_ARCHIVE, 0u, 0u);
+    if (!fat32_write_entry_sequence(first_sector, first_offset,
+                                    name, short_name83,
+                                    FAT32_ATTR_ARCHIVE, 0u, 0u)) {
+        return false;
+    }
+    fat32_touch_directory(parent);
+    return true;
 }
 
 bool fat32_creat(const char *path) {
@@ -1966,6 +2134,12 @@ static bool _fat32_mkdir(const char *path)
     g_sector_buffer[FAT32_DIR_ENTRY_SIZE + 1] = '.';
     g_sector_buffer[FAT32_DIR_ENTRY_SIZE + 11] = FAT32_ATTR_DIRECTORY;
     fat32_write_cluster_to_entry(&g_sector_buffer[FAT32_DIR_ENTRY_SIZE], dot_dot_cluster);
+    {
+        fat32_stamp_t now;
+        fat32_stamp_now(&now);
+        fat32_entry_put_stamp(&g_sector_buffer[0], &now, true);
+        fat32_entry_put_stamp(&g_sector_buffer[FAT32_DIR_ENTRY_SIZE], &now, true);
+    }
 
     if (!disk_write(lba, g_sector_buffer, 1)) {
         (void)fat32_free_cluster_chain(new_dir_cluster); return false;
@@ -1989,6 +2163,7 @@ static bool _fat32_mkdir(const char *path)
                                      new_dir_cluster, 0u)) {
         (void)fat32_free_cluster_chain(new_dir_cluster); return false;
     }
+    fat32_touch_directory(parent);
     return true;
 }
 
@@ -2030,7 +2205,13 @@ static bool _fat32_unlink(const char *path)
     g_sector_buffer[off + 29] = 0u;
     g_sector_buffer[off + 30] = 0u;
     g_sector_buffer[off + 31] = 0u;
-    return disk_write(file.dir_entry_sector, g_sector_buffer, 1);
+    if (!disk_write(file.dir_entry_sector, g_sector_buffer, 1)) return false;
+    char parent[FAT32_PATH_MAX], name[FAT32_PATH_MAX];
+    if (fat32_split_parent_and_name(path, parent, sizeof(parent),
+                                    name, sizeof(name))) {
+        fat32_touch_directory(parent);
+    }
+    return true;
 }
 
 bool fat32_unlink(const char *path) {
@@ -2307,6 +2488,40 @@ static bool fat32_ops_find_file(const char *path, void *handle,
     return true;
 }
 
+static bool fat32_ops_get_times(const char *path, void *handle,
+                                vfs_times_t *out)
+{
+    if (handle != NULL) {
+        return fat32_file_times((const FAT32_FILE *)handle, out);
+    }
+    if (path == NULL) {
+        return false;
+    }
+    FAT32_FILE node;
+    spinlock_lock(&g_fat32_lock);
+    bool found = fat32_lookup_path(path, &node);
+    spinlock_unlock(&g_fat32_lock);
+    return found && fat32_file_times(&node, out);
+}
+
+static bool fat32_ops_set_times(const char *path, void *handle,
+                                const vfs_timespec_t *atime,
+                                const vfs_timespec_t *mtime)
+{
+    FAT32_FILE node;
+    FAT32_FILE *file = (FAT32_FILE *)handle;
+    spinlock_lock(&g_fat32_lock);
+    bool ok;
+    if (file != NULL) {
+        ok = fat32_apply_times(file, atime, mtime);
+    } else {
+        ok = path != NULL && fat32_lookup_path(path, &node) &&
+             fat32_apply_times(&node, atime, mtime);
+    }
+    spinlock_unlock(&g_fat32_lock);
+    return ok;
+}
+
 static bool fat32_ops_read_file(void *handle, uint8_t *buffer)
 {
     return fat32_read_file((FAT32_FILE *)handle, buffer);
@@ -2400,6 +2615,8 @@ static const fs_module_ops_t g_fat32_driver = {
     .set_case_sensitive = fat32_set_case_sensitive_lookup,
     .get_case_sensitive = fat32_get_case_sensitive_lookup,
     .probe_media        = fat32_probe_media,
+    .get_times          = fat32_ops_get_times,
+    .set_times          = fat32_ops_set_times,
 };
 
 static void fat32_driver_shutdown(void)

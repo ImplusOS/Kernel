@@ -8,6 +8,7 @@
 #include "Compat/Linux/Syscall_LinuxCompat.h"
 #include "Compat/Linux/Linux_CompatCore.h"
 #include "Compat/Linux/SysvShm.h"
+#include "Compat/Linux/Linux_NetIf.h"
 #include "Compat/compat_registry.h"
 #include "Core/process/ProcessManager.h"
 #include "Core/process/ProcessScheduler.h"
@@ -30,6 +31,7 @@
 #include "IPC/UnixSocket.h"
 #include "Compat/Linux/Linux_FdTable.h"
 #include "Crypto/Crypto.h"
+#include "Core/random/Random.h"
 #include "Debug/serial/Serial.h"
 #include "kernel/config.h"
 
@@ -50,6 +52,7 @@ int64_t write(int fd, const void *buf, uint64_t count);
 #define LINUX_ENODEV (-19LL)
 #define LINUX_EINVAL (-22LL)
 #define LINUX_ESPIPE (-29LL)
+#define LINUX_EROFS  (-30LL)
 #define LINUX_ESRCH  (-3LL)
 #define LINUX_ENOTSUP (-95LL)
 #define LINUX_ENOTTY (-25LL)
@@ -248,34 +251,22 @@ int64_t syscall_getrandom(uint64_t buffer, uint64_t length, uint64_t flags)
         return LINUX_EFAULT;
     }
 
-    static volatile uint64_t generation;
-    uint64_t produced = 0;
+    /* Do not fill user memory while holding the CSPRNG lock.  The temporary
+     * buffer also keeps a fault from leaking partially generated state. */
+    uint8_t random[64];
+    uint64_t produced = 0u;
     while (produced < length) {
-        struct {
-            uint64_t ticks;
-            uint64_t generation;
-            uint64_t cr3;
-            uint64_t stack_address;
-            int32_t pid;
-            int32_t tid;
-        } seed;
-        seed.ticks = timer_ticks();
-        seed.generation = __sync_add_and_fetch(&generation, 1u);
-        seed.cr3 = process_get_current_cr3();
-        seed.stack_address = (uint64_t)(uintptr_t)&seed;
-        seed.pid = process_get_current_pid();
-        seed.tid = process_get_current_tid();
-
-        uint8_t digest[32];
-        crypto_sha256((const uint8_t *)&seed, sizeof(seed), digest);
         uint64_t chunk = length - produced;
-        if (chunk > sizeof(digest)) chunk = sizeof(digest);
+        if (chunk > sizeof(random)) chunk = sizeof(random);
+        kernel_random_bytes(random, (size_t)chunk);
         if (copy_to_user_trusted((uint8_t *)(uintptr_t)buffer + produced,
-                                 digest, chunk) != 0u) {
+                                 random, chunk) != 0u) {
+            memset(random, 0, sizeof(random));
             return produced != 0u ? (int64_t)produced : LINUX_EFAULT;
         }
         produced += chunk;
     }
+    memset(random, 0, sizeof(random));
     return (int64_t)produced;
 }
 
@@ -353,7 +344,18 @@ int64_t syscall_readv(int32_t fd, uint64_t iov, int32_t iovcnt)
     return (int64_t)total;
 }
 
+/* writev(2), leaving out the first `skip` bytes of the vectors (a restarted
+ * pipe write that has written them already -- linux_pipe_write_all()). */
+static int64_t linux_writev_from(int32_t fd, uint64_t iov, int32_t iovcnt,
+                                 uint64_t skip);
+
 int64_t syscall_writev(int32_t fd, uint64_t iov, int32_t iovcnt)
+{
+    return linux_writev_from(fd, iov, iovcnt, 0u);
+}
+
+static int64_t linux_writev_from(int32_t fd, uint64_t iov, int32_t iovcnt,
+                                 uint64_t skip)
 {
     /* See the same test in syscall_readv(): a standard descriptor is only the
      * console while nothing is bound to it. Sending every fd <= 2 to the
@@ -407,6 +409,11 @@ int64_t syscall_writev(int32_t fd, uint64_t iov, int32_t iovcnt)
             return total != 0u ? (int64_t)total : LINUX_EFAULT;
         }
         uint64_t offset = 0;
+        if (skip != 0u) {
+            const uint64_t s = skip < vector.length ? skip : vector.length;
+            offset = s;
+            skip -= s;
+        }
         while (offset < vector.length) {
             uint64_t want = vector.length - offset;
             if (want > sizeof(chunk)) want = sizeof(chunk);
@@ -781,6 +788,15 @@ int64_t syscall_ioctl_ex(int32_t fd, uint64_t request, uint64_t arg)
         return rc;
     }
     if (arg == 0u) return LINUX_EFAULT;
+    /* The interface queries (SIOCGIFFLAGS, SIOCGIFHWADDR, ...): any socket
+     * will do, as on Linux. Wine's nsiproxy.sys asks them of a UDP socket
+     * for every interface if_nameindex() lists. */
+    if (syscall_socket_fd_in_range(fd) || unix_socket_fd_in_range(fd)) {
+        int64_t netif_rc = 0;
+        if (linux_netif_ioctl(request, arg, &netif_rc)) {
+            return netif_rc;
+        }
+    }
     /* AF_UNIX sockets live outside both the file table and the inet socket
      * table, so neither branch below knew them: FIONREAD failed, and
      * Chromium's SyncSocket::Peek() -- which it calls between poll() and
@@ -1470,6 +1486,7 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 #define LINUX_S_IFSOCK 0xC000u
 
 #define LINUX_AF_UNIX       1u
+#define LINUX_AF_NETLINK    16u
 #define LINUX_AF_INET       2u
 #define LINUX_SOCK_STREAM   1u
 #define LINUX_SOCK_DGRAM    2u
@@ -1864,6 +1881,22 @@ void linux_compat_mshared_release_pid(int32_t pid)
     }
 }
 
+/* Every page of [addr, addr + length) in a shadow window of the low
+ * identity map (paging_is_user_shadow_window). */
+static bool linux_range_in_shadow_window(uint64_t addr, uint64_t length)
+{
+    const uint64_t end = addr + length;
+    if (length == 0u || end < addr) {
+        return false;
+    }
+    for (uint64_t va = addr & ~(uint64_t)(PAGE_SIZE - 1u); va < end; va += PAGE_SIZE) {
+        if (!paging_is_user_shadow_window(va)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
                           uint64_t flags, uint64_t fd, uint64_t offset)
 {
@@ -1874,11 +1907,42 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
     /* A fixed address the architecture keeps for the kernel (arm64: the
      * identity map below the user windows): taken, as far as the program is
      * concerned. Wine probes the low 1.7 GiB this way and keeps its memory
-     * elsewhere on EEXIST; a fixed-address executable gets ENOMEM. */
+     * elsewhere on EEXIST; a fixed-address executable gets ENOMEM.
+     *
+     * EEXIST makes Wine's search for free space (try_map_free_area()) try
+     * the next 64 KiB; any other errno makes it abandon the gap and go on
+     * after its next view. A native 64-bit image whose preferred base
+     * (0x180000000) is taken is searched for from 4 GiB up, and with EEXIST
+     * all the way to the user windows at 256 GiB: four million refused
+     * calls, seconds at the start of every 64-bit Wine process. So above
+     * 4 GiB the answer is ENOMEM. The next view is then usually in the mmap
+     * arena (1 TiB up), where a fixed mapping used to be accepted lazily and
+     * recorded nowhere: a later mmap(NULL) could be handed the same range,
+     * Wine found two views overlapping (create_view: "Assertion
+     * `view->protect & VPROT_SYSTEM' failed") and services.exe died. The
+     * arena now refuses NOREPLACE below its cursor and moves the cursor past
+     * fixed mappings above it (process_user_arena_fixed()). */
     if ((flags & (LINUX_MAP_FIXED | LINUX_MAP_FIXED_NOREPLACE)) != 0u &&
         !paging_user_fixed_range_allowed(addr, length)) {
-
-        return (flags & LINUX_MAP_FIXED_NOREPLACE) != 0u ? LINUX_EEXIST : LINUX_ENOMEM;
+        /* Below 4 GiB the identity map and the shadow windows interleave:
+         * EEXIST, so Wine steps on to the next 64 KiB and reaches the next
+         * window. Above it there is no window before the user windows, and
+         * ENOMEM makes Wine give the whole gap up at once instead of four
+         * million refused calls (see the comment above). That is safe now
+         * that a fixed mapping cannot land on space the arena has handed out
+         * (process_user_arena_fixed below). */
+        if ((flags & LINUX_MAP_FIXED_NOREPLACE) != 0u && addr < 0x100000000ULL) {
+            return LINUX_EEXIST;
+        }
+        return LINUX_ENOMEM;
+    }
+    /* The mmap arena: NOREPLACE below its cursor is refused (the range may
+     * be someone's untouched reservation), and any fixed mapping above it
+     * moves the cursor past itself. */
+    if ((flags & (LINUX_MAP_FIXED | LINUX_MAP_FIXED_NOREPLACE)) != 0u &&
+        process_user_arena_fixed(addr, length,
+                                 (flags & LINUX_MAP_FIXED_NOREPLACE) != 0u) < 0) {
+        return LINUX_ENOMEM;
     }
     /* Honour MAP_FIXED_NOREPLACE without replacing an existing page-table
      * entry. The address-space implementation has no VMA tree, so page tables
@@ -1906,6 +1970,11 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
              page += PAGE_SIZE) {
             uint64_t pte = paging_debug_leaf_pte(cr3, page);
             if (pte == 0u) {
+                /* An untouched page of an earlier lazy reservation is taken
+                 * all the same (paging_reserve_shadow_range). */
+                if (paging_shadow_page_reserved(cr3, page)) {
+                    return LINUX_EEXIST;
+                }
                 continue;
             }
             uint64_t mapped_phys = pte & PAGE_FRAME_MASK;
@@ -1971,6 +2040,20 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
                 return LINUX_ENOMEM;
             }
             uint64_t cr3 = process_get_current_cr3();
+            /* In a shadow window (Wine's low memory on arm64): reserved, and
+             * committed page by page as it is touched, like the arena. Wine
+             * reserves all of each window PROT_NONE when it starts, and
+             * committing that eagerly cost every 64-bit Wine process the
+             * windows' size in RAM. Old pages there are dropped; a file
+             * mapping underneath is shadowed so its pages fault in as zero. */
+            if (cr3 != 0u && linux_range_in_shadow_window(addr, length) &&
+                paging_reserve_shadow_range(cr3, addr, length, (prot & 7u) != 0u) == 0) {
+                int32_t self = process_get_current_pid();
+                if (self >= 0) {
+                    (void)filemap_register_zero(self, addr, length);
+                }
+                return (int64_t)addr;
+            }
             int map_result = (cr3 == 0u) ? -1 :
                 paging_map_user_range_alloc(cr3, addr, length,
                                             PAGE_RW | PAGE_USER);
@@ -2147,8 +2230,13 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
                 reserved = (void *)(uintptr_t)addr;
                 /* As for anonymous MAP_FIXED: pages already present would
                  * hide the file's contents. Drop them so this range faults in
-                 * from the file. */
-                if (process_user_addr_in_mmap_arena(addr, length)) {
+                 * from the file -- in the mmap arena, and in the shadow
+                 * windows of the low identity map too, where Wine reserves
+                 * its 32-bit address space with anonymous memory and then
+                 * maps sections (NLS tables, images) over it: those used to
+                 * keep the reservation's zero pages. */
+                if (process_user_addr_in_mmap_arena(addr, length) ||
+                    linux_range_in_shadow_window(addr, length)) {
                     uint64_t fixed_cr3 = process_get_current_cr3();
                     if (fixed_cr3 != 0u) {
                         (void)paging_unmap_range(fixed_cr3, addr, length);
@@ -2747,6 +2835,7 @@ static int64_t linux_clone(uint64_t saved_rsp, uint64_t flags, uint64_t stack,
         uint32_t fork_opts = 0u;
         if ((flags & 0x20000000u) != 0u) fork_opts |= PROCESS_FORK_NEWPID;
         if ((flags & LINUX_CLONE_FS) != 0u) fork_opts |= PROCESS_FORK_SHARE_FS;
+        if ((flags & 0x10000000u /* CLONE_NEWUSER */) != 0u) fork_opts |= PROCESS_FORK_NEWUSER;
         int32_t child_pid = process_fork_ex_tid(
             stack, fork_opts,
             (flags & LINUX_CLONE_CHILD_SETTID) != 0u ? child_tid : 0u,
@@ -2999,6 +3088,7 @@ static int64_t linux_apply_root(char *path, uint64_t capacity)
  * alone, so nothing else pays for the lookups. */
 #define LINUX_ELOOP_RC (-40LL)
 #define LINUX_O_NOFOLLOW 0x20000u
+#define LINUX_O_EXCL     0x80u
 
 static int linux_path_may_hold_links(const char *p)
 {
@@ -3247,15 +3337,27 @@ static int64_t linux_open_path(uint64_t path_ptr, uint64_t flags,
 static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode)
 {
     int64_t result;
+    const bool exclusive =
+        (flags & (LINUX_O_CREAT | LINUX_O_EXCL)) == (LINUX_O_CREAT | LINUX_O_EXCL);
     if ((flags & LINUX_O_NOFOLLOW) == 0u) {
-        /* Callers hand in 256-byte buffers. */
-        int64_t frc = linux_follow_links(path, 256u, 1);
+        /* Callers hand in 256-byte buffers. O_CREAT|O_EXCL never follows the
+         * last component: a symlink there is a name that exists (EEXIST). */
+        int64_t frc = linux_follow_links(path, 256u, exclusive ? 0 : 1);
         if (frc < 0) {
             return frc;
         }
     }
     if ((flags & LINUX_O_DIRECTORY) != 0u) {
         result = (int64_t)syscall_file_register_dir(path);
+    } else if (exclusive) {
+        /* O_EXCL used to be ignored: an existing file was simply opened, and
+         * a missing one was created after a separate lookup -- so any number
+         * of processes could each "create" the same file exclusively. Xorg's
+         * lock protocol rests on this (TODO_Firefox_LinuxABI.md). */
+        result = (int64_t)syscall_file_creat_excl(path, flags);
+        if (result >= 0) {
+            linux_apply_create_mode(path, mode & ~(uint64_t)022u);
+        }
     } else {
         result = (int64_t)syscall_file_open(path, flags);
         if (result == LINUX_ENOENT && (flags & LINUX_O_CREAT) != 0u) {
@@ -3324,7 +3426,9 @@ typedef struct {
 /* Distinct per-file st_ino: glibc's ld.so dedups already-loaded shared objects
  * by (st_dev, st_ino), so a constant inode makes every .so alias the first one
  * loaded. Callers pass a stable file identity (vfs_file_t.internal_id -- the
- * ISO9660 extent LBA etc.); 0 means "unknown", keep the legacy 1. */
+ * ISO9660 extent LBA etc.); 0 means "unknown", keep the legacy 1. The
+ * timestamps are not set here: linux_fill_stat_for_path/_fd() ask the
+ * filesystem for them (vfs_get_times()). */
 static void linux_stat_fill_common_ino(linux_stat64_t *st, uint64_t size,
                                        uint64_t ino)
 {
@@ -3343,9 +3447,16 @@ static void linux_stat_fill_common_ino(linux_stat64_t *st, uint64_t size,
     st->st_size = (int64_t)size;
     st->st_blksize = 512;
     st->st_blocks = (size + 511u) / 512u;
-    st->st_atime = linux_realtime_seconds();
-    st->st_mtime = st->st_atime;
-    st->st_ctime = st->st_atime;
+}
+
+static void linux_stat_set_times(linux_stat64_t *st, const vfs_times_t *t)
+{
+    st->st_atime = t->atime.sec;
+    st->st_atime_nsec = (int64_t)t->atime.nsec;
+    st->st_mtime = t->mtime.sec;
+    st->st_mtime_nsec = (int64_t)t->mtime.nsec;
+    st->st_ctime = t->ctime.sec;
+    st->st_ctime_nsec = (int64_t)t->ctime.nsec;
 }
 
 static void linux_stat_fill_common(linux_stat64_t *st, uint64_t size)
@@ -3377,7 +3488,8 @@ static uint64_t linux_dir_ino(const char *path)
  * drifted apart -- statx reported a fixed 0755 for every directory and never
  * asked vfs_get_mode(), so whichever of the two a program happened to use
  * decided whether it saw the real mode. */
-static int64_t linux_fill_stat_for_fd(int32_t fd, linux_stat64_t *st);
+static int64_t linux_fill_stat_for_fd(int32_t fd, linux_stat64_t *st,
+                                      vfs_times_t *times);
 
 /* If `path` is "/proc/<pid>/task" (or ".../task/"), the pid it names;
  * otherwise -1. */
@@ -3410,7 +3522,10 @@ static int32_t linux_proc_task_dir_pid(const char *path)
     return pid;
 }
 
-static int64_t linux_fill_stat_for_path(const char *path, linux_stat64_t *st)
+/* Everything but the timestamps, which it leaves in *times (pre-filled with
+ * the boot time by linux_fill_stat_for_path()). */
+static int64_t linux_fill_stat_for_path_node(const char *path, linux_stat64_t *st,
+                                             vfs_times_t *times)
 {
     memset(st, 0, sizeof(*st));
 
@@ -3422,6 +3537,7 @@ static int64_t linux_fill_stat_for_path(const char *path, linux_stat64_t *st)
         if (n > 0) {
             linux_stat_fill_common(st, (uint64_t)n);
             st->st_mode = 0xA000u | 0x1FFu; /* S_IFLNK | 0777 */
+            (void)vfs_get_times(path, NULL, times); /* the link's own */
             return 0;
         }
     }
@@ -3429,6 +3545,7 @@ static int64_t linux_fill_stat_for_path(const char *path, linux_stat64_t *st)
     vfs_file_t vf;
     if (vfs_find_file(path, &vf)) {
         linux_stat_fill_common_ino(st, vf.size, vf.internal_id);
+        (void)vfs_get_times(path, &vf, times);
         if (devfs_path_is_device(path)) {
             st->st_mode = LINUX_S_IFCHR | 0x1B6u; /* crw-rw-rw- */
             st->st_size = 0;
@@ -3449,7 +3566,7 @@ static int64_t linux_fill_stat_for_path(const char *path, linux_stat64_t *st)
     {
         int32_t proc_fd = procfs_parse_fd_path(path);
         if (proc_fd >= 0) {
-            return linux_fill_stat_for_fd(proc_fd, st);
+            return linux_fill_stat_for_fd(proc_fd, st, times);
         }
     }
 
@@ -3471,6 +3588,7 @@ static int64_t linux_fill_stat_for_path(const char *path, linux_stat64_t *st)
     }
     (void)vfs_closedir(dir_handle);
     linux_stat_fill_common_ino(st, 0, linux_dir_ino(path));
+    (void)vfs_get_times(path, NULL, times);
     /* The stored mode matters: mkdtemp() makes its directory 0700 and
        Chromium's ProcessSingleton CHECK()s that stat() says 0700 --
        reporting a fixed 0755 aborted the browser. */
@@ -3496,6 +3614,22 @@ static int64_t linux_fill_stat_for_path(const char *path, linux_stat64_t *st)
     return 0;
 }
 
+/* Times come from the filesystem when it records them (tmpfs, UDF, ISO9660,
+ * FAT32, resolv.conf) and are the boot time otherwise -- stable either way.
+ * They used to be the current time for every node, so everything looked
+ * modified at every look: Wine compares wine.inf's mtime with the one it
+ * stored in its prefix and rebuilt the whole prefix on each start. */
+static int64_t linux_fill_stat_for_path(const char *path, linux_stat64_t *st,
+                                        vfs_times_t *times)
+{
+    vfs_boot_times(times);
+    int64_t rc = linux_fill_stat_for_path_node(path, st, times);
+    if (rc == 0) {
+        linux_stat_set_times(st, times);
+    }
+    return rc;
+}
+
 static int64_t linux_stat_path(const char *path, uint64_t statbuf_ptr)
 {
     if (statbuf_ptr == 0u ||
@@ -3504,7 +3638,8 @@ static int64_t linux_stat_path(const char *path, uint64_t statbuf_ptr)
         return LINUX_EFAULT;
     }
     linux_stat64_t st;
-    int64_t rc = linux_fill_stat_for_path(path, &st);
+    vfs_times_t times;
+    int64_t rc = linux_fill_stat_for_path(path, &st, &times);
     if (rc != 0) {
         return rc;
     }
@@ -3521,7 +3656,8 @@ static int64_t linux_stat_path(const char *path, uint64_t statbuf_ptr)
  * which is why Xorg found no loadable modules ("No drivers available" ->
  * "no screens found") even though modules/{drivers,extensions,input} were on
  * the medium. */
-static int64_t linux_fill_stat_for_fd(int32_t fd, linux_stat64_t *st)
+static int64_t linux_fill_stat_for_fd_node(int32_t fd, linux_stat64_t *st,
+                                           vfs_times_t *times)
 {
     memset(st, 0, sizeof(*st));
 
@@ -3540,6 +3676,7 @@ static int64_t linux_fill_stat_for_fd(int32_t fd, linux_stat64_t *st)
     uint32_t writable = 0;
     if (syscall_file_get_file_info(fd, &vf, &writable) == 0) {
         linux_stat_fill_common_ino(st, vf.size, vf.internal_id);
+        (void)vfs_get_times(NULL, &vf, times);
         /* Character devices (e.g. /dev/dri/card0) must report S_IFCHR, not
          * S_IFREG: Mesa's gbm_create_device() checks S_ISCHR() on the fd and
          * silently returns NULL for regular files, which is why glamor
@@ -3551,18 +3688,41 @@ static int64_t linux_fill_stat_for_fd(int32_t fd, linux_stat64_t *st)
              * result against the fstat() of the fd it was handed. */
             st->st_rdev = devfs_file_rdev(&vf);
         } else {
-            st->st_mode = LINUX_S_IFREG | (writable != 0u ? 0x1A4u : 0x124u);
+            /* The file's own bits, as stat() of its path reports them. How
+             * this descriptor was opened says nothing about the file:
+             * wineserver opens a file read-only to delete it
+             * (FILE_DELETE_ON_CLOSE), fstat()s it, and refuses with
+             * STATUS_CANNOT_DELETE when no write bit is set -- which is how
+             * every DeleteFile() under Wine failed while fstat() answered
+             * 0444 for a read-only descriptor. Only a filesystem that keeps
+             * no modes falls back to its writability: 0644, or 0444 for
+             * read-only media. */
+            int32_t stored = vfs_get_file_mode(&vf);
+            uint32_t perm;
+            if (stored >= 0) {
+                perm = (uint32_t)stored;
+            } else if (writable != 0u ||
+                       (vf.fs_driver != NULL && vf.fs_driver->write_at != NULL)) {
+                perm = 0x1A4u; /* 0644 */
+            } else {
+                perm = 0x124u; /* 0444 */
+            }
+            st->st_mode = LINUX_S_IFREG | perm;
         }
         return 0;
     }
     if (syscall_file_is_dir(fd)) {
         char dpath[256];
         uint64_t dino = 0u;
+        int32_t stored = -1;
         if (syscall_file_get_dir_path(fd, dpath, sizeof(dpath)) == 0) {
             dino = linux_dir_ino(dpath);
+            (void)vfs_get_times(dpath, NULL, times);
+            stored = vfs_get_mode(dpath);
         }
         linux_stat_fill_common_ino(st, 0, dino);
-        st->st_mode = LINUX_S_IFDIR | 0x1EDu; /* drwxr-xr-x */
+        /* What stat() of the path says (mkdtemp()'s 0700, for one). */
+        st->st_mode = LINUX_S_IFDIR | (uint32_t)(stored >= 0 ? stored : 0x1ED);
         st->st_blksize = 4096;
         return 0;
     }
@@ -3575,6 +3735,17 @@ static int64_t linux_fill_stat_for_fd(int32_t fd, linux_stat64_t *st)
     return LINUX_EBADF;
 }
 
+static int64_t linux_fill_stat_for_fd(int32_t fd, linux_stat64_t *st,
+                                      vfs_times_t *times)
+{
+    vfs_boot_times(times);
+    int64_t rc = linux_fill_stat_for_fd_node(fd, st, times);
+    if (rc == 0) {
+        linux_stat_set_times(st, times);
+    }
+    return rc;
+}
+
 static int64_t linux_stat_fd(int32_t fd, uint64_t statbuf_ptr)
 {
     if (statbuf_ptr == 0u ||
@@ -3583,7 +3754,8 @@ static int64_t linux_stat_fd(int32_t fd, uint64_t statbuf_ptr)
         return LINUX_EFAULT;
     }
     linux_stat64_t st;
-    int64_t rc = linux_fill_stat_for_fd(fd, &st);
+    vfs_times_t times;
+    int64_t rc = linux_fill_stat_for_fd(fd, &st, &times);
     if (rc != 0) {
         return rc;
     }
@@ -3804,6 +3976,7 @@ static int64_t linux_unshare(uint64_t flags)
     if ((flags & ~known) != 0u) {
         return LINUX_EINVAL;
     }
+    if ((flags & LINUX_CLONE_NEWUSER) != 0u) process_enter_userns();
     return 0;
 }
 
@@ -3973,6 +4146,18 @@ static inline uint32_t linux_be32_to_host(uint32_t value)
            ((value >> 8) & 0xFF00u) | ((value >> 24) & 0xFFu);
 }
 
+/* The kernel network stack keeps IPv4 addresses as host-order uint32_t
+ * values.  sockaddr_in, on the other hand, is a byte-level Linux ABI and
+ * always carries s_addr in network byte order.  Conversion happens in both
+ * directions even though the two operations have the same bit shuffle on
+ * the little-endian targets we currently support; naming the outbound case
+ * makes it much harder to accidentally expose the internal representation. */
+static inline uint32_t linux_host_to_be32(uint32_t value)
+{
+    return ((value & 0xFFu) << 24) | ((value & 0xFF00u) << 8) |
+           ((value >> 8) & 0xFF00u) | ((value >> 24) & 0xFFu);
+}
+
 typedef struct {
     uint16_t sun_family;
     char sun_path[108];
@@ -4109,8 +4294,11 @@ static int64_t linux_socketpair(uint64_t domain, uint64_t type,
 static int64_t linux_socket_create(uint64_t domain, uint64_t type,
                                    uint64_t protocol)
 {
-    (void)protocol;
     uint64_t base_type = type & 0xFu;
+    if (domain == LINUX_AF_NETLINK) {
+        return linux_netlink_socket(type, protocol);
+    }
+    (void)protocol;
     if (domain == LINUX_AF_UNIX) {
         /* SOCK_STREAM(1), or SOCK_SEQPACKET(5)/SOCK_DGRAM(2), which keep
          * message boundaries (UnixSocket.c, `seqpacket`). */
@@ -4129,7 +4317,8 @@ static int64_t linux_socket_create(uint64_t domain, uint64_t type,
     }
     int32_t fd = syscall_socket_create((int32_t)base_type);
     if (fd < 0) {
-        return LINUX_ENOMEM;
+        /* The system-wide socket table is full: ENFILE, as on Linux. */
+        return -23;
     }
     /* SOCK_NONBLOCK (0x800) is honored up front; SOCK_CLOEXEC (0x80000) is
      * accepted but sockets have no per-fd close-on-exec bit yet (they always
@@ -4168,9 +4357,28 @@ static void linux_absolutize_unix_path(char *path, uint64_t cap)
     memcpy(path, full, flen + 1u);
 }
 
+/* sockaddr_nl { u16 nl_family; u16 pad; u32 nl_pid; u32 nl_groups; } */
+static int64_t linux_netlink_bind(uint64_t fd, uint64_t addr_ptr, uint64_t addr_len)
+{
+    uint32_t nl[3];
+    if (addr_len < sizeof(nl)) {
+        return LINUX_EINVAL;
+    }
+    if (copy_from_user(nl, (const void *)(uintptr_t)addr_ptr, sizeof(nl)) != 0u) {
+        return LINUX_EFAULT;
+    }
+    if ((nl[0] & 0xFFFFu) != LINUX_AF_NETLINK) {
+        return LINUX_EINVAL;
+    }
+    return unix_socket_netlink_bind((int32_t)fd, nl[1], nl[2]) == 0 ? 0 : LINUX_EBADF;
+}
+
 static int64_t linux_socket_bind(uint64_t fd, uint64_t addr_ptr,
                                  uint64_t addr_len)
 {
+    if (unix_socket_is_netlink((int32_t)fd)) {
+        return linux_netlink_bind(fd, addr_ptr, addr_len);
+    }
     uint16_t family = 0;
     int64_t rc = linux_sockaddr_family(addr_ptr, &family);
     if (rc < 0) {
@@ -4197,6 +4405,9 @@ static int64_t linux_socket_bind(uint64_t fd, uint64_t addr_ptr,
 static int64_t linux_socket_connect(uint64_t fd, uint64_t addr_ptr,
                                     uint64_t addr_len)
 {
+    if (unix_socket_is_netlink((int32_t)fd)) {
+        return 0; /* the only peer a NETLINK_ROUTE socket has is the kernel */
+    }
     uint16_t family = 0;
     int64_t rc = linux_sockaddr_family(addr_ptr, &family);
     if (rc < 0) {
@@ -4263,7 +4474,7 @@ static int64_t linux_socket_accept(uint64_t fd, uint64_t addr_ptr,
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = LINUX_AF_INET;
         addr.sin_port = linux_be16_to_host(info.remote_port);
-        addr.sin_addr = info.remote_ip;
+        addr.sin_addr = linux_host_to_be32(info.remote_ip);
         if (copy_to_user((void *)(uintptr_t)addr_ptr, &addr,
                          sizeof(addr)) != 0u) {
             return LINUX_EFAULT;
@@ -4411,6 +4622,17 @@ static int64_t linux_socket_recvfrom(uint64_t fd, uint64_t buf, uint64_t len,
         if (got < 0) return got;
         if (addr_len_ptr != 0u) {
             int32_t addr_len = 0;
+            if (addr_ptr != 0u && unix_socket_is_netlink((int32_t)fd)) {
+                /* From the kernel: sockaddr_nl, pid 0. */
+                const uint32_t nl[3] = { LINUX_AF_NETLINK, 0u, 0u };
+                int32_t room = 0;
+                if (copy_from_user(&room, (const void *)(uintptr_t)addr_len_ptr,
+                                   sizeof(room)) == 0u &&
+                    room >= (int32_t)sizeof(nl) &&
+                    copy_to_user((void *)(uintptr_t)addr_ptr, nl, sizeof(nl)) == 0u) {
+                    addr_len = (int32_t)sizeof(nl);
+                }
+            }
             (void)copy_to_user((void *)(uintptr_t)addr_len_ptr, &addr_len,
                                sizeof(addr_len));
         }
@@ -4430,7 +4652,7 @@ static int64_t linux_socket_recvfrom(uint64_t fd, uint64_t buf, uint64_t len,
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = LINUX_AF_INET;
         addr.sin_port = linux_be16_to_host(src_port);
-        addr.sin_addr = src_ip;
+        addr.sin_addr = linux_host_to_be32(src_ip);
         if (copy_to_user((void *)(uintptr_t)addr_ptr, &addr, sizeof(addr)) != 0u) {
             return LINUX_EFAULT;
         }
@@ -4533,7 +4755,7 @@ static int64_t linux_inet_recvmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = LINUX_AF_INET;
         addr.sin_port = linux_be16_to_host(src_port);
-        addr.sin_addr = src_ip;
+        addr.sin_addr = linux_host_to_be32(src_ip);
         if (copy_to_user((void *)(uintptr_t)msg.msg_name, &addr, sizeof(addr)) != 0u) {
             return LINUX_EFAULT;
         }
@@ -4587,8 +4809,10 @@ static int64_t linux_inet_sendmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
         int64_t sent = (int64_t)syscall_socket_send((int32_t)fd, staging, (uint16_t)len);
         return linux_send_result_sigpipe(sent, flags);
     }
-    return (int64_t)syscall_socket_sendto((int32_t)fd, staging, (uint16_t)len,
-                                          dst_ip, dst_port);
+    /* `staging` is kernel memory: the plain syscall_socket_sendto() refuses
+     * it for UDP, and every UDP sendmsg()/sendmmsg() used to fail with EIO. */
+    return (int64_t)syscall_socket_sendto_kernel((int32_t)fd, staging,
+                                                 (uint16_t)len, dst_ip, dst_port);
 }
 
 static int64_t linux_socket_setsockopt(uint64_t fd, uint64_t level,
@@ -4597,6 +4821,22 @@ static int64_t linux_socket_setsockopt(uint64_t fd, uint64_t level,
 {
     if (value_ptr == 0u || value_len == 0u) {
         return LINUX_EINVAL;
+    }
+    /* UDP segmentation offload (UDP_SEGMENT, 103) and receive coalescing
+     * (UDP_GRO, 104) are not implemented -- sendmsg() ignores control
+     * messages and sends at most one datagram -- so they must not look
+     * supported. QUIC stacks probe UDP_SEGMENT once and, when it succeeds,
+     * pass several packets to one sendmsg() with a segment size; here they
+     * left as a single truncated datagram. ENOPROTOOPT is what a kernel
+     * without the feature answers, and the probe expects it. */
+    if (level == 17u /* IPPROTO_UDP */ && (option == 103u || option == 104u)) {
+        return LINUX_ENOPROTOOPT;
+    }
+    /* SOL_NETLINK: group membership, extended acks, strict checking. There
+     * are no notifications to subscribe to, and replies have no extensions
+     * to turn on or off. */
+    if (level == 270u && unix_socket_is_netlink((int32_t)fd)) {
+        return 0;
     }
     /* Options we do not model but that real Linux programs set and treat a
      * failure as fatal (crashpad wants SO_PASSCRED; libc / curl / node set
@@ -4927,6 +5167,7 @@ typedef struct {
 } linux_statx_t;
 
 #define LINUX_STATX_BASIC_STATS 0x000007ffu
+#define LINUX_STATX_BTIME       0x00000800u
 #define LINUX_AT_EMPTY_PATH      0x1000u
 
 static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
@@ -4940,13 +5181,14 @@ static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
     }
 
     linux_stat64_t st;
+    vfs_times_t times;
     memset(&st, 0, sizeof(st));
 
     if ((flags & LINUX_AT_EMPTY_PATH) != 0u) {
         char empty[1];
         if (copy_from_user(empty, (const void *)(uintptr_t)path_ptr, 1u) == 0u &&
             empty[0] == '\0') {
-            int64_t rc = linux_fill_stat_for_fd((int32_t)dirfd, &st);
+            int64_t rc = linux_fill_stat_for_fd((int32_t)dirfd, &st, &times);
             if (rc != 0) {
                 return rc;
             }
@@ -4963,7 +5205,7 @@ static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
         rc = linux_resolve_path(path, sizeof(path));
         if (rc < 0) return rc;
 
-        rc = linux_fill_stat_for_path(path, &st);
+        rc = linux_fill_stat_for_path(path, &st, &times);
         if (rc != 0) {
             return rc;
         }
@@ -4980,15 +5222,132 @@ static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
     sx.stx_ino = st.st_ino;
     sx.stx_size = (uint64_t)st.st_size;
     sx.stx_blocks = (uint64_t)st.st_blocks;
-    sx.stx_atime.tv_sec = st.st_atime;
-    sx.stx_btime.tv_sec = st.st_ctime;
-    sx.stx_ctime.tv_sec = st.st_ctime;
-    sx.stx_mtime.tv_sec = st.st_mtime;
+    sx.stx_atime.tv_sec = times.atime.sec;
+    sx.stx_atime.tv_nsec = times.atime.nsec;
+    sx.stx_ctime.tv_sec = times.ctime.sec;
+    sx.stx_ctime.tv_nsec = times.ctime.nsec;
+    sx.stx_mtime.tv_sec = times.mtime.sec;
+    sx.stx_mtime.tv_nsec = times.mtime.nsec;
+    /* Only a filesystem that recorded a creation time reports one; statx(2)
+     * says so through the mask rather than with a made-up value. */
+    if ((times.flags & VFS_TIMES_HAS_BTIME) != 0u) {
+        sx.stx_btime.tv_sec = times.btime.sec;
+        sx.stx_btime.tv_nsec = times.btime.nsec;
+        sx.stx_mask |= LINUX_STATX_BTIME;
+    }
 
     if (copy_to_user_trusted((void *)(uintptr_t)statxbuf_ptr, &sx, sizeof(sx)) != 0u) {
         return LINUX_EFAULT;
     }
     return 0;
+}
+
+/* utimensat(2) (and futimens(3), its pathname == NULL form). The i386 front
+ * end hands utime(), utimes() and futimesat() over in this shape too. It
+ * used to share chmod's case and set the file's MODE from the low bits of
+ * the times pointer -- with times == NULL, which is how `touch` asks for
+ * "now", a tmpfs file became mode 0000. */
+#define LINUX_UTIME_NOW  ((1LL << 30) - 1LL)
+#define LINUX_UTIME_OMIT ((1LL << 30) - 2LL)
+
+typedef struct {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+} linux_utimespec_t;
+
+static int64_t linux_utimensat(uint64_t dirfd, uint64_t path_ptr,
+                               uint64_t times_ptr, uint64_t flags)
+{
+    if ((flags & ~(uint64_t)(LINUX_AT_SYMLINK_NOFOLLOW | LINUX_AT_EMPTY_PATH)) != 0u) {
+        return LINUX_EINVAL;
+    }
+    vfs_timespec_t when[2];
+    vfs_time_now(&when[0]);
+    when[1] = when[0];
+    bool set[2] = { true, true };
+    if (times_ptr != 0u) {
+        linux_utimespec_t ts[2];
+        if (copy_from_user(ts, (const void *)(uintptr_t)times_ptr, sizeof(ts)) != 0u) {
+            return LINUX_EFAULT;
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (ts[i].tv_nsec == LINUX_UTIME_OMIT) {
+                set[i] = false;
+            } else if (ts[i].tv_nsec != LINUX_UTIME_NOW) {
+                if (ts[i].tv_nsec < 0 || ts[i].tv_nsec >= 1000000000LL) {
+                    return LINUX_EINVAL;
+                }
+                when[i].sec = ts[i].tv_sec;
+                when[i].nsec = (uint32_t)ts[i].tv_nsec;
+            }
+        }
+    }
+    const vfs_timespec_t *atime = set[0] ? &when[0] : NULL;
+    const vfs_timespec_t *mtime = set[1] ? &when[1] : NULL;
+
+    char path[256];
+    bool by_fd = path_ptr == 0u;
+    if (!by_fd) {
+        int64_t rc = linux_copy_cstring(path, sizeof(path),
+                                        (const char *)(uintptr_t)path_ptr);
+        if (rc < 0) {
+            return rc;
+        }
+        if (path[0] == '\0') {
+            if ((flags & LINUX_AT_EMPTY_PATH) == 0u) {
+                return LINUX_ENOENT;
+            }
+            by_fd = (int32_t)dirfd != LINUX_AT_FDCWD;
+            if (!by_fd) {
+                path[0] = '.';
+                path[1] = '\0';
+            }
+        }
+    } else if ((int32_t)dirfd == LINUX_AT_FDCWD) {
+        return LINUX_EFAULT;
+    }
+
+    if (by_fd) {
+        int32_t fd = (int32_t)dirfd;
+        vfs_file_t vf;
+        if (syscall_file_get_file_info(fd, &vf, NULL) == 0) {
+            if ((atime == NULL && mtime == NULL) || vf.fs_driver == NULL) {
+                return 0; /* nothing to change, or a memfd: nothing keeps them */
+            }
+            return vfs_set_times(NULL, &vf, atime, mtime) ? 0 : LINUX_EROFS;
+        }
+        if (!syscall_file_is_dir(fd) ||
+            syscall_file_get_dir_path(fd, path, sizeof(path)) != 0) {
+            /* Sockets and pipes have no times to keep; anything else is not
+             * a descriptor at all. */
+            linux_stat64_t st;
+            vfs_times_t t;
+            return linux_fill_stat_for_fd(fd, &st, &t);
+        }
+    } else {
+        int64_t rc = linux_resolve_at(dirfd, path, sizeof(path));
+        if (rc == 0 && (flags & LINUX_AT_SYMLINK_NOFOLLOW) == 0u) {
+            rc = linux_follow_links(path, sizeof(path), 1);
+        }
+        if (rc < 0) {
+            return rc;
+        }
+    }
+
+    if ((atime != NULL || mtime != NULL) &&
+        vfs_set_times(path, NULL, atime, mtime)) {
+        return 0;
+    }
+    linux_stat64_t st;
+    vfs_times_t t;
+    int64_t rc = linux_fill_stat_for_path(path, &st, &t);
+    if (rc != 0 || (atime == NULL && mtime == NULL)) {
+        return rc;
+    }
+    /* It exists on a filesystem that keeps no times: a bound socket has none
+     * to set; read-only media and generated files refuse, as a read-only
+     * mount does on Linux. */
+    return (st.st_mode & 0xF000u) == LINUX_S_IFSOCK ? 0 : LINUX_EROFS;
 }
 
 typedef struct {
@@ -5541,6 +5900,22 @@ static int64_t linux_getsockname_common(uint64_t fd, uint64_t addr_ptr,
         return LINUX_EINVAL;
     }
 
+    uint32_t nl_portid = 0, nl_groups = 0;
+    if (unix_socket_netlink_get((int32_t)fd, &nl_portid, &nl_groups) == 0) {
+        /* glibc's netlink code takes its port id from here and matches every
+         * reply's nlmsg_pid against it. The peer is the kernel: pid 0. */
+        uint32_t nl[3] = { LINUX_AF_NETLINK, want_peer ? 0u : nl_portid,
+                           want_peer ? 0u : nl_groups };
+        int32_t out_len = (int32_t)sizeof(nl);
+        uint32_t copy = (uint32_t)((caller_len < out_len) ? caller_len : out_len);
+        if (copy != 0u &&
+            copy_to_user((void *)(uintptr_t)addr_ptr, nl, copy) != 0u) {
+            return LINUX_EFAULT;
+        }
+        return copy_to_user((void *)(uintptr_t)addr_len_ptr, &out_len,
+                            sizeof(out_len)) == 0u ? 0 : LINUX_EFAULT;
+    }
+
     if (unix_socket_fd_in_range((int32_t)fd)) {
         linux_sockaddr_un_t un;
         memset(&un, 0, sizeof(un));
@@ -5567,10 +5942,10 @@ static int64_t linux_getsockname_common(uint64_t fd, uint64_t addr_ptr,
     addr.sin_family = LINUX_AF_INET;
     if (want_peer) {
         addr.sin_port = linux_be16_to_host(info.remote_port);
-        addr.sin_addr = info.remote_ip;
+        addr.sin_addr = linux_host_to_be32(info.remote_ip);
     } else {
         addr.sin_port = linux_be16_to_host(info.local_port);
-        addr.sin_addr = info.local_ip;
+        addr.sin_addr = linux_host_to_be32(info.local_ip);
     }
     int32_t out_len = (int32_t)sizeof(addr);
     uint32_t copy = (uint32_t)((caller_len < out_len) ? caller_len : out_len);
@@ -5731,17 +6106,25 @@ static int64_t linux_getrusage(uint64_t who, uint64_t usage_ptr)
                                 sizeof(zero)) != 0u ? LINUX_EFAULT : 0;
 }
 
-/* sendmmsg/recvmmsg - only AF_UNIX (Mojo IPC) like plain sendmsg/recvmsg;
- * iterate the mmsghdr[] array and fill msg_len. struct mmsghdr = 56-byte
- * struct msghdr + uint msg_len, padded to 64 bytes on x86_64. */
+/* sendmmsg/recvmmsg - iterate the mmsghdr[] array through the same per-
+ * message path plain sendmsg/recvmsg take (AF_UNIX for Mojo IPC, AF_INET
+ * through linux_inet_sendmsg/recvmsg) and fill msg_len. struct mmsghdr =
+ * 56-byte struct msghdr + uint msg_len, padded to 64 bytes on x86_64.
+ *
+ * AF_INET used to get EOPNOTSUPP here. glibc's stub resolver sends the A and
+ * AAAA queries of every AF_UNSPEC getaddrinfo() with one sendmmsg(), treats
+ * any failure but EINTR/EAGAIN as a dead server, and the lookup ends in
+ * EAI_AGAIN -- so every getaddrinfo() without AI_ADDRCONFIG failed (Wine's
+ * ws2_32: PuTTY's "Host not found"), while gethostbyname() and AF_INET
+ * lookups, which send one query with send(), worked. */
 #define LINUX_MSGHDR_SIZE   56u
 #define LINUX_MMSGHDR_SIZE  64u
 
 static int64_t linux_sendmmsg(uint64_t fd, uint64_t msgvec, uint64_t vlen,
                               uint64_t flags)
 {
-    (void)flags;
-    if (!unix_socket_fd_in_range((int32_t)fd)) {
+    const bool inet = syscall_socket_fd_in_range((int32_t)fd);
+    if (!inet && !unix_socket_fd_in_range((int32_t)fd)) {
         return LINUX_ENOTSUP;
     }
     if (vlen == 0u) {
@@ -5757,7 +6140,8 @@ static int64_t linux_sendmmsg(uint64_t fd, uint64_t msgvec, uint64_t vlen,
     uint64_t sent = 0;
     for (uint64_t i = 0; i < vlen; ++i) {
         uint64_t hdr = msgvec + i * LINUX_MMSGHDR_SIZE;
-        int64_t rc = unix_socket_sendmsg((int32_t)fd, hdr);
+        int64_t rc = inet ? linux_inet_sendmsg(fd, hdr, flags)
+                          : unix_socket_sendmsg((int32_t)fd, hdr);
         if (rc < 0) {
             return sent != 0u ? (int64_t)sent : rc;
         }
@@ -5774,8 +6158,8 @@ static int64_t linux_sendmmsg(uint64_t fd, uint64_t msgvec, uint64_t vlen,
 static int64_t linux_recvmmsg(uint64_t fd, uint64_t msgvec, uint64_t vlen,
                               uint64_t flags)
 {
-    (void)flags;
-    if (!unix_socket_fd_in_range((int32_t)fd)) {
+    const bool inet = syscall_socket_fd_in_range((int32_t)fd);
+    if (!inet && !unix_socket_fd_in_range((int32_t)fd)) {
         return LINUX_ENOTSUP;
     }
     if (vlen == 0u) {
@@ -5791,7 +6175,13 @@ static int64_t linux_recvmmsg(uint64_t fd, uint64_t msgvec, uint64_t vlen,
     uint64_t got = 0;
     for (uint64_t i = 0; i < vlen; ++i) {
         uint64_t hdr = msgvec + i * LINUX_MMSGHDR_SIZE;
-        int64_t rc = unix_socket_recvmsg((int32_t)fd, hdr);
+        /* AF_INET: the first datagram is received as recvmsg() would; the
+         * rest only if already queued (MSG_WAITFORONE behaviour -- waiting
+         * for all vlen is not modelled, nor is the timeout argument). */
+        int64_t rc = !inet ? unix_socket_recvmsg((int32_t)fd, hdr)
+                   : linux_inet_recvmsg(fd, hdr,
+                                        i == 0u ? flags
+                                                : (flags | 0x40u /* MSG_DONTWAIT */));
         if (rc < 0) {
             /* Return what we already have; a bare error only if nothing. */
             return got != 0u ? (int64_t)got : rc;
@@ -5981,6 +6371,93 @@ static void linux_unix_block_retry(uint64_t generation, int32_t fd,
     }
 }
 
+/* A blocking write(2)/writev(2) to a pipe moves every byte before it
+ * returns: POSIX allows a short count only for a non-blocking descriptor or
+ * an interrupting signal. A pipe holds 64 KiB, and the kernel cannot sleep
+ * in the middle of a syscall, so a write that fills it is restarted to wait
+ * for room, carrying what it has written in the thread's record
+ * (process_*_current_write_progress). The restarted call is recognised by its
+ * arguments, carries on from there, and returns the whole count at the end.
+ * Returning the short count broke Wine, whose server requests are a single
+ * writev() on a pipe. A 120 KB request (nsiproxy's answer to an interface
+ * query) came back short ("wine client error: partial write 86080"); ntdll
+ * treats that as a protocol error, so it killed the thread and the request
+ * was never completed. */
+static bool linux_is_blocking_pipe(int32_t fd)
+{
+    if (!syscall_file_is_pipe(fd)) {
+        return false;
+    }
+    const int32_t flags = syscall_file_get_status_flags(fd);
+    return flags >= 0 && ((uint32_t)flags & LINUX_O_NONBLOCK) == 0u;
+}
+
+static uint64_t linux_write_key(uint64_t num, int32_t fd, uint64_t a2, uint64_t a3)
+{
+    uint64_t k = num * 0x9E3779B97F4A7C15ull;
+    k ^= (uint64_t)(uint32_t)fd * 0xC2B2AE3D27D4EB4Full;
+    k ^= a2 * 0x165667B19E3779F9ull;
+    k ^= a3 + 0x27D4EB2F165667C5ull;
+    return k | 1u; /* never 0, which is "no call" */
+}
+
+/* Total length of an iovec array, or a negative errno. */
+static int64_t linux_iov_total(uint64_t iov, int32_t iovcnt)
+{
+    if (iovcnt < 0 || iovcnt > 1024 || (iovcnt != 0 && iov == 0u)) {
+        return LINUX_EINVAL;
+    }
+    uint64_t total = 0;
+    for (int32_t i = 0; i < iovcnt; ++i) {
+        linux_iovec_t v;
+        if (copy_from_user(&v, (const linux_iovec_t *)(uintptr_t)iov + i,
+                           sizeof(v)) != 0u) {
+            return LINUX_EFAULT;
+        }
+        total += v.length;
+    }
+    return (int64_t)total;
+}
+
+static int64_t linux_pipe_write_all(uint64_t num, int32_t fd, uint64_t a2,
+                                    uint64_t a3, uint64_t generation,
+                                    int *should_switch, int *restart_out)
+{
+    const uint64_t key = linux_write_key(num, fd, a2, a3);
+    uint64_t done = process_take_current_write_progress(key);
+    uint64_t want;
+    int64_t r = 0;
+    if (num == LINUX_SYS_WRITE) {
+        want = a3;
+        if (done < want) {
+            r = write(fd, (const uint8_t *)(uintptr_t)a2 + done, want - done);
+        }
+    } else {
+        const int64_t len = linux_iov_total(a2, (int32_t)a3);
+        if (len < 0) {
+            return done != 0u ? (int64_t)done : len;
+        }
+        want = (uint64_t)len;
+        if (done < want) {
+            r = linux_writev_from(fd, a2, (int32_t)a3, done);
+        }
+    }
+    if (r == LINUX_EAGAIN) {
+        r = 0; /* still full: nothing this time */
+    } else if (r < 0) {
+        /* EPIPE and the like after a partial write: report what went. */
+        return done != 0u ? (int64_t)done : r;
+    }
+    done += (uint64_t)r;
+    if (done >= want) {
+        return (int64_t)done;
+    }
+    process_set_current_write_progress(key, done);
+    int64_t again = LINUX_EAGAIN;
+    linux_unix_block_retry(generation, fd, &again, should_switch, restart_out);
+    return again;
+}
+
 /* select(2) / pselect6(2).
  *
  * Neither was implemented, so both returned ENOSYS -- and Xlib/libxcb wait for
@@ -5998,6 +6475,26 @@ static int64_t linux_select_common(uint64_t nfds, uint64_t rd_ptr,
 {
     if ((int64_t)nfds < 0 || nfds > LINUX_SELECT_MAX_FDS) {
         return LINUX_EINVAL;
+    }
+    /* A finite timeout is a deadline, kept across restarts the way poll(2)
+     * keeps it (lx_wait_remaining_ms): returning 0 says the time is up, so
+     * it must not come back after one park slice. select() with no
+     * descriptors is how Wine sleeps -- NtDelayExecution() calls
+     * select(0, NULL, NULL, NULL, &tv) and takes a 0 for "slept" -- and
+     * every Sleep(n) of a Windows program ended after 4-32 ms. Steam's
+     * bootstrapper paces its download thread with Sleep(250) and posts the
+     * UI thread a message each time round; the UI thread fell behind
+     * that flood, never got back to its network loop, and the update
+     * stalled under a window that was never repainted. The key includes
+     * the timeout so that a fresh call (Wine's retry after EINTR passes
+     * what is left) starts a fresh deadline. */
+    const int finite = timeout_ms > 0;
+    if (finite) {
+        timeout_ms = lx_wait_remaining_ms(0x5E1Eu, rd_ptr ^ (wr_ptr << 1) ^ (ex_ptr << 2),
+                                          nfds ^ ((uint64_t)timeout_ms << 12), timeout_ms);
+        if (timeout_ms == 0) {
+            lx_wait_done(); /* due: one last scan, then report the timeout */
+        }
     }
     /* Before the readiness scan, so a wakeup during it is not lost. */
     uint64_t generation = poll_wait_generation();
@@ -6071,6 +6568,9 @@ static int64_t linux_select_common(uint64_t nfds, uint64_t rd_ptr,
 
     if (ready > 0) {
         poll_wait_idle_reset(); /* work to do: back to the base slice */
+        if (finite) {
+            lx_wait_done();
+        }
     }
 
     if (ready == 0 && timeout_ms != 0) {
@@ -6093,15 +6593,21 @@ static int64_t linux_select_common(uint64_t nfds, uint64_t rd_ptr,
             should_switch_out != NULL) {
             *should_switch_out = 1;
         }
-        (void)restart_out;
-        /* Deliberately NOT restarted in-kernel the way epoll_wait() is, even
-         * for a NULL timeout: measured, that hangs the X server somewhere in
+        /* A finite timeout that is not due yet goes round again (signals
+         * still end it: select is in lx_is_signal_interruptible_wait()).
+         *
+         * A NULL timeout is deliberately NOT restarted in-kernel the way
+         * epoll_wait() is: measured, that hangs the X server somewhere in
          * its input-device init (it stopped after adding kbd0 and never
          * reached Dispatch(), so no client was ever accepted). A spurious
-         * zero return is a wakeup the caller retries; an in-kernel wait that
-         * never yields is a deadlock. See TODO_Doom_Xorg_MethodA.md M23.
+         * zero return is a wakeup such a caller retries; an in-kernel wait
+         * that never yields is a deadlock. See TODO_Doom_Xorg_MethodA.md
+         * M23.
          *
          * The caller may not observe a partially-updated set on timeout. */
+        if (finite && restart_out != NULL) {
+            *restart_out = 1;
+        }
         return 0;
     }
 
@@ -6249,7 +6755,20 @@ static int32_t lx_scm_install(int32_t g)
     }
     int32_t u = lxfd_install(g, 0, 0);
     if (u < 0) {
-        (void)linux_close_global(g);
+        /* An AF_INET socket is held once per process however many fds name
+         * it: if another fd already does, the hold is that fd's. */
+        if (!syscall_socket_fd_in_range(g) || lxfd_count(g) == 0) {
+            (void)linux_close_global(g);
+        }
+        return u;
+    }
+    /* An AF_UNIX endpoint the process already held arrives as a second user
+     * fd of the same global, but the table hands the backend one reference
+     * per distinct global -- closing both fds closes it once. Receiving took
+     * a reference of its own, so give that one back, or the endpoint stays
+     * held by this process until it exits. */
+    if (unix_socket_fd_in_range(g) && lxfd_count(g) > 1) {
+        (void)unix_socket_close(g);
     }
     return u;
 }
@@ -6681,6 +7200,7 @@ static void lx_fd_hooks_register(void)
     process_register_lifecycle_hooks(lx_fork_hook, lx_exit_hook);
     unix_socket_set_fd_hooks(lx_scm_resolve, lx_scm_install);
     procfs_set_fd_hooks(lx_procfs_translate, lx_procfs_next);
+    procfs_set_net_hook(linux_netif_procfs);
 }
 
 uint64_t linux_syscall_dispatch(uint64_t saved_rsp,
@@ -6783,6 +7303,15 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_WRITE: {
             int should_switch = 0;
+            if (linux_is_blocking_pipe((int32_t)arg1)) {
+                result = linux_pipe_write_all(num, (int32_t)arg1, arg2, arg3,
+                                              lx_gen, &should_switch,
+                                              &request_restart);
+                if (should_switch) {
+                    request_switch = 1;
+                }
+                break;
+            }
             result = write((int32_t)arg1, (const void *)(uintptr_t)arg2,
                            arg3);
             /* Same rule as read(): a blocking write to a full pipe waits, it
@@ -7012,6 +7541,16 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
 
         case LINUX_SYS_WRITEV:
+            if (linux_is_blocking_pipe((int32_t)arg1)) {
+                int should_switch = 0;
+                result = linux_pipe_write_all(num, (int32_t)arg1, arg2, arg3,
+                                              lx_gen, &should_switch,
+                                              &request_restart);
+                if (should_switch) {
+                    request_switch = 1;
+                }
+                break;
+            }
             result = syscall_writev((int32_t)arg1, arg2, (int32_t)arg3);
             break;
 
@@ -7768,6 +8307,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             result = linux_statx(arg1, arg2, arg3, arg4, arg5);
             break;
 
+        case LINUX_SYS_UTIMENSAT:
+            result = linux_utimensat(arg1, arg2, arg3, arg4);
+            break;
+
         case LINUX_SYS_RSEQ:
             result = linux_rseq(arg1, arg2, arg3, (uint32_t)arg4);
             break;
@@ -8156,12 +8699,17 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
         case LINUX_SYS_MLOCKALL:
         case LINUX_SYS_MUNLOCKALL:
         case LINUX_SYS_MLOCK2:
-        case LINUX_SYS_UTIMENSAT:
         /* chmod(2)/fchmodat(2): store the bits on a filesystem that keeps
            them (tmpfs) and otherwise accept-and-ignore as before. fchmod(2)
            still has nothing to key on, so it stays a no-op success. */
         case LINUX_SYS_CHMOD:
         case LINUX_SYS_FCHMODAT: {
+            /* The calls above share only the "accept and succeed" result;
+               their arguments are not a path and a mode. */
+            if (num != LINUX_SYS_CHMOD && num != LINUX_SYS_FCHMODAT) {
+                result = 0;
+                break;
+            }
             uint64_t path_arg = (num == LINUX_SYS_CHMOD) ? arg1 : arg2;
             uint64_t mode_arg = (num == LINUX_SYS_CHMOD) ? arg2 : arg3;
             char path[256];
@@ -8201,30 +8749,28 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
         case LINUX_SYS_SETREGID:
         case LINUX_SYS_SETRESUID:
         case LINUX_SYS_SETRESGID: {
-            /* Real, effective and saved ids are one value here; take the
-             * effective one the call names (-1 keeps the current value).
-             * Nothing enforces permissions, so every transition succeeds. */
-            uint32_t want;
-            if (num == LINUX_SYS_SETUID || num == LINUX_SYS_SETGID) {
-                want = (uint32_t)arg1;
-            } else {
-                want = (uint32_t)arg2; /* euid/egid position */
-                if (want == 0xFFFFFFFFu) want = (uint32_t)arg1;
-            }
-            int is_uid = (num == LINUX_SYS_SETUID || num == LINUX_SYS_SETREUID ||
-                          num == LINUX_SYS_SETRESUID);
-            (void)process_set_current_credentials(is_uid ? want : 0xFFFFFFFFu,
-                                                  is_uid ? 0xFFFFFFFFu : want);
-            result = 0;
+            /* Real and effective ids are one value here, beside a saved id;
+             * only root may take an id it does not hold
+             * (process_linux_set_ids()). */
+            bool is_uid = num == LINUX_SYS_SETUID || num == LINUX_SYS_SETREUID ||
+                          num == LINUX_SYS_SETRESUID;
+            uint32_t r = (uint32_t)arg1, e = 0xFFFFFFFFu, sv = 0xFFFFFFFFu;
+            bool is_set = num == LINUX_SYS_SETUID || num == LINUX_SYS_SETGID;
+            if (is_set) e = r;
+            else e = (uint32_t)arg2;
+            if (num == LINUX_SYS_SETRESUID || num == LINUX_SYS_SETRESGID) sv = (uint32_t)arg3;
+            result = process_linux_set_ids(is_uid, r, e, sv, is_set) == 0 ? 0 : LINUX_EPERM;
             break;
         }
 
         case LINUX_SYS_GETRESUID:
         case LINUX_SYS_GETRESGID: {
-            uint32_t cu = 0, cg = 0;
-            (void)process_get_credentials(process_get_current_pid(), &cu, &cg);
-            uint32_t v = (num == LINUX_SYS_GETRESUID) ? cu : cg;
-            uint32_t ids[3] = {v, v, v};
+            uint32_t cu = 0, cg = 0, su = 0, sg = 0;
+            int32_t self = process_get_current_pid();
+            (void)process_get_credentials(self, &cu, &cg);
+            (void)process_get_saved_credentials(self, &su, &sg);
+            bool is_uid = num == LINUX_SYS_GETRESUID;
+            uint32_t ids[3] = { is_uid ? cu : cg, is_uid ? cu : cg, is_uid ? su : sg };
             if ((arg1 != 0u &&
                  copy_to_user((void *)(uintptr_t)arg1, &ids[0], 4u) != 0u) ||
                 (arg2 != 0u &&

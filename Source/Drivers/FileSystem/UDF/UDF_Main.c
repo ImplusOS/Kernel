@@ -396,6 +396,47 @@ static void udf_parse_ads(UDF_FILE *out, const uint8_t *ad, uint32_t ad_len,
     }
 }
 
+/* ECMA-167 1/7.3 timestamp -> Unix time. Type 1 is local time at the offset
+ * in the low 12 bits of TypeAndTimezone (signed minutes; -2047 = not
+ * recorded, taken as UTC); type 0 is UTC already. */
+static bool udf_timestamp(const uint8_t *p, vfs_timespec_t *out) {
+    uint16_t type_tz = rd16(p);
+    int16_t  year    = (int16_t)rd16(p + 2);
+    uint8_t  month = p[4], day = p[5], hour = p[6], minute = p[7], second = p[8];
+    uint8_t  centi = p[9], hundred_us = p[10], micro = p[11];
+    if (year < 1 || month < 1u || month > 12u || day < 1u || day > 31u ||
+        hour > 23u || minute > 59u || second > 60u ||
+        centi > 99u || hundred_us > 99u || micro > 99u) {
+        return false;
+    }
+    int32_t tz = 0;
+    if ((type_tz >> 12) == 1u) {
+        tz = (int32_t)(type_tz & 0x0FFFu);
+        if (tz >= 0x800) tz -= 0x1000;
+        if (tz < -1440 || tz > 1440) tz = 0;
+    }
+    out->sec = vfs_days_from_civil(year, month, day) * 86400 +
+               (int64_t)hour * 3600 + (int64_t)minute * 60 + (int64_t)second -
+               (int64_t)tz * 60;
+    out->nsec = (uint32_t)centi * 10000000u + (uint32_t)hundred_us * 100000u +
+                (uint32_t)micro * 1000u;
+    return true;
+}
+
+/* Access, modification and attribute (-> ctime) times sit at the same
+ * offsets in both entry kinds up to the point where the Extended File Entry
+ * inserts its 8-byte Object Size; only the EFE records a creation time. */
+static void udf_parse_times(const uint8_t *b, bool efe, UDF_FILE *out) {
+    uint32_t shift = efe ? 8u : 0u;
+    vfs_times_t *t = &out->times;
+    if (!udf_timestamp(&b[84 + shift], &t->mtime)) return;
+    if (!udf_timestamp(&b[72 + shift], &t->atime)) t->atime = t->mtime;
+    if (!udf_timestamp(&b[efe ? 116u : 96u], &t->ctime)) t->ctime = t->mtime;
+    t->flags = 0u;
+    if (efe && udf_timestamp(&b[104], &t->btime)) t->flags = VFS_TIMES_HAS_BTIME;
+    out->has_times = 1u;
+}
+
 static bool udf_parse_file_entry(uint32_t fe_lba, uint16_t home_ref,
                                  UDF_FILE *out, uint32_t depth) {
     if (depth >= UDF_ICB_MAX_DEPTH) return false;
@@ -433,6 +474,7 @@ static bool udf_parse_file_entry(uint32_t fe_lba, uint16_t home_ref,
     out->size   = info_len;
     out->fe_lba = fe_lba;
     out->is_dir = (file_type == UDF_FT_DIRECTORY) ? 1u : 0u;
+    udf_parse_times(b, efe, out);
 
     const uint8_t *ad = b + ad_base + l_ea;
     if (ad_kind == 3u) {
@@ -754,6 +796,26 @@ static uint32_t udf_ops_get_file_size(void *handle) {
     return udf_get_file_size((UDF_FILE *)handle);
 }
 
+static bool udf_ops_get_times(const char *path, void *handle, vfs_times_t *out) {
+    if (handle != NULL) {
+        const UDF_FILE *file = (const UDF_FILE *)handle;
+        if (!file->has_times) return false;
+        *out = file->times;
+        return true;
+    }
+    if (path == NULL) return false;
+    /* A UDF_FILE is ~3 KiB: off the stack, which _udf_lookup_path() already
+     * holds two of. */
+    UDF_FILE *node = (UDF_FILE *)udf_heap_alloc(sizeof(UDF_FILE));
+    if (node == NULL) return false;
+    spinlock_lock(&g_udf_lock);
+    bool ok = _udf_lookup_path(path, node) && node->has_times;
+    spinlock_unlock(&g_udf_lock);
+    if (ok) *out = node->times;
+    udf_heap_free(node);
+    return ok;
+}
+
 static int32_t udf_ops_readdir(int32_t handle, vfs_dirent_t *out_entry) {
     UDF_DIRENT dirent;
     memset(&dirent, 0, sizeof(dirent));
@@ -809,6 +871,7 @@ static const fs_module_ops_t g_udf_driver = {
     .set_case_sensitive = udf_set_case_sensitive_lookup,
     .get_case_sensitive = udf_get_case_sensitive_lookup,
     .probe_media        = udf_probe_media,
+    .get_times          = udf_ops_get_times,
 };
 
 void udf_list_root_files(void) {

@@ -284,6 +284,7 @@ int32_t process_fork(void);
 int32_t process_fork_with_stack(uint64_t child_user_rsp);
 #define PROCESS_FORK_NEWPID   0x1u  /* child is the init of a new pid namespace */
 #define PROCESS_FORK_SHARE_FS 0x2u  /* CLONE_FS: child shares the caller's root */
+#define PROCESS_FORK_NEWUSER  0x4u  /* CLONE_NEWUSER: child is root of a user namespace */
 int32_t process_fork_ex(uint64_t child_user_rsp, uint32_t opts);
 /* process_fork_ex() plus CLONE_CHILD_SETTID / CLONE_CHILD_CLEARTID: the
  * child's TID is stored at `child_settid` in the child's memory before it
@@ -300,6 +301,9 @@ int32_t process_copy_launch_argument(char *out, uint32_t capacity);
 int32_t process_copy_exe_path(char *out, uint32_t capacity);
 int32_t process_copy_launch_argument_of(int32_t pid, char *out, uint32_t capacity);
 int32_t process_copy_exe_path_of(int32_t pid, char *out, uint32_t capacity);
+/* Diagnostics: copies the slot's task name, returns its PROCESS_STATE_* (-1
+ * for an invalid pid). */
+int32_t process_debug_name_state_of(int32_t pid, char *out, uint32_t capacity);
 void process_exit_current_with_status(int32_t exit_status);
 void process_exit_current_signaled(int32_t signum);
 void process_exit_current(void);
@@ -322,6 +326,11 @@ int process_set_robust_list(uint64_t head, uint64_t length);
 int process_rseq_register(uint64_t area, uint32_t sig);
 int process_rseq_unregister(void);
 uint64_t process_get_current_rseq_area(void);
+/* The calling thread's progress in a restarted pipe write: the bytes already
+ * written when `key` names the call that recorded them, else 0. Either way
+ * the record is cleared. */
+uint64_t process_take_current_write_progress(uint64_t key);
+void process_set_current_write_progress(uint64_t key, uint64_t done);
 void process_rseq_update_on_preempt_locked(int32_t pid, uint32_t cpu_id);
 uint8_t process_get_current_abi_mode(void);
 void process_set_current_abi_mode(uint8_t mode);
@@ -362,6 +371,10 @@ void *process_user_mmap(uint64_t length, uint64_t flags);
  * in demand-zero on first access. `length` is not capped at 4 GiB. NULL on
  * exhaustion. See USER_MMAP_BASE above. */
 void *process_user_reserve(uint64_t length);
+/* MAP_FIXED[_NOREPLACE] into the mmap arena: -1 when a NOREPLACE request
+ * falls below the arena's cursor (space already handed out), else 0, the
+ * cursor moved past the mapping. See ProcessManager_Create.c. */
+int process_user_arena_fixed(uint64_t addr, uint64_t length, int noreplace);
 int   process_user_addr_in_mmap_arena(uint64_t addr, uint64_t length);
 int process_user_munmap(void *ptr, uint64_t length);
 uint64_t process_signal_set_handler(int32_t signum, uint64_t handler);
@@ -449,6 +462,10 @@ void process_mark_pidns_init(int32_t pid);
 /* Per-process uid/gid (process_t.uid). (uint32_t)-1 = leave unchanged. */
 int process_get_credentials(int32_t pid, uint32_t *uid, uint32_t *gid);
 int process_set_current_credentials(uint32_t uid, uint32_t gid);
+int process_get_saved_credentials(int32_t pid, uint32_t *suid, uint32_t *sgid);
+int process_linux_set_ids(bool is_uid, uint32_t r, uint32_t e, uint32_t s, bool is_setuid);
+/* unshare(CLONE_NEWUSER): the caller is now root of a user namespace. */
+void process_enter_userns(void);
 int32_t process_pid_as_seen_by_current(int32_t real);
 /* sched_setscheduler/getscheduler state of thread `tid` (kernel tid):
  * policy 0 = SCHED_OTHER, 1 = SCHED_FIFO, 2 = SCHED_RR. */
@@ -507,6 +524,8 @@ int32_t process_count_threads(int32_t owner_pid);
 int32_t process_next_thread_of(int32_t owner_pid, int32_t after);
 int32_t process_next_live_pid(int32_t after);
 void process_perf_note_syscall(int32_t pid);
+void process_debug_note_syscall(int32_t pid, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3); /* XLTDBG */
+void process_debug_task_report(void); /* XLTDBG */
 void process_perf_note_ipc_send(int32_t pid);
 void process_perf_note_ipc_recv(int32_t pid);
 void process_perf_note_display(int32_t pid, uint32_t rect_count, uint64_t bytes);

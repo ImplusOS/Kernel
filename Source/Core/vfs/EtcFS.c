@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/sync/Spinlock.h"
+#include "Core/vfs/VFS.h"
 #include "kernel/config.h"
 #include "Network/dhcp/DHCP.h"
 
@@ -12,6 +14,7 @@
 typedef struct {
     uint8_t *data;
     uint32_t size;
+    uint8_t  is_resolv_conf;
 } etcfs_open_t;
 
 static uint32_t etcfs_format_ip(uint64_t addr_host_order, char *out, uint32_t cap)
@@ -34,6 +37,51 @@ static uint32_t etcfs_build_hosts(char *buf, uint32_t cap)
         self_ip);
 }
 
+/* The nameserver resolv.conf names: the one DHCP handed out, or 10.0.2.3
+ * before DHCP has answered (see etcfs_build_resolv_conf). */
+static uint32_t etcfs_resolv_dns(void)
+{
+    uint32_t dns = dhcp_get_dns_server();
+    return dns != 0u ? dns : 0x0A000203u;
+}
+
+/* Every file here is generated when it is opened, so its modification time
+ * is when its content last changed: boot for the fixed ones, and for
+ * resolv.conf the moment the nameserver in it last changed. glibc's resolver
+ * decides whether to re-read resolv.conf by comparing st_mtime, st_ctime,
+ * st_size and st_ino with what it saw last, so a DHCP lease that names a
+ * server of the same address length is only noticed through the mtime. */
+static spinlock_t g_etcfs_lock;
+static volatile uint8_t g_etcfs_resolv_seen;
+static volatile uint32_t g_etcfs_resolv_last_dns;
+static vfs_timespec_t g_etcfs_resolv_changed;
+
+static void etcfs_resolv_track(uint32_t dns, vfs_timespec_t *changed_out)
+{
+    /* Read the clock only when something changed, and not under the lock. */
+    bool first = __atomic_load_n(&g_etcfs_resolv_seen, __ATOMIC_ACQUIRE) == 0u;
+    bool moved = first ||
+                 __atomic_load_n(&g_etcfs_resolv_last_dns, __ATOMIC_ACQUIRE) != dns;
+    vfs_timespec_t now = { 0, 0u };
+    if (first) {
+        vfs_times_t boot;
+        vfs_boot_times(&boot); /* nobody saw it before: as old as the boot */
+        now = boot.mtime;
+    } else if (moved) {
+        vfs_time_now(&now);
+    }
+    spinlock_lock(&g_etcfs_lock);
+    if (moved && (g_etcfs_resolv_seen == 0u || g_etcfs_resolv_last_dns != dns)) {
+        g_etcfs_resolv_changed = now;
+        g_etcfs_resolv_last_dns = dns;
+        __atomic_store_n(&g_etcfs_resolv_seen, 1u, __ATOMIC_RELEASE);
+    }
+    if (changed_out != NULL) {
+        *changed_out = g_etcfs_resolv_changed;
+    }
+    spinlock_unlock(&g_etcfs_lock);
+}
+
 static uint32_t etcfs_build_resolv_conf(char *buf, uint32_t cap)
 {
     /* The DNS server DHCP handed out, or 10.0.2.3 before DHCP has answered:
@@ -42,10 +90,8 @@ static uint32_t etcfs_build_resolv_conf(char *buf, uint32_t cap)
      * routes but does not answer DNS on, so every lookup by a Linux program
      * (Chromium's resolver, glibc getaddrinfo) timed out. The native netstack
      * service already used DHCP's server with the same fallback. */
-    uint32_t dns = dhcp_get_dns_server();
-    if (dns == 0u) {
-        dns = 0x0A000203u;
-    }
+    uint32_t dns = etcfs_resolv_dns();
+    etcfs_resolv_track(dns, NULL);
     char dns_ip[16];
     etcfs_format_ip(dns, dns_ip, sizeof(dns_ip));
     return (uint32_t)snprintf(buf, cap,
@@ -208,6 +254,7 @@ static bool etcfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     }
     entry->data = (uint8_t *)buffer;
     entry->size = size;
+    entry->is_resolv_conf = strcmp(path, "/etc/resolv.conf") == 0 ? 1u : 0u;
     out_file->internal_id = (uint64_t)(uintptr_t)entry;
     out_file->size = size;
     out_file->driver_data = entry;
@@ -344,6 +391,57 @@ static bool etcfs_vfs_unlink(const char *path)
     return false;
 }
 
+/* Whether `path` is one of the files etcfs_generate() makes, without
+ * generating it. */
+static bool etcfs_has_file(const char *path)
+{
+    if (strcmp(path, "/etc/hosts") == 0 || strcmp(path, "/etc/resolv.conf") == 0) {
+        return true;
+    }
+    for (size_t i = 0;
+         i < sizeof(g_etcfs_binary_files) / sizeof(g_etcfs_binary_files[0]); ++i) {
+        if (strcmp(path, g_etcfs_binary_files[i].path) == 0) {
+            return true;
+        }
+    }
+    for (size_t i = 0;
+         i < sizeof(g_etcfs_static_files) / sizeof(g_etcfs_static_files[0]); ++i) {
+        if (strcmp(path, g_etcfs_static_files[i].path) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool etcfs_vfs_get_times(const char *path, vfs_file_t *file,
+                                vfs_times_t *out)
+{
+    bool resolv;
+    if (file != NULL) {
+        const etcfs_open_t *entry = (const etcfs_open_t *)file->driver_data;
+        if (entry == NULL) {
+            return false;
+        }
+        resolv = entry->is_resolv_conf != 0u;
+    } else {
+        if (path == NULL || !etcfs_has_file(path)) {
+            return false; /* /etc itself is the boot medium's directory */
+        }
+        resolv = strcmp(path, "/etc/resolv.conf") == 0;
+    }
+    vfs_boot_times(out);
+    if (resolv) {
+        vfs_timespec_t changed;
+        etcfs_resolv_track(etcfs_resolv_dns(), &changed);
+        out->mtime = changed;
+        out->ctime = changed;
+        if (vfs_timespec_cmp(&out->atime, &changed) < 0) {
+            out->atime = changed;
+        }
+    }
+    return true;
+}
+
 static void etcfs_vfs_list_root(void)
 {
 }
@@ -379,10 +477,12 @@ static const vfs_driver_t g_etcfs_vfs_driver = {
     .list_root = etcfs_vfs_list_root,
     .set_case_sensitive = etcfs_vfs_set_case_sensitive,
     .get_case_sensitive = etcfs_vfs_get_case_sensitive,
+    .get_times = etcfs_vfs_get_times,
 };
 
 void etcfs_init(void)
 {
+    spinlock_init(&g_etcfs_lock);
     memset(g_etcfs_dir_handles, 0, sizeof(g_etcfs_dir_handles));
 }
 

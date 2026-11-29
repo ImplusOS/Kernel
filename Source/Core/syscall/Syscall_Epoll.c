@@ -118,11 +118,6 @@
 
 
 
-/* Must match Syscall_Socket.c's SOCKET_FD_BASE/SOCKET_TABLE_SIZE - kept
- * as a separate small constant here (rather than a shared header) the
- * same way Syscall_Socket.c already cross-references config.h in a
- * comment; there is no runtime dependency, just a documented invariant. */
-#define EPOLL_SOCKET_FD_COUNT SOCKET_TABLE_SIZE
 #define EPOLL_EVENTFD_FD_BASE 0x5000
 
 #define LINUX_EFD_SEMAPHORE 1u
@@ -319,8 +314,7 @@ static int epoll_fd_is_addressable(int32_t fd)
     if (fd < (int32_t)OS_CONFIG_FILE_MAX_FD) {
         return 1;
     }
-    if (fd >= SOCKET_FD_BASE &&
-        fd < SOCKET_FD_BASE + EPOLL_SOCKET_FD_COUNT) {
+    if (syscall_socket_fd_in_range(fd)) {
         return 1;
     }
     if (fd >= EPOLL_EVENTFD_FD_BASE &&
@@ -431,13 +425,13 @@ static uint32_t epoll_fd_ready_seq(int32_t fd)
 
 static uint32_t epoll_poll_fd(int32_t fd, uint32_t requested)
 {
-    /* Sockets first: both socket ranges sit inside the file table's numeric
-     * span (files are 0..511 and 1024..OS_CONFIG_FILE_MAX_FD-1). */
+    /* Sockets first: their low ranges (inet 512..767, AF_UNIX 768..1023) sit
+     * inside the file table's numeric span (files are 0..511 and
+     * 1024..OS_CONFIG_FILE_MAX_FD-1). */
     if (unix_socket_fd_in_range(fd)) {
         return unix_socket_poll(fd, requested);
     }
-    if (fd >= SOCKET_FD_BASE &&
-        fd < SOCKET_FD_BASE + EPOLL_SOCKET_FD_COUNT) {
+    if (syscall_socket_fd_in_range(fd)) {
         return syscall_socket_poll(fd, requested);
     }
     if (fd >= 0 && fd < (int32_t)OS_CONFIG_FILE_MAX_FD) {

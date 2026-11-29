@@ -7,6 +7,7 @@
 #include "Core/sync/Mutex.h"
 #include "kernel/interfaces/vfs_file.h"
 #include "kernel/interfaces/vfs_dirent.h"
+#include "kernel/interfaces/vfs_times.h"
 
 struct vfs_driver;
 
@@ -111,10 +112,12 @@ typedef struct vfs_driver {
      *   set_mode : store `mode` (the low 12 bits) for an existing node.
      *   get_mode : the stored bits, or <0 when this filesystem has no node
      *              there -- the caller then falls back to its default.
+     *              `file` (an open file of this filesystem) when non-NULL,
+     *              else `path`: fstat(2) has only the open file.
      * Chromium needs this: mkdtemp() creates its ProcessSingleton socket
      * directory 0700 and then CHECK()s that stat() reports exactly 0700. */
     bool (*set_mode)(const char *path, uint32_t mode);
-    int32_t (*get_mode)(const char *path);
+    int32_t (*get_mode)(const char *path, vfs_file_t *file);
 
     /* Optional. Publish a file's bytes as shared pages so every mapping of
      * the result -- in this process or any other -- sees the same content,
@@ -128,4 +131,38 @@ typedef struct vfs_driver {
      * tmpfs implements it, which is what makes Chromium's /dev/shm buffers
      * actually shared; a driver whose nodes live in page cache could as well. */
     int32_t (*share_map)(vfs_file_t *file, uint64_t length);
+
+    /* Optional. Create `path` holding `size` bytes of `data` only if nothing
+     * is there yet, as one step: no other caller can create the same name in
+     * between, and nobody can see the file before its content is in it.
+     *   returns : 0 created, -17 (EEXIST) when the name exists, another
+     *             negative value when this filesystem cannot (not its path,
+     *             no room).
+     * open(O_CREAT|O_EXCL) needs the first half and link() both -- they are
+     * the two halves of Xorg's LockServer(). With a check-then-create in their
+     * place, servers started together each "created" the same temp lock file
+     * and "linked" it into place, or read the lock while it was still empty,
+     * took it for a corrupt one and deleted it; two servers then ran on one
+     * display. tmpfs implements it; vfs_creat_excl() falls back to
+     * check-then-create for a filesystem that does not. */
+    int32_t (*creat_excl)(const char *path, const uint8_t *data, uint32_t size);
+
+    /* Optional timestamps (kernel/interfaces/vfs_times.h). `file`, when not
+     * NULL, is a file of this filesystem that find_file() returned -- open or
+     * not -- and `path` may then be NULL (fstat); otherwise `path` names any
+     * node, directories and symlinks included, and is not followed.
+     *   get_times : fill *out; false when this filesystem has no such node or
+     *               records no times for it -- vfs_get_times() then answers
+     *               with the boot time.
+     *   set_times : utimensat(2). A NULL atime/mtime is left as it is; ctime
+     *               becomes the current time. false when the node is not
+     *               this filesystem's or it cannot store times.
+     * Every filesystem used to report the current time for all three, so a
+     * file looked modified each time anybody asked: Wine, which keeps
+     * wine.inf's mtime in its prefix and updates the prefix when they
+     * differ, rebuilt it on every start, and caches keyed on mtimes
+     * (fontconfig, GTK's icon cache) never validated. */
+    bool (*get_times)(const char *path, vfs_file_t *file, vfs_times_t *out);
+    bool (*set_times)(const char *path, vfs_file_t *file,
+                      const vfs_timespec_t *atime, const vfs_timespec_t *mtime);
 } vfs_driver_t;

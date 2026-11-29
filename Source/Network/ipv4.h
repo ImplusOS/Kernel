@@ -19,6 +19,10 @@ void ipv4_set_address(uint32_t local_ipv4_addr,
                       uint32_t gateway_ipv4_addr);
 
 uint32_t ipv4_local_address(void);
+/* Host byte order, like the address; 0 before an address is set. */
+uint32_t ipv4_subnet_mask(void);
+/* The default gateway, host byte order; 0 when there is none. */
+uint32_t ipv4_gateway(void);
 
 bool ipv4_register_protocol(uint8_t protocol, ipv4_protocol_handler_t handler);
 

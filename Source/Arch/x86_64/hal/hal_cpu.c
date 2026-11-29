@@ -109,6 +109,41 @@ void hal_cpu_get_id(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *eb
     if (edx) *edx = d;
 }
 
+bool hal_cpu_random_u64(uint64_t *value_out)
+{
+    if (value_out == NULL) {
+        return false;
+    }
+
+    uint32_t max_leaf = 0u;
+    uint32_t ecx = 0u;
+    hal_cpu_get_id(0u, 0u, &max_leaf, NULL, NULL, NULL);
+    if (max_leaf < 1u) {
+        return false;
+    }
+    hal_cpu_get_id(1u, 0u, NULL, NULL, &ecx, NULL);
+    if ((ecx & (1u << 30u)) == 0u) { /* CPUID.01H:ECX.RDRAND */
+        return false;
+    }
+
+    /* Intel permits transient RDRAND failure; retry as its SDM requires.
+     * The instruction is emitted directly so this file stays buildable with
+     * cross compilers that were not configured with -mrdrnd. */
+    for (uint32_t attempt = 0u; attempt < 10u; ++attempt) {
+        uint64_t value = 0u;
+        unsigned char ready = 0u;
+        __asm__ volatile("rdrand %0; setc %1"
+                         : "=&r"(value), "=qm"(ready)
+                         :
+                         : "cc");
+        if (ready != 0u) {
+            *value_out = value;
+            return true;
+        }
+    }
+    return false;
+}
+
 void hal_arch_switch_stack(uintptr_t sp)
 {
     __asm__ volatile("mov %0, %%rsp" :: "r"(sp) : "memory");

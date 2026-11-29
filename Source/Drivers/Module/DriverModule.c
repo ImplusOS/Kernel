@@ -14,6 +14,7 @@
 #include "mmu/Paging_Main.h"
 #include "Debug/serial/Serial.h"
 #include "Core/timer/Timer.h"
+#include "Core/syscall/Syscall_Clock.h"
 #include "Network/network_main.h"
 #include "interfaces/hal_cpu.h"
 #include "interfaces/hal_io.h"
@@ -377,6 +378,7 @@ static const driver_binary_t g_driver_api = {
         .hz = timer_hz,
         .ticks = timer_ticks,
         .monotonic_ns = timer_monotonic_ns,
+        .realtime_ns = clock_realtime_ns,
     },
     .mem = {
         .malloc = malloc,

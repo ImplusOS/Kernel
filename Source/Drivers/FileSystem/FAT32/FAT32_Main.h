@@ -36,6 +36,13 @@ typedef struct {
     char     name[FAT32_NAME_MAX];
     uint32_t cached_cluster_index;
     uint32_t cached_cluster_value;
+    /* The directory entry's times as stored (FAT date/time words). */
+    uint16_t crt_time;
+    uint16_t crt_date;
+    uint16_t wrt_time;
+    uint16_t wrt_date;
+    uint16_t acc_date;
+    uint8_t  crt_tenth;
 } FAT32_FILE;
 
 typedef struct {

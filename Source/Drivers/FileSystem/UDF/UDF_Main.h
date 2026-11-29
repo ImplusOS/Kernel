@@ -37,6 +37,8 @@ typedef struct {
     uint32_t     fe_lba;        /* volume-relative LBA of the File Entry -- stable id */
     uint8_t      is_dir;
     uint8_t      embedded;      /* file data stored inline in the File Entry */
+    uint8_t      has_times;     /* `times` came from the File Entry */
+    vfs_times_t  times;
     uint32_t     extent_count;
     udf_extent_t extents[UDF_MAX_EXTENTS];
     uint32_t     embed_len;

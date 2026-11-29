@@ -108,6 +108,7 @@
 
 #define SYSCALL_CLOCK_GETTIME     164
 #define SYSCALL_CLOCK_GETRES      165
+#define SYSCALL_CLOCK_SETTIME     166
 
 #define SYSCALL_ARCH_PRCTL        168
 #define SYSCALL_PRLIMIT64         169
@@ -246,6 +247,23 @@
 /* get_gpu_usage(system_gpu_usage_t *): cumulative per-engine busy time,
  * presents and GPU buffer memory. See Core/sysinfo/GpuStats.h. */
 #define SYSCALL_GET_GPU_USAGE          280
+/* file_get_info(path, syscall_file_info_t *, want): what a file browser
+ * shows beside a name readdir already gave -- the four timestamps
+ * (vfs_get_times), the permission bits (vfs_get_mode), a symlink's target
+ * and, when `want` has SYSCALL_FILE_INFO_WANT_WRITABLE, whether new files
+ * can be created inside a directory. Asks no filesystem to look the node
+ * up as a file (no vfs_find_file), so it allocates nothing on the
+ * filesystems whose lookups do. Returns 0, or OS_STATUS_NOT_FOUND when no
+ * filesystem records times for `path` and it is neither a symlink nor a
+ * directory (the times are then the boot time, as stat(2) reports). */
+#define SYSCALL_FILE_GET_INFO          281
+#define SYSCALL_FILE_INFO_WANT_WRITABLE 0x1u
+/* syscall_file_info_t.flags */
+#define SYSCALL_FILE_INFO_TIMES_REAL   0x1u  /* a filesystem stored them  */
+#define SYSCALL_FILE_INFO_HAS_BTIME    0x2u  /* btime is a creation time  */
+#define SYSCALL_FILE_INFO_SYMLINK      0x4u  /* link_target is filled     */
+#define SYSCALL_FILE_INFO_WRITABLE     0x8u  /* directory takes new files */
+#define SYSCALL_FILE_INFO_HAS_MODE     0x10u /* mode is the stored one    */
 
 #define SYSCALL_KVM_OPEN          240
 #define SYSCALL_KVM_IOCTL         241

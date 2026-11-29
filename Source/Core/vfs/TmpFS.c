@@ -5,6 +5,7 @@
 
 #include "Core/sync/Spinlock.h"
 #include "Core/memory/SharedMemory.h"
+#include "Core/vfs/VFS.h"
 #include "kernel/config.h"
 #include "MemoryManagement/Memory_Main.h"
 
@@ -82,7 +83,12 @@ typedef struct {
     uint8_t is_dir;
     uint32_t mode;
     char path[TMPFS_PATH_MAX];
+    /* Contents: a heap buffer (`data`) below TMPFS_PAGE_BACKED_MIN, else
+     * TMPFS_CHUNK-sized page runs (`chunks`, capacity / TMPFS_CHUNK of them
+     * in use, room for `chunk_slots`). At most one of the two is set. */
     uint8_t *data;
+    uint8_t **chunks;
+    uint32_t chunk_slots;
     uint32_t size;
     uint32_t capacity;
     /* Opens not yet closed, and whether the name was unlinked while some were
@@ -102,6 +108,8 @@ typedef struct {
      * `hash_next` is the next slot index in the same bucket. */
     uint8_t hashed;
     uint32_t hash_next;
+    /* See tmpfs_stamp_new_locked(). */
+    vfs_times_t times;
 } tmpfs_slot_t;
 
 static const vfs_driver_t g_tmpfs_vfs_driver;
@@ -192,6 +200,92 @@ static tmpfs_slot_t *tmpfs_take_slot_locked(void)
     return NULL;
 }
 
+/* Timestamps, kept where Linux's tmpfs keeps them on an inode: creating a
+ * node sets all four; a write or a truncate sets mtime and ctime; chmod,
+ * unlinking an open file and utimensat set ctime; adding or removing a name
+ * sets the directory's mtime and ctime; the first read after a change sets
+ * atime (relatime). Callers read the clock before taking g_tmpfs_lock: the
+ * first clock_realtime_ns() of a boot waits up to a second for the RTC.
+ *
+ * The mount roots have no slot, so their times live here; a directory that
+ * exists only because something was created under it (see
+ * tmpfs_is_dir_locked) has none until utimensat() records it. */
+#define TMPFS_ROOT_COUNT (sizeof(TMPFS_PREFIXES) / sizeof(TMPFS_PREFIXES[0]))
+static vfs_times_t g_tmpfs_root_times[TMPFS_ROOT_COUNT];
+static volatile uint8_t g_tmpfs_roots_ready;
+
+/* The roots were created at boot. Call before taking g_tmpfs_lock. */
+static void tmpfs_roots_prepare(void)
+{
+    if (__atomic_load_n(&g_tmpfs_roots_ready, __ATOMIC_ACQUIRE) != 0u) {
+        return;
+    }
+    vfs_times_t boot;
+    vfs_boot_times(&boot);
+    spinlock_lock(&g_tmpfs_lock);
+    if (g_tmpfs_roots_ready == 0u) {
+        for (uint32_t i = 0; i < TMPFS_ROOT_COUNT; ++i) {
+            g_tmpfs_root_times[i] = boot;
+        }
+        __atomic_store_n(&g_tmpfs_roots_ready, 1u, __ATOMIC_RELEASE);
+    }
+    spinlock_unlock(&g_tmpfs_lock);
+}
+
+/* Which mount root the first `len` bytes of `path` are, or -1. */
+static int32_t tmpfs_root_index(const char *path, size_t len)
+{
+    for (uint32_t i = 0; i < TMPFS_ROOT_COUNT; ++i) {
+        size_t plen = strlen(TMPFS_PREFIXES[i]);
+        if (plen == len && strncmp(path, TMPFS_PREFIXES[i], plen) == 0) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+static void tmpfs_stamp_new_locked(tmpfs_slot_t *slot, const vfs_timespec_t *now)
+{
+    slot->times.atime = *now;
+    slot->times.mtime = *now;
+    slot->times.ctime = *now;
+    slot->times.btime = *now;
+    slot->times.flags = VFS_TIMES_HAS_BTIME;
+}
+
+static void tmpfs_stamp_modified_locked(vfs_times_t *times,
+                                        const vfs_timespec_t *now)
+{
+    times->mtime = *now;
+    times->ctime = *now;
+}
+
+/* A name was added to or removed from the directory that holds `path`. */
+static void tmpfs_parent_changed_locked(const char *path,
+                                        const vfs_timespec_t *now)
+{
+    const char *slash = strrchr(path, '/');
+    if (slash == NULL || slash == path) {
+        return;
+    }
+    size_t len = (size_t)(slash - path);
+    int32_t root = tmpfs_root_index(path, len);
+    if (root >= 0) {
+        tmpfs_stamp_modified_locked(&g_tmpfs_root_times[root], now);
+        return;
+    }
+    char parent[TMPFS_PATH_MAX];
+    if (len >= sizeof(parent)) {
+        return;
+    }
+    memcpy(parent, path, len);
+    parent[len] = '\0';
+    tmpfs_slot_t *dir = tmpfs_find_locked(parent);
+    if (dir != NULL && dir->is_dir) {
+        tmpfs_stamp_modified_locked(&dir->times, now);
+    }
+}
+
 static bool tmpfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
     if (!tmpfs_path_ok(path)) {
@@ -211,33 +305,42 @@ static bool tmpfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 
 /* Forward declaration for tmpfs_vfs_get_mode() */
 static bool tmpfs_is_dir_locked(const char *path);
+static void tmpfs_free_slot_locked(tmpfs_slot_t *slot);
 
 /* File contents. Small files live on the kernel heap; anything from
  * TMPFS_PAGE_BACKED_MIN up comes straight from the page allocator. The heap
  * is a fixed carve-out sized at boot (at most 1 GiB), while a Wine prefix
  * alone copies ~700 MB of DLLs into C:\windows\system32 -- with every byte
  * of it on the heap the kernel ran out of heap halfway through wineboot and
- * every later allocation, its own included, failed. */
+ * every later allocation, its own included, failed.
+ *
+ * Page-backed contents are a table of TMPFS_CHUNK runs, not one run: a file
+ * grows by adding chunks, with nothing copied. A single run had to be found
+ * contiguous at 1.25 times the file's size, next to the old run it was
+ * copied from, and once free memory was fragmented no file could grow past
+ * ~230 MB (an I/O error): Steam's update could not write libcef.dll
+ * (~330 MB) and stopped with "Failed to unzip item". */
 #define TMPFS_PAGE_BACKED_MIN (64u * 1024u)
+#define TMPFS_CHUNK           (64u * 1024u)
 
-static uint8_t *tmpfs_buf_alloc(uint32_t capacity)
+static void tmpfs_storage_free_locked(tmpfs_slot_t *slot)
 {
-    if (capacity >= TMPFS_PAGE_BACKED_MIN) {
-        return (uint8_t *)alloc_contiguous_pages(capacity / 4096u, 1u);
+    if (slot->data != NULL) {
+        free(slot->data);
+        slot->data = NULL;
     }
-    return (uint8_t *)malloc(capacity);
-}
-
-static void tmpfs_buf_free(uint8_t *data, uint32_t capacity)
-{
-    if (data == NULL) {
-        return;
+    if (slot->chunks != NULL) {
+        const uint32_t n = slot->capacity / TMPFS_CHUNK;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (slot->chunks[i] != NULL) {
+                free_contiguous_pages(slot->chunks[i], TMPFS_CHUNK / 4096u);
+            }
+        }
+        free(slot->chunks);
+        slot->chunks = NULL;
+        slot->chunk_slots = 0u;
     }
-    if (capacity >= TMPFS_PAGE_BACKED_MIN) {
-        free_contiguous_pages(data, capacity / 4096u);
-    } else {
-        free(data);
-    }
+    slot->capacity = 0u;
 }
 
 static bool tmpfs_ensure_capacity_locked(tmpfs_slot_t *slot, uint32_t required)
@@ -245,35 +348,108 @@ static bool tmpfs_ensure_capacity_locked(tmpfs_slot_t *slot, uint32_t required)
     if (required <= slot->capacity) {
         return true;
     }
-    uint32_t new_capacity = slot->capacity == 0u ? 4096u : slot->capacity;
-    while (new_capacity < required && new_capacity < (1u << 20)) {
-        new_capacity *= 2u;
-    }
-    if (new_capacity < required) {
-        /* Past 1 MiB grow by a quarter, in whole MiB steps: doubling a
-         * 20 MB DLL to 32 MB wastes more than the file. */
-        uint64_t want = (uint64_t)required + (uint64_t)required / 4u;
-        want = (want + (1u << 20) - 1u) & ~(uint64_t)((1u << 20) - 1u);
-        if (want > 0xFFFFF000ULL) {
-            want = 0xFFFFF000ULL;
+    if (slot->chunks == NULL) {
+        uint32_t new_capacity = slot->capacity == 0u ? 4096u : slot->capacity;
+        while (new_capacity < required && new_capacity < TMPFS_PAGE_BACKED_MIN) {
+            new_capacity *= 2u;
         }
-        new_capacity = (uint32_t)want;
-        if (new_capacity < required) {
-            return false;
+        if (new_capacity < TMPFS_PAGE_BACKED_MIN) {
+            uint8_t *resized = (uint8_t *)malloc(new_capacity);
+            if (resized == NULL) {
+                return false;
+            }
+            if (slot->data != NULL && slot->capacity != 0u) {
+                memcpy(resized, slot->data, slot->capacity);
+            }
+            memset(resized + slot->capacity, 0, new_capacity - slot->capacity);
+            free(slot->data);
+            slot->data = resized;
+            slot->capacity = new_capacity;
+            return true;
         }
     }
-    uint8_t *resized = tmpfs_buf_alloc(new_capacity);
-    if (resized == NULL) {
+    /* Chunked from here on. */
+    const uint64_t want_chunks = ((uint64_t)required + TMPFS_CHUNK - 1u) / TMPFS_CHUNK;
+    if (want_chunks * TMPFS_CHUNK > 0xFFFF0000ULL) {
         return false;
     }
-    if (slot->data != NULL && slot->capacity != 0u) {
-        memcpy(resized, slot->data, slot->capacity);
+    if (want_chunks > slot->chunk_slots) {
+        uint32_t slots = slot->chunk_slots == 0u ? 16u : slot->chunk_slots;
+        while (slots < want_chunks) {
+            slots *= 2u;
+        }
+        uint8_t **table = (uint8_t **)malloc((uint64_t)slots * sizeof(uint8_t *));
+        if (table == NULL) {
+            return false;
+        }
+        memset(table, 0, (uint64_t)slots * sizeof(uint8_t *));
+        if (slot->chunks != NULL) {
+            memcpy(table, slot->chunks, (uint64_t)slot->chunk_slots * sizeof(uint8_t *));
+            free(slot->chunks);
+        }
+        slot->chunks = table;
+        slot->chunk_slots = slots;
     }
-    memset(resized + slot->capacity, 0, new_capacity - slot->capacity);
-    tmpfs_buf_free(slot->data, slot->capacity);
-    slot->data = resized;
-    slot->capacity = new_capacity;
+    uint32_t have = slot->data != NULL ? 0u : slot->capacity / TMPFS_CHUNK;
+    while (have < want_chunks) {
+        uint8_t *chunk = (uint8_t *)alloc_contiguous_pages(TMPFS_CHUNK / 4096u, 1u);
+        if (chunk == NULL) {
+            return false;   /* what was added so far stays: capacity says so */
+        }
+        memset(chunk, 0, TMPFS_CHUNK);
+        if (have == 0u && slot->data != NULL) {
+            /* From the heap buffer (always smaller than one chunk). */
+            memcpy(chunk, slot->data, slot->capacity);
+            free(slot->data);
+            slot->data = NULL;
+        }
+        slot->chunks[have++] = chunk;
+        slot->capacity = have * TMPFS_CHUNK;
+    }
     return true;
+}
+
+/* Copy [off, off + n) of the contents out to dst, or in from src (NULL:
+ * zeros). The range is within capacity. */
+static void tmpfs_copy_out_locked(const tmpfs_slot_t *slot, uint32_t off, uint8_t *dst, uint32_t n)
+{
+    if (slot->data != NULL) {
+        memcpy(dst, slot->data + off, n);
+        return;
+    }
+    while (n != 0u) {
+        const uint32_t in = off % TMPFS_CHUNK;
+        const uint32_t take = TMPFS_CHUNK - in < n ? TMPFS_CHUNK - in : n;
+        memcpy(dst, slot->chunks[off / TMPFS_CHUNK] + in, take);
+        dst += take;
+        off += take;
+        n -= take;
+    }
+}
+
+static void tmpfs_copy_in_locked(tmpfs_slot_t *slot, uint32_t off, const uint8_t *src, uint32_t n)
+{
+    if (slot->data != NULL) {
+        if (src != NULL) {
+            memcpy(slot->data + off, src, n);
+        } else {
+            memset(slot->data + off, 0, n);
+        }
+        return;
+    }
+    while (n != 0u) {
+        const uint32_t in = off % TMPFS_CHUNK;
+        const uint32_t take = TMPFS_CHUNK - in < n ? TMPFS_CHUNK - in : n;
+        uint8_t *p = slot->chunks[off / TMPFS_CHUNK] + in;
+        if (src != NULL) {
+            memcpy(p, src, take);
+            src += take;
+        } else {
+            memset(p, 0, take);
+        }
+        off += take;
+        n -= take;
+    }
 }
 
 uint64_t tmpfs_debug_bytes(uint32_t *files_out, uint64_t *shared_bytes_out)
@@ -304,14 +480,29 @@ static bool tmpfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
         spinlock_unlock(&g_tmpfs_lock);
         return false;
     }
+    bool ok = true;
     if (slot->shm_handle > 0) {
-        bool ok = shared_memory_copy_out(slot->shm_handle, offset, buffer, size) == 0;
-        spinlock_unlock(&g_tmpfs_lock);
-        return ok;
+        ok = shared_memory_copy_out(slot->shm_handle, offset, buffer, size) == 0;
+    } else {
+        tmpfs_copy_out_locked(slot, offset, buffer, size);
     }
-    memcpy(buffer, slot->data + offset, size);
+    /* relatime: only the first read since the last change moves atime, so
+     * the clock is read once per change rather than on every read. */
+    bool stale_atime =
+        ok && size != 0u &&
+        (vfs_timespec_cmp(&slot->times.atime, &slot->times.mtime) <= 0 ||
+         vfs_timespec_cmp(&slot->times.atime, &slot->times.ctime) <= 0);
     spinlock_unlock(&g_tmpfs_lock);
-    return true;
+    if (stale_atime) {
+        vfs_timespec_t now;
+        vfs_time_now(&now);
+        spinlock_lock(&g_tmpfs_lock);
+        if (slot->in_use && vfs_timespec_cmp(&slot->times.atime, &now) < 0) {
+            slot->times.atime = now;
+        }
+        spinlock_unlock(&g_tmpfs_lock);
+    }
+    return ok;
 }
 
 /* Zero [from, to) of a shared slot's object. */
@@ -337,8 +528,13 @@ static bool tmpfs_unshare_locked(tmpfs_slot_t *slot)
     if (!tmpfs_ensure_capacity_locked(slot, keep != 0u ? keep : 1u)) {
         return false;
     }
-    if (keep != 0u) {
-        (void)shared_memory_copy_out(slot->shm_handle, 0u, slot->data, keep);
+    for (uint32_t off = 0; off < keep;) {
+        const uint32_t n = keep - off < TMPFS_CHUNK - off % TMPFS_CHUNK ?
+                           keep - off : TMPFS_CHUNK - off % TMPFS_CHUNK;
+        uint8_t *dst = slot->data != NULL ? slot->data + off
+                                          : slot->chunks[off / TMPFS_CHUNK] + off % TMPFS_CHUNK;
+        (void)shared_memory_copy_out(slot->shm_handle, off, dst, n);
+        off += n;
     }
     (void)shared_memory_release(slot->shm_handle);
     slot->shm_handle = 0;
@@ -353,6 +549,8 @@ static bool tmpfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
         return false;
     }
     tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+    vfs_timespec_t now;
+    vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     uint64_t end = (uint64_t)offset + (uint64_t)size;
     if (end > 0xFFFFFFFFu) {
@@ -380,14 +578,17 @@ static bool tmpfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
          * Fresh capacity is zeroed when it is allocated, but bytes a truncate
          * cut off are still in the buffer. */
         if (offset > slot->size) {
-            memset(slot->data + slot->size, 0, offset - slot->size);
+            tmpfs_copy_in_locked(slot, slot->size, NULL, offset - slot->size);
         }
         if (buffer != NULL && size != 0u) {
-            memcpy(slot->data + offset, buffer, size);
+            tmpfs_copy_in_locked(slot, offset, buffer, size);
         }
     }
     if ((uint32_t)end > slot->size) {
         slot->size = (uint32_t)end;
+    }
+    if (size != 0u) {
+        tmpfs_stamp_modified_locked(&slot->times, &now);
     }
     file->size = slot->size;
     spinlock_unlock(&g_tmpfs_lock);
@@ -410,6 +611,8 @@ static bool tmpfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
         return false;
     }
     tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+    vfs_timespec_t now;
+    vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     if (slot->shm_handle > 0 && new_size > slot->shm_size &&
         !tmpfs_unshare_locked(slot)) {
@@ -427,11 +630,14 @@ static bool tmpfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
             return false;
         }
         if (new_size > slot->size) {
-            memset(slot->data + slot->size, 0, new_size - slot->size);
+            tmpfs_copy_in_locked(slot, slot->size, NULL, new_size - slot->size);
         }
     }
     slot->size = new_size;
     file->size = new_size;
+    /* Linux stamps a truncate even when the size does not change -- an
+     * open(O_TRUNC) of an empty file still counts as a modification. */
+    tmpfs_stamp_modified_locked(&slot->times, &now);
     spinlock_unlock(&g_tmpfs_lock);
     return true;
 }
@@ -446,6 +652,9 @@ static bool tmpfs_vfs_creat(const char *path)
     if (!tmpfs_path_ok(path) || strlen(path) >= TMPFS_PATH_MAX) {
         return false;
     }
+    vfs_timespec_t now;
+    tmpfs_roots_prepare();
+    vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     if (tmpfs_find_locked(path) != NULL) {
         spinlock_unlock(&g_tmpfs_lock);
@@ -457,9 +666,53 @@ static bool tmpfs_vfs_creat(const char *path)
         slot->mode = TMPFS_MODE_FILE;
         strncpy(slot->path, path, TMPFS_PATH_MAX - 1u);
         tmpfs_hash_insert_locked(slot);
+        tmpfs_stamp_new_locked(slot, &now);
+        tmpfs_parent_changed_locked(path, &now);
     }
     spinlock_unlock(&g_tmpfs_lock);
     return slot != NULL;
+}
+
+/* vfs_driver_t::creat_excl: open(O_CREAT|O_EXCL) and link(). The name check,
+ * the new slot and its content all happen under one hold of g_tmpfs_lock, so
+ * two callers cannot both create the name and no reader sees it empty. */
+static int32_t tmpfs_vfs_creat_excl(const char *path, const uint8_t *data,
+                                    uint32_t size)
+{
+    if (!tmpfs_path_ok(path) || strlen(path) >= TMPFS_PATH_MAX ||
+        (size != 0u && data == NULL)) {
+        return -22;
+    }
+    vfs_timespec_t now;
+    tmpfs_roots_prepare();
+    vfs_time_now(&now);
+    spinlock_lock(&g_tmpfs_lock);
+    if (tmpfs_find_locked(path) != NULL || tmpfs_is_dir_locked(path)) {
+        spinlock_unlock(&g_tmpfs_lock);
+        return -17;
+    }
+    tmpfs_slot_t *slot = tmpfs_take_slot_locked();
+    if (slot == NULL) {
+        spinlock_unlock(&g_tmpfs_lock);
+        return -28;
+    }
+    slot->in_use = 1;
+    slot->mode = TMPFS_MODE_FILE;
+    if (size != 0u) {
+        if (!tmpfs_ensure_capacity_locked(slot, size)) {
+            tmpfs_free_slot_locked(slot); /* not in the hash yet: path is "" */
+            spinlock_unlock(&g_tmpfs_lock);
+            return -28;
+        }
+        tmpfs_copy_in_locked(slot, 0u, data, size);
+        slot->size = size;
+    }
+    strncpy(slot->path, path, TMPFS_PATH_MAX - 1u);
+    tmpfs_hash_insert_locked(slot);
+    tmpfs_stamp_new_locked(slot, &now);
+    tmpfs_parent_changed_locked(path, &now);
+    spinlock_unlock(&g_tmpfs_lock);
+    return 0;
 }
 
 static bool tmpfs_vfs_mkdir(const char *path)
@@ -473,6 +726,9 @@ static bool tmpfs_vfs_mkdir(const char *path)
     if (!tmpfs_path_ok(path) || strlen(path) >= TMPFS_PATH_MAX) {
         return false;
     }
+    vfs_timespec_t now;
+    tmpfs_roots_prepare();
+    vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     if (tmpfs_find_locked(path) == NULL) {
         tmpfs_slot_t *slot = tmpfs_take_slot_locked();
@@ -482,7 +738,9 @@ static bool tmpfs_vfs_mkdir(const char *path)
             slot->mode = TMPFS_MODE_DIR;
             strncpy(slot->path, path, TMPFS_PATH_MAX - 1u);
             tmpfs_hash_insert_locked(slot);
+            tmpfs_stamp_new_locked(slot, &now);
         }
+        tmpfs_parent_changed_locked(path, &now);
     }
     spinlock_unlock(&g_tmpfs_lock);
     return true;
@@ -495,17 +753,30 @@ static bool tmpfs_vfs_set_mode(const char *path, uint32_t mode)
     if (!tmpfs_path_ok(path)) {
         return false;
     }
+    vfs_timespec_t now;
+    vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     tmpfs_slot_t *slot = tmpfs_find_locked(path);
     if (slot != NULL) {
         slot->mode = mode & 07777u;
+        slot->times.ctime = now;
     }
     spinlock_unlock(&g_tmpfs_lock);
     return slot != NULL;
 }
 
-static int32_t tmpfs_vfs_get_mode(const char *path)
+static int32_t tmpfs_vfs_get_mode(const char *path, vfs_file_t *file)
 {
+    if (file != NULL) {
+        tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+        if (slot == NULL) {
+            return -1;
+        }
+        spinlock_lock(&g_tmpfs_lock);
+        int32_t mode = slot->in_use != 0u ? (int32_t)slot->mode : -1;
+        spinlock_unlock(&g_tmpfs_lock);
+        return mode;
+    }
     if (!tmpfs_path_ok(path)) {
         return -1;
     }
@@ -669,9 +940,7 @@ static int32_t tmpfs_vfs_closedir(int32_t handle)
 static void tmpfs_free_slot_locked(tmpfs_slot_t *slot)
 {
     tmpfs_hash_remove_locked(slot);
-    if (slot->data != NULL) {
-        tmpfs_buf_free(slot->data, slot->capacity);
-    }
+    tmpfs_storage_free_locked(slot);
     if (slot->shm_handle > 0) {
         (void)shared_memory_release(slot->shm_handle);
     }
@@ -703,20 +972,20 @@ static bool tmpfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
  * grows the file again as usual. */
 static void tmpfs_trim_locked(tmpfs_slot_t *slot)
 {
-    if (slot->shm_handle > 0 || slot->data == NULL ||
-        slot->capacity < TMPFS_PAGE_BACKED_MIN) {
+    if (slot->shm_handle > 0 || slot->chunks == NULL) {
         return;
     }
-    uint64_t keep = ((uint64_t)slot->size + 4095u) & ~(uint64_t)4095u;
-    if (keep < TMPFS_PAGE_BACKED_MIN) {
-        keep = TMPFS_PAGE_BACKED_MIN;   /* stays page-backed: see tmpfs_buf_free */
+    uint32_t keep = (uint32_t)(((uint64_t)slot->size + TMPFS_CHUNK - 1u) / TMPFS_CHUNK);
+    if (keep == 0u) {
+        keep = 1u;  /* stays chunked: see tmpfs_ensure_capacity_locked() */
     }
-    if (keep >= slot->capacity) {
-        return;
+    uint32_t have = slot->capacity / TMPFS_CHUNK;
+    while (have > keep) {
+        --have;
+        free_contiguous_pages(slot->chunks[have], TMPFS_CHUNK / 4096u);
+        slot->chunks[have] = NULL;
     }
-    free_contiguous_pages(slot->data + keep,
-                          (uint32_t)((slot->capacity - keep) / 4096u));
-    slot->capacity = (uint32_t)keep;
+    slot->capacity = have * TMPFS_CHUNK;
 }
 
 static bool tmpfs_vfs_close_file(vfs_file_t *file)
@@ -787,14 +1056,15 @@ int32_t tmpfs_share_mapping(vfs_file_t *file, uint64_t length)
         (void)shared_memory_release(handle);
         return existing;
     }
-    if (slot->size != 0u && slot->data != NULL) {
-        (void)shared_memory_copy_in(handle, 0u, slot->data, slot->size);
+    for (uint32_t off = 0; off < slot->size;) {
+        const uint32_t n = slot->size - off < TMPFS_CHUNK - off % TMPFS_CHUNK ?
+                           slot->size - off : TMPFS_CHUNK - off % TMPFS_CHUNK;
+        const uint8_t *src = slot->data != NULL ? slot->data + off
+                                                : slot->chunks[off / TMPFS_CHUNK] + off % TMPFS_CHUNK;
+        (void)shared_memory_copy_in(handle, off, src, n);
+        off += n;
     }
-    if (slot->data != NULL) {
-        tmpfs_buf_free(slot->data, slot->capacity);
-    }
-    slot->data = NULL;
-    slot->capacity = 0u;
+    tmpfs_storage_free_locked(slot);
     slot->shm_handle = handle;
     slot->shm_size = (uint32_t)want;
     spinlock_unlock(&g_tmpfs_lock);
@@ -803,13 +1073,21 @@ int32_t tmpfs_share_mapping(vfs_file_t *file, uint64_t length)
 
 static bool tmpfs_vfs_unlink(const char *path)
 {
+    if (!tmpfs_path_ok(path)) {
+        return false;
+    }
+    vfs_timespec_t now;
+    tmpfs_roots_prepare();
+    vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     tmpfs_slot_t *slot = tmpfs_find_locked(path);
     if (slot == NULL) {
         spinlock_unlock(&g_tmpfs_lock);
         return false;
     }
+    tmpfs_parent_changed_locked(path, &now);
     if (slot->open_count > 0u) {
+        slot->times.ctime = now; /* its link count dropped */
         /* Still open: drop the name now (lookups and a new file of the same
          * name no longer see this slot), keep the data until the last close. */
         slot->unlinked = 1u;
@@ -837,6 +1115,9 @@ static bool tmpfs_vfs_symlink(const char *target, const char *linkpath)
     if (target_len == 0u || target_len >= TMPFS_PATH_MAX) {
         return false;
     }
+    vfs_timespec_t now;
+    tmpfs_roots_prepare();
+    vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     if (tmpfs_find_locked(linkpath) != NULL) {
         spinlock_unlock(&g_tmpfs_lock); /* EEXIST -- symlink(2) never replaces */
@@ -851,9 +1132,11 @@ static bool tmpfs_vfs_symlink(const char *target, const char *linkpath)
     slot->is_symlink = 1;
     slot->mode = 0777u; /* symlinks are lrwxrwxrwx on Linux */
     strncpy(slot->path, linkpath, TMPFS_PATH_MAX - 1u);
-    memcpy(slot->data, target, target_len);
+    tmpfs_copy_in_locked(slot, 0u, (const uint8_t *)target, (uint32_t)target_len);
     slot->size = (uint32_t)target_len;
     tmpfs_hash_insert_locked(slot);
+    tmpfs_stamp_new_locked(slot, &now);
+    tmpfs_parent_changed_locked(linkpath, &now);
     spinlock_unlock(&g_tmpfs_lock);
     return true;
 }
@@ -873,9 +1156,109 @@ static int32_t tmpfs_vfs_readlink(const char *path, char *buf, uint32_t size)
         return -1;
     }
     uint32_t n = slot->size < size ? slot->size : size;
-    memcpy(buf, slot->data, n);
+    tmpfs_copy_out_locked(slot, 0u, (uint8_t *)buf, n);
     spinlock_unlock(&g_tmpfs_lock);
     return (int32_t)n;
+}
+
+static bool tmpfs_vfs_get_times(const char *path, vfs_file_t *file,
+                                vfs_times_t *out)
+{
+    if (file != NULL) {
+        tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+        if (slot == NULL) {
+            return false;
+        }
+        spinlock_lock(&g_tmpfs_lock);
+        bool ok = slot->in_use != 0u;
+        if (ok) {
+            *out = slot->times;
+        }
+        spinlock_unlock(&g_tmpfs_lock);
+        return ok;
+    }
+    if (!tmpfs_path_ok(path)) {
+        return false;
+    }
+    tmpfs_roots_prepare();
+    spinlock_lock(&g_tmpfs_lock);
+    tmpfs_slot_t *slot = tmpfs_find_locked(path);
+    int32_t root = slot == NULL ? tmpfs_root_index(path, strlen(path)) : -1;
+    bool ok = true;
+    if (slot != NULL) {
+        *out = slot->times;
+    } else if (root >= 0) {
+        *out = g_tmpfs_root_times[root];
+    } else {
+        ok = false; /* absent, or a directory nobody recorded */
+    }
+    spinlock_unlock(&g_tmpfs_lock);
+    return ok;
+}
+
+static void tmpfs_apply_times_locked(vfs_times_t *times,
+                                     const vfs_timespec_t *atime,
+                                     const vfs_timespec_t *mtime,
+                                     const vfs_timespec_t *now)
+{
+    if (atime != NULL) {
+        times->atime = *atime;
+    }
+    if (mtime != NULL) {
+        times->mtime = *mtime;
+    }
+    times->ctime = *now;
+}
+
+static bool tmpfs_vfs_set_times(const char *path, vfs_file_t *file,
+                                const vfs_timespec_t *atime,
+                                const vfs_timespec_t *mtime)
+{
+    vfs_timespec_t now;
+    vfs_time_now(&now);
+    if (file != NULL) {
+        tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+        if (slot == NULL) {
+            return false;
+        }
+        spinlock_lock(&g_tmpfs_lock);
+        bool ok = slot->in_use != 0u;
+        if (ok) {
+            tmpfs_apply_times_locked(&slot->times, atime, mtime, &now);
+        }
+        spinlock_unlock(&g_tmpfs_lock);
+        return ok;
+    }
+    if (!tmpfs_path_ok(path) || strlen(path) >= TMPFS_PATH_MAX) {
+        return false;
+    }
+    tmpfs_roots_prepare();
+    spinlock_lock(&g_tmpfs_lock);
+    tmpfs_slot_t *slot = tmpfs_find_locked(path);
+    if (slot == NULL) {
+        int32_t root = tmpfs_root_index(path, strlen(path));
+        if (root >= 0) {
+            tmpfs_apply_times_locked(&g_tmpfs_root_times[root], atime, mtime, &now);
+            spinlock_unlock(&g_tmpfs_lock);
+            return true;
+        }
+        /* A directory that exists only through what is under it: record it,
+         * as mkdir() would have, so the times have somewhere to live. */
+        if (!tmpfs_is_dir_locked(path) ||
+            (slot = tmpfs_take_slot_locked()) == NULL) {
+            spinlock_unlock(&g_tmpfs_lock);
+            return false;
+        }
+        slot->in_use = 1;
+        slot->is_dir = 1;
+        slot->mode = TMPFS_MODE_DIR;
+        strncpy(slot->path, path, TMPFS_PATH_MAX - 1u);
+        tmpfs_hash_insert_locked(slot);
+        tmpfs_stamp_new_locked(slot, &now);
+    }
+    tmpfs_apply_times_locked(&slot->times, atime, mtime, &now);
+    spinlock_unlock(&g_tmpfs_lock);
+    return true;
 }
 
 static void tmpfs_vfs_list_root(void)
@@ -919,6 +1302,9 @@ static const vfs_driver_t g_tmpfs_vfs_driver = {
     .set_mode = tmpfs_vfs_set_mode,
     .get_mode = tmpfs_vfs_get_mode,
     .share_map = tmpfs_share_mapping,
+    .creat_excl = tmpfs_vfs_creat_excl,
+    .get_times = tmpfs_vfs_get_times,
+    .set_times = tmpfs_vfs_set_times,
 };
 
 void tmpfs_init(void)

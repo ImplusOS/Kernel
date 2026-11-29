@@ -15,6 +15,32 @@
 
 /* ProcessManager_Create.c: a Linux AArch64 program's own handler for a
  * synchronous fault. */
+/* Serializes the user-fault report (see the data abort handler). */
+static volatile int g_fault_print_owner = -1;
+
+static int fault_print_enter(uint32_t cpu)
+{
+    for (uint32_t i = 0; i < 50000000u; ++i) {
+        int expected = -1;
+        if (__atomic_compare_exchange_n(&g_fault_print_owner, &expected, (int)cpu, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            return 1;
+        }
+        if (expected == (int)cpu) {
+            return 0; /* this CPU's own report, faulting again */
+        }
+        __asm__ volatile("yield");
+    }
+    return 0;
+}
+
+static void fault_print_leave(int taken)
+{
+    if (taken) {
+        __atomic_store_n(&g_fault_print_owner, -1, __ATOMIC_RELEASE);
+    }
+}
+
 int process_signal_deliver_trap_now_arm64(arm64_exception_frame_t *f,
                                           int32_t signum, int32_t si_code,
                                           uint64_t si_addr);
@@ -236,6 +262,11 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         serial_write_string("[OS] [PF] nested abort not serviced\n");
     }
 
+    /* One CPU's report at a time: three threads of one process faulting
+     * together printed one unreadable interleaved line. Bounded, and a CPU
+     * faulting again inside its own report goes straight on. */
+    const int print_lock = fault_print_enter(cpu);
+
     /* The raw frame first: everything below may take the process table
      * lock, which a kernel-mode fault can be holding. */
     dump_frame(frame, type);
@@ -276,15 +307,18 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
          * for a missing page, SEGV_ACCERR for a permission fault). */
         if (process_signal_deliver_trap_now_arm64(
                 frame, 11, (error_code & PF_ERR_PRESENT) ? 2 : 1, far)) {
+            fault_print_leave(print_lock);
             return;
         }
         if (pid >= 0) {
             process_debug_dump_pid(pid);
         }
         serial_write_string("[OS] [PF] Terminating process (mode=user)\n");
+        fault_print_leave(print_lock);
         terminate_current_and_reschedule(11 /* SIGSEGV */);
         return;
     }
+    fault_print_leave(print_lock);
 
     /* A refused kernel access to a user buffer belongs to the process whose
      * buffer it is: kill it, keep the machine. */

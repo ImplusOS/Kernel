@@ -13,15 +13,22 @@
 
 #define UDP_PROTOCOL_NUMBER 17u
 #define UDP_HEADER_BYTES 8u
-#define UDP_MAX_BINDINGS 96u
+/* Every user binding below also takes one of these. */
+#define UDP_MAX_BINDINGS 320u
 #define UDP_MAX_PAYLOAD 1472u
 
 /* A QUIC connection (Chromium uses HTTP/3 wherever the server offers it --
  * every Google property) is one UDP socket per connection, and a server
  * sends in bursts of tens of datagrams. Eight queued datagrams dropped most
  * of each burst; QUIC's loss recovery then shrank its window to nothing and
- * downloads stalled. The queues are allocated on first use of a slot. */
-#define UDP_USER_MAX_BINDINGS 64u
+ * downloads stalled. A queue is allocated when its slot is bound and freed
+ * when it is released.
+ *
+ * Bindings are system-wide: every DNS lookup in flight (one socket each, in
+ * Chromium's resolver and in glibc's) and every HTTP/3 connection of every
+ * browser hold one, so 64 was a limit two browsers could reach together --
+ * and a failed bind is a failed name lookup. */
+#define UDP_USER_MAX_BINDINGS 256u
 #define UDP_USER_QUEUE_DEPTH  128u
 
 typedef struct {
@@ -37,7 +44,7 @@ typedef struct {
     uint16_t port;
     uint32_t head;
     uint32_t count;
-    udp_user_pkt_t *queue; /* UDP_USER_QUEUE_DEPTH entries, kept for reuse */
+    udp_user_pkt_t *queue; /* UDP_USER_QUEUE_DEPTH entries while bound */
 } udp_user_binding_t;
 
 static spinlock_t g_udp_user_lock = {0};
@@ -404,16 +411,14 @@ int32_t udp_user_bind(int32_t owner_pid, uint16_t port)
         }
     }
 
-    if (slot == NULL || (slot->queue == NULL && fresh == NULL)) {
+    if (slot == NULL || fresh == NULL) {
         spinlock_unlock(&g_udp_user_lock);
         irq_restore(irq_flags);
         if (fresh != NULL) free(fresh);
         return -1;
     }
-    if (slot->queue == NULL) {
-        slot->queue = fresh;
-        fresh = NULL;
-    }
+    slot->queue = fresh;
+    fresh = NULL;
 
     slot->used = 1u;
     slot->owner_pid = owner_pid;
@@ -428,11 +433,14 @@ int32_t udp_user_bind(int32_t owner_pid, uint16_t port)
     if (!udp_bind(port, udp_user_dispatcher)) {
         irq_flags = irq_save_disable();
         spinlock_lock(&g_udp_user_lock);
+        udp_user_pkt_t *queue = slot->queue;
+        slot->queue = NULL;
         slot->used = 0u;
         slot->owner_pid = 0;
         slot->port = 0u;
         spinlock_unlock(&g_udp_user_lock);
         irq_restore(irq_flags);
+        free(queue);
         return -1;
     }
 
@@ -455,6 +463,8 @@ int32_t udp_user_unbind(int32_t owner_pid, uint16_t port)
         return -1;
     }
 
+    udp_user_pkt_t *queue = b->queue;
+    b->queue = NULL;
     b->used = 0u;
     b->owner_pid = 0;
     b->port = 0u;
@@ -464,6 +474,7 @@ int32_t udp_user_unbind(int32_t owner_pid, uint16_t port)
     spinlock_unlock(&g_udp_user_lock);
     irq_restore(irq_flags);
 
+    free(queue);
     udp_unbind(port);
     return 0;
 }
@@ -559,28 +570,35 @@ int32_t udp_user_available(int32_t owner_pid, uint16_t port)
 
 void udp_user_release_all(int32_t owner_pid)
 {
-    uint16_t released_ports[UDP_USER_MAX_BINDINGS];
-    uint32_t released_count = 0u;
+    /* One binding at a time: its queue is freed and its port unbound with
+     * the lock dropped (no per-binding arrays on the stack). */
+    for (;;) {
+        udp_user_pkt_t *queue = NULL;
+        uint16_t port = 0u;
 
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_udp_user_lock);
-
-    for (uint32_t i = 0; i < UDP_USER_MAX_BINDINGS; ++i) {
-        if (g_udp_user_bindings[i].used != 0u &&
-            g_udp_user_bindings[i].owner_pid == owner_pid) {
-            released_ports[released_count++] = g_udp_user_bindings[i].port;
-            g_udp_user_bindings[i].used = 0u;
-            g_udp_user_bindings[i].owner_pid = 0;
-            g_udp_user_bindings[i].port = 0u;
-            g_udp_user_bindings[i].head = 0u;
-            g_udp_user_bindings[i].count = 0u;
+        uint64_t irq_flags = irq_save_disable();
+        spinlock_lock(&g_udp_user_lock);
+        for (uint32_t i = 0; i < UDP_USER_MAX_BINDINGS; ++i) {
+            udp_user_binding_t *b = &g_udp_user_bindings[i];
+            if (b->used != 0u && b->owner_pid == owner_pid) {
+                queue = b->queue;
+                port = b->port;
+                b->queue = NULL;
+                b->used = 0u;
+                b->owner_pid = 0;
+                b->port = 0u;
+                b->head = 0u;
+                b->count = 0u;
+                break;
+            }
         }
-    }
+        spinlock_unlock(&g_udp_user_lock);
+        irq_restore(irq_flags);
 
-    spinlock_unlock(&g_udp_user_lock);
-    irq_restore(irq_flags);
-
-    for (uint32_t i = 0; i < released_count; ++i) {
-        udp_unbind(released_ports[i]);
+        if (port == 0u) {
+            break;
+        }
+        free(queue);
+        udp_unbind(port);
     }
 }

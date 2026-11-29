@@ -31,6 +31,17 @@ typedef struct __attribute__((packed)) {
     uint8_t is_dir;
     uint8_t exists;
 } syscall_file_stat_t;
+
+/* SYSCALL_FILE_GET_INFO's record; Userland/API/Source/File.h file_info_t. */
+typedef struct {
+    int64_t  atime_sec, mtime_sec, ctime_sec, btime_sec;
+    uint32_t atime_nsec, mtime_nsec, ctime_nsec, btime_nsec;
+    uint32_t mode;          /* permission bits; 0 without HAS_MODE */
+    uint32_t flags;         /* SYSCALL_FILE_INFO_* */
+    char     link_target[256];
+} syscall_file_info_t;
+_Static_assert(sizeof(syscall_file_info_t) == 312u,
+               "syscall_file_info_t is shared with userland's file_info_t");
 #include "mmu/Paging_Main.h"
 #include "Drivers/Module/DriverBinary.h"
 #include "Debug/serial/Serial.h"
@@ -611,6 +622,7 @@ static process_capability_mask_t syscall_required_capability(uint64_t syscall_nu
 
         case SYSCALL_FILE_DEV_MMAP:
         case SYSCALL_FILE_STAT:
+        case SYSCALL_FILE_GET_INFO:
         case SYSCALL_FILE_PIPE:
         case SYSCALL_FILE_DUP:
         case SYSCALL_FILE_DUP2:
@@ -725,6 +737,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
     (void)arg5;
     int32_t current_pid = current_pid_get();
     process_perf_note_syscall(current_pid);
+    process_debug_note_syscall(current_pid, num, arg1, arg2, arg3); /* XLTDBG */
     
     int request_switch = 0;
 
@@ -1852,6 +1865,65 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
 
+        case SYSCALL_FILE_GET_INFO: {
+            char path[SYSCALL_MAX_PATH_LEN];
+            if (copy_user_cstring(path, sizeof(path),
+                                  (const char *)(uintptr_t)arg1) < 0) {
+                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_path");
+                break;
+            }
+            void *info_out = (void *)(uintptr_t)arg2;
+            if (!user_buffer_ok(info_out, sizeof(syscall_file_info_t))) {
+                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_info_buffer");
+                break;
+            }
+            vfs_canonicalize_path(path);
+            syscall_file_info_t info;
+            memset(&info, 0, sizeof(info));
+            vfs_times_t times;
+            bool real = vfs_get_times(path, NULL, &times);
+            info.atime_sec = times.atime.sec;   info.atime_nsec = times.atime.nsec;
+            info.mtime_sec = times.mtime.sec;   info.mtime_nsec = times.mtime.nsec;
+            info.ctime_sec = times.ctime.sec;   info.ctime_nsec = times.ctime.nsec;
+            info.btime_sec = times.btime.sec;   info.btime_nsec = times.btime.nsec;
+            if (real) info.flags |= SYSCALL_FILE_INFO_TIMES_REAL;
+            if ((times.flags & VFS_TIMES_HAS_BTIME) != 0u) {
+                info.flags |= SYSCALL_FILE_INFO_HAS_BTIME;
+            }
+            int32_t mode = vfs_get_mode(path);
+            if (mode >= 0) {
+                info.mode = (uint32_t)mode & 07777u;
+                info.flags |= SYSCALL_FILE_INFO_HAS_MODE;
+            }
+            int32_t link_len = vfs_readlink(path, info.link_target,
+                                            (uint32_t)sizeof(info.link_target) - 1u);
+            if (link_len >= 0) {
+                info.link_target[link_len] = '\0';
+                info.flags |= SYSCALL_FILE_INFO_SYMLINK;
+            }
+            bool is_dir = false;
+            if (!real && link_len < 0) {
+                /* Nothing keeps times for it: a directory of a generated
+                 * tree (/proc, /dev) still exists, anything else does not. */
+                int32_t dh = vfs_opendir(path);
+                if (dh >= 0) {
+                    (void)vfs_closedir(dh);
+                    is_dir = true;
+                }
+            }
+            if ((arg3 & SYSCALL_FILE_INFO_WANT_WRITABLE) != 0u &&
+                vfs_dir_is_writable(path)) {
+                info.flags |= SYSCALL_FILE_INFO_WRITABLE;
+            }
+            if (copy_to_user_trusted(info_out, &info, sizeof(info)) != 0u) {
+                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_info_buffer");
+                break;
+            }
+            set_syscall_status(saved_rsp, (real || link_len >= 0 || is_dir) ?
+                                          OS_STATUS_OK : OS_STATUS_NOT_FOUND);
+            break;
+        }
+
         case SYSCALL_GET_PROC_COUNT: {
             set_syscall_result(saved_rsp, (uint64_t)process_get_capacity());
             break;
@@ -2150,6 +2222,11 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_CLOCK_GETRES: {
             extern int64_t syscall_clock_getres(int32_t, uint64_t);
             set_syscall_result(saved_rsp, (uint64_t)syscall_clock_getres((int32_t)arg1, arg2));
+            break;
+        }
+        case SYSCALL_CLOCK_SETTIME: {
+            extern int64_t syscall_clock_settime(int32_t, uint64_t);
+            set_syscall_result(saved_rsp, (uint64_t)syscall_clock_settime((int32_t)arg1, arg2));
             break;
         }
 

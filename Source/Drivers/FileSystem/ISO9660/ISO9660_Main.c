@@ -267,6 +267,25 @@ static bool iso9660_check_susp_sp(const uint8_t *rec, uint8_t rec_len,
     return false;
 }
 
+/* ECMA-119 9.1.5 recording date: years since 1900, month, day, hour,
+ * minute, second, then the offset from UTC in signed 15-minute steps. All
+ * zero means "not recorded". The one timestamp plain ISO9660 keeps, so it
+ * stands for mtime, atime and ctime alike. */
+static bool iso9660_record_time(const uint8_t *p, vfs_timespec_t *out) {
+    uint8_t month = p[1], day = p[2], hour = p[3], minute = p[4], second = p[5];
+    if (month < 1u || month > 12u || day < 1u || day > 31u ||
+        hour > 23u || minute > 59u || second > 60u) {
+        return false;
+    }
+    int32_t offset = (int32_t)(int8_t)p[6];
+    if (offset < -48 || offset > 52) offset = 0;
+    out->sec = vfs_days_from_civil(1900 + (int64_t)p[0], month, day) * 86400 +
+               (int64_t)hour * 3600 + (int64_t)minute * 60 + (int64_t)second -
+               (int64_t)offset * 15 * 60;
+    out->nsec = 0u;
+    return true;
+}
+
 static bool iso9660_validate_pvd(const uint8_t *sector) {
     return sector[0] == VD_TYPE_PVD &&
            memcmp(&sector[1], ISO9660_SIGNATURE, 5) == 0 &&
@@ -278,6 +297,7 @@ static bool iso9660_parse_pvd(const uint8_t *sector, ISO9660_CONTEXT *ctx) {
 
     ctx->root_extent       = iso9660_read_u32_both(&sector[156 + 2]);
     ctx->root_size         = iso9660_read_u32_both(&sector[156 + 10]);
+    ctx->root_has_time     = iso9660_record_time(&sector[156 + 18], &ctx->root_time);
     ctx->vol_space_size    = iso9660_read_u32_both(&sector[80]);
     ctx->logical_block_size= iso9660_read_u16_le(&sector[128]);
     return ctx->logical_block_size == ISO9660_SECTOR_SIZE;
@@ -349,6 +369,7 @@ static bool iso9660_read_dir_record(const uint8_t *data, ISO9660_FILE *file,
     file->is_symlink = 0u;
     file->dir_extent = dir_extent;
     file->dir_offset = dir_offset;
+    file->has_time   = iso9660_record_time(&data[18], &file->recorded) ? 1u : 0u;
 
     if (name_len == 1u) {
         if (data[33] == 0x00u) {
@@ -448,6 +469,8 @@ static bool iso9660_lookup_path(const char *path, ISO9660_FILE *out_entry,
         out_entry->extent  = current_extent;
         out_entry->size    = current_size;
         out_entry->is_dir  = 1u;
+        out_entry->has_time = g_iso_context.root_has_time ? 1u : 0u;
+        out_entry->recorded = g_iso_context.root_time;
         out_entry->name[0] = '/';
         out_entry->name[1] = '\0';
         return true;
@@ -774,6 +797,36 @@ static bool iso9660_ops_find_file(const char *path, void *handle,
     return true;
 }
 
+static bool iso9660_ops_get_times(const char *path, void *handle,
+                                  vfs_times_t *out)
+{
+    ISO9660_FILE node;
+    const ISO9660_FILE *file = (const ISO9660_FILE *)handle;
+    if (file == NULL) {
+        if (path == NULL) {
+            return false;
+        }
+        spinlock_lock(&g_iso_lock);
+        bool found = (g_iso_context.has_joliet &&
+                      iso9660_lookup_path(path, &node, true)) ||
+                     iso9660_lookup_path(path, &node, false);
+        spinlock_unlock(&g_iso_lock);
+        if (!found) {
+            return false;
+        }
+        file = &node;
+    }
+    if (!file->has_time) {
+        return false;
+    }
+    out->atime = file->recorded;
+    out->mtime = file->recorded;
+    out->ctime = file->recorded;
+    out->btime = file->recorded;
+    out->flags = 0u;
+    return true;
+}
+
 static bool iso9660_ops_read_file(void *handle, uint8_t *buffer)
 {
     return iso9660_read_file((ISO9660_FILE *)handle, buffer);
@@ -848,6 +901,7 @@ static const fs_module_ops_t g_iso9660_driver = {
     .set_case_sensitive = iso9660_set_case_sensitive_lookup,
     .get_case_sensitive = iso9660_get_case_sensitive_lookup,
     .probe_media        = iso9660_probe_media,
+    .get_times          = iso9660_ops_get_times,
 };
 
 static void iso9660_driver_shutdown(void) {

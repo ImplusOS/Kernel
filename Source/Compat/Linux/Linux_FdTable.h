@@ -43,6 +43,9 @@ int32_t lxfd_get(int32_t ufd);
  * -24 (EMFILE). */
 int32_t lxfd_install(int32_t global, int cloexec, int32_t min_ufd);
 
+/* How many user fds of the calling process are bound to `global`. */
+int32_t lxfd_count(int32_t global);
+
 /* dup2 onto `ufd`. *replaced receives the global previously bound there
  * (or -1), and *replaced_last is set when that was its last user fd in this
  * process -- the caller then closes it in its backend. Returns ufd or -9. */

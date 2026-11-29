@@ -3,6 +3,7 @@
 #include "Core/process/ProcessManager.h"
 #include "Core/memory/SharedMemory.h"
 #include "Core/syscall/Syscall_File.h"
+#include "Core/syscall/Syscall_Socket.h"
 #include "Core/timer/Timer.h"
 #include "Core/syscall/Poll_Wait.h"
 #include "kernel/config.h"
@@ -60,8 +61,13 @@ struct _kernel_cmsghdr {
  *           endpoint's `inflight` count.
  *   FILE -- an entry of the file table (file, pipe, memfd not yet backed by
  *           shared memory); `h` is its global number, already granted to the
- *           processes that can receive it. */
-enum { USOCK_PASS_SHM = 1, USOCK_PASS_UNIX = 2, USOCK_PASS_FILE = 3 };
+ *           processes that can receive it.
+ *   INET -- an AF_INET socket; `h` is its global number, kept alive by the
+ *           socket's in-flight count (syscall_socket_pass_capture()). Wine
+ *           depends on it: wineserver creates every Windows socket and hands
+ *           the program its descriptor this way. */
+enum { USOCK_PASS_SHM = 1, USOCK_PASS_UNIX = 2, USOCK_PASS_FILE = 3,
+       USOCK_PASS_INET = 4 };
 struct usock_passed {
     uint8_t kind;
     int32_t h;
@@ -114,6 +120,18 @@ typedef struct {
      * sent with. Chromium's zygote protocol is SOCK_SEQPACKET and parses one
      * request per read; a byte stream would hand it two glued together. */
     uint8_t seqpacket;
+    /* usock_destroy() has started: its queues are drained and nothing may be
+     * queued on it any more (a descriptor sent now would never be released). */
+    uint8_t dying;
+    /* An AF_NETLINK socket (unix_socket_create_netlink): a datagram endpoint
+     * connected to itself. What is sent on it is a request for the kernel,
+     * handed to g_netlink_handler, which queues the answer back on it. */
+    uint8_t netlink;
+    uint32_t nl_portid;
+    uint32_t nl_groups;
+    /* The connected endpoint, by global number, or -1 once that endpoint is
+     * gone. A connected socket with peer_fd -1 is a hung-up one: reads return
+     * end-of-file, writes EPIPE, poll() reports POLLIN|POLLHUP. */
     int32_t peer_fd;
     char path[UNIX_SOCK_PATH_MAX];
     uint8_t *buf;          /* UNIX_SOCK_BUF_SIZE bytes, heap */
@@ -141,6 +159,32 @@ typedef struct {
 
 static unix_sock_t g_usocks[UNIX_SOCK_MAX];
 static int g_usock_init_done = 0;
+static int64_t (*g_netlink_handler)(int32_t fd, uint32_t portid,
+                                    const uint8_t *data, uint64_t len);
+
+/* Serialises giving out a free slot against taking one back, and every
+ * change of who points at whom (peer_fd) that has to agree with that.
+ *
+ * A slot number is reused as soon as it is free, and the lowest free one is
+ * always taken first, so an endpoint whose peer has just been destroyed is
+ * very likely to find that peer's number handed to a brand-new socket a
+ * moment later. Teardown therefore unhooks every endpoint that names the
+ * dying one (peer_fd = -1) before the slot is released, and both happen under
+ * this lock, which socket creation also takes. Taken with interrupts off and
+ * never while holding it is another lock taken: per-endpoint locks may be
+ * held around it, not inside it. */
+static spinlock_t g_usock_table_lock;
+
+static uint64_t usock_table_lock(void) {
+    uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_usock_table_lock);
+    return flags;
+}
+
+static void usock_table_unlock(uint64_t flags) {
+    spinlock_unlock(&g_usock_table_lock);
+    irq_restore(flags);
+}
 
 void unix_socket_init(void) {
     memset(g_usocks, 0, sizeof(g_usocks));
@@ -173,9 +217,31 @@ static int usock_alive(const unix_sock_t *s) {
     return 0;
 }
 
+/* Slot <-> global number. Two ranges; see UnixSocket.h. */
+static int32_t usock_slot_fd(int slot) {
+    return slot < UNIX_SOCK_LOW_MAX
+               ? UNIX_SOCK_FD_BASE + slot
+               : UNIX_SOCK_HIGH_FD_BASE + (slot - UNIX_SOCK_LOW_MAX);
+}
+
+static int usock_fd_slot(int32_t fd) {
+    if (fd >= UNIX_SOCK_FD_BASE && fd < UNIX_SOCK_FD_BASE + UNIX_SOCK_LOW_MAX) {
+        return fd - UNIX_SOCK_FD_BASE;
+    }
+    if (fd >= UNIX_SOCK_HIGH_FD_BASE &&
+        fd < UNIX_SOCK_HIGH_FD_BASE + (UNIX_SOCK_MAX - UNIX_SOCK_LOW_MAX)) {
+        return UNIX_SOCK_LOW_MAX + (fd - UNIX_SOCK_HIGH_FD_BASE);
+    }
+    return -1;
+}
+
+static int32_t usock_fd_of(const unix_sock_t *s) {
+    return usock_slot_fd((int)(s - g_usocks));
+}
+
 static unix_sock_t *usock_get(int32_t fd) {
-    int idx = fd - UNIX_SOCK_FD_BASE;
-    if (idx < 0 || idx >= UNIX_SOCK_MAX) return NULL;
+    int idx = usock_fd_slot(fd);
+    if (idx < 0) return NULL;
     return g_usocks[idx].used ? &g_usocks[idx] : NULL;
 }
 
@@ -198,11 +264,17 @@ static void usock_release_passed(struct usock_passed p) {
     } else if (p.kind == USOCK_PASS_UNIX) {
         if (p.h >= 0 && p.h < UNIX_SOCK_MAX) {
             unix_sock_t *o = &g_usocks[p.h];
-            if (o->used && o->inflight > 0u) {
+            int dead = 0;
+            spinlock_lock(&o->lock);
+            if (o->used && !o->dying && o->inflight > 0u) {
                 --o->inflight;
-                if (!usock_alive(o)) usock_destroy(o);
+                dead = !usock_alive(o);
             }
+            spinlock_unlock(&o->lock);
+            if (dead) usock_destroy(o);
         }
+    } else if (p.kind == USOCK_PASS_INET) {
+        syscall_socket_pass_release(p.h);
     }
     /* USOCK_PASS_FILE: the grant made at send time stays with the receiving
      * processes until they exit, like any descriptor they never closed. */
@@ -214,22 +286,43 @@ static void usock_release_passed(struct usock_passed p) {
 static void usock_destroy(unix_sock_t *s) {
     struct usock_passed pending[UNIX_SOCK_FD_MAX];
     uint32_t n = 0;
+    const int32_t self = usock_fd_of(s);
     spinlock_lock(&s->lock);
-    if (!s->used) {
+    if (!s->used || s->dying) {
         spinlock_unlock(&s->lock);
         return;
     }
+    s->dying = 1;
     while (s->fds_tail != s->fds_head && n < UNIX_SOCK_FD_MAX) {
         pending[n++] = s->fd_queue[s->fds_tail];
         s->fds_tail = (s->fds_tail + 1) % UNIX_SOCK_FD_MAX;
     }
+    spinlock_unlock(&s->lock);
+
+    /* Hang up on everything connected to this endpoint -- its peer, or the
+     * clients still waiting in a listener's backlog -- before the number can
+     * be given out again. Leaving their peer_fd pointing here was the leak
+     * behind Chromium's "socketpair: Too many open files in system": the
+     * number went to the next socket anyone created, the survivor saw a live
+     * peer instead of a hangup, never got its EOF/POLLHUP and so never closed
+     * its end (the browser's channel to an exited renderer, a renderer's to
+     * a browser that had given up on it, Xorg's connection to a dead client),
+     * and whatever it still wrote went into a stranger's queue. */
+    uint64_t flags = usock_table_lock();
+    for (int i = 0; i < UNIX_SOCK_MAX; i++) {
+        unix_sock_t *o = &g_usocks[i];
+        if (o != s && o->used && o->connected && o->peer_fd == self) {
+            o->peer_fd = -1;
+        }
+    }
     s->connected = 0;
     s->listening = 0;
     s->peer_fd = -1;
-    s->used = 0;
     uint8_t *buf = s->buf;
     s->buf = NULL;
-    spinlock_unlock(&s->lock);
+    s->used = 0;
+    s->dying = 0;
+    usock_table_unlock(flags);
     free(buf);
     for (uint32_t i = 0; i < n; ++i) {
         usock_release_passed(pending[i]);
@@ -254,11 +347,123 @@ int64_t unix_socket_path_listening(const char *path) {
     return 0;
 }
 
+/* Bytes queued in a ring. */
+static uint32_t usock_ring_used(const unix_sock_t *s) {
+    return (s->buf_head + UNIX_SOCK_BUF_SIZE - s->buf_tail) % UNIX_SOCK_BUF_SIZE;
+}
+
+/* ---- Table-full report ----------------------------------------------------
+ *
+ * ENFILE from socket()/socketpair() is fatal to Chromium (Mojo CHECKs on it),
+ * and by the time it happens the question is always the same: who is
+ * holding 256 endpoints? One line per slot answers it -- the holders by pid,
+ * name and state (a holder that is a zombie or an unused slot is a leak in
+ * the kernel, a live one is a leak in the program), what the peer is, and
+ * how much is queued. At most once every 10 s.
+ */
+extern void serial_write_string(const char *str);
+static uint64_t g_usock_report_last_ns;
+/* Most endpoints ever in use at once, reported each time it reaches a new
+ * multiple of 32 -- a handful of lines per boot that show a slow leak long
+ * before the table runs out. */
+static uint32_t g_usock_high_water;
+
+static const char *usock_state_tag(int32_t state) {
+    switch (state) {
+    case 0: return "unused";
+    case 3: return "dead";
+    case 5: return "zombie";
+    case -1: return "bad";
+    default: return "live";
+    }
+}
+
+/* `rate_limited`: the table-full report, at most once every 10 s. The
+ * nearly-full one happens once per boot anyway and must not use up the
+ * full report's turn. */
+static void usock_report_table(const char *why, int rate_limited) {
+    const uint64_t now = timer_monotonic_ns();
+    if (rate_limited) {
+        const uint64_t last = __atomic_load_n(&g_usock_report_last_ns, __ATOMIC_RELAXED);
+        if (last != 0u && now - last < 10000000000ull) return;
+        __atomic_store_n(&g_usock_report_last_ns, now, __ATOMIC_RELAXED);
+    }
+
+    uint32_t used = 0, gone = 0, mismatched = 0, inflight_only = 0;
+    for (int i = 0; i < UNIX_SOCK_MAX; i++) {
+        const unix_sock_t *s = &g_usocks[i];
+        if (!s->used) continue;
+        ++used;
+        if (s->connected) {
+            const unix_sock_t *p = usock_get(s->peer_fd);
+            if (!p) ++gone;
+            else if (!p->listening && p->peer_fd != usock_slot_fd(i)) ++mismatched;
+        }
+        int held = 0;
+        for (uint32_t k = 0; k < OS_CONFIG_PROCESS_MAX_COUNT && !held; ++k) held = s->refs[k] != 0u;
+        if (!held) ++inflight_only;
+    }
+    char line[256];
+    (void)snprintf(line, sizeof(line),
+                   "[usock] table %s at %llu ms: %u/%u endpoints used, %u peer gone, "
+                   "%u peer cross-wired, %u held only in flight\n",
+                   why, (unsigned long long)(now / 1000000ull), used, (unsigned)UNIX_SOCK_MAX,
+                   gone, mismatched, inflight_only);
+    serial_write_string(line);
+    for (int i = 0; i < UNIX_SOCK_MAX; i++) {
+        const unix_sock_t *s = &g_usocks[i];
+        if (!s->used) continue;
+        const unix_sock_t *p = s->connected ? usock_get(s->peer_fd) : NULL;
+        char peer_tag = !s->connected ? '-' :
+                        !p ? 'G' :
+                        (!p->listening && p->peer_fd != usock_slot_fd(i)) ? 'X' : 'C';
+        size_t n = (size_t)snprintf(line, sizeof(line),
+                                    "[usock] #%d %c%c%c peer=%d own=%d infl=%u q=%u/%u hold=",
+                                    i, s->listening ? 'L' : '.', s->seqpacket ? 'Q' : 'S',
+                                    peer_tag,
+                                    usock_fd_slot(s->peer_fd),
+                                    s->owner_pid, (unsigned)s->inflight,
+                                    (unsigned)usock_ring_used(s),
+                                    (unsigned)((s->fds_head + UNIX_SOCK_FD_MAX - s->fds_tail) %
+                                               UNIX_SOCK_FD_MAX));
+        uint32_t shown = 0;
+        for (uint32_t k = 0; k < OS_CONFIG_PROCESS_MAX_COUNT && n + 40u < sizeof(line); ++k) {
+            if (s->refs[k] == 0u) continue;
+            if (shown == 4u) {
+                n += (size_t)snprintf(line + n, sizeof(line) - n, "+");
+                break;
+            }
+            char name[20];
+            int32_t st = process_debug_name_state_of((int32_t)k, name, sizeof(name));
+            n += (size_t)snprintf(line + n, sizeof(line) - n, "%u:%s/%s%s",
+                                  k, name, usock_state_tag(st), shown == 3u ? "" : ",");
+            ++shown;
+        }
+        if (s->path[0] != '\0' && n + 8u < sizeof(line)) {
+            n += (size_t)snprintf(line + n, sizeof(line) - n, " path=%s", s->path);
+        }
+        if (n > sizeof(line) - 2u) n = sizeof(line) - 2u;
+        line[n++] = '\n';
+        line[n] = '\0';
+        serial_write_string(line);
+    }
+}
+
 int64_t unix_socket_create(int32_t type) {
     if (!g_usock_init_done) unix_socket_init();
     uint8_t *buf = (uint8_t *)malloc(UNIX_SOCK_BUF_SIZE);
     if (buf == NULL) return -12;
-    for (int i = 0; i < UNIX_SOCK_MAX; i++) {
+    /* Two CPUs creating sockets at once must not both take the same free
+     * slot, and a slot must not be taken while its teardown is unhooking
+     * the endpoints that pointed at it (see g_usock_table_lock). */
+    /* Native programs can only use numbers below 1024, so they get the low
+     * range alone; Linux-ABI processes, which never see the number, start
+     * in the high range and leave the low one to them. */
+    const int linux_abi = PROCESS_ABI_IS_LINUX(process_get_current_abi_mode()) ? 1 : 0;
+    const int candidates = linux_abi ? UNIX_SOCK_MAX : UNIX_SOCK_LOW_MAX;
+    uint64_t flags = usock_table_lock();
+    for (int n = 0; n < candidates; n++) {
+        const int i = linux_abi ? (n + UNIX_SOCK_LOW_MAX) % UNIX_SOCK_MAX : n;
         if (!g_usocks[i].used) {
             memset(&g_usocks[i], 0, sizeof(unix_sock_t));
             spinlock_init(&g_usocks[i].lock);
@@ -270,10 +475,30 @@ int64_t unix_socket_create(int32_t type) {
             g_usocks[i].seqpacket = ((type & 0xF) == 2 || (type & 0xF) == 5) ? 1u : 0u;
             g_usocks[i].owner_pid = process_get_current_pid();
             usock_owner_set(&g_usocks[i], g_usocks[i].owner_pid);
-            return UNIX_SOCK_FD_BASE + i;
+            uint32_t in_use = 0;
+            for (int k = 0; k < UNIX_SOCK_MAX; k++) in_use += g_usocks[k].used;
+            int report = in_use > g_usock_high_water &&
+                         (in_use % (UNIX_SOCK_MAX / 16u)) == 0u;
+            if (in_use > g_usock_high_water) g_usock_high_water = in_use;
+            usock_table_unlock(flags);
+            /* The whole table once, the first time it is 7/8 full: what is
+             * holding it while there is still room to say so. */
+            if (report && in_use == (UNIX_SOCK_MAX / 8u) * 7u) {
+                usock_report_table("nearly full", 0);
+            } else if (report) {
+                char line[96];
+                (void)snprintf(line, sizeof(line),
+                               "[usock] %u/%u endpoints in use at %llu ms (new high)\n",
+                               in_use, (unsigned)UNIX_SOCK_MAX,
+                               (unsigned long long)(timer_monotonic_ns() / 1000000ull));
+                serial_write_string(line);
+            }
+            return usock_slot_fd(i);
         }
     }
+    usock_table_unlock(flags);
     free(buf);
+    usock_report_table("full", 1);
     return -23; /* ENFILE: the system-wide table is full */
 }
 
@@ -283,12 +508,21 @@ int64_t unix_socket_create(int32_t type) {
  * produce the complete list a Linux program expects there. */
 int32_t unix_socket_next_open_fd(int32_t pid, int32_t after) {
     if (!g_usock_init_done) unix_socket_init();
-    int32_t start = (after < UNIX_SOCK_FD_BASE) ? 0 :
-                    (after - UNIX_SOCK_FD_BASE) + 1;
-    if (start < 0) start = 0;
+    /* Slots in order are numbers in ascending order (the low range lies
+     * below the high one); find the first slot numbered above `after`. */
+    int32_t start;
+    if (after < UNIX_SOCK_FD_BASE) {
+        start = 0;
+    } else if (usock_fd_slot(after) >= 0) {
+        start = usock_fd_slot(after) + 1;
+    } else if (after < UNIX_SOCK_HIGH_FD_BASE) {
+        start = UNIX_SOCK_LOW_MAX;
+    } else {
+        start = UNIX_SOCK_MAX;
+    }
     for (int32_t i = start; i < UNIX_SOCK_MAX; i++) {
         if (g_usocks[i].used && usock_owner_test(&g_usocks[i], pid)) {
-            return UNIX_SOCK_FD_BASE + i;
+            return usock_slot_fd(i);
         }
     }
     return -1;
@@ -343,11 +577,6 @@ int64_t unix_socket_listen(int32_t fd, int32_t backlog) {
     return 0;
 }
 
-/* Bytes queued in a ring. */
-static uint32_t usock_ring_used(const unix_sock_t *s) {
-    return (s->buf_head + UNIX_SOCK_BUF_SIZE - s->buf_tail) % UNIX_SOCK_BUF_SIZE;
-}
-
 int64_t unix_socket_accept(int32_t fd) {
     unix_sock_t *s = usock_get(fd);
     if (!s || !s->listening) return -22;
@@ -358,7 +587,7 @@ int64_t unix_socket_accept(int32_t fd) {
             unix_sock_t *ns = usock_get((int32_t)new_fd);
             if (ns) {
                 ns->connected = 1;
-                ns->peer_fd = UNIX_SOCK_FD_BASE + i;
+                ns->peer_fd = usock_slot_fd(i);
                 /* The client's first bytes (Wayland get_registry/sync) were
                  * written into the listener's ring before we got here, since
                  * its peer_fd still pointed at the listener. Move them, and
@@ -411,8 +640,24 @@ int64_t unix_socket_accept(int32_t fd) {
                 }
                 ns->last_sender_pid = s->last_sender_pid;
                 ++ns->rx_seq;
+                /* Pair the two while the listener is still locked: a write
+                 * the client makes from here on goes to the new endpoint (its
+                 * sender re-checks peer_fd under this lock), never into the
+                 * listener's ring where the next accept() would pick it up.
+                 * Pair them only if the client is still there; one that went
+                 * away after writing leaves the accepted end hung up behind
+                 * the bytes it sent, as on Linux. */
+                uint64_t tflags = usock_table_lock();
+                unix_sock_t *client = &g_usocks[i];
+                if (client->used && !client->dying && client->connected &&
+                    client->peer_fd == fd) {
+                    ns->peer_fd = usock_slot_fd(i);
+                    client->peer_fd = (int32_t)new_fd;
+                } else {
+                    ns->peer_fd = -1;
+                }
+                usock_table_unlock(tflags);
                 spinlock_unlock(&s->lock);
-                g_usocks[i].peer_fd = (int32_t)new_fd;
             }
             return new_fd;
         }
@@ -432,8 +677,15 @@ int64_t unix_socket_connect(int32_t fd, const char *path) {
             size_t plen = 0; while (g_usocks[i].path[plen]) plen++;
             size_t clen = 0; while (path[clen]) clen++;
             if (plen == clen && memcmp(g_usocks[i].path, path, plen) == 0) {
-                s->connected = 1;
-                s->peer_fd = UNIX_SOCK_FD_BASE + i;
+                uint64_t flags = usock_table_lock();
+                int ok = g_usocks[i].used && !g_usocks[i].dying &&
+                         g_usocks[i].listening;
+                if (ok) {
+                    s->peer_fd = usock_slot_fd(i);
+                    s->connected = 1;
+                }
+                usock_table_unlock(flags);
+                if (!ok) continue;
                 /* The listening socket is now readable: wake whoever is
                  * parked in accept()'s poll. */
                 poll_wait_notify();
@@ -452,12 +704,38 @@ int64_t unix_socket_connect(int32_t fd, const char *path) {
  */
 static int64_t usock_enqueue(unix_sock_t *s, const uint8_t *data, uint64_t len,
                              struct usock_passed *objs, uint32_t nobjs) {
-    unix_sock_t *peer = (s && s->connected) ? usock_get(s->peer_fd) : NULL;
+    /* Find the peer and lock it, then make sure it is still the peer: it may
+     * have been torn down (and its number reused) or, for a client waiting in
+     * a listener's backlog, re-pointed at the accepted endpoint between the
+     * look-up and the lock. Bytes queued on the wrong endpoint would be read
+     * by a stranger, or by the next connection the listener accepts. */
+    const int32_t self = s ? usock_fd_of(s) : -1;
+    if (s != NULL && s->netlink) {
+        /* Every way of sending (write, send, sendto, sendmsg) ends here: a
+         * request for the kernel, not bytes for a peer. Linux's netlink
+         * takes no descriptors either. */
+        for (uint32_t i = 0; i < nobjs; ++i) usock_release_passed(objs[i]);
+        return g_netlink_handler != NULL
+                   ? g_netlink_handler(self, s->nl_portid, data, len)
+                   : -95; /* EOPNOTSUPP */
+    }
+    unix_sock_t *peer = NULL;
+    for (int attempt = 0; s && s->connected && attempt < 4; ++attempt) {
+        const int32_t pfd = s->peer_fd;
+        unix_sock_t *p = usock_get(pfd);
+        if (!p) break;
+        spinlock_lock(&p->lock);
+        if (p->used && !p->dying && s->peer_fd == pfd &&
+            (p->listening || p->peer_fd == self)) {
+            peer = p;
+            break;
+        }
+        spinlock_unlock(&p->lock);
+    }
     if (!peer) {
         for (uint32_t i = 0; i < nobjs; ++i) usock_release_passed(objs[i]);
         return -32; /* EPIPE */
     }
-    spinlock_lock(&peer->lock);
     uint32_t space = (UNIX_SOCK_BUF_SIZE - 1u) - usock_ring_used(peer);
     uint32_t fd_space = (UNIX_SOCK_FD_MAX - 1u) -
                         (peer->fds_head + UNIX_SOCK_FD_MAX - peer->fds_tail) %
@@ -488,14 +766,14 @@ static int64_t usock_enqueue(unix_sock_t *s, const uint8_t *data, uint64_t len,
         spinlock_unlock(&peer->lock);
         return -11;
     }
-    for (uint32_t i = 0; i < nobjs; ++i) {
-        if (i < fd_space) {
-            objs[i].at = peer->in_pos;
-            peer->fd_queue[peer->fds_head] = objs[i];
-            peer->fds_head = (peer->fds_head + 1u) % UNIX_SOCK_FD_MAX;
-        } else {
-            usock_release_passed(objs[i]); /* stream with a full fd queue */
-        }
+    /* Descriptors that do not fit (a stream with a full fd queue) are let go
+     * after the unlock: releasing one can destroy an endpoint, and that
+     * endpoint can be this peer, whose lock is held here. */
+    uint32_t queued_objs = nobjs < fd_space ? nobjs : fd_space;
+    for (uint32_t i = 0; i < queued_objs; ++i) {
+        objs[i].at = peer->in_pos;
+        peer->fd_queue[peer->fds_head] = objs[i];
+        peer->fds_head = (peer->fds_head + 1u) % UNIX_SOCK_FD_MAX;
     }
     uint64_t written = 0;
     while (written < len && written < space) {
@@ -512,8 +790,10 @@ static int64_t usock_enqueue(unix_sock_t *s, const uint8_t *data, uint64_t len,
         ++peer->rx_seq;
         peer->last_sender_pid = process_get_current_pid();
     }
+    const int peer_seqpacket = peer->seqpacket;
     spinlock_unlock(&peer->lock);
-    if (written == 0 && len > 0 && !peer->seqpacket) {
+    for (uint32_t i = queued_objs; i < nobjs; ++i) usock_release_passed(objs[i]);
+    if (written == 0 && len > 0 && !peer_seqpacket) {
         return -11; /* EAGAIN: ring full */
     }
     /* The peer is now readable. Cut short any poll()/select()/epoll_wait()
@@ -530,6 +810,86 @@ int64_t unix_socket_send(int32_t fd, const void *buf, uint64_t len) {
     }
     int64_t rc = usock_enqueue(s, (const uint8_t *)buf, len, NULL, 0);
     return rc;
+}
+
+int64_t unix_socket_create_netlink(uint32_t portid,
+                                   int64_t (*handler)(int32_t fd, uint32_t portid,
+                                                      const uint8_t *data,
+                                                      uint64_t len)) {
+    int64_t fd = unix_socket_create(2 /* SOCK_DGRAM: one message per recv */);
+    if (fd < 0) return fd;
+    unix_sock_t *s = usock_get((int32_t)fd);
+    if (!s) return -9;
+    g_netlink_handler = handler;
+    spinlock_lock(&s->lock);
+    s->netlink = 1u;
+    s->nl_portid = portid;
+    /* Its own peer: a receive with nothing queued waits (EAGAIN) instead of
+     * reading end-of-file, and poll() reports it writable. */
+    s->connected = 1u;
+    s->peer_fd = (int32_t)fd;
+    spinlock_unlock(&s->lock);
+    return fd;
+}
+
+int64_t unix_socket_netlink_deliver(int32_t fd, const void *data, uint64_t len) {
+    unix_sock_t *s = usock_get(fd);
+    if (!s || !s->netlink || (!data && len)) return -9;
+    spinlock_lock(&s->lock);
+    const uint32_t space = (UNIX_SOCK_BUF_SIZE - 1u) - usock_ring_used(s);
+    const uint32_t next_msg = (s->msg_head + 1u) % UNIX_SOCK_MSG_MAX;
+    if (s->dying || len > space || next_msg == s->msg_tail) {
+        spinlock_unlock(&s->lock);
+        return -105; /* ENOBUFS: how netlink reports a receive queue overrun */
+    }
+    const uint8_t *src = (const uint8_t *)data;
+    for (uint64_t i = 0; i < len; ++i) {
+        s->buf[s->buf_head] = src[i];
+        s->buf_head = (s->buf_head + 1u) % UNIX_SOCK_BUF_SIZE;
+    }
+    s->in_pos += (uint32_t)len;
+    s->msgs[s->msg_head].len = (uint32_t)len;
+    s->msgs[s->msg_head].nfds = 0u;
+    s->msg_head = next_msg;
+    ++s->rx_seq;
+    s->last_sender_pid = -1;
+    spinlock_unlock(&s->lock);
+    poll_wait_notify();
+    return (int64_t)len;
+}
+
+int unix_socket_is_netlink(int32_t fd) {
+    unix_sock_t *s = usock_get(fd);
+    return s != NULL && s->netlink != 0u;
+}
+
+int unix_socket_netlink_get(int32_t fd, uint32_t *portid, uint32_t *groups) {
+    unix_sock_t *s = usock_get(fd);
+    if (!s || !s->netlink) return -1;
+    if (portid) *portid = s->nl_portid;
+    if (groups) *groups = s->nl_groups;
+    return 0;
+}
+
+int unix_socket_netlink_bind(int32_t fd, uint32_t portid, uint32_t groups) {
+    unix_sock_t *s = usock_get(fd);
+    if (!s || !s->netlink) return -1;
+    spinlock_lock(&s->lock);
+    if (portid != 0u) s->nl_portid = portid;
+    s->nl_groups = groups;
+    spinlock_unlock(&s->lock);
+    return 0;
+}
+
+static int usock_front_msg(const unix_sock_t *s, uint32_t *len, uint32_t *nfds);
+
+/* Front message length of a boundary-preserving endpoint, 0 if none. */
+static uint32_t usock_front_len(unix_sock_t *s) {
+    uint32_t mlen = 0, mfds = 0;
+    spinlock_lock(&s->lock);
+    if (!usock_front_msg(s, &mlen, &mfds)) mlen = 0;
+    spinlock_unlock(&s->lock);
+    return mlen;
 }
 
 /* The next message's size and descriptor count, for a boundary-preserving
@@ -684,14 +1044,22 @@ static void usock_grant_to_holders(unix_sock_t *s, int32_t file_fd, int32_t shm)
  * queue. Returns 0 on success, -1 for a kind that cannot travel. */
 static int usock_capture(int32_t global, unix_sock_t *peer,
                          struct usock_passed *out) {
-    if (global >= UNIX_SOCK_FD_BASE && global < UNIX_SOCK_FD_BASE + UNIX_SOCK_MAX) {
+    if (usock_fd_slot(global) >= 0) {
         unix_sock_t *o = usock_get(global);
         if (!o) return -1;
         spinlock_lock(&o->lock);
         ++o->inflight;
         spinlock_unlock(&o->lock);
         out->kind = USOCK_PASS_UNIX;
-        out->h = global - UNIX_SOCK_FD_BASE;
+        out->h = usock_fd_slot(global);
+        out->status_flags = 0;
+        out->seals = 0;
+        return 0;
+    }
+    if (syscall_socket_fd_in_range(global)) {
+        if (syscall_socket_pass_capture(global) < 0) return -1;
+        out->kind = USOCK_PASS_INET;
+        out->h = global;
         out->status_flags = 0;
         out->seals = 0;
         return 0;
@@ -846,7 +1214,11 @@ static int32_t usock_adopt(struct usock_passed p) {
             if (o->inflight > 0u) --o->inflight;
         }
         spinlock_unlock(&o->lock);
-        return ok ? UNIX_SOCK_FD_BASE + p.h : -1;
+        return ok ? usock_slot_fd(p.h) : -1;
+    }
+    if (p.kind == USOCK_PASS_INET) {
+        int32_t g = syscall_socket_pass_adopt(p.h);
+        return g >= 0 ? g : -1;
     }
     /* FILE: already granted at send time. */
     (void)syscall_file_grant(p.h, self);
@@ -879,11 +1251,26 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
     }
     struct usock_passed objs[UNIX_SOCK_FD_MAX];
     uint32_t nobjs = 0;
+    const uint32_t front_len = s->netlink ? usock_front_len(s) : 0u;
     int64_t rc = usock_dequeue(s, bounce, cap, objs, &nobjs,
                                ctl_room < UNIX_SOCK_FD_MAX ? ctl_room : UNIX_SOCK_FD_MAX);
     if (rc < 0) {
         free(bounce);
         return rc;
+    }
+    if (s->netlink) {
+        /* The sender is the kernel: sockaddr_nl { AF_NETLINK, 0, pid 0,
+         * groups 0 }. glibc's netlink reader skips any reply whose nl_pid
+         * is not 0 -- and reads it from msg_name whether written or not. */
+        if (msg->name != 0u && msg->namelen >= 12u) {
+            uint8_t nl[12] = { 16, 0 };
+            process_user_break_cow((void *)(uintptr_t)msg->name, sizeof(nl));
+            memcpy((void *)(uintptr_t)msg->name, nl, sizeof(nl));
+            msg->namelen = 12u;
+        } else {
+            msg->namelen = 0u;
+        }
+        msg->flags = (front_len > cap) ? 0x20 /* MSG_TRUNC */ : 0;
     }
     uint64_t off = 0;
     for (uint32_t i = 0; i < iovn && off < (uint64_t)rc; i++) {
@@ -1060,8 +1447,7 @@ int64_t unix_socket_pair(int32_t out_fds[2]) {
 }
 
 int unix_socket_fd_in_range(int32_t fd) {
-    return fd >= UNIX_SOCK_FD_BASE &&
-           fd < UNIX_SOCK_FD_BASE + UNIX_SOCK_MAX;
+    return usock_fd_slot(fd) >= 0;
 }
 
 int unix_socket_set_nonblock(int32_t fd, int on)
@@ -1131,7 +1517,7 @@ uint32_t unix_socket_poll(int32_t fd, uint32_t events) {
          * clients wait for the server to speak first, so the server sat in
          * poll() and the client in recvmsg() forever. */
         if (!has && s->listening) {
-            int32_t self = UNIX_SOCK_FD_BASE + (int32_t)(s - g_usocks);
+            int32_t self = usock_fd_of(s);
             for (int i = 0; i < UNIX_SOCK_MAX; i++) {
                 if (g_usocks[i].used && g_usocks[i].connected &&
                     g_usocks[i].peer_fd == self) {

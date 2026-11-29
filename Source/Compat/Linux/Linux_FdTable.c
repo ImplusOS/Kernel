@@ -209,6 +209,15 @@ int32_t lxfd_install(int32_t global, int cloexec, int32_t min_ufd)
     return result;
 }
 
+int32_t lxfd_count(int32_t global)
+{
+    uint64_t flags = lxfd_lock();
+    lxfd_table_t *t = lxfd_current_locked();
+    int32_t n = (t != NULL) ? lxfd_refs_locked(t, global) : 0;
+    lxfd_unlock(flags);
+    return n;
+}
+
 int32_t lxfd_set(int32_t ufd, int32_t global, int cloexec,
                  int32_t *replaced, int *replaced_last)
 {

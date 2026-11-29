@@ -365,6 +365,17 @@ void hal_cpu_get_id(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *eb
     if (edx) *edx = 0;
 }
 
+bool hal_cpu_random_u64(uint64_t *value_out)
+{
+    /* RNDR needs its own feature discovery and an assembler baseline newer
+     * than the one currently used for the AArch64 cross toolchain.  Do not
+     * pretend that a clock-derived value is hardware entropy: the common
+     * random service will use its conservative fallback until RNDR/virtio-rng
+     * support is added here. */
+    (void)value_out;
+    return false;
+}
+
 /* libgcc's __clear_cache: __builtin___clear_cache() lowers to a call to it on
  * AArch64, and the kernel links without libgcc. Clean D-cache to PoU, then
  * invalidate I-cache, line by line using the sizes CTR_EL0 reports. */

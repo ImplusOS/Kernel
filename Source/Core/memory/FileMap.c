@@ -326,6 +326,22 @@ uint32_t filemap_debug_shared_pages(uint32_t *unmapped_out)
     return used;
 }
 
+/* Is `va` already backed for the process? In a shadow window of the low
+ * identity map (Wine's executable and low-memory windows, Paging_Main.h) a
+ * page the process has not mapped still translates -- to the kernel's
+ * identity frame, kernel-only -- so "translates" is not "present" there:
+ * only a mapping the process can reach counts. Asking paging_virt_to_phys()
+ * made every fault in such a window look already serviced, and a large
+ * file mapped there (Wine's sortdefault.nls at 0x430000) faulted forever or
+ * read as zeroes. Elsewhere the old test stands. */
+static int filemap_present(uint64_t cr3, uint64_t va)
+{
+    if (paging_is_user_shadow_window(va)) {
+        return paging_is_user_range_mapped(cr3, va, PAGE_SIZE);
+    }
+    return paging_virt_to_phys(cr3, va) != 0u;
+}
+
 /* Install frame `phys` (one reference already taken for this mapping) at
  * `va` unless another thread mapped the page meanwhile. Returns 1 when the
  * page is now present either way, 0 when mapping failed. */
@@ -335,7 +351,7 @@ static int filemap_install(uint64_t cr3, uint64_t va, uint64_t phys,
     int ok = 1;
     uint64_t map_irq = irq_save_disable();
     spinlock_lock(&g_filemap_fault_lock);
-    if (paging_virt_to_phys(cr3, va) != 0u) {
+    if (filemap_present(cr3, va)) {
         free_page((void *)(uintptr_t)phys);     /* drops our reference */
     } else if ((shared ? paging_map_user_page_cow(cr3, va, phys, page_flags)
                        : paging_map_user_page(cr3, va, phys, page_flags)) < 0) {
@@ -505,7 +521,7 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
                 return 0;
             }
             for (uint64_t va = page + PAGE_SIZE; va < window_end; va += PAGE_SIZE) {
-                if (paging_virt_to_phys(cr3, va) != 0u) break;
+                if (filemap_present(cr3, va)) break;
                 phys = fmc_get(share_mount, share_id, first_index + (va - page) / PAGE_SIZE);
                 if (phys == 0u || !filemap_install(cr3, va, phys, page_flags, 1)) break;
             }
@@ -521,7 +537,7 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
     uint64_t pages = 1;
     while (page + pages * PAGE_SIZE < window_end &&
            pages < (uint64_t)FILEMAP_READAHEAD_PAGES &&
-           paging_virt_to_phys(cr3, page + pages * PAGE_SIZE) == 0u) {
+           !filemap_present(cr3, page + pages * PAGE_SIZE)) {
         ++pages;
     }
 
@@ -601,7 +617,7 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
     for (uint64_t i = 0; i < pages; ++i) {
         uint64_t va = page + i * PAGE_SIZE;
         uint8_t *frame = frames + i * PAGE_SIZE;
-        if (paging_virt_to_phys(cr3, va) != 0u) {
+        if (filemap_present(cr3, va)) {
             pmm_free_pages(frame, 1);
             if (i == 0u) serviced = 1; /* already present: the retry will hit */
             continue;

@@ -1,23 +1,36 @@
 #pragma once
 #include <stdint.h>
 
-/* Global numbering of AF_UNIX endpoints: UNIX_SOCK_FD_BASE + slot.
+/* Global numbering of AF_UNIX endpoints.
  *
  * These used to sit at 192..255, squeezed under the X server's 256-client
  * limit and inside the file table's range, because Linux programs saw these
  * numbers directly. They no longer do: a Linux-ABI process has a descriptor
  * table of its own (Compat/Linux/Linux_FdTable.c) and never sees a global
- * number, so the range only has to stay below 1024 for native programs (the
- * POSIX layer and FD_SETSIZE index by raw fd). Layout: file table 0..511,
- * inet sockets 512..767, AF_UNIX 768..1023.
+ * number. Native programs do, and the POSIX layer and FD_SETSIZE index by
+ * raw fd, so their endpoints have to stay below 1024. Hence two ranges:
  *
- * 256 endpoints: multi-process Chromium alone holds a socketpair per child,
- * its zygotes' control and sandbox channels, a crash-handler channel per
- * process and one X connection per process that draws. */
+ *   slots 0..UNIX_SOCK_LOW_MAX-1    UNIX_SOCK_FD_BASE + slot       (768..1023)
+ *   slots UNIX_SOCK_LOW_MAX..MAX-1  UNIX_SOCK_HIGH_FD_BASE + slot - LOW_MAX
+ *
+ * Layout below 1024: file table 0..511, inet sockets 512..767, AF_UNIX
+ * 768..1023. The high range sits above the other synthetic ranges (epoll
+ * 0x4000, eventfd 0x5000, DRM 0x6000, evdev 0x7000). Native processes get
+ * low slots only; Linux-ABI processes take high slots first and fall back to
+ * low ones.
+ *
+ * Why 1024: the 256 of the low range alone were exhausted by Chromium. Every
+ * renderer has direct Mojo links to the browser and to each service process
+ * (network, storage, audio) plus a crash-handler channel -- about 15
+ * endpoints between its own and its peers' ends -- on top of the browser's
+ * ~60, so a dozen tabs filled the table and the next socketpair() failed
+ * with ENFILE, which Mojo treats as fatal (TODO_Chromium_LinuxABI.md). */
 #define UNIX_SOCK_FD_BASE 768
-#define UNIX_SOCK_MAX 256
+#define UNIX_SOCK_LOW_MAX 256
+#define UNIX_SOCK_HIGH_FD_BASE 0x8000
+#define UNIX_SOCK_MAX 1024
 /* Receive ring per endpoint, allocated from the kernel heap when the
- * endpoint is created (256 of them inline would be 8 MiB of .bss). */
+ * endpoint is created (UNIX_SOCK_MAX of them inline would be 32 MiB of .bss). */
 #define UNIX_SOCK_BUF_SIZE (32u * 1024u)
 #define UNIX_SOCK_PATH_MAX 108
 #define SCM_RIGHTS 1
@@ -49,6 +62,20 @@ int64_t unix_socket_recv(int32_t fd, void *buf, uint64_t len);
 int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr);
 int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr);
 int64_t unix_socket_close(int32_t fd);
+
+/* AF_NETLINK, built on this table: a datagram endpoint connected to itself,
+ * so blocking receives, poll/epoll, fork and close need nothing of their own.
+ * Whatever is sent on it goes to `handler` (the Linux layer's NETLINK_ROUTE),
+ * which queues its answer with unix_socket_netlink_deliver(); recvmsg()
+ * reports the kernel (sockaddr_nl, pid 0) as the sender. */
+int64_t unix_socket_create_netlink(uint32_t portid,
+                                   int64_t (*handler)(int32_t fd, uint32_t portid,
+                                                      const uint8_t *data,
+                                                      uint64_t len));
+int64_t unix_socket_netlink_deliver(int32_t fd, const void *data, uint64_t len);
+int unix_socket_is_netlink(int32_t fd);
+int unix_socket_netlink_get(int32_t fd, uint32_t *portid, uint32_t *groups);
+int unix_socket_netlink_bind(int32_t fd, uint32_t portid, uint32_t groups);
 void unix_socket_close_all_for_pid(int32_t pid);
 /* Hand every endpoint the parent holds to a newly forked child, so the two
  * hold independent references to the same socket. */

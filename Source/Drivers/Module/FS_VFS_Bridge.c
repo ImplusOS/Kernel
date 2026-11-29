@@ -209,6 +209,42 @@ static bool bridge_find_file(fs_bridge_state_t *state,
     return true;
 }
 
+/* get_times/set_times: a file carries its own state (and the module handle);
+ * a bare path needs the slot it was resolved against. */
+static bool bridge_get_times(fs_bridge_state_t *state, const char *path,
+                             vfs_file_t *file, vfs_times_t *out)
+{
+    fs_open_t *open = fs_open_of(file);
+    if (open != NULL) {
+        state = open->state;
+    } else if (file != NULL) {
+        return false;
+    }
+    if (!fs_bridge_ensure(state) || state->ops->get_times == NULL) {
+        return false;
+    }
+    return state->ops->get_times(open != NULL ? NULL : path,
+                                 open != NULL ? open->handle : NULL, out);
+}
+
+static bool bridge_set_times(fs_bridge_state_t *state, const char *path,
+                             vfs_file_t *file, const vfs_timespec_t *atime,
+                             const vfs_timespec_t *mtime)
+{
+    fs_open_t *open = fs_open_of(file);
+    if (open != NULL) {
+        state = open->state;
+    } else if (file != NULL) {
+        return false;
+    }
+    if (!fs_bridge_ensure(state) || state->ops->set_times == NULL) {
+        return false;
+    }
+    return state->ops->set_times(open != NULL ? NULL : path,
+                                 open != NULL ? open->handle : NULL,
+                                 atime, mtime);
+}
+
 static bool bridge_creat(fs_bridge_state_t *state, const char *path)
 {
     return fs_bridge_ensure(state) && state->ops->creat && state->ops->creat(path);
@@ -292,6 +328,12 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
     { bridge_set_case_sensitive(&g_fs_bridges[id], e); }                            \
     static bool    tag##_get_case_sensitive(void)                                   \
     { return bridge_get_case_sensitive(&g_fs_bridges[id]); }                        \
+    static bool    tag##_get_times(const char *p, vfs_file_t *f, vfs_times_t *t)   \
+    { return bridge_get_times(&g_fs_bridges[id], p, f, t); }                         \
+    static bool    tag##_set_times(const char *p, vfs_file_t *f,                    \
+                                   const vfs_timespec_t *a,                          \
+                                   const vfs_timespec_t *m)                          \
+    { return bridge_set_times(&g_fs_bridges[id], p, f, a, m); }                      \
     static void    tag##_install_vfs(void)                                          \
     {                                                                              \
         fs_bridge_state_t *s = &g_fs_bridges[id];                                   \
@@ -315,6 +357,8 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.list_root      = tag##_list_root;                                    \
         s->vfs.set_case_sensitive = tag##_set_case_sensitive;                       \
         s->vfs.get_case_sensitive = tag##_get_case_sensitive;                       \
+        s->vfs.get_times      = tag##_get_times;                                    \
+        s->vfs.set_times      = tag##_set_times;                                    \
     }
 
 FS_BRIDGE_DEFINE_ENTRY(fs_slot0, 0)

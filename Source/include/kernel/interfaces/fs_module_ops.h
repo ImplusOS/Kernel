@@ -40,6 +40,7 @@
 #include <stddef.h>
 
 #include "kernel/interfaces/vfs_dirent.h"
+#include "kernel/interfaces/vfs_times.h"
 
 typedef struct fs_module_ops {
     const char      *fs_type;      /* human-readable label, e.g. "fat32" */
@@ -89,6 +90,18 @@ typedef struct fs_module_ops {
      * (e.g., pseudo filesystems). */
     bool (*probe_media)(bool (*read_sector)(uint64_t lba, uint8_t *buffer),
                         uint64_t partition_lba);
+
+    /* ---- timestamps (optional) ----
+     * The module side of vfs_driver_t::get_times / ::set_times. `handle`,
+     * when not NULL, is a buffer find_file() filled (and `path` may be NULL);
+     * otherwise `path` names any node, directories included.
+     *   get_times : false when there is no such node or the format records
+     *               no times for it (a FAT root directory).
+     *   set_times : a NULL atime/mtime is left as it is. NULL hook on
+     *               read-only media. */
+    bool (*get_times)(const char *path, void *handle, vfs_times_t *out);
+    bool (*set_times)(const char *path, void *handle,
+                      const vfs_timespec_t *atime, const vfs_timespec_t *mtime);
 } fs_module_ops_t;
 
 /*

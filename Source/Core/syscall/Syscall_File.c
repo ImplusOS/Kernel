@@ -143,6 +143,11 @@ typedef struct {
     uint16_t reader_count;
     uint16_t writer_count;
     spinlock_t lock;
+    /* Threads blocked in read() (rchan) or write() (wchan) on this pipe:
+     * only this pipe's writes and drains wake them, not every event in the
+     * system (Poll_Wait.h). */
+    poll_wait_chan_t rchan;
+    poll_wait_chan_t wchan;
 } kernel_pipe_t;
 
 enum {
@@ -405,7 +410,7 @@ static void std_fd_mark_open(int32_t fd, int32_t pid)
 /* Lowest free descriptor at or above `minimum` that `pid` may be given. Only
  * that process's own closed standard descriptors are candidates below 3.
  * Caller holds g_file_table_lock. */
-/* fds UNIX_SOCK_FD_BASE..+UNIX_SOCK_MAX are AF_UNIX sockets, not files: the
+/* fds UNIX_SOCK_FD_BASE..+UNIX_SOCK_LOW_MAX are AF_UNIX sockets, not files: the
  * table skips over them (see OS_CONFIG_FILE_MAX_FD in kernel/config.h).
  *
  * EVERY loop that hands out a slot of this table has to honour that, not just
@@ -808,6 +813,25 @@ int32_t syscall_file_creat_ex(const char *path, uint64_t flags)
      * exactly that: PlatformSharedMemoryRegion::TakeOrFail() reads the access
      * mode back with fcntl(F_GETFL) and requires O_RDWR on a writable shared
      * memory region. */
+    return syscall_file_open(path, flags);
+}
+
+/* open(O_CREAT|O_EXCL): create `path` only if nothing is there, then open
+ * it. The check and the creation are one step (vfs_creat_excl()); separately
+ * they let two processes both "create" the file -- Xorg's temp lock file,
+ * whose loser then wrote its pid over the winner's. */
+int32_t syscall_file_creat_excl(const char *path, uint64_t flags)
+{
+    if (path == NULL || path[0] == '\0' || process_get_current_pid() < 0) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    int32_t rc = vfs_creat_excl(path, NULL, 0u);
+    if (rc == -17) {
+        return (int32_t)OS_STATUS_ALREADY_EXISTS;
+    }
+    if (rc < 0) {
+        return (int32_t)OS_STATUS_IO_ERROR;
+    }
     return syscall_file_open(path, flags);
 }
 
@@ -1442,16 +1466,6 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
     if (!vfs_find_file(old_path, &src)) {
         return (int32_t)OS_STATUS_NOT_FOUND;
     }
-    vfs_file_t probe;
-    if (vfs_find_file(new_path, &probe)) {
-        /* EEXIST, not EINVAL: Xorg's LockServer() links its temp file onto
-         * /tmp/.Xn-lock and only goes on to check whether the lock is stale
-         * -- and take it over -- when link() fails with EEXIST. Anything
-         * else is fatal, so a lock left by a killed server made that display
-         * number unusable until reboot. */
-        return (int32_t)OS_STATUS_ALREADY_EXISTS;
-    }
-
     uint32_t size = src.size;
     if (size > SYSCALL_LINK_MAX_BYTES) {
         return (int32_t)OS_STATUS_IO_ERROR; /* -EXDEV-ish: too big to fake */
@@ -1469,21 +1483,29 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
         }
     }
 
-    if (!vfs_creat(new_path)) {
-        free(buf);
-        return (int32_t)OS_STATUS_IO_ERROR;
+    /* The new name appears with its content, and only if it was free, in
+     * one step. EEXIST, not EINVAL, when it is taken: Xorg's LockServer()
+     * links its temp file onto /tmp/.Xn-lock and only goes on to check
+     * whether the lock is stale -- and take it over -- when link() fails
+     * with EEXIST; anything else is fatal, so a lock left by a killed server
+     * made that display number unusable until reboot. As a check, a create
+     * and a write, two servers started together could both link, or one
+     * could read the other's lock while it was still empty, take it for a
+     * corrupt lock and delete it -- two servers on one display. */
+    int32_t rc = vfs_creat_excl(new_path, buf, size);
+    free(buf);
+    if (rc == -17) {
+        return (int32_t)OS_STATUS_ALREADY_EXISTS;
     }
-    if (size > 0u) {
-        vfs_file_t dst;
-        if (!vfs_find_file(new_path, &dst) ||
-            !vfs_write_at(&dst, 0u, buf, size)) {
-            free(buf);
-            (void)vfs_unlink(new_path);
-            return (int32_t)OS_STATUS_IO_ERROR;
+    if (rc == 0) {
+        /* A hard link is the same inode, so the new name shows the same
+         * access and modification times. */
+        vfs_times_t times;
+        if (vfs_get_times(old_path, &src, &times)) {
+            (void)vfs_set_times(new_path, NULL, &times.atime, &times.mtime);
         }
     }
-    free(buf);
-    return 0;
+    return rc < 0 ? (int32_t)OS_STATUS_IO_ERROR : 0;
 }
 
 void syscall_file_close_all_for_pid(int32_t pid, uint32_t *closed_fds_out, uint32_t *closed_dirs_out)
@@ -1575,23 +1597,34 @@ int32_t syscall_file_pipe(int32_t fds_out[2])
         return (int32_t)OS_STATUS_FAULT;
     }
 
-    int32_t pipe_idx = -1;
+    /* The ring first, outside the lock. */
+    uint8_t *data = (uint8_t *)malloc(PIPE_BUF_SIZE);
+    if (data == NULL) {
+        return (int32_t)OS_STATUS_LIMIT_REACHED;
+    }
+
+    /* The pipe slot is chosen and claimed under the same lock that frees
+     * one (release_fd_locked). It used to be picked with no lock at all and
+     * marked in use only after both descriptors were set up, so two pipe()
+     * calls at the same moment could take the same slot. Their descriptors
+     * then shared one pipe, and when the first process closed its ends the
+     * slot was freed under the other one's open descriptors: every read and
+     * write on them failed with EIO. Two explorer.exe starting together hit
+     * this ("wine client error: wakeup read: Input/output error"), and the
+     * Wine session never got a desktop. */
+    int32_t read_fd = -1, write_fd = -1, pipe_idx = -1;
+    int32_t current_pid = process_get_current_pid();
+
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
     for (int32_t i = 0; i < PIPE_MAX_COUNT; ++i) {
         if (g_pipes[i].in_use == 0) {
             pipe_idx = i;
             break;
         }
     }
-    if (pipe_idx < 0) {
-        return (int32_t)OS_STATUS_LIMIT_REACHED;
-    }
-
-    int32_t read_fd = -1, write_fd = -1;
-    int32_t current_pid = process_get_current_pid();
-
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_file_table_lock);
-    for (int32_t fd = 3; fd < FILE_MAX_FD && (read_fd < 0 || write_fd < 0); ++fd) {
+    for (int32_t fd = 3; pipe_idx >= 0 && fd < FILE_MAX_FD &&
+                         (read_fd < 0 || write_fd < 0); ++fd) {
         if (g_files[fd].used == 0 && !fd_in_unix_hole(fd)) {
             if (read_fd < 0) {
                 read_fd = fd;
@@ -1600,12 +1633,20 @@ int32_t syscall_file_pipe(int32_t fds_out[2])
             }
         }
     }
-
-    if (read_fd < 0 || write_fd < 0) {
+    if (pipe_idx < 0 || read_fd < 0 || write_fd < 0) {
         spinlock_unlock(&g_file_table_lock);
         irq_restore(irq_flags);
+        free(data);
         return (int32_t)OS_STATUS_LIMIT_REACHED;
     }
+
+    kernel_pipe_t *pipe = &g_pipes[pipe_idx];
+    memset(pipe, 0, sizeof(*pipe));
+    spinlock_init(&pipe->lock);
+    pipe->data = data;
+    pipe->reader_count = 1u;
+    pipe->writer_count = 1u;
+    pipe->in_use = 1;
 
     memset(&g_files[read_fd], 0, sizeof(g_files[read_fd]));
     g_files[read_fd].used = 2;
@@ -1621,25 +1662,6 @@ int32_t syscall_file_pipe(int32_t fds_out[2])
 
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
-
-    kernel_pipe_t *pipe = &g_pipes[pipe_idx];
-    memset(pipe, 0, sizeof(*pipe));
-    spinlock_init(&pipe->lock);
-    pipe->data = (uint8_t *)malloc(PIPE_BUF_SIZE);
-    if (pipe->data == NULL) {
-        irq_flags = irq_save_disable();
-        spinlock_lock(&g_file_table_lock);
-        memset(&g_files[read_fd], 0, sizeof(g_files[read_fd]));
-        memset(&g_files[write_fd], 0, sizeof(g_files[write_fd]));
-        g_files[read_fd].open_index = -1;
-        g_files[write_fd].open_index = -1;
-        spinlock_unlock(&g_file_table_lock);
-        irq_restore(irq_flags);
-        return (int32_t)OS_STATUS_LIMIT_REACHED;
-    }
-    pipe->in_use = 1;
-    pipe->reader_count = 1u;
-    pipe->writer_count = 1u;
 
     fds_out[0] = read_fd;
     fds_out[1] = write_fd;
@@ -1682,9 +1704,11 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
         /* Read before looking at the ring, so a write that lands during this
          * iteration cancels the sleep below rather than being missed. */
         uint64_t generation = poll_wait_generation();
+        const uint64_t rseq = poll_wait_chan_seq(&pipe->rchan);
         uint64_t irq_flags = irq_save_disable();
         spinlock_lock(&pipe->lock);
 
+        const bool was_full = pipe->count >= PIPE_BUF_SIZE;
         uint64_t bytes_read = 0;
         while (bytes_read < len && pipe->count > 0) {
             buffer[bytes_read++] = pipe->data[pipe->read_pos];
@@ -1697,8 +1721,15 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
         irq_restore(irq_flags);
 
         if (bytes_read > 0u) {
-            /* Draining makes the write end writable again. */
-            poll_wait_notify();
+            /* Draining makes room: wake a writer blocked on this pipe. A
+             * poller waiting for POLLOUT can only be parked on a pipe that
+             * was full when it looked, so the global notify is needed only
+             * then -- every read of a Wine server reply used to wake every
+             * parked thread in the system. */
+            poll_wait_notify_chan(&pipe->wchan);
+            if (was_full) {
+                poll_wait_notify();
+            }
             return (int64_t)bytes_read;
         }
         /* An empty pipe is only end-of-file once every writer has closed.
@@ -1725,7 +1756,8 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
          * pipe) kept a CPU spinning. The registration made here is what lets
          * the writer's poll_wait_notify() cut the sleep short. */
         if (PROCESS_ABI_IS_LINUX(process_get_current_abi_mode())) {
-            (void)poll_wait_park(generation, 20u);
+            (void)generation;
+            (void)poll_wait_park_chan(&pipe->rchan, rseq, 20u);
             return -11;
         }
         /* Cut short by syscall_pipe_write()'s poll_wait_notify(), so the 1 ms
@@ -1756,11 +1788,12 @@ static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
          * byte: for a 4 KiB pipe carrying tens of KB this is the difference
          * between one round trip per millisecond and one per read. */
         uint64_t generation = poll_wait_generation();
+        const uint64_t wseq = poll_wait_chan_seq(&pipe->wchan);
         if (waited_ms != 0u &&
             PROCESS_ABI_IS_LINUX(process_get_current_abi_mode())) {
-            /* Same as the read side: park once, then let the Linux layer
-             * sleep and restart the write rather than spin here. */
-            (void)poll_wait_park(generation, 20u);
+            /* Same as the read side: park once (on this pipe), then let the
+             * Linux layer sleep and restart the write rather than spin. */
+            (void)poll_wait_park_chan(&pipe->wchan, wseq, 20u);
             return -11;
         }
         (void)poll_wait_park(generation, 1u);
@@ -1790,6 +1823,8 @@ static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
         irq_restore(irq_flags);
 
         if (bytes_written > 0u) {
+            poll_wait_notify_chan(&pipe->rchan);
+            poll_wait_notify();
             return (int64_t)bytes_written;
         }
     }
@@ -1829,7 +1864,9 @@ static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t le
     irq_restore(irq_flags);
 
     if (bytes_written > 0u) {
-        /* The read end is now readable: cancel the reader's poll sleep. */
+        /* The read end is now readable: wake a reader blocked on this pipe,
+         * and pollers (poll/epoll/select park globally). */
+        poll_wait_notify_chan(&pipe->rchan);
         poll_wait_notify();
         return (int64_t)bytes_written;
     }

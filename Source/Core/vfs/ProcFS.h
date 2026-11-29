@@ -35,3 +35,8 @@ int32_t procfs_parse_fd_path(const char *path);
 /* Per-process descriptor numbering for /proc/<pid>/fd -- see ProcFS.c. */
 void procfs_set_fd_hooks(int32_t (*translate)(int32_t pid, int32_t fd),
                          int32_t (*next)(int32_t pid, int32_t after));
+
+/* /proc/net/<name> (and /proc/self/net/<name>): the Linux layer knows the
+ * interfaces as Linux programs see them, so it generates these files. */
+void procfs_set_net_hook(bool (*gen)(const char *name, char *buf, uint32_t cap,
+                                     uint32_t *size_out));
