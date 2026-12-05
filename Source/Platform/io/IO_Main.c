@@ -1,8 +1,6 @@
 #include "IO_Main.h"
 #include "IO_Stats.h"
 #include "Block_Cache.h"
-#include "Protocol/ATA/Protocol_ATA.h"
-#include "Protocol/USB_MassStorage/Protocol_USB_MassStorage.h"
 #include "Drivers/Module/BlockManager.h"
 #include "Drivers/Module/DeviceRegistry.h"
 #include "Drivers/Module/DriverManager.h"
@@ -54,18 +52,15 @@ static uint64_t module_block_get_total_bytes(void)
     return info.block_count * info.logical_block_size;
 }
 
+/* Every disk is reached through the block driver modules registered with
+ * BlockManager (AHCI, ATA, NVMe, VirtIO-Blk, USB mass storage): the kernel
+ * itself speaks no storage protocol. The table form is kept so a transport
+ * that has to be reached some other way can still be added beside it. */
 static const block_device_t g_block_devices[] = {
     { "block",  "Modular block device",  IO_PROTOCOL_TYPE_NONE,
       module_block_init, module_block_read, module_block_write,
       module_block_is_working, module_block_get_device_count,
       module_block_select_device, module_block_get_total_bytes },
-    { "usb_ms", "USB Mass Storage",      IO_PROTOCOL_TYPE_USB_MASS_STORAGE,
-      usb_ms_init, usb_ms_read, usb_ms_write,
-      usb_ms_is_working, usb_ms_get_device_count,
-      usb_ms_select_device, usb_ms_get_total_bytes },
-    { "ata",    "ATA disk",              IO_PROTOCOL_TYPE_ATA,
-      ata_init, ata_read, ata_write, ata_is_working,
-      ata_get_device_count, ata_select_device, ata_get_total_bytes },
 };
 
 #define IO_MAX_DISKS 16

@@ -126,6 +126,30 @@ static void sysfs_slot_name(const sysfs_pci_t *pci, char *out, uint32_t cap)
              (uint32_t)pci->dev, (uint32_t)pci->func);
 }
 
+/* A bus-layer PCI function as sysfs reports it. */
+static void sysfs_fill_pci(const pci_device_t *dev, sysfs_pci_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->domain = 0u;
+    out->bus = dev->bus;
+    out->dev = dev->device;
+    out->func = dev->func;
+    out->vendor = dev->vendor_id;
+    out->device = dev->device_id;
+    out->revision = dev->revision;
+    /* subsystem_vendor/device live at 0x2C; the bus layer's scan does not
+     * keep them, and libdrm treats an absent pair as an error only if the
+     * read itself fails -- fall back to the device IDs if the register
+     * reads back blank (some devices do not implement it). */
+    uint32_t sub = pci_read_config(dev->bus, dev->device, dev->func, 0x2Cu);
+    out->subvendor = (uint16_t)(sub & 0xFFFFu);
+    out->subdevice = (uint16_t)((sub >> 16) & 0xFFFFu);
+    if (out->subvendor == 0u || out->subvendor == 0xFFFFu) {
+        out->subvendor = dev->vendor_id;
+        out->subdevice = dev->device_id;
+    }
+}
+
 /* Walk the PCI devices the bus layer enumerated (driver_module_critical, well
  * before fs_init) and pick the display controller -- base class 0x03, which is
  * what QEMU's virtio-gpu and stdvga both report. Its slot and IDs are what
@@ -139,26 +163,30 @@ static bool sysfs_locate_display_pci(sysfs_pci_t *out)
         if (dev == NULL || dev->class_code != 0x03u) {
             continue;
         }
-        memset(out, 0, sizeof(*out));
-        out->domain = 0u;
-        out->bus = dev->bus;
-        out->dev = dev->device;
-        out->func = dev->func;
-        out->vendor = dev->vendor_id;
-        out->device = dev->device_id;
-        out->revision = dev->revision;
-        /* subsystem_vendor/device live at 0x2C; the bus layer's scan does not
-         * keep them, and libdrm treats an absent pair as an error only if the
-         * read itself fails -- fall back to the device IDs if the register
-         * reads back blank (some devices do not implement it). */
-        uint32_t sub = pci_read_config(dev->bus, dev->device, dev->func, 0x2Cu);
-        out->subvendor = (uint16_t)(sub & 0xFFFFu);
-        out->subdevice = (uint16_t)((sub >> 16) & 0xFFFFu);
-        if (out->subvendor == 0u || out->subvendor == 0xFFFFu) {
-            out->subvendor = dev->vendor_id;
-            out->subdevice = dev->device_id;
-        }
+        sysfs_fill_pci(dev, out);
         return true;
+    }
+    return false;
+}
+
+/* The PCI function behind the render engine, as its driver names it
+ * (driver_display_t.gpu_get_pci_location). */
+static bool sysfs_locate_render_pci(const driver_display_t *gpu,
+                                    sysfs_pci_t *out)
+{
+    uint8_t bus = 0u, device = 0u, function = 0u;
+    if (gpu == NULL || gpu->gpu_get_pci_location == NULL ||
+        !gpu->gpu_get_pci_location(&bus, &device, &function)) {
+        return false;
+    }
+    uint32_t count = pci_get_device_count();
+    for (uint32_t i = 0; i < count; ++i) {
+        const pci_device_t *dev = pci_get_device(i);
+        if (dev != NULL && dev->bus == bus && dev->device == device &&
+            dev->func == function) {
+            sysfs_fill_pci(dev, out);
+            return true;
+        }
     }
     return false;
 }
@@ -166,35 +194,6 @@ static bool sysfs_locate_display_pci(sysfs_pci_t *out)
 /* Used when the bus layer has not enumerated anything (a build without the
  * PCI module, or a machine with no display class device). The identity is
  * unknown -- zeros so consumers do not mistake it for a real device. */
-static bool sysfs_locate_virtio_gpu(sysfs_pci_t *out)
-{
-    uint32_t count = pci_get_device_count();
-    for (uint32_t i = 0; i < count; ++i) {
-        const pci_device_t *dev = pci_get_device(i);
-        if (dev == NULL || dev->vendor_id != 0x1AF4u ||
-            dev->device_id != 0x1050u) {
-            continue;
-        }
-        memset(out, 0, sizeof(*out));
-        out->domain = 0u;
-        out->bus = dev->bus;
-        out->dev = dev->device;
-        out->func = dev->func;
-        out->vendor = dev->vendor_id;
-        out->device = dev->device_id;
-        out->revision = dev->revision;
-        uint32_t sub = pci_read_config(dev->bus, dev->device, dev->func, 0x2Cu);
-        out->subvendor = (uint16_t)(sub & 0xFFFFu);
-        out->subdevice = (uint16_t)((sub >> 16) & 0xFFFFu);
-        if (out->subvendor == 0u || out->subvendor == 0xFFFFu) {
-            out->subvendor = dev->vendor_id;
-            out->subdevice = dev->device_id;
-        }
-        return true;
-    }
-    return false;
-}
-
 static void sysfs_default_pci(sysfs_pci_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -335,21 +334,23 @@ void sysfs_publish_drm_nodes(void)
     if (display_driver == NULL) display_driver = "implus-display";
 
     /* Mesa chooses its DRI driver from drmGetVersion() and verifies the
-     * PCI identity through sysfs. The render node may therefore name a
-     * VirtIO GPU even when Intel (or another module) owns physical scanout. */
+     * PCI identity through sysfs. The render node therefore names the render
+     * engine's own driver and PCI function -- as that driver gives them --
+     * even when another module owns physical scanout. */
     sysfs_pci_t render_pci = display_pci;
     const char *render_driver = display_driver;
     (void)display_init_3d_backend();
-    if (display_get_3d_driver() != NULL &&
-        sysfs_locate_virtio_gpu(&render_pci)) {
-        render_driver = "virtio_gpu";
+    const driver_display_t *gpu = display_get_3d_driver();
+    if (gpu != NULL && gpu->gpu_drm_name != NULL &&
+        sysfs_locate_render_pci(gpu, &render_pci)) {
+        render_driver = gpu->gpu_drm_name;
     }
 
-    /* With a virgl backend card0 speaks virtio_gpu too (DRM_Kms.c forwards
-     * its GEM/VIRTGPU ioctls to the render backend, as Linux's virtio_gpu
-     * card node does). It has to say so here as well: Xorg's glamor builds
-     * its GBM device on card0, Mesa picks the driver from this PCI identity,
-     * and glamor's DRI3Open hands that same card0 to every GL client. */
+    /* With a render backend card0 speaks its driver too (DRM_Kms.c forwards
+     * its GEM and driver ioctls to the render backend, as Linux's card node
+     * does). It has to say so here as well: Xorg's glamor builds its GBM
+     * device on card0, Mesa picks the driver from this PCI identity, and
+     * glamor's DRI3Open hands that same card0 to every GL client. */
     if (render_driver != display_driver) {
         display_pci = render_pci;
         display_driver = render_driver;

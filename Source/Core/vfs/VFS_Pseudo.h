@@ -2,7 +2,7 @@
 
 /*
  * VFS_Pseudo -- the VFS layer's own list of in-kernel pseudo filesystems
- * (devfs, tmpfs, procfs, etcfs) and the DRM/KMS shim, plus the fixed mount
+ * (devfs, tmpfs, procfs, sysfs) and the DRM/KMS shim, plus the fixed mount
  * points they occupy.
  *
  * This used to be an open-coded run of devfs_init()/tmpfs_init()/... calls

@@ -36,7 +36,6 @@
 #include "kernel/config.h"
 
 int64_t write(int fd, const void *buf, uint64_t count);
-#include "Platform/rtc/RTC.h"
 #include "kernel/status.h"
 #include "mmu/Paging_Main.h"
 #include "MemoryManagement/Memory_Main.h"
@@ -116,6 +115,10 @@ typedef struct {
     uint64_t base;
     uint64_t length;
 } linux_iovec_t;
+
+/* readv(2)/writev(2) on an AF_INET socket (defined with sendmsg/recvmsg). */
+static int64_t linux_inet_readv(int32_t fd, uint64_t iov, int32_t iovcnt);
+static int64_t linux_inet_writev(int32_t fd, uint64_t iov, int32_t iovcnt);
 
 typedef struct {
     uint64_t current;
@@ -302,6 +305,12 @@ int64_t syscall_readv(int32_t fd, uint64_t iov, int32_t iovcnt)
         }
         return (int64_t)total;
     }
+    /* AF_INET: socket fds are outside the file table, so this used to fall
+     * through to syscall_file_read() and fail with EINVAL (read() had the
+     * same gap once; see linux_read()). */
+    if (syscall_socket_fd_in_range(fd)) {
+        return linux_inet_readv(fd, iov, iovcnt);
+    }
     /* Same rule write() uses: a standard descriptor is the console only while
      * nothing is bound to it. Treating every fd <= 2 as the console is wrong
      * the moment a process puts a real file there, which is exactly what a
@@ -394,6 +403,16 @@ static int64_t linux_writev_from(int32_t fd, uint64_t iov, int32_t iovcnt,
             }
         }
         return (int64_t)total;
+    }
+
+    /* AF_INET writev(): fell through to syscall_file_write() and failed with
+     * EINVAL. Rust's tokio/hyper/rustls stack sends every TLS record this way
+     * (poll_write_vectored), so no HTTPS request from such a program -- the
+     * Discord installer's, for one -- ever left the machine: "Connect,
+     * Os { code: 22, kind: InvalidInput }". `skip` only ever comes from a
+     * restarted pipe write. */
+    if (syscall_socket_fd_in_range(fd)) {
+        return linux_inet_writev(fd, iov, iovcnt);
     }
 
     for (int32_t index = 0; index < iovcnt; ++index) {
@@ -628,20 +647,15 @@ static int64_t lx_prime_publish(uint64_t arg)
 
 /* ---- fence descriptors carried inside ioctl arguments --------------------
  *
- * The same gap as PRIME, for sync_files (GPU fence fds):
- *   DRM_IOCTL_VIRTGPU_EXECBUFFER  fence_fd (offset 28): in-fence when
- *                                 FENCE_FD_IN, out-fence when FENCE_FD_OUT
+ * The same gap as PRIME, for sync_files (GPU fence fds) in the generic UAPI:
  *   SYNC_IOC_MERGE                fd2 in (offset 32), fence out (offset 36)
  *   DMA_BUF_IOCTL_EXPORT_SYNC_FILE fd out (offset 4)
  *   DMA_BUF_IOCTL_IMPORT_SYNC_FILE fd in (offset 4)
  * Inputs are rewritten to global numbers for the call and restored after;
  * outputs are published into the caller's table like PRIME exports. Every
- * one is created O_CLOEXEC, as Linux's are. */
-#define LX_VIRTGPU_EXECBUF_NR    0x42u
-#define LX_EXECBUF_FLAGS_OFF     0u
-#define LX_EXECBUF_FENCE_OFF     28u
-#define LX_EXECBUF_FENCE_FD_IN   0x01u
-#define LX_EXECBUF_FENCE_FD_OUT  0x02u
+ * one is created O_CLOEXEC, as Linux's are. Fence fds inside a GPU driver's
+ * own commands (virtio_gpu EXECBUFFER) are the driver's layout, so they are
+ * mapped where the driver asks for them instead (drm_set_fd_hooks, below). */
 #define LX_SYNC_IOC_TYPE         0x3Eu /* '>' */
 #define LX_SYNC_MERGE_NR         3u
 #define LX_SYNC_MERGE_FD2_OFF    32u
@@ -696,23 +710,6 @@ static int64_t lx_ioctl_fence_fds(int32_t fd, uint64_t request, uint64_t arg,
     *handled = 1;
     uint32_t saved = 0u;
     int64_t rc;
-    if (lx_ioctl_is(request, LX_DRM_IOCTL_BASE, LX_VIRTGPU_EXECBUF_NR)) {
-        uint32_t flags = 0u;
-        if (lx_prime_get(arg, LX_EXECBUF_FLAGS_OFF, &flags) < 0) {
-            return LINUX_EFAULT;
-        }
-        int in = (flags & LX_EXECBUF_FENCE_FD_IN) != 0u;
-        int out = (flags & LX_EXECBUF_FENCE_FD_OUT) != 0u;
-        if (!in && !out) { *handled = 0; return 0; }
-        if (in) {
-            rc = lx_ioctl_fd_in(arg, LX_EXECBUF_FENCE_OFF, &saved);
-            if (rc < 0) return rc;
-        }
-        rc = syscall_file_ioctl(fd, request, arg);
-        if (rc == 0 && out) return lx_ioctl_fd_out(arg, LX_EXECBUF_FENCE_OFF);
-        if (in) (void)lx_prime_set(arg, LX_EXECBUF_FENCE_OFF, saved);
-        return rc;
-    }
     if (lx_ioctl_is(request, LX_SYNC_IOC_TYPE, LX_SYNC_MERGE_NR)) {
         rc = lx_ioctl_fd_in(arg, LX_SYNC_MERGE_FD2_OFF, &saved);
         if (rc < 0) return rc;
@@ -2201,13 +2198,16 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
      * fork() unusable -- see Core/memory/FileMap.c. Below the threshold the
      * proven eager path is kept: small mappings are cheap, and it bounds how
      * many records the (shared) filemap table has to hold. */
-    /* A read-only MAP_SHARED mapping of a file on read-only media takes the
-     * same path: nothing can write the file, so it reads exactly like a
-     * private mapping, and FileMap can then share its pages between
-     * processes. Chromium maps resources.pak and icudtl.dat (33 MB) that
-     * way in every one of its processes; the eager path below copied all of
-     * it into each. A shared mapping of a file that can change keeps the
-     * eager path, which flushes writes back. */
+    /* A read-only MAP_SHARED mapping of a file on the boot disk (or any
+     * block-device filesystem, syscall_file_mmap_identity()) takes the same
+     * path: it cannot write the file, so it reads like a private mapping,
+     * and FileMap can then share its pages between processes. Chromium maps
+     * resources.pak and icudtl.dat (33 MB) that way in every one of its
+     * processes; the eager path below copied all of it into each. Pages
+     * already mapped keep the bytes they were read with if another program
+     * rewrites the file -- the eager path's copy at mmap() time did no
+     * better. A writable shared mapping keeps the eager path, which flushes
+     * writes back, and so does a shared mapping of a tmpfs file. */
     if (length >= LINUX_MMAP_LAZY_MIN_BYTES &&
         ((flags & LINUX_MAP_SHARED) == 0u || (prot & LINUX_PROT_WRITE) == 0u)) {
         int32_t pid = process_get_current_pid();
@@ -4421,6 +4421,12 @@ static int64_t linux_socket_connect(uint64_t fd, uint64_t addr_ptr,
         rc = unix_socket_connect((int32_t)fd, path);
         return rc < 0 ? LINUX_ENOENT : rc;
     }
+    if (family == 0u /* AF_UNSPEC */ &&
+        syscall_socket_get_type((int32_t)fd) == (int32_t)LINUX_SOCK_DGRAM) {
+        /* Dissolve the association. glibc's getaddrinfo() does this between
+         * the addresses it probes for their source address. */
+        return syscall_socket_disconnect((int32_t)fd) == 0 ? 0 : LINUX_EINVAL;
+    }
     uint32_t ip;
     uint16_t port;
     rc = linux_copy_sockaddr_in(addr_ptr, &ip, &port);
@@ -4698,19 +4704,20 @@ typedef struct {
     uint64_t iov_len;
 } linux_iovec_inet_t;
 
-static int64_t linux_inet_recvmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
+/* One receive into the vectors at `iov_ptr`: a whole datagram for UDP, up
+ * to one staging buffer of the stream for TCP. *src_ip / *src_port get the
+ * sender. */
+static int64_t linux_inet_recv_iov(uint64_t fd, uint64_t iov_ptr,
+                                   uint64_t iovlen, uint64_t flags,
+                                   uint32_t *src_ip, uint16_t *src_port)
 {
-    linux_msghdr_inet_t msg;
-    if (copy_from_user(&msg, (const void *)(uintptr_t)msg_ptr, sizeof(msg)) != 0u) {
-        return LINUX_EFAULT;
-    }
-    if (msg.msg_iovlen > 1024u) {
+    if (iovlen > 1024u) {
         return LINUX_EINVAL;
     }
     uint64_t want = 0u;
-    for (uint64_t i = 0; i < msg.msg_iovlen && want < LINUX_INET_MSG_STAGING; ++i) {
+    for (uint64_t i = 0; i < iovlen && want < LINUX_INET_MSG_STAGING; ++i) {
         linux_iovec_inet_t iov;
-        if (copy_from_user(&iov, (const void *)(uintptr_t)(msg.msg_iov + i * sizeof(iov)),
+        if (copy_from_user(&iov, (const void *)(uintptr_t)(iov_ptr + i * sizeof(iov)),
                            sizeof(iov)) != 0u) {
             return LINUX_EFAULT;
         }
@@ -4721,10 +4728,8 @@ static int64_t linux_inet_recvmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
     }
 
     uint8_t staging[LINUX_INET_MSG_STAGING];
-    uint32_t src_ip = 0u;
-    uint16_t src_port = 0u;
     int64_t got = (int64_t)syscall_socket_recvfrom_flags(
-        (int32_t)fd, staging, (uint16_t)want, &src_ip, &src_port,
+        (int32_t)fd, staging, (uint16_t)want, src_ip, src_port,
         (flags & LINUX_MSG_PEEK) != 0u ? SYSCALL_SOCKET_RECV_PEEK : 0u);
     if (got == 0 && want != 0u && (flags & 0x40u /* MSG_DONTWAIT */) != 0u &&
         syscall_socket_get_type((int32_t)fd) == (int32_t)LINUX_SOCK_DGRAM) {
@@ -4735,9 +4740,9 @@ static int64_t linux_inet_recvmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
     }
 
     uint64_t done = 0u;
-    for (uint64_t i = 0; i < msg.msg_iovlen && done < (uint64_t)got; ++i) {
+    for (uint64_t i = 0; i < iovlen && done < (uint64_t)got; ++i) {
         linux_iovec_inet_t iov;
-        if (copy_from_user(&iov, (const void *)(uintptr_t)(msg.msg_iov + i * sizeof(iov)),
+        if (copy_from_user(&iov, (const void *)(uintptr_t)(iov_ptr + i * sizeof(iov)),
                            sizeof(iov)) != 0u) {
             return LINUX_EFAULT;
         }
@@ -4748,6 +4753,23 @@ static int64_t linux_inet_recvmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
         }
         done += n;
     }
+    return (int64_t)done;
+}
+
+static int64_t linux_inet_recvmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
+{
+    linux_msghdr_inet_t msg;
+    if (copy_from_user(&msg, (const void *)(uintptr_t)msg_ptr, sizeof(msg)) != 0u) {
+        return LINUX_EFAULT;
+    }
+    uint32_t src_ip = 0u;
+    uint16_t src_port = 0u;
+    int64_t got = linux_inet_recv_iov(fd, msg.msg_iov, msg.msg_iovlen, flags,
+                                      &src_ip, &src_port);
+    if (got < 0) {
+        return got;
+    }
+    const uint64_t done = (uint64_t)got;
 
     uint32_t namelen = 0u;
     if (msg.msg_name != 0u && msg.msg_namelen >= sizeof(linux_sockaddr_in_t)) {
@@ -4770,20 +4792,21 @@ static int64_t linux_inet_recvmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
     return (int64_t)done;
 }
 
-static int64_t linux_inet_sendmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
+/* One send gathered from the vectors at `iov_ptr`: a whole datagram for UDP
+ * (to dst_ip:dst_port, or the connected peer when both are 0), up to one
+ * staging buffer of the stream for TCP. */
+static int64_t linux_inet_send_iov(uint64_t fd, uint64_t iov_ptr,
+                                   uint64_t iovlen, uint64_t flags,
+                                   uint32_t dst_ip, uint16_t dst_port)
 {
-    linux_msghdr_inet_t msg;
-    if (copy_from_user(&msg, (const void *)(uintptr_t)msg_ptr, sizeof(msg)) != 0u) {
-        return LINUX_EFAULT;
-    }
-    if (msg.msg_iovlen > 1024u) {
+    if (iovlen > 1024u) {
         return LINUX_EINVAL;
     }
     uint8_t staging[LINUX_INET_MSG_STAGING];
     uint64_t len = 0u;
-    for (uint64_t i = 0; i < msg.msg_iovlen && len < LINUX_INET_MSG_STAGING; ++i) {
+    for (uint64_t i = 0; i < iovlen && len < LINUX_INET_MSG_STAGING; ++i) {
         linux_iovec_inet_t iov;
-        if (copy_from_user(&iov, (const void *)(uintptr_t)(msg.msg_iov + i * sizeof(iov)),
+        if (copy_from_user(&iov, (const void *)(uintptr_t)(iov_ptr + i * sizeof(iov)),
                            sizeof(iov)) != 0u) {
             return LINUX_EFAULT;
         }
@@ -4793,14 +4816,6 @@ static int64_t linux_inet_sendmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
             return LINUX_EFAULT;
         }
         len += n;
-    }
-    uint32_t dst_ip = 0u;
-    uint16_t dst_port = 0u;
-    if (msg.msg_name != 0u && msg.msg_namelen != 0u) {
-        int64_t rc = linux_copy_sockaddr_in(msg.msg_name, &dst_ip, &dst_port);
-        if (rc < 0) {
-            return rc;
-        }
     }
     if (syscall_socket_get_type((int32_t)fd) == (int32_t)LINUX_SOCK_STREAM) {
         if (len == 0u) {
@@ -4813,6 +4828,91 @@ static int64_t linux_inet_sendmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
      * it for UDP, and every UDP sendmsg()/sendmmsg() used to fail with EIO. */
     return (int64_t)syscall_socket_sendto_kernel((int32_t)fd, staging,
                                                  (uint16_t)len, dst_ip, dst_port);
+}
+
+static int64_t linux_inet_sendmsg(uint64_t fd, uint64_t msg_ptr, uint64_t flags)
+{
+    linux_msghdr_inet_t msg;
+    if (copy_from_user(&msg, (const void *)(uintptr_t)msg_ptr, sizeof(msg)) != 0u) {
+        return LINUX_EFAULT;
+    }
+    uint32_t dst_ip = 0u;
+    uint16_t dst_port = 0u;
+    if (msg.msg_name != 0u && msg.msg_namelen != 0u) {
+        int64_t rc = linux_copy_sockaddr_in(msg.msg_name, &dst_ip, &dst_port);
+        if (rc < 0) {
+            return rc;
+        }
+    }
+    return linux_inet_send_iov(fd, msg.msg_iov, msg.msg_iovlen, flags,
+                               dst_ip, dst_port);
+}
+
+/* readv(2)/writev(2) on an AF_INET socket are recv()/send() into and out of
+ * the vectors. On a stream each vector goes straight to the socket in turn
+ * (no staging copy: TLS records are larger than one), stopping at the first
+ * short transfer the way read()/write() report one; a datagram is a single
+ * recvmsg()/sendmsg() over all of them. The dispatcher turns EAGAIN on a
+ * blocking socket into a wait, as for read()/write(). */
+static int64_t linux_inet_readv(int32_t fd, uint64_t iov, int32_t iovcnt)
+{
+    if (syscall_socket_get_type(fd) != (int32_t)LINUX_SOCK_STREAM) {
+        return linux_inet_recv_iov((uint64_t)fd, iov, (uint64_t)iovcnt, 0u,
+                                   NULL, NULL);
+    }
+    uint64_t total = 0u;
+    for (int32_t index = 0; index < iovcnt; ++index) {
+        linux_iovec_t vector;
+        if (copy_from_user(&vector, (const linux_iovec_t *)(uintptr_t)iov + index,
+                           sizeof(vector)) != 0u) {
+            return total != 0u ? (int64_t)total : LINUX_EFAULT;
+        }
+        uint64_t offset = 0u;
+        while (offset < vector.length) {
+            uint64_t want = vector.length - offset;
+            if (want > 65535u) want = 65535u; /* linux_socket_recvfrom()'s cap */
+            int64_t got = linux_socket_recvfrom((uint64_t)fd, vector.base + offset,
+                                                want, 0u, 0u, 0u);
+            if (got < 0) return total != 0u ? (int64_t)total : got;
+            if (got == 0) return (int64_t)total;
+            offset += (uint64_t)got;
+            total += (uint64_t)got;
+            if ((uint64_t)got < want) return (int64_t)total;
+        }
+    }
+    return (int64_t)total;
+}
+
+static int64_t linux_inet_writev(int32_t fd, uint64_t iov, int32_t iovcnt)
+{
+    if (syscall_socket_get_type(fd) != (int32_t)LINUX_SOCK_STREAM) {
+        return linux_inet_send_iov((uint64_t)fd, iov, (uint64_t)iovcnt, 0u,
+                                   0u, 0u);
+    }
+    uint64_t total = 0u;
+    for (int32_t index = 0; index < iovcnt; ++index) {
+        linux_iovec_t vector;
+        if (copy_from_user(&vector, (const linux_iovec_t *)(uintptr_t)iov + index,
+                           sizeof(vector)) != 0u) {
+            return total != 0u ? (int64_t)total : LINUX_EFAULT;
+        }
+        uint64_t offset = 0u;
+        while (offset < vector.length) {
+            uint64_t want = vector.length - offset;
+            if (want > 65535u) want = 65535u; /* linux_socket_sendto()'s cap */
+            /* Once something has gone out, a broken pipe is reported as the
+             * short count, without SIGPIPE (MSG_NOSIGNAL), as Linux does. */
+            int64_t sent = linux_socket_sendto((uint64_t)fd, vector.base + offset,
+                                               want,
+                                               total != 0u ? 0x4000u : 0u,
+                                               0u, 0u);
+            if (sent < 0) return total != 0u ? (int64_t)total : sent;
+            offset += (uint64_t)sent;
+            total += (uint64_t)sent;
+            if ((uint64_t)sent < want) return (int64_t)total;
+        }
+    }
+    return (int64_t)total;
 }
 
 static int64_t linux_socket_setsockopt(uint64_t fd, uint64_t level,
@@ -7195,10 +7295,25 @@ static int64_t lx_fd_post(uint64_t num, const uint64_t *orig, int64_t result,
 
 /* Registered once, with the compat layer: the fd table has to follow
  * processes through fork/exit and be consulted by SCM_RIGHTS and /proc. */
+/* A GPU driver's fence fd (driver_drm_services_t.sync_file_*): the caller's
+ * number in, a close-on-exec number of its own out. */
+static int32_t lx_drm_fd_install(int32_t g)
+{
+    if (!lx_current_is_linux()) {
+        return g;
+    }
+    int32_t u = lxfd_install(g, 1, 0);
+    if (u < 0) {
+        (void)linux_close_global(g);
+    }
+    return u;
+}
+
 static void lx_fd_hooks_register(void)
 {
     process_register_lifecycle_hooks(lx_fork_hook, lx_exit_hook);
     unix_socket_set_fd_hooks(lx_scm_resolve, lx_scm_install);
+    drm_set_fd_hooks(lx_scm_resolve, lx_drm_fd_install);
     procfs_set_fd_hooks(lx_procfs_translate, lx_procfs_next);
     procfs_set_net_hook(linux_netif_procfs);
 }
@@ -7536,9 +7651,18 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
         }
 
-        case LINUX_SYS_READV:
+        case LINUX_SYS_READV: {
+            int should_switch = 0;
             result = syscall_readv((int32_t)arg1, arg2, (int32_t)arg3);
+            /* As read(): a blocking socket or pipe waits, it does not report
+             * EAGAIN. */
+            linux_unix_block_retry(lx_gen, (int32_t)arg1, &result, &should_switch,
+                                   &request_restart);
+            if (should_switch) {
+                request_switch = 1;
+            }
             break;
+        }
 
         case LINUX_SYS_WRITEV:
             if (linux_is_blocking_pipe((int32_t)arg1)) {
@@ -7551,7 +7675,16 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 }
                 break;
             }
-            result = syscall_writev((int32_t)arg1, arg2, (int32_t)arg3);
+            {
+                int should_switch = 0;
+                result = syscall_writev((int32_t)arg1, arg2, (int32_t)arg3);
+                /* As write(): a full send buffer on a blocking socket waits. */
+                linux_unix_block_retry(lx_gen, (int32_t)arg1, &result,
+                                       &should_switch, &request_restart);
+                if (should_switch) {
+                    request_switch = 1;
+                }
+            }
             break;
 
         case LINUX_SYS_ACCESS: {
@@ -8202,37 +8335,69 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
 
         case LINUX_SYS_TIMERFD_CREATE: {
-            (void)arg1;
-            (void)arg2;
-            result = (int64_t)syscall_file_create_timerfd();
-            break;
-        }
-
-        case LINUX_SYS_TIMERFD_SETTIME: {
-            struct {
-                int64_t sec;
-                int64_t nsec;
-            } it_value;
-            struct {
-                int64_t sec;
-                int64_t nsec;
-            } it_interval;
-            if (copy_from_user(&it_value, (const void *)(uintptr_t)arg3,
-                               sizeof(it_value)) != 0u ||
-                copy_from_user(&it_interval, (const void *)(uintptr_t)arg4,
-                               sizeof(it_interval)) != 0u) {
-                result = LINUX_EFAULT;
-                break;
-            }
-            if (it_value.nsec < 0 || it_value.nsec >= 1000000000LL ||
-                it_interval.nsec < 0 || it_interval.nsec >= 1000000000LL) {
+            /* CLOCK_REALTIME 0, MONOTONIC 1, BOOTTIME 7, REALTIME_ALARM 8,
+             * BOOTTIME_ALARM 9. The clock only matters for an absolute
+             * deadline; BOOTTIME is MONOTONIC here (no suspend). */
+            int32_t clockid = (int32_t)arg1;
+            if (clockid != 0 && clockid != 1 && clockid != 7 &&
+                clockid != 8 && clockid != 9) {
                 result = LINUX_EINVAL;
                 break;
             }
+            (void)arg2;
+            result = (int64_t)syscall_file_create_timerfd(clockid == 0 ||
+                                                          clockid == 8);
+            break;
+        }
+
+        /* struct itimerspec is { it_interval; it_value; } -- the interval
+         * first -- and timerfd_settime(fd, flags, new, old) / timerfd_gettime
+         * (fd, cur) each take one. These used to read it_value from the
+         * first half of `new` (the interval: zero for a one-shot timer, so
+         * the timer was disarmed instead of armed) and it_interval from the
+         * `old` output buffer, ignore TFD_TIMER_ABSTIME and fail a NULL
+         * `old` with EFAULT. Rust's `polling` crate (calloop, winit's X11
+         * loop) arms a one-shot timerfd for every finite wait and then calls
+         * epoll_wait(-1): Discord's installer window waited for ever on
+         * "Checking for updates..." and "Starting...", its spinner frozen. */
+        case LINUX_SYS_TIMERFD_SETTIME: {
+            typedef struct { int64_t sec; int64_t nsec; } lx_timespec_t;
+            struct { lx_timespec_t interval; lx_timespec_t value; } spec, old;
+            if ((arg2 & ~(uint64_t)3u) != 0u) { /* ABSTIME 1, CANCEL_ON_SET 2 */
+                result = LINUX_EINVAL;
+                break;
+            }
+            if (copy_from_user(&spec, (const void *)(uintptr_t)arg3,
+                               sizeof(spec)) != 0u) {
+                result = LINUX_EFAULT;
+                break;
+            }
+            if (spec.value.sec < 0 || spec.interval.sec < 0 ||
+                spec.value.nsec < 0 || spec.value.nsec >= 1000000000LL ||
+                spec.interval.nsec < 0 || spec.interval.nsec >= 1000000000LL) {
+                result = LINUX_EINVAL;
+                break;
+            }
+            if (arg4 != 0u) {
+                uint64_t vs = 0, vn = 0, is = 0, in = 0;
+                result = (int64_t)syscall_file_timerfd_gettime(
+                    (int32_t)arg1, &vs, &vn, &is, &in);
+                if (result != 0) break;
+                old.interval.sec = (int64_t)is;
+                old.interval.nsec = (int64_t)in;
+                old.value.sec = (int64_t)vs;
+                old.value.nsec = (int64_t)vn;
+                if (copy_to_user((void *)(uintptr_t)arg4, &old,
+                                 sizeof(old)) != 0u) {
+                    result = LINUX_EFAULT;
+                    break;
+                }
+            }
             result = (int64_t)syscall_file_timerfd_settime(
                 (int32_t)arg1,
-                (uint64_t)it_value.sec, (uint64_t)it_value.nsec,
-                (uint64_t)it_interval.sec, (uint64_t)it_interval.nsec);
+                (arg2 & 1u) != 0u ? SYSCALL_FILE_TIMERFD_ABSTIME : 0u,
+                (uint64_t)spec.value.sec, (uint64_t)spec.value.nsec,
+                (uint64_t)spec.interval.sec, (uint64_t)spec.interval.nsec);
             break;
         }
 
@@ -8246,21 +8411,16 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 &interval_sec, &interval_nsec);
             if (result == 0) {
                 struct {
-                    int64_t sec;
-                    int64_t nsec;
-                } value;
-                struct {
-                    int64_t sec;
-                    int64_t nsec;
-                } interval;
-                value.sec = (int64_t)value_sec;
-                value.nsec = (int64_t)value_nsec;
-                interval.sec = (int64_t)interval_sec;
-                interval.nsec = (int64_t)interval_nsec;
-                if (copy_to_user((void *)(uintptr_t)arg2, &value,
-                                 sizeof(value)) != 0u ||
-                    copy_to_user((void *)(uintptr_t)arg3, &interval,
-                                 sizeof(interval)) != 0u) {
+                    int64_t interval_sec;
+                    int64_t interval_nsec;
+                    int64_t value_sec;
+                    int64_t value_nsec;
+                } cur = {
+                    (int64_t)interval_sec, (int64_t)interval_nsec,
+                    (int64_t)value_sec, (int64_t)value_nsec,
+                };
+                if (copy_to_user((void *)(uintptr_t)arg2, &cur,
+                                 sizeof(cur)) != 0u) {
                     result = LINUX_EFAULT;
                 }
             }
@@ -9049,6 +9209,14 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             rc = linux_resolve_at(arg1, old_path, sizeof(old_path));
             if (rc >= 0) rc = linux_resolve_at(arg3, new_path, sizeof(new_path));
             if (rc < 0) { result = rc; break; }
+            if (num == LINUX_SYS_RENAMEAT2 && arg5 != 0u) {
+                /* RENAME_NOREPLACE (1) is the one flag this can honour: an
+                 * existing target fails with EEXIST instead of being
+                 * replaced. RENAME_EXCHANGE and RENAME_WHITEOUT are
+                 * EINVAL, as on a Linux filesystem without them. */
+                if (arg5 != 1u) { result = LINUX_EINVAL; break; }
+                if (vfs_get_mode(new_path) >= 0) { result = -17; break; }
+            }
             result = (int64_t)syscall_file_rename(old_path, new_path);
             break;
         }

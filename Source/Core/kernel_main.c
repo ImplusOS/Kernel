@@ -21,6 +21,7 @@
 #include "Core/elf/ELF_Loader.h"
 #include "Core/syscall/Syscall_Main.h"
 #include "Core/syscall/Syscall_File.h"
+#include "Core/syscall/Syscall_Clock.h"
 #include "Core/process/ProcessManager.h"
 #include "kernel/config.h"
 #include "Core/sync/Spinlock.h"
@@ -93,78 +94,6 @@ uint64_t kernel_get_boot_fb_phys_size(void)
     return g_boot_framebuffer_phys_size;
 }
 
-#ifdef PLATFORM_ARM64
-/* The PCIe MMIO window for Wine (arm64 Paging_Main.h): the largest stretch
- * of the 32-bit aperture no BAR can reach. A BAR's own register is enough to
- * bound it without sizing it (sizing turns decoding off on a device that
- * may already be running): memory BARs are aligned to their size, so one at
- * A ends at most at A + (A & -A). Bridges' base/limit registers read through
- * the same array can only make the bound more conservative. */
-static void arm64_win_hole_setup(void)
-{
-    enum { MAX_RANGES = 96 };
-    uint64_t lo[MAX_RANGES], hi[MAX_RANGES];
-    uint32_t n = 0;
-    const uint32_t count = pci_get_device_count();
-    if (count == 0u) {
-        serial_write_string("[OS] [arm64] no PCI scan: no MMIO window for Wine\n");
-        return;
-    }
-    for (uint32_t d = 0; d < count; ++d) {
-        const pci_device_t *dev = pci_get_device(d);
-        if (dev == NULL) continue;
-        for (uint32_t i = 0; i < 6u; ++i) {
-            const uint32_t raw = dev->bar[i];
-            if ((raw & 1u) != 0u) continue; /* I/O */
-            uint64_t addr = raw & ~0xFull;
-            if (((raw >> 1) & 3u) == 2u && i + 1u < 6u) {
-                addr |= (uint64_t)dev->bar[i + 1u] << 32;
-                ++i;
-            }
-            if (addr == 0u || addr >= PAGING_WIN_HOLE_LIMIT ||
-                addr + 0x1000u <= PAGING_WIN_HOLE_FIRST) {
-                continue;
-            }
-            if (n == MAX_RANGES) {
-                serial_write_string("[OS] [arm64] too many BARs: no MMIO window for Wine\n");
-                return;
-            }
-            uint64_t end = addr + (addr & (0u - addr));
-            /* keep the ranges sorted by start */
-            uint32_t k = n++;
-            while (k > 0u && lo[k - 1u] > addr) {
-                lo[k] = lo[k - 1u];
-                hi[k] = hi[k - 1u];
-                --k;
-            }
-            lo[k] = addr;
-            hi[k] = end;
-        }
-    }
-    const uint64_t align = 0x1000000ull; /* 16 MiB */
-    uint64_t best_lo = 0, best_hi = 0, cur = PAGING_WIN_HOLE_FIRST;
-    for (uint32_t k = 0; k <= n; ++k) {
-        const uint64_t next = k < n ? lo[k] : PAGING_WIN_HOLE_LIMIT;
-        const uint64_t a = (cur + align - 1u) & ~(align - 1u);
-        const uint64_t b = next >= PAGING_WIN_HOLE_LIMIT ? PAGING_WIN_HOLE_LIMIT
-                                                         : next & ~(align - 1u);
-        if (b > a && b - a > best_hi - best_lo) {
-            best_lo = a;
-            best_hi = b;
-        }
-        if (k < n && hi[k] > cur) cur = hi[k];
-    }
-    if (best_hi - best_lo < 0x4000000ull) { /* less than 64 MiB: not worth it */
-        serial_write_string("[OS] [arm64] PCIe aperture full: no MMIO window for Wine\n");
-        return;
-    }
-    paging_win_hole_window_set(best_lo, best_hi);
-    char line[96];
-    snprintf(line, sizeof(line), "[OS] [arm64] MMIO window for Wine at 0x%llx..0x%llx\n",
-             (unsigned long long)best_lo, (unsigned long long)best_hi);
-    serial_write_string(line);
-}
-#endif
 
 static uint64_t boot_profile_begin(void)
 {
@@ -288,7 +217,7 @@ bool all_fs_initialize(void)
         return false;
     }
 
-    /* In-kernel pseudo filesystems (devfs / tmpfs / procfs / etcfs) and the
+    /* In-kernel pseudo filesystems (devfs / tmpfs / procfs / sysfs) and the
      * DRM/KMS shim. The list and its mount points live in the VFS layer
      * (Kernel/Core/vfs/VFS_Pseudo.c), not here. */
     vfs_mount_pseudo_filesystems();
@@ -358,130 +287,16 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
      * boot (kernel init done, screen already cleared, userland not yet up).
      * The legacy IVT/BDA/EBDA live down here too, so keep the whole 1 MiB. */
     physical_memory_reserve_region(0x0ULL, 0x100000ULL);
-#ifdef PLATFORM_X86_64
-    /* Static Linux ET_EXEC programs (notably BusyBox) are linked at
-     * 0x00400000. Their process page tables need to map that virtual range
-     * to private frames, shadowing the low identity map. Keep the matching
-     * physical range out of the kernel heap and page allocator first, so no
-     * kernel object can be reached through a virtual address the process
-     * will later replace. The kernel image itself starts at 0x01800000. */
-    physical_memory_reserve_region(PAGING_LEGACY_ET_EXEC_BASE,
-                                   PAGING_LEGACY_ET_EXEC_SIZE);
-    /* And the lld default image base below it (Firefox's launcher stub),
-     * when that RAM is still free -- see Paging_Main.h. */
-    if (physical_memory_region_is_free(PAGING_LOW_ET_EXEC_BASE,
-                                       PAGING_LOW_ET_EXEC_SIZE)) {
-        physical_memory_reserve_region(PAGING_LOW_ET_EXEC_BASE,
-                                       PAGING_LOW_ET_EXEC_SIZE);
-        paging_low_et_exec_window_set_available(1);
-    } else {
-        serial_write_string("[OS] 0x200000 ET_EXEC window not free RAM; "
-                            "programs linked there load only while it is\n");
-    }
-    /* Same for Windows' fixed KUSER_SHARED_DATA page, which Wine maps at
-     * 0x7FFE0000 in every Windows process (see Paging_Main.h). */
-    physical_memory_reserve_region(PAGING_WIN_SHARED_DATA_BASE,
-                                   PAGING_WIN_SHARED_DATA_SIZE);
-#if OS_CONFIG_LINUX_I386_WINDOW_SIZE != 0
-    /* The Linux i386 window (kernel/config.h, OS_CONFIG_LINUX_I386_WINDOW_*):
-     * withheld like the two above, before the heap exists. Only when every
-     * frame of it is still free RAM -- frames the firmware or the boot
-     * manager already hold are reached by the kernel through their identity
-     * addresses, which an i386 process's page tables no longer have. Without
-     * the window, 32-bit programs are refused by the ELF loader. */
-    if (physical_memory_region_is_free(OS_CONFIG_LINUX_I386_WINDOW_BASE,
-                                       OS_CONFIG_LINUX_I386_WINDOW_SIZE)) {
-        physical_memory_reserve_region(OS_CONFIG_LINUX_I386_WINDOW_BASE,
-                                       OS_CONFIG_LINUX_I386_WINDOW_SIZE);
-        paging_compat32_window_set_available(1);
-    } else {
-        serial_write_string("[OS] [i386] address window not free RAM; "
-                            "Linux i386 programs disabled\n");
-    }
-#endif
-#endif
-#ifdef PLATFORM_ARM64
-    /* Low memory for Windows programs under Wine (arm64 Paging_Main.h):
-     * withhold the frames behind the window -- only when they are free RAM
-     * -- so a process may shadow that range of the identity map with its
-     * own pages. The whole window if possible, else the user-shared-data
-     * tail alone. */
-    if (physical_memory_region_is_free(PAGING_WIN_LOW_BASE,
-                                       PAGING_WIN_LOW_LIMIT - PAGING_WIN_LOW_BASE)) {
-        physical_memory_reserve_region(PAGING_WIN_LOW_BASE,
-                                       PAGING_WIN_LOW_LIMIT - PAGING_WIN_LOW_BASE);
-        paging_win_low_window_set(PAGING_WIN_LOW_BASE);
-    } else if (physical_memory_region_is_free(PAGING_WIN_SHARED_DATA_BASE,
-                                              PAGING_WIN_LOW_LIMIT - PAGING_WIN_SHARED_DATA_BASE)) {
-        physical_memory_reserve_region(PAGING_WIN_SHARED_DATA_BASE,
-                                       PAGING_WIN_LOW_LIMIT - PAGING_WIN_SHARED_DATA_BASE);
-        paging_win_low_window_set(PAGING_WIN_SHARED_DATA_BASE);
-        serial_write_string("[OS] [arm64] low window for Wine not free RAM; "
-                            "only the user shared data page\n");
-    } else {
-        serial_write_string("[OS] [arm64] no low window for Wine\n");
-    }
-    /* ... RAM above 2 GiB for 32-bit programs marked large address aware
-     * (OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB): the longest run of free RAM
-     * there, in 16 MiB steps, up to that size -- the boot manager may have
-     * put the kernel or a module in the middle of it. */
-#if OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB != 0
-    if (get_total_memory_pages() * PAGE_SIZE >=
-        (uint64_t)OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MIN_RAM_MB * 1024u * 1024u) {
-        const uint64_t step = 16ULL * 1024u * 1024u;
-        const uint64_t want = (uint64_t)OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB * 1024u * 1024u;
-        uint64_t best_lo = 0, best_len = 0, run_lo = PAGING_WIN_HIGH_FIRST;
-        for (uint64_t a = PAGING_WIN_HIGH_FIRST; a <= PAGING_WIN_HIGH_LIMIT; a += step) {
-            const int ok = a < PAGING_WIN_HIGH_LIMIT && physical_memory_region_is_free(a, step);
-            if (!ok) {
-                if (a - run_lo > best_len) {
-                    best_lo = run_lo;
-                    best_len = a - run_lo;
-                }
-                run_lo = a + step;
-            }
-        }
-        if (best_len > want) {
-            best_len = want;
-        }
-        if (best_len >= 256ULL * 1024u * 1024u) {
-            physical_memory_reserve_region(best_lo, best_len);
-            paging_win_high_window_set(best_lo, best_lo + best_len);
-            char line[128];
-            snprintf(line, sizeof(line), "[OS] [arm64] high window for Wine at %#llx..%#llx\n",
-                     (unsigned long long)best_lo, (unsigned long long)(best_lo + best_len));
-            serial_write_string(line);
-        } else {
-            serial_write_string("[OS] [arm64] no high window for Wine (no free RAM run)\n");
+    /* Physical frames behind the user address windows the architecture's
+     * paging layout needs (Arch/<arch>/mmu/UserWindows.c): withheld here,
+     * before the kernel heap exists, so no kernel object can be reached
+     * through a virtual address a process will later map over. */
+    {
+        const arch_ops_t *ops = arch_ops_get();
+        if (ops->reserve_user_windows != NULL) {
+            ops->reserve_user_windows();
         }
     }
-#endif
-    /* ... RAM from exactly 4 GiB for 64-bit Windows programs
-     * (OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB): Wine's upward searches start
-     * there, so a window anywhere else would not be found. */
-#if OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB != 0
-    if (get_total_memory_pages() * PAGE_SIZE >=
-        (uint64_t)OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MIN_RAM_MB * 1024u * 1024u) {
-        const uint64_t size = (uint64_t)OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB * 1024u * 1024u;
-        if (physical_memory_region_is_free(PAGING_WIN_4G_BASE, size)) {
-            physical_memory_reserve_region(PAGING_WIN_4G_BASE, size);
-            paging_win_4g_window_set(PAGING_WIN_4G_BASE + size);
-            char line[96];
-            snprintf(line, sizeof(line), "[OS] [arm64] 4 GiB window for Wine at 0x100000000..%#llx\n",
-                     (unsigned long long)(PAGING_WIN_4G_BASE + size));
-            serial_write_string(line);
-        } else {
-            serial_write_string("[OS] [arm64] no 4 GiB window for Wine (RAM there in use)\n");
-        }
-    }
-#endif
-    /* ... and the executable window at 0x10000..0x08000000: the load
-     * address of 32-bit Windows programs without relocations. It relies on
-     * the QEMU virt memory map -- only flash there, no RAM to withhold and no
-     * device the kernel uses -- the one machine this port runs on. */
-    paging_win_exe_window_set(1);
-    serial_write_string("[OS] [arm64] executable window for Wine at 0x10000..0x8000000\n");
-#endif
     boot_profile_end("pmm", phase_ns);
 
     serial_set_screen_mirror(debug_putchar);
@@ -613,9 +428,14 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     serial_set_screen_mirror(debug_putchar);
     boot_profile_end("display_init", phase_ns);
 
-#ifdef PLATFORM_ARM64
-    arm64_win_hole_setup();
-#endif
+    {
+        /* Windows that depend on where PCI devices decode, now that the
+         * bus layer has enumerated them. */
+        const arch_ops_t *ops = arch_ops_get();
+        if (ops->user_windows_after_pci != NULL) {
+            ops->user_windows_after_pci();
+        }
+    }
     phase_ns = boot_profile_begin();
     process_manager_init();
     boot_profile_end("process_manager", phase_ns);
@@ -741,6 +561,9 @@ void kernel_main(BOOT_INFO *boot_info)
     if (boot_info != NULL) {
         memcpy(&g_boot_info_copy, boot_info, sizeof(BOOT_INFO));
         boot_info = &g_boot_info_copy;
+        /* The firmware clock's time at boot: CLOCK_REALTIME's base until an
+         * RTC driver module (if any) attaches. */
+        clock_realtime_set_boot_wall_clock(boot_info->BootWallClock);
         g_boot_framebuffer_phys_base = boot_info->FrameBufferBase;
         g_boot_framebuffer_phys_size = boot_info->FrameBufferSize;
     }

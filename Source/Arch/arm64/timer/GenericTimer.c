@@ -8,6 +8,7 @@
 #include "Arch/arm64/cpu/IDT_Main.h"
 #include "Debug/serial/Serial.h"
 #include "smp/SMP_Main.h"
+#include "kernel/config.h"
 
 #define CNT_CTL_ENABLE  (1u << 0)
 #define CNT_CTL_IMASK   (1u << 1)
@@ -50,6 +51,14 @@ static arm64_timer_counter_source_t g_delay_counter_source = ARM64_TIMER_COUNTER
 static uint64_t g_counter_base_count = 0;
 static uint64_t g_counter_base_ticks = 0;
 static volatile uint32_t g_irq_enabled = 0;
+/* Counter value at timer init: timer_monotonic_ns() counts from here. */
+static uint64_t g_ns_base_count = 0;
+/* Per CPU: the counter value the next tick is due at. The tick used to be
+ * re-armed "one interval from now" when its interrupt was handled, so every
+ * tick also took that interrupt's delivery latency -- about a millisecond
+ * under HVF, which made the 4 ms tick a 5.2 ms one: the kernel's clock ran
+ * a fifth slow, and every sleep and timeout ran long by as much. */
+static uint64_t g_next_due[OS_CONFIG_SMP_MAX_CPUS];
 
 static inline uint64_t read_cntfrq_el0(void)
 {
@@ -294,6 +303,29 @@ static void timer_counter_delay_ms(uint32_t ms)
     }
 }
 
+/* Arms this CPU's tick for the next interval boundary on its schedule
+ * (g_next_due). A CPU that fell more than a few intervals behind -- the
+ * first tick, or a long stretch with interrupts masked -- starts a fresh
+ * schedule from now instead of firing back to back to catch up. */
+static void timer_rearm_tick(uint32_t cpu)
+{
+    const uint64_t interval = (uint64_t)g_interval_count;
+    const uint64_t now = g_tick_bank->read_count();
+    if (cpu >= OS_CONFIG_SMP_MAX_CPUS) {
+        g_tick_bank->write_tval(g_interval_count);
+        return;
+    }
+    uint64_t due = g_next_due[cpu] + interval;
+    if (g_next_due[cpu] == 0u || (int64_t)(now - due) >= (int64_t)(4u * interval)) {
+        due = now + interval;
+    }
+    while ((int64_t)(due - now) <= 0) {
+        due += interval;
+    }
+    g_next_due[cpu] = due;
+    g_tick_bank->write_tval((uint32_t)(due - now));
+}
+
 static void generic_timer_irq_handler(void)
 {
     if (g_tick_bank == NULL) {
@@ -305,12 +337,14 @@ static void generic_timer_irq_handler(void)
         return;
     }
 
-    g_tick_bank->write_tval(g_interval_count);
+    const uint32_t cpu = smp_get_current_cpu_id();
+    timer_rearm_tick(cpu);
     /* Every CPU's timer lands here; only CPU0 keeps time, as on x86 (see
      * lapic_timer_handler). The core handler still has per-CPU scheduling
-     * work to do on the others. */
-    if (smp_get_current_cpu_id() == 0u) {
-        g_ticks++;
+     * work to do on the others. The count comes from the counter, so a
+     * late or lost interrupt does not lose time. */
+    if (cpu == 0u) {
+        g_ticks = timer_counter_ticks_since_base();
     }
 
     if (g_timer_callback != NULL) {
@@ -328,7 +362,7 @@ void generic_timer_ap_init(void)
         hal_cpu_pause();
     }
     g_tick_bank->write_ctl(CNT_CTL_IMASK);
-    g_tick_bank->write_tval(g_interval_count);
+    timer_rearm_tick(smp_get_current_cpu_id());
     arm64_gic_route_irq(g_tick_bank->irq, 0);
     g_tick_bank->write_ctl(CNT_CTL_ENABLE);
 }
@@ -341,7 +375,7 @@ static void generic_timer_enable_irq_tick(void)
 
     arm64_gic_mask_irq(g_tick_bank->irq);
     g_tick_bank->write_ctl(CNT_CTL_IMASK);
-    g_tick_bank->write_tval(g_interval_count);
+    timer_rearm_tick(smp_get_current_cpu_id());
     g_ticks = timer_counter_ticks_since_base();
     g_irq_enabled = 1u;
     arm64_gic_route_irq(g_tick_bank->irq, 0);
@@ -367,14 +401,27 @@ static void generic_timer_init(uint32_t hz)
     g_irq_enabled = 0u;
     g_counter_base_count = timer_read_counter_source(g_tick_counter_source);
     g_counter_base_ticks = 0;
+    g_ns_base_count = g_counter_base_count;
 }
 
 static uint64_t generic_timer_get_ticks(void)
 {
-    if (g_irq_enabled == 0u) {
-        return timer_counter_ticks_since_base();
+    /* From the counter whether or not the tick interrupt runs: counting
+     * interrupts lost every late one (see g_next_due). */
+    return timer_counter_ticks_since_base();
+}
+
+/* Nanoseconds since timer init, from the counter. timer_monotonic_ns() was
+ * ticks / hz here -- 4 ms steps, and slow by whatever the tick lost. */
+static uint64_t generic_timer_monotonic_ns(void)
+{
+    if (g_tick_counter_source == ARM64_TIMER_COUNTER_NONE || g_timer_freq == 0u) {
+        return 0u;
     }
-    return g_ticks;
+    const uint64_t delta = timer_read_counter_source(g_tick_counter_source) - g_ns_base_count;
+    const uint64_t whole = delta / g_timer_freq;
+    const uint64_t rest = delta % g_timer_freq;
+    return whole * 1000000000ULL + (rest * 1000000000ULL) / g_timer_freq;
 }
 
 static void generic_timer_msleep(uint32_t ms)
@@ -396,9 +443,9 @@ static void generic_timer_disable_irq(void)
     if (g_tick_bank != NULL) {
         arm64_gic_mask_irq(g_tick_bank->irq);
         g_tick_bank->write_ctl(CNT_CTL_IMASK);
-        g_counter_base_ticks = g_ticks;
+        /* Ticks keep coming from the counter (generic_timer_get_ticks), on
+         * the same base: nothing to carry over. */
         g_irq_enabled = 0u;
-        g_counter_base_count = timer_read_counter_source(g_tick_counter_source);
     }
 }
 
@@ -413,5 +460,6 @@ const timer_hal_t generic_timer_hal = {
     .msleep = generic_timer_msleep,
     .set_handler = generic_timer_set_handler,
     .disable_irq = generic_timer_disable_irq,
-    .switch_to_local = generic_timer_switch_to_local
+    .switch_to_local = generic_timer_switch_to_local,
+    .monotonic_ns = generic_timer_monotonic_ns,
 };

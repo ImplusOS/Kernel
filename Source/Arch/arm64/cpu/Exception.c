@@ -210,6 +210,15 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     if (is_instr) {
         error_code |= PF_ERR_INSTR;
     }
+    /* An alignment fault (acquire/release and exclusive accesses need an
+     * aligned address): there is no page to fix -- the paths below would
+     * call it "already permitted" and retry it for ever. The program gets
+     * SIGBUS (BUS_ADRALN); the x86 translator, for one, recovers from it. */
+    const int align = !is_instr && fsc == 0x21ULL;
+    if (align && from_user &&
+        process_signal_deliver_trap_now_arm64(frame, 7, 1, far)) {
+        return;
+    }
 
     int32_t pid = process_get_current_pid();
 
@@ -227,7 +236,7 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
      * mode faults at user addresses are copy_to/from_user into a lazily
      * committed buffer and get the same service. */
     int serviced = 0;
-    if (pid >= 0 && !reentrant && paging_addr_is_user(far)) {
+    if (pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {
         uint64_t space = process_get_current_cr3();
         /* A write to a page fork shared: copy it. First, as on x86_64: the
          * file-mapping and demand-zero paths below both take a present
@@ -304,8 +313,10 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         process_record_page_fault(pid, far, frame->elr_el1,
                                   (uint32_t)error_code, guard);
         /* A Linux program's own SIGSEGV handler gets the fault (SEGV_MAPERR
-         * for a missing page, SEGV_ACCERR for a permission fault). */
-        if (process_signal_deliver_trap_now_arm64(
+         * for a missing page, SEGV_ACCERR for a permission fault). An
+         * alignment fault already had its SIGBUS attempt above: it is not
+         * a SIGSEGV. */
+        if (!align && process_signal_deliver_trap_now_arm64(
                 frame, 11, (error_code & PF_ERR_PRESENT) ? 2 : 1, far)) {
             fault_print_leave(print_lock);
             return;
@@ -315,7 +326,7 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         }
         serial_write_string("[OS] [PF] Terminating process (mode=user)\n");
         fault_print_leave(print_lock);
-        terminate_current_and_reschedule(11 /* SIGSEGV */);
+        terminate_current_and_reschedule(align ? 7 /* SIGBUS */ : 11 /* SIGSEGV */);
         return;
     }
     fault_print_leave(print_lock);

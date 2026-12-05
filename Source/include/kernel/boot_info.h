@@ -97,6 +97,14 @@ typedef struct {
     uint64_t KernelSlide;
     uint64_t KernelVirtBase;
     uint64_t KernelPhysBase;
+
+    /* Wall-clock time (Unix seconds, UTC) the firmware's clock read just
+     * before ExitBootServices; 0 when there is none (legacy BIOS boot). The
+     * kernel's CLOCK_REALTIME starts from this unless an RTC driver module
+     * (DEVICE_TYPE_RTC) is loaded. Appended last: keep both copies of this
+     * struct (Kernel/Source/include/kernel/boot_info.h and
+     * BootManager/Source/BootInfo.h) identical. */
+    uint64_t BootWallClock;
 } BOOT_INFO;
 #pragma pack(pop)
 

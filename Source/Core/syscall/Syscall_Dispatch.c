@@ -48,10 +48,10 @@ _Static_assert(sizeof(syscall_file_info_t) == 312u,
 #include "Core/sync/Spinlock.h"
 #include "Network/network_main.h"
 #include "Network/udp/UDP.h"
+#include "Network/ipv4.h"
 #include "Network/tcp/TCP.h"
-#include "Network/dhcp/DHCP.h"
 #include "Core/timer/Timer.h"
-#include "Platform/rtc/RTC.h"
+#include "Core/syscall/Syscall_Clock.h"
 #include "Core/vfs/VFS.h"
 #include "Core/usercopy/Usercopy.h"
 #include "kernel/config.h"
@@ -692,7 +692,9 @@ static process_capability_mask_t syscall_required_capability(uint64_t syscall_nu
         case SYSCALL_WIFI_CONNECT:
         case SYSCALL_WIFI_DISCONNECT:
         case SYSCALL_WIFI_GET_STATUS:
-        case SYSCALL_NET_GET_DHCP_DNS:
+        case SYSCALL_NET_GET_LINK:
+        case SYSCALL_NET_SET_IPV4:
+        case SYSCALL_UDP_SEND_FROM:
             return PROCESS_CAP_NETWORK;
 
         case SYSCALL_IPC_SEND_MESSAGE:
@@ -734,7 +736,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
      * when there is none). */
     process_run_pending_teardowns();
 
-    (void)arg5;
     int32_t current_pid = current_pid_get();
     process_perf_note_syscall(current_pid);
     process_debug_note_syscall(current_pid, num, arg1, arg2, arg3); /* XLTDBG */
@@ -747,7 +748,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         irq_restore(poll_flags);
     }
 
-    if (network_stack_check_poll()) {
+    if (network_stack_check_poll() || network_stack_poll_due()) {
         network_stack_poll();
     }
 
@@ -1185,6 +1186,46 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             }
 
             bool success = udp_send(dst_ip, src_port, dst_port, payload_copy, payload_len);
+            if (payload_copy != NULL) {
+                free(payload_copy);
+            }
+            set_syscall_result(saved_rsp, success ? 1ULL : 0ULL);
+            break;
+        }
+
+        case SYSCALL_UDP_SEND_FROM: {
+            uint32_t src_ip = (uint32_t)arg1;
+            uint32_t dst_ip = (uint32_t)arg2;
+            uint16_t src_port = (uint16_t)(arg3 >> 16);
+            uint16_t dst_port = (uint16_t)(arg3 & 0xFFFF);
+            const void *payload = (const void *)(uintptr_t)arg4;
+            uint16_t payload_len = (uint16_t)arg5;
+            /* No forged sources: the configured address or none at all (the
+             * IPv4 layer takes 0.0.0.0 only towards the limited broadcast). */
+            if (src_ip != 0u && src_ip != network_stack_local_ipv4()) {
+                set_syscall_result(saved_rsp, 0ULL);
+                break;
+            }
+            if ((uint64_t)payload_len != arg5 ||
+                (payload_len != 0u && !user_buffer_ok(payload, payload_len))) {
+                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_udp_send_buffer");
+                break;
+            }
+            uint8_t *payload_copy = NULL;
+            if (payload_len != 0u) {
+                payload_copy = (uint8_t *)malloc(payload_len);
+                if (payload_copy == NULL ||
+                    copy_from_user_trusted(payload_copy, payload, payload_len) != 0u) {
+                    if (payload_copy != NULL) {
+                        free(payload_copy);
+                    }
+                    syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_udp_send_buffer");
+                    break;
+                }
+            }
+            bool success = udp_send_from(src_ip != 0u ? IPV4_SRC_LOCAL : 0u,
+                                         dst_ip, src_port, dst_port,
+                                         payload_copy, payload_len);
             if (payload_copy != NULL) {
                 free(payload_copy);
             }
@@ -1768,13 +1809,15 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_GET_RTC_TIME: {
-            rtc_time_t *out = (rtc_time_t *)(uintptr_t)arg1;
-            if (!user_buffer_ok(out, sizeof(rtc_time_t))) {
+            /* The wall clock, not a hardware read: the same time
+             * clock_gettime(CLOCK_REALTIME) reports, settable with it. */
+            clock_civil_time_t *out = (clock_civil_time_t *)(uintptr_t)arg1;
+            if (!user_buffer_ok(out, sizeof(clock_civil_time_t))) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_rtc_buffer");
                 break;
             }
-            rtc_time_t time = {0};
-            rtc_read_time(&time);
+            clock_civil_time_t time = {0};
+            clock_realtime_civil(&time);
             if (copy_to_user_trusted(out, &time, sizeof(time)) != 0u) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_rtc_buffer");
                 break;
@@ -1914,6 +1957,10 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             if ((arg3 & SYSCALL_FILE_INFO_WANT_WRITABLE) != 0u &&
                 vfs_dir_is_writable(path)) {
                 info.flags |= SYSCALL_FILE_INFO_WRITABLE;
+            }
+            if ((arg3 & SYSCALL_FILE_INFO_WANT_LINKS) != 0u &&
+                vfs_dir_takes_symlinks(path)) {
+                info.flags |= SYSCALL_FILE_INFO_LINKS;
             }
             if (copy_to_user_trusted(info_out, &info, sizeof(info)) != 0u) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_info_buffer");
@@ -3181,8 +3228,27 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
 
-        case SYSCALL_NET_GET_DHCP_DNS: {
-            set_syscall_result(saved_rsp, (uint64_t)dhcp_get_dns_server());
+        case SYSCALL_NET_GET_LINK: {
+            void *out = (void *)(uintptr_t)arg1;
+            if (!user_buffer_ok(out, sizeof(network_link_info_t))) {
+                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_net_link_buffer");
+                break;
+            }
+            network_link_info_t link;
+            network_stack_get_link(&link);
+            if (copy_to_user(out, &link, sizeof(link)) != 0u) {
+                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_net_link_buffer");
+                break;
+            }
+            set_syscall_result(saved_rsp, 0);
+            break;
+        }
+
+        case SYSCALL_NET_SET_IPV4: {
+            bool ok = network_stack_set_ipv4((uint32_t)arg1, (uint32_t)arg2,
+                                             (uint32_t)arg3);
+            set_syscall_result(saved_rsp, ok ? 0ULL
+                                             : (uint64_t)(int64_t)OS_STATUS_WOULD_BLOCK);
             break;
         }
 

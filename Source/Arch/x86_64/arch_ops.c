@@ -4,6 +4,7 @@
 #include "cpu/IDT_Main.h"
 #include "Core/sync/Spinlock.h"
 #include "virt/VMX.h"
+#include "mmu/UserWindows.h"
 
 #include "interfaces/hal_cpu.h"
 
@@ -65,6 +66,7 @@ static const arch_ops_t g_x86_64_arch_ops = {
     .enter_user_mode = x86_64_enter_user_mode,
     .virtualization_init = x86_64_virtualization_init,
     .get_timer_hal = x86_64_get_timer_hal,
+    .reserve_user_windows = x86_64_reserve_user_windows,
 };
 
 const arch_ops_t *arch_ops_get(void)

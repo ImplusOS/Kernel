@@ -165,4 +165,18 @@ typedef struct vfs_driver {
     bool (*get_times)(const char *path, vfs_file_t *file, vfs_times_t *out);
     bool (*set_times)(const char *path, vfs_file_t *file,
                       const vfs_timespec_t *atime, const vfs_timespec_t *mtime);
+
+    /* Optional rename(2) within this filesystem: the node -- a file, a
+     * symlink or a whole directory tree -- keeps its identity (open
+     * descriptors, data, mode, times) and only changes its name, replacing
+     * what `new_path` named as rename(2) does. 0, or a negative errno:
+     * VFS_RENAME_NOT_MINE (-EXDEV) when either path is not on this
+     * filesystem, so vfs_rename() asks the next one or falls back to copying
+     * a regular file. Without it a directory could not be renamed at all --
+     * vfs_rename() only knows how to copy a file's contents -- and installers
+     * that unpack into a staging directory and rename it into place failed
+     * with EIO (Discord's updater, TODO_Discord_LinuxABI.md). */
+    int32_t (*rename)(const char *old_path, const char *new_path);
 } vfs_driver_t;
+
+#define VFS_RENAME_NOT_MINE (-18)

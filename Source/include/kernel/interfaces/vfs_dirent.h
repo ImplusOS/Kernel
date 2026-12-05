@@ -37,5 +37,5 @@ typedef enum {
     VFS_MEDIA_KIND_UNKNOWN = 0,
     VFS_MEDIA_KIND_OPTICAL,  /* read-only optical media (ISO9660, ...) */
     VFS_MEDIA_KIND_DISK,     /* writable disk/removable media (FAT32, exFAT, ...) */
-    VFS_MEDIA_KIND_PSEUDO,   /* in-memory pseudo filesystems (devfs, tmpfs, procfs, etcfs) */
+    VFS_MEDIA_KIND_PSEUDO,   /* in-memory pseudo filesystems (devfs, tmpfs, procfs, sysfs) */
 } vfs_media_kind_t;

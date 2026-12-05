@@ -89,12 +89,15 @@ typedef struct __attribute__((packed)) {
     uint32_t bits_per_pixel;
     /* Non-zero when a render node exists; see SYSTEM_GRAPHICS_ACCEL_*. */
     uint32_t acceleration_flags;
+    /* The render engine's command protocol and context capset, as its
+     * driver names them (e.g. "virgl"); empty without a render engine. */
     uint32_t render_capset_id;
     uint32_t render_capset_version;
+    char render_api[16];
 } system_graphics_info_t;
 
 #define SYSTEM_GRAPHICS_ACCEL_3D           (1u << 0)
-#define SYSTEM_GRAPHICS_ACCEL_VIRGL        (1u << 1)
+/* (1u << 1) was SYSTEM_GRAPHICS_ACCEL_VIRGL; render_api names the protocol. */
 #define SYSTEM_GRAPHICS_ACCEL_CONTEXT_INIT (1u << 2)
 
 typedef struct __attribute__((packed)) {

@@ -4,9 +4,9 @@
 #include "Drivers/Module/Display_Main.h"
 #include "Platform/io/IO_Main.h"
 #include "kernel/config.h"
-#include "Core/sync/Spinlock.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 extern uint64_t get_total_memory_pages(void);
 extern uint64_t get_used_memory(void);
@@ -15,123 +15,12 @@ extern uint64_t get_free_memory(void);
  * comparable with total_pages. See sysinfo_get_memory_info(). */
 extern uint64_t memory_free_pages(void);
 
-typedef struct {
-    uint16_t vendor_id;
-    const char *vendor_name;
-} pci_vendor_entry_t;
-
-typedef struct {
-    uint16_t vendor_id;
-    uint16_t device_id;
-    const char *device_name;
-} pci_device_entry_t;
-
-static const pci_vendor_entry_t g_pci_vendors[] = {
-    {0x8086, "Intel"},
-    {0x10DE, "NVIDIA"},
-    {0x1022, "AMD"},
-    {0x1002, "AMD"},
-    {0x1414, "Microsoft"},
-    {0x1B36, "Red Hat"},
-    {0x1AF4, "VirtIO"},
-    {0x1234, "QEMU"},
-    {0x15AD, "VMware"},
-    {0x1013, "Cirrus Logic"},
-    {0x0000, NULL}
-};
-
-static const pci_device_entry_t g_pci_devices[] = {
-    {0x8086, 0x29C0, "Intel ICH9 ATA Controller"},
-    {0x8086, 0x7A04, "Intel L700/M700 USB Host Controller"},
-    {0x1022, 0x7902, "AMD FCH SATA Controller"},
-    {0x1AF4, 0x1000, "VirtIO Network Device"},
-    {0x1AF4, 0x1001, "VirtIO Block Device"},
-    {0x1AF4, 0x1002, "VirtIO Console"},
-    {0x1AF4, 0x1004, "VirtIO SCSI Device"},
-    {0x1AF4, 0x1009, "VirtIO SCSI Device (transitional)"},
-    /* Display adapters, so the task manager's GPU page has a name to show. */
-    {0x1AF4, 0x1050, "VirtIO GPU"},
-    {0x1234, 0x1111, "QEMU Standard VGA"},
-    {0x1B36, 0x0100, "QXL Paravirtual Graphics"},
-    {0x15AD, 0x0405, "VMware SVGA II"},
-    {0x1013, 0x00B8, "Cirrus Logic GD 5446"},
-    {0xFFFF, 0xFFFF, NULL}
-};
-
-static pci_device_t g_pci_devices_list[256];
-static uint32_t g_pci_device_count = 0;
-static spinlock_t g_pci_scan_lock = {0};
-
-static void sysinfo_scan_pci_devices(void)
-{
-    uint64_t flags = irq_save_disable();
-    spinlock_lock(&g_pci_scan_lock);
-    
-    if (g_pci_device_count == 0) {
-        g_pci_device_count = 0;
-        
-        for (uint16_t bus = 0; bus < 256 && g_pci_device_count < 256; bus++) {
-            for (uint8_t device = 0; device < 32 && g_pci_device_count < 256; device++) {
-                for (uint8_t func = 0; func < 8 && g_pci_device_count < 256; func++) {
-                    uint32_t vendor_device = pci_read_config(bus, device, func, 0x00);
-                    uint16_t vendor_id = (uint16_t)(vendor_device & 0xFFFFu);
-                    uint16_t device_id = (uint16_t)((vendor_device >> 16) & 0xFFFFu);
-                    
-                    if (vendor_id == 0xFFFFu) {
-                        if (func == 0u) break;
-                        continue;
-                    }
-                    
-                    uint32_t class_reg = pci_read_config(bus, device, func, 0x08);
-                    uint8_t class_code = (uint8_t)((class_reg >> 24) & 0xFFu);
-                    uint8_t subclass = (uint8_t)((class_reg >> 16) & 0xFFu);
-                    
-                    pci_device_t *pdev = &g_pci_devices_list[g_pci_device_count];
-                    pdev->bus = bus;
-                    pdev->device = device;
-                    pdev->func = func;
-                    pdev->vendor_id = vendor_id;
-                    pdev->device_id = device_id;
-                    pdev->class_code = class_code;
-                    pdev->subclass = subclass;
-                    
-                    g_pci_device_count++;
-                    
-                    if (func == 0u) {
-                        uint32_t header_type = pci_read_config(bus, device, func, 0x0C);
-                        if (((header_type >> 16) & 0x80u) == 0u) {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    
-    spinlock_unlock(&g_pci_scan_lock);
-    irq_restore(flags);
-}
-
-static const char *sysinfo_get_pci_vendor_name(uint16_t vendor_id)
-{
-    for (int i = 0; g_pci_vendors[i].vendor_name != NULL; i++) {
-        if (g_pci_vendors[i].vendor_id == vendor_id) {
-            return g_pci_vendors[i].vendor_name;
-        }
-    }
-    return "Unknown";
-}
-
-static const char *sysinfo_get_pci_device_name(uint16_t vendor_id, uint16_t device_id)
-{
-    for (int i = 0; g_pci_devices[i].device_name != NULL; i++) {
-        if (g_pci_devices[i].vendor_id == vendor_id && 
-            g_pci_devices[i].device_id == device_id) {
-            return g_pci_devices[i].device_name;
-        }
-    }
-    return "Unknown PCI Device";
-}
+/* PCI functions come from the bus layer's enumerated list (PCI_Client.c,
+ * filled by the PCI driver module's scan) rather than from a sweep of
+ * configuration space of our own. Only identities are reported -- vendor and
+ * device IDs, class -- and the name fields are left empty: naming hardware is
+ * a lookup table, which userland keeps (Userland/API/Source/PciNames.h,
+ * applied by the os_get_device_info()/os_get_graphics_info() wrappers). */
 
 static system_device_type_t sysinfo_classify_pci_device(uint8_t class_code, uint8_t subclass)
 {
@@ -333,8 +222,7 @@ os_status_t sysinfo_get_device_count(uint32_t *out_count)
         return OS_STATUS_INVALID_ARG;
     }
     
-    sysinfo_scan_pci_devices();
-    *out_count = g_pci_device_count;
+    *out_count = pci_get_device_count();
     
     return OS_STATUS_OK;
 }
@@ -345,13 +233,10 @@ os_status_t sysinfo_get_device_info(uint32_t index, system_device_t *out_info)
         return OS_STATUS_INVALID_ARG;
     }
     
-    sysinfo_scan_pci_devices();
-    
-    if (index >= g_pci_device_count) {
+    const pci_device_t *pdev = pci_get_device(index);
+    if (pdev == NULL) {
         return OS_STATUS_NOT_FOUND;
     }
-    
-    pci_device_t *pdev = &g_pci_devices_list[index];
     
     out_info->vendor_id = pdev->vendor_id;
     out_info->device_id = pdev->device_id;
@@ -361,19 +246,8 @@ os_status_t sysinfo_get_device_info(uint32_t index, system_device_t *out_info)
     out_info->reserved = 0;
     
     out_info->type = sysinfo_classify_pci_device(pdev->class_code, pdev->subclass);
-    
-    const char *vendor_name = sysinfo_get_pci_vendor_name(pdev->vendor_id);
-    const char *device_name = sysinfo_get_pci_device_name(pdev->vendor_id, pdev->device_id);
-    
-    for (size_t i = 0; i < sizeof(out_info->vendor_name) - 1 && vendor_name[i]; i++) {
-        out_info->vendor_name[i] = vendor_name[i];
-    }
-    out_info->vendor_name[sizeof(out_info->vendor_name) - 1] = '\0';
-    
-    for (size_t i = 0; i < sizeof(out_info->device_name) - 1 && device_name[i]; i++) {
-        out_info->device_name[i] = device_name[i];
-    }
-    out_info->device_name[sizeof(out_info->device_name) - 1] = '\0';
+    out_info->vendor_name[0] = '\0';
+    out_info->device_name[0] = '\0';
     
     out_info->irq = 0;
     out_info->flags = 0;
@@ -387,17 +261,14 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
         return OS_STATUS_INVALID_ARG;
     }
     
-    sysinfo_scan_pci_devices();
-    
-    const char *vendor = "Unknown";
-    const char *model = "Framebuffer";
     uint32_t vram_mb = 16;
-    
-    for (uint32_t i = 0; i < g_pci_device_count; i++) {
-        pci_device_t *pdev = &g_pci_devices_list[i];
-        if (pdev->class_code == 0x03) {
-            vendor = sysinfo_get_pci_vendor_name(pdev->vendor_id);
-            model = sysinfo_get_pci_device_name(pdev->vendor_id, pdev->device_id);
+    out_info->vendor[0] = '\0';
+    out_info->model[0] = '\0';
+
+    const uint32_t pci_count = pci_get_device_count();
+    for (uint32_t i = 0; i < pci_count; i++) {
+        const pci_device_t *pdev = pci_get_device(i);
+        if (pdev != NULL && pdev->class_code == 0x03) {
             out_info->vendor_id = pdev->vendor_id;
             out_info->device_id = pdev->device_id;
             
@@ -407,16 +278,6 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
             break;
         }
     }
-    
-    for (size_t i = 0; i < sizeof(out_info->vendor) - 1 && vendor[i]; i++) {
-        out_info->vendor[i] = vendor[i];
-    }
-    out_info->vendor[sizeof(out_info->vendor) - 1] = '\0';
-    
-    for (size_t i = 0; i < sizeof(out_info->model) - 1 && model[i]; i++) {
-        out_info->model[i] = model[i];
-    }
-    out_info->model[sizeof(out_info->model) - 1] = '\0';
     
     out_info->vram_mb = vram_mb;
     out_info->display_width = driver_manager_display_width();
@@ -430,6 +291,7 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
     out_info->acceleration_flags = 0u;
     out_info->render_capset_id = 0u;
     out_info->render_capset_version = 0u;
+    memset(out_info->render_api, 0, sizeof(out_info->render_api));
     const driver_display_t *gpu = display_get_3d_driver();
     if (gpu != NULL && gpu->gpu_has_3d != NULL && gpu->gpu_has_3d()) {
         out_info->acceleration_flags |= SYSTEM_GRAPHICS_ACCEL_3D;
@@ -437,23 +299,19 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
             gpu->gpu_has_context_init()) {
             out_info->acceleration_flags |= SYSTEM_GRAPHICS_ACCEL_CONTEXT_INIT;
         }
-        if (gpu->gpu_get_capset_info != NULL) {
-            for (uint32_t i = 0u; i < 16u; ++i) {
-                uint32_t capset_id = 0u;
-                uint32_t version = 0u;
-                uint32_t size = 0u;
-                if (!gpu->gpu_get_capset_info(i, &capset_id,
-                                              &version, &size)) {
-                    break;
-                }
-                if (capset_id == 1u) { /* VIRTIO_GPU_CAPSET_VIRGL */
-                    out_info->acceleration_flags |=
-                        SYSTEM_GRAPHICS_ACCEL_VIRGL;
-                    out_info->render_capset_id = capset_id;
-                    out_info->render_capset_version = version;
-                    break;
-                }
+        /* The protocol and capset are the driver's to name; the kernel only
+         * passes them on (driver_gpu_render_info_t). */
+        driver_gpu_render_info_t render;
+        memset(&render, 0, sizeof(render));
+        if (gpu->gpu_get_render_info != NULL &&
+            gpu->gpu_get_render_info(&render)) {
+            out_info->render_capset_id = render.capset_id;
+            out_info->render_capset_version = render.capset_version;
+            size_t n = strnlen(render.api, sizeof(render.api));
+            if (n >= sizeof(out_info->render_api)) {
+                n = sizeof(out_info->render_api) - 1u;
             }
+            memcpy(out_info->render_api, render.api, n);
         }
     }
 

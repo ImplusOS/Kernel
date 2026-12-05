@@ -1,16 +1,15 @@
 #pragma once
 
 /*
- * Registers each network protocol layer (Ethernet/ARP/IPv4/ICMP/UDP/TCP/
- * DHCP) as an individually named DEVICE_TYPE_NET_PROTOCOL entry in
+ * Registers each network protocol layer (Ethernet/ARP/IPv4/ICMP/UDP/TCP)
+ * as an individually named DEVICE_TYPE_NET_PROTOCOL entry in
  * DeviceRegistry, with a real callable vtable and recorded dependency
  * metadata -- see Docs/Others/TODO_OS_Refactor.md phase P5, 9.2, and the
  * per-layer vtable typedefs in NetworkBuiltinDrivers.c.
  *
  * Scope note (the hybrid approach decided for 9.2): this does NOT convert
  * Kernel/Network's internal cross-layer calls (e.g. ARP.c calling
- * ethernet_send() directly, DHCP.c calling ipv4_send()/udp_send()
- * directly) to go through these vtables via driver_manager_find() --
+ * ethernet_send() directly, UDP.c calling ipv4_send() directly) to go through these vtables via driver_manager_find() --
  * those stay exactly as direct C function calls, unchanged. What this
  * *does* provide: (1) each layer is visible in driver listings under its
  * own name, the same way a real loaded .ELF module is; (2) each layer's
@@ -25,8 +24,7 @@
  * Update (this pass): the boot-time init sequence is no longer open-coded
  * in network_main.c either -- network_builtin_drivers_init_all() drives it
  * from the deps[] metadata below. Runtime paths (ethernet_poll(),
- * ipv4_process_timer(), the DHCP retry loop in network_stack_on_timer_tick())
- * are still direct calls.
+ * ipv4_process_timer()) are still direct calls.
  */
 #include <stdbool.h>
 

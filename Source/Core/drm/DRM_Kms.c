@@ -116,18 +116,12 @@
 #define DRM_NR_PRIME_HANDLE_TO_FD  0x2D
 #define DRM_NR_PRIME_FD_TO_HANDLE  0x2E
 
-/* VirtIO-GPU DRM UAPI (include/uapi/drm/virtgpu_drm.h). */
-#define DRM_NR_VIRTGPU_MAP             (DRM_COMMAND_BASE + 0x01u)
-#define DRM_NR_VIRTGPU_EXECBUFFER      (DRM_COMMAND_BASE + 0x02u)
-#define DRM_NR_VIRTGPU_GETPARAM        (DRM_COMMAND_BASE + 0x03u)
-#define DRM_NR_VIRTGPU_RESOURCE_CREATE (DRM_COMMAND_BASE + 0x04u)
-#define DRM_NR_VIRTGPU_RESOURCE_INFO   (DRM_COMMAND_BASE + 0x05u)
-#define DRM_NR_VIRTGPU_TRANSFER_FROM_HOST (DRM_COMMAND_BASE + 0x06u)
-#define DRM_NR_VIRTGPU_TRANSFER_TO_HOST  (DRM_COMMAND_BASE + 0x07u)
-#define DRM_NR_VIRTGPU_WAIT            (DRM_COMMAND_BASE + 0x08u)
-#define DRM_NR_VIRTGPU_GET_CAPS        (DRM_COMMAND_BASE + 0x09u)
-#define DRM_NR_VIRTGPU_CONTEXT_INIT    (DRM_COMMAND_BASE + 0x0Bu)
-/* ImplusOS-private render-node command, well clear of the VIRTGPU range:
+/* Driver-private commands (DRM_COMMAND_BASE .. DRM_COMMAND_END) belong to
+ * the render engine's driver, which decodes its own UAPI
+ * (driver_display_t.gpu_drm_ioctl) -- virtio_gpu's DRM_IOCTL_VIRTGPU_* live in
+ * Drivers/Display/VirtIO/VirtIO_Drm.c. */
+/* ImplusOS-private render-node command, served by the core, well clear of
+ * the commands drivers use (virtio_gpu's end at +0x0B):
  * scan a GEM render target out directly (the window manager's GPU
  * compositor). Linux has no equivalent on a render node; there the same
  * thing takes a PRIME export to card0 plus ADDFB2/SETCRTC, which this
@@ -148,26 +142,6 @@ struct drm_implus_scanout {
 _Static_assert(sizeof(struct drm_implus_scanout) == 24u,
                "drm_implus_scanout ABI mismatch");
 
-#define VIRTGPU_EXECBUF_FENCE_FD_IN  0x01u
-#define VIRTGPU_EXECBUF_FENCE_FD_OUT 0x02u
-#define VIRTGPU_EXECBUF_RING_IDX     0x04u
-#define VIRTGPU_EXECBUF_FLAGS (VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT | VIRTGPU_EXECBUF_RING_IDX)
-
-#define VIRTGPU_PARAM_3D_FEATURES             1u
-#define VIRTGPU_PARAM_CAPSET_QUERY_FIX        2u
-#define VIRTGPU_PARAM_RESOURCE_BLOB           3u
-#define VIRTGPU_PARAM_HOST_VISIBLE            4u
-#define VIRTGPU_PARAM_CROSS_DEVICE            5u
-#define VIRTGPU_PARAM_CONTEXT_INIT            6u
-#define VIRTGPU_PARAM_SUPPORTED_CAPSET_IDS    7u
-#define VIRTGPU_PARAM_EXPLICIT_DEBUG_NAME     8u
-#define VIRTGPU_PARAM_BLOB_ALIGNMENT           9u
-
-#define VIRTGPU_WAIT_NOWAIT 1u
-#define VIRTGPU_CONTEXT_PARAM_CAPSET_ID       0x0001u
-#define VIRTGPU_CONTEXT_PARAM_NUM_RINGS       0x0002u
-#define VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK 0x0003u
-#define VIRTGPU_CONTEXT_PARAM_DEBUG_NAME      0x0004u
 
 /* GEM names / open (legacy flink sharing) */
 
@@ -360,80 +334,6 @@ struct drm_prime_handle {
     uint32_t flags;
     int32_t  fd;
 };
-struct drm_virtgpu_map {
-    uint64_t offset;
-    uint32_t handle;
-    uint32_t pad;
-};
-struct drm_virtgpu_getparam {
-    uint64_t param;
-    uint64_t value;
-};
-struct drm_virtgpu_resource_create {
-    uint32_t target, format, bind, width, height, depth;
-    uint32_t array_size, last_level, nr_samples, flags;
-    uint32_t bo_handle, res_handle, size, stride;
-};
-struct drm_virtgpu_resource_info {
-    uint32_t bo_handle, res_handle, size, blob_mem;
-};
-struct drm_virtgpu_3d_box {
-    uint32_t x, y, z, w, h, d;
-};
-struct drm_virtgpu_3d_transfer {
-    uint32_t bo_handle;
-    struct drm_virtgpu_3d_box box;
-    uint32_t level, offset, stride, layer_stride;
-};
-struct drm_virtgpu_3d_wait {
-    uint32_t handle, flags;
-};
-struct drm_virtgpu_get_caps {
-    uint32_t cap_set_id, cap_set_ver;
-    uint64_t addr;
-    uint32_t size, pad;
-};
-struct drm_virtgpu_context_set_param {
-    uint64_t param, value;
-};
-struct drm_virtgpu_context_init {
-    uint32_t num_params, pad;
-    uint64_t ctx_set_params;
-};
-/* Modern Linux UAPI includes syncobj arrays at the tail. The ioctl's encoded
- * _IOC_SIZE tells us whether the caller uses the legacy 40-byte layout or
- * the current 64-byte layout; unsupported syncobj/fence fields stay zero. */
-struct drm_virtgpu_execbuffer {
-    uint32_t flags, size;
-    uint64_t command, bo_handles;
-    uint32_t num_bo_handles;
-    int32_t fence_fd;
-    uint32_t ring_idx, syncobj_stride;
-    uint32_t num_in_syncobjs, num_out_syncobjs;
-    uint64_t in_syncobjs, out_syncobjs;
-};
-
-/* Keep the ioctl argument layouts byte-for-byte compatible with
- * include/uapi/drm/virtgpu_drm.h.  These assertions run in both kernel
- * architecture builds and prevent silent ioctl-size drift. */
-_Static_assert(sizeof(struct drm_virtgpu_map) == 16u,
-               "DRM_VIRTGPU_MAP ABI mismatch");
-_Static_assert(sizeof(struct drm_virtgpu_execbuffer) == 64u,
-               "DRM_VIRTGPU_EXECBUFFER ABI mismatch");
-_Static_assert(sizeof(struct drm_virtgpu_getparam) == 16u,
-               "DRM_VIRTGPU_GETPARAM ABI mismatch");
-_Static_assert(sizeof(struct drm_virtgpu_resource_create) == 56u,
-               "DRM_VIRTGPU_RESOURCE_CREATE ABI mismatch");
-_Static_assert(sizeof(struct drm_virtgpu_resource_info) == 16u,
-               "DRM_VIRTGPU_RESOURCE_INFO ABI mismatch");
-_Static_assert(sizeof(struct drm_virtgpu_3d_transfer) == 44u,
-               "DRM_VIRTGPU_TRANSFER ABI mismatch");
-_Static_assert(sizeof(struct drm_virtgpu_3d_wait) == 8u,
-               "DRM_VIRTGPU_WAIT ABI mismatch");
-_Static_assert(sizeof(struct drm_virtgpu_get_caps) == 24u,
-               "DRM_VIRTGPU_GET_CAPS ABI mismatch");
-_Static_assert(sizeof(struct drm_virtgpu_context_init) == 16u,
-               "DRM_VIRTGPU_CONTEXT_INIT ABI mismatch");
 
 #define DRM_PRIME_FLAG_IMPORT (1 << 0)
 #define DRM_PRIME_FLAG_EXPORT (1 << 1)
@@ -447,7 +347,6 @@ struct drm_event_vblank {
 };
 
 /* ---- state ---------------------------------------------------------------- */
-#define DRM_MAX_DUMB 128
 #define DRM_MAX_FB   16
 #define DRM_EVQ_MAX  64
 #define DRM_VPEND_MAX 32
@@ -487,10 +386,139 @@ typedef struct {
     uint32_t gpu_resource_id;
     uint32_t gpu_attached_context;
     /* Fence of the last host command that used this buffer (an EXECBUFFER
-     * naming it, or a transfer). DRM_VIRTGPU_WAIT is satisfied once the
+     * naming it, or a transfer). A buffer wait is satisfied once the
      * driver reports that fence retired. 0 = never used. */
     uint64_t gpu_fence;
 } drm_dumb_t;
+
+/* ---- GEM handle tables ----------------------------------------------------
+ *
+ * Every open DRM file -- a card session, a render session -- has its own GEM
+ * handle namespace, as on Linux. It used to be a fixed array of 128 buffers,
+ * which a GPU client outgrows in render mode: there every GL texture,
+ * renderbuffer and buffer object Mesa makes is a host resource with a GEM
+ * handle of its own. Chromium's GPU process passes 128 on a YouTube watch
+ * page; the 129th RESOURCE_CREATE failed with ENOMEM, ANGLE reported
+ * GL_OUT_OF_MEMORY, Skia declared the context lost and the GPU process
+ * restarted -- and after the third restart Chromium turned GPU acceleration
+ * off for the rest of the browser session (chrome://gpu then reports the
+ * features as software only).
+ *
+ * So a table now grows on demand, in chunks that never move once allocated:
+ * a drm_dumb_t pointer stays valid for as long as g_lock is held, exactly as
+ * an array element did. DRM_BO_MAX_PER_FILE only bounds the kernel memory one
+ * file can pin; each buffer also holds at least a page of guest RAM.
+ *
+ * A handle names its slot (low DRM_BO_SLOT_BITS bits = index + 1), so a
+ * lookup is O(1) instead of a scan of the table per handle of every
+ * EXECBUFFER. The bits above carry a per-table serial, so a slot reused right
+ * after a close hands out a different handle, as the old ever-increasing
+ * counter did: a stale handle (a framebuffer's, a scanout readback's) fails to
+ * resolve instead of naming the new buffer. Handles stay below 2^31. */
+#define DRM_BO_CHUNK         64u
+#define DRM_BO_MAX_PER_FILE  16384u
+#define DRM_BO_MAX_CHUNKS    (DRM_BO_MAX_PER_FILE / DRM_BO_CHUNK)
+#define DRM_BO_SLOT_BITS     15u
+#define DRM_BO_SLOT_MASK     ((1u << DRM_BO_SLOT_BITS) - 1u)
+#define DRM_BO_SERIAL_MASK   0xFFFFu
+_Static_assert(DRM_BO_MAX_PER_FILE % DRM_BO_CHUNK == 0u,
+               "the table is made of whole chunks");
+_Static_assert(DRM_BO_MAX_PER_FILE <= DRM_BO_SLOT_MASK,
+               "every slot index + 1 must fit the handle's slot bits");
+_Static_assert(((uint64_t)DRM_BO_SERIAL_MASK << DRM_BO_SLOT_BITS) +
+               DRM_BO_SLOT_MASK <= 0x7FFFFFFFull,
+               "handles must stay positive as an int");
+
+typedef struct {
+    drm_dumb_t *chunks[DRM_BO_MAX_CHUNKS];
+    uint32_t    nchunks;  /* slots [0, nchunks * DRM_BO_CHUNK) exist */
+    uint32_t    serial;   /* upper handle bits of the next allocation */
+    uint32_t    cursor;   /* where the next free-slot search starts */
+} drm_bo_table_t;
+
+static uint32_t bo_table_capacity(const drm_bo_table_t *t)
+{
+    return t->nchunks * DRM_BO_CHUNK;
+}
+
+/* Slot `i` (< bo_table_capacity()). */
+static drm_dumb_t *bo_table_at(drm_bo_table_t *t, uint32_t i)
+{
+    return &t->chunks[i / DRM_BO_CHUNK][i % DRM_BO_CHUNK];
+}
+
+/* Caller holds g_lock. The live buffer behind `handle`, or NULL. */
+static drm_dumb_t *bo_table_lookup(drm_bo_table_t *t, uint32_t handle)
+{
+    uint32_t low = handle & DRM_BO_SLOT_MASK;
+    if (low == 0u || low > bo_table_capacity(t)) return NULL;
+    drm_dumb_t *bo = bo_table_at(t, low - 1u);
+    return (bo->used && bo->handle == handle) ? bo : NULL;
+}
+
+/* Caller holds g_lock. Mapping tokens are not slot-coded (they only ever
+ * grow, see next_map_off), and mmap is rare next to handle lookups. */
+static drm_dumb_t *bo_table_by_offset(drm_bo_table_t *t, uint64_t off)
+{
+    uint32_t cap = bo_table_capacity(t);
+    for (uint32_t i = 0u; i < cap; ++i) {
+        drm_dumb_t *bo = bo_table_at(t, i);
+        if (bo->used && bo->map_offset == off) return bo;
+    }
+    return NULL;
+}
+
+/* Caller holds g_lock. Claim a free slot -- next-fit from the previous claim,
+ * so a client that keeps thousands of buffers does not rescan its oldest ones
+ * on every create; the table grows by a chunk only when every slot is taken
+ * -- and give it a fresh handle. Everything else in the slot is zero, except
+ * prime = -1 (not exported); the caller fills it in, or hands it back with
+ * bo_table_unclaim(). NULL when the table is at DRM_BO_MAX_PER_FILE or the
+ * chunk cannot be allocated. */
+static drm_dumb_t *bo_table_claim_locked(drm_bo_table_t *t)
+{
+    uint32_t cap = bo_table_capacity(t);
+    uint32_t index = cap;
+    for (uint32_t n = 0u; n < cap; ++n) {
+        uint32_t i = (t->cursor + n) % cap;
+        if (!bo_table_at(t, i)->used) { index = i; break; }
+    }
+    if (index == cap) {
+        if (t->nchunks >= DRM_BO_MAX_CHUNKS) return NULL;
+        drm_dumb_t *chunk =
+            (drm_dumb_t *)malloc(DRM_BO_CHUNK * sizeof(drm_dumb_t));
+        if (chunk == NULL) return NULL;
+        memset(chunk, 0, DRM_BO_CHUNK * sizeof(drm_dumb_t));
+        t->chunks[t->nchunks++] = chunk;
+    }
+    drm_dumb_t *bo = bo_table_at(t, index);
+    memset(bo, 0, sizeof(*bo));
+    bo->used = 1u;
+    bo->handle = ((t->serial & DRM_BO_SERIAL_MASK) << DRM_BO_SLOT_BITS) |
+                 (index + 1u);
+    t->serial++;
+    t->cursor = index + 1u;
+    bo->prime = -1;
+    return bo;
+}
+
+/* Caller holds g_lock. Give back a slot claimed for a buffer that was never
+ * completed (its pages or host resource could not be had). */
+static void bo_table_unclaim(drm_dumb_t *bo)
+{
+    memset(bo, 0, sizeof(*bo));
+}
+
+/* Free the chunks. Every buffer must have been released already. */
+static void bo_table_free_chunks(drm_bo_table_t *t)
+{
+    for (uint32_t i = 0u; i < t->nchunks; ++i) {
+        free(t->chunks[i]);
+        t->chunks[i] = NULL;
+    }
+    t->nchunks = 0u;
+    t->cursor = 0u;
+}
 
 /* ---- PRIME (dma-buf) ----------------------------------------------------
  *
@@ -635,16 +663,6 @@ static void dumb_release_locked(drm_dumb_t *bo)
     memset(bo, 0, sizeof(*bo));
 }
 
-/* Handle lookup over a bare session buffer table (card and render sessions
- * differ only in what surrounds theirs). Caller holds g_lock. */
-static drm_dumb_t *dumb_find(drm_dumb_t *dumbs, uint32_t handle)
-{
-    for (int i = 0; i < DRM_MAX_DUMB; i++) {
-        if (dumbs[i].used && dumbs[i].handle == handle) return &dumbs[i];
-    }
-    return NULL;
-}
-
 /* DRM_IOCTL_PRIME_HANDLE_TO_FD -- export a GEM handle as a dma-buf descriptor.
  *
  * Not a stub any more: the descriptor is a real object in the caller's fd
@@ -656,7 +674,7 @@ static drm_dumb_t *dumb_find(drm_dumb_t *dumbs, uint32_t handle)
  * server over DRI3. Before this it returned -EOPNOTSUPP and every one of
  * those handoffs turned into gbm_wrapper's "Failed to export buffer to
  * dma_buf" plus a slow path. */
-static int64_t prime_handle_to_fd(drm_dumb_t *dumbs, void *uarg)
+static int64_t prime_handle_to_fd(drm_bo_table_t *bos, void *uarg)
 {
     struct drm_prime_handle p;
     if (!uarg || copy_from_user(&p, uarg, sizeof(p)) != 0u) return E_FAULT;
@@ -665,7 +683,7 @@ static int64_t prime_handle_to_fd(drm_dumb_t *dumbs, void *uarg)
     uint32_t size = 0u;
 
     spinlock_lock(&g_lock);
-    drm_dumb_t *bo = dumb_find(dumbs, p.handle);
+    drm_dumb_t *bo = bo_table_lookup(bos, p.handle);
     if (bo == NULL || bo->kva == NULL) { spinlock_unlock(&g_lock); return E_INVAL; }
     if (bo->prime < 0) {
         bo->prime = prime_adopt_locked(bo);
@@ -697,8 +715,8 @@ static int64_t prime_handle_to_fd(drm_dumb_t *dumbs, void *uarg)
 /* DRM_IOCTL_PRIME_FD_TO_HANDLE -- import a dma-buf descriptor as a GEM handle
  * in this session. Shares the pages rather than copying them; the imported
  * handle takes a reference on the same prime block. */
-static int64_t prime_fd_to_handle(drm_dumb_t *dumbs, void *uarg,
-                                  uint32_t *next_handle, uint64_t *next_map_off)
+static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
+                                  uint64_t *next_map_off)
 {
     struct drm_prime_handle p;
     if (!uarg || copy_from_user(&p, uarg, sizeof(p)) != 0u) return E_FAULT;
@@ -717,24 +735,20 @@ static int64_t prime_fd_to_handle(drm_dumb_t *dumbs, void *uarg,
      * export). Mesa's virgl winsys keys its BO table by handle and relies on
      * that: a fresh handle per import gives one dma-buf two winsys objects,
      * and closing either one releases the other's attachment. */
-    for (int i = 0; i < DRM_MAX_DUMB; i++) {
-        if (dumbs[i].used && dumbs[i].prime == slot) {
-            p.handle = dumbs[i].handle;
+    uint32_t cap = bo_table_capacity(bos);
+    for (uint32_t i = 0u; i < cap; i++) {
+        drm_dumb_t *mine = bo_table_at(bos, i);
+        if (mine->used && mine->prime == slot) {
+            p.handle = mine->handle;
             spinlock_unlock(&g_lock);
             return copy_to_user(uarg, &p, sizeof(p)) == 0u ? 0 : E_FAULT;
         }
     }
-    drm_dumb_t *bo = NULL;
-    for (int i = 0; i < DRM_MAX_DUMB; i++) {
-        if (!dumbs[i].used) { bo = &dumbs[i]; break; }
-    }
+    drm_dumb_t *bo = bo_table_claim_locked(bos);
     if (bo == NULL) { spinlock_unlock(&g_lock); return E_NOMEM; }
 
     drm_prime_t *bp = &g_primes[slot];
     bp->refs++;                       /* the importing handle */
-    memset(bo, 0, sizeof(*bo));
-    bo->used = 1u;
-    bo->handle = (*next_handle)++;
     bo->width = bp->width;
     bo->height = bp->height;
     bo->bpp = bp->bpp;
@@ -795,9 +809,8 @@ typedef struct {
     int32_t  owner_pid;      /* launcher that registered the mirror, or -1  */
     int32_t  client_pid;     /* the DRM client (Xorg) bound to it, or -1    */
 
-    drm_dumb_t dumbs[DRM_MAX_DUMB];
+    drm_bo_table_t bos;
     drm_fb_t   fbs[DRM_MAX_FB];
-    uint32_t   next_handle;
     uint32_t   next_fb_id;
     uint64_t   next_map_off;
     uint32_t   scanout_fb_id;
@@ -825,7 +838,7 @@ typedef struct {
     /* A page flip whose completion event has not been delivered yet. */
     uint8_t  flip_pending;
 
-    /* Asynchronous scanout readback (virgl framebuffers). A frame that has
+    /* Asynchronous scanout readback (render-engine framebuffers). A frame that has
      * to reach the window manager's surface is first read back from the
      * host with a fenced TRANSFER_FROM_HOST; the copy into the surface runs
      * once that fence retires -- in the launcher's take_dirty poll or the
@@ -897,7 +910,7 @@ void drm_kms_init(void)
     sysfs_publish_drm_nodes();
     g_vbl_epoch_ns = timer_monotonic_ns();
     g_tick_gpu = display_get_3d_driver();
-    /* Fence retirement interrupts wake DRM_VIRTGPU_WAIT / sync_file pollers
+    /* Fence retirement interrupts wake buffer waiters / sync_file pollers
      * immediately instead of at the next timer tick. */
     if (g_tick_gpu != NULL && g_tick_gpu->gpu_set_fence_callback != NULL) {
         g_tick_gpu->gpu_set_fence_callback(poll_wait_notify);
@@ -909,15 +922,11 @@ static void ensure_init(void) { if (!g_inited) drm_kms_init(); }
 
 static drm_dumb_t *dumb_by_handle(drm_session_t *s, uint32_t h)
 {
-    for (int i = 0; i < DRM_MAX_DUMB; i++)
-        if (s->dumbs[i].used && s->dumbs[i].handle == h) return &s->dumbs[i];
-    return NULL;
+    return bo_table_lookup(&s->bos, h);
 }
 static drm_dumb_t *dumb_by_offset(drm_session_t *s, uint64_t off)
 {
-    for (int i = 0; i < DRM_MAX_DUMB; i++)
-        if (s->dumbs[i].used && s->dumbs[i].map_offset == off) return &s->dumbs[i];
-    return NULL;
+    return bo_table_by_offset(&s->bos, off);
 }
 static drm_fb_t *fb_by_id(drm_session_t *s, uint32_t id)
 {
@@ -937,7 +946,6 @@ static drm_session_t *session_alloc(int32_t owner_pid)
         s->used = 1u;
         s->owner_pid = owner_pid;
         s->client_pid = -1;
-        s->next_handle = 1u;
         s->next_fb_id = 1u;
         s->next_map_off = DRM_MMAP_OFFSET_BASE +
                           (uint64_t)i * DRM_MMAP_OFFSET_STRIDE;
@@ -962,9 +970,11 @@ static void session_free(drm_session_t *s)
 {
     if (!s || !s->used) return;
     vbl_clear_locked(s);
-    for (int i = 0; i < DRM_MAX_DUMB; i++) {
-        dumb_release_locked(&s->dumbs[i]);
+    uint32_t cap = bo_table_capacity(&s->bos);
+    for (uint32_t i = 0u; i < cap; i++) {
+        dumb_release_locked(bo_table_at(&s->bos, i));
     }
+    bo_table_free_chunks(&s->bos);
     memset(s, 0, sizeof(*s));
     s->owner_pid = -1;
     s->client_pid = -1;
@@ -1036,8 +1046,8 @@ static drm_session_t *session_for_owner(int32_t owner_pid)
  * session). The session is keyed by client pid only (no launcher binding).
  */
 
-/* One session per open file of renderD128 (or of card0, whose GEM/VIRTGPU
- * ioctls are served from here in virgl mode), as Linux has one drm_file per
+/* One session per open file of renderD128 (or of card0, whose GEM and
+ * driver-private ioctls are served from here in render mode), as Linux has one drm_file per
  * open: each carries its own GEM handle namespace and its own host GL
  * context. Mesa relies on that -- every pipe screen it creates opens (or is
  * handed through DRI3) its own descriptor and issues CONTEXT_INIT on it, and
@@ -1054,8 +1064,7 @@ typedef struct {
     uint8_t  used;
     int32_t  client_pid;
 
-    drm_dumb_t dumbs[DRM_MAX_DUMB];
-    uint32_t   next_handle;
+    drm_bo_table_t bos;
     uint64_t   next_map_off;
     uint32_t   context_id;
     uint32_t   context_capset_id;
@@ -1079,7 +1088,6 @@ static drm_render_session_t *render_session_alloc(int32_t pid)
         memset(s, 0, sizeof(*s));
         s->used = 1u;
         s->client_pid = pid;
-        s->next_handle = 1u;
         /* Separate mmap-offset space from card sessions (0x100000000 base,
          * sessions at +0x40000000 stride; render uses 0x80000000000). */
         s->next_map_off = DRM_RENDER_MMAP_OFFSET_BASE +
@@ -1114,27 +1122,23 @@ static void render_session_free(drm_render_session_t *s)
         spinlock_unlock(&g_lock);
         return;
     }
-    for (int i = 0; i < DRM_MAX_DUMB; i++) {
-        dumb_release_locked(&s->dumbs[i]);
+    uint32_t cap = bo_table_capacity(&s->bos);
+    for (uint32_t i = 0u; i < cap; i++) {
+        dumb_release_locked(bo_table_at(&s->bos, i));
     }
+    bo_table_free_chunks(&s->bos);
     memset(s, 0, sizeof(*s));
     spinlock_unlock(&g_lock);
 }
 
 static drm_dumb_t *render_dumb_by_handle(drm_render_session_t *s, uint32_t h)
 {
-    for (int i = 0; i < DRM_MAX_DUMB; i++)
-        if (s->dumbs[i].used && s->dumbs[i].handle == h)
-            return &s->dumbs[i];
-    return NULL;
+    return bo_table_lookup(&s->bos, h);
 }
 
 static drm_dumb_t *render_dumb_by_offset(drm_render_session_t *s, uint64_t off)
 {
-    for (int i = 0; i < DRM_MAX_DUMB; i++)
-        if (s->dumbs[i].used && s->dumbs[i].map_offset == off)
-            return &s->dumbs[i];
-    return NULL;
+    return bo_table_by_offset(&s->bos, off);
 }
 
 static const driver_display_t *render_gpu_backend(void)
@@ -1142,16 +1146,48 @@ static const driver_display_t *render_gpu_backend(void)
     return display_get_3d_driver();
 }
 
+/* The DRM driver name and description reported for a node with no render
+ * engine behind it, or one whose driver gives none
+ * (driver_display_t.gpu_drm_name / gpu_drm_desc). */
+#define DRM_GENERIC_NAME "implusdrm"
+#define DRM_GENERIC_DESC "ImplusOS DRM node"
+
+static const char *drm_render_driver_name(const driver_display_t *gpu)
+{
+    return (gpu != NULL && gpu->gpu_drm_name != NULL) ? gpu->gpu_drm_name
+                                                      : DRM_GENERIC_NAME;
+}
+
+/* Copy a NUL-terminated name into a fixed field, always terminated. */
+static void drm_copy_name(char *dst, uint64_t cap, const char *src)
+{
+    uint64_t n = (uint64_t)strlen(src);
+    if (n >= cap) n = cap - 1u;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+/* The debug name a GPU context gets when its client names none: the
+ * calling process's name, as Linux's virtio_gpu uses the task's comm. Read
+ * before g_lock is taken (it takes the process table lock). */
+static void render_default_context_name(char *out, uint32_t cap)
+{
+    if (process_get_current_name(out, cap) < 0 || out[0] == '\0') {
+        drm_copy_name(out, cap, DRM_GENERIC_NAME);
+    }
+}
+
 static int render_ensure_context(drm_render_session_t *sess)
 {
     const driver_display_t *gpu = render_gpu_backend();
     if (sess == NULL || gpu == NULL) return E_NODEV;
 
+    char name[32];
+    render_default_context_name(name, sizeof(name));
     spinlock_lock(&g_lock);
     if (sess->context_id == 0u) {
         sess->context_id =
-            gpu->gpu_context_create(sess->context_capset_id,
-                                    "ImplusOS Mesa");
+            gpu->gpu_context_create(sess->context_capset_id, name);
     }
     int rc = sess->context_id != 0u ? 0 : E_NODEV;
     spinlock_unlock(&g_lock);
@@ -1261,35 +1297,6 @@ static bool render_dumb_release_locked(drm_render_session_t *sess,
     return true;
 }
 
-static uint32_t render_supported_capset_mask(const driver_display_t *gpu)
-{
-    uint32_t mask = 0u;
-    if (gpu == NULL || gpu->gpu_get_capset_info == NULL) return 0u;
-    for (uint32_t index = 0u; index < 16u; ++index) {
-        uint32_t id = 0u, version = 0u, size = 0u;
-        if (!gpu->gpu_get_capset_info(index, &id, &version, &size)) break;
-        (void)version;
-        (void)size;
-        /* Linux's GETPARAM returns this mask through a 32-bit int. */
-        if (id < 32u) mask |= (1u << id);
-    }
-    return mask;
-}
-
-static int render_find_capset(const driver_display_t *gpu, uint32_t capset_id,
-                              uint32_t requested_version)
-{
-    if (gpu == NULL || capset_id == 0u) return 0;
-    for (uint32_t index = 0u; index < 16u; ++index) {
-        uint32_t id = 0u, version = 0u, size = 0u;
-        if (!gpu->gpu_get_capset_info(index, &id, &version, &size)) break;
-        if (id == capset_id && requested_version <= version && size != 0u) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static bool render_session_release_gpu_locked(drm_render_session_t *sess)
 {
     if (sess == NULL || !sess->used) return true;
@@ -1297,9 +1304,10 @@ static bool render_session_release_gpu_locked(drm_render_session_t *sess)
         render_scanout_release_locked(render_gpu_backend());
     }
     bool all_resources_released = true;
-    for (int i = 0; i < DRM_MAX_DUMB; ++i) {
-        if (sess->dumbs[i].used &&
-            !render_release_gpu_bo_locked(sess, &sess->dumbs[i])) {
+    uint32_t cap = bo_table_capacity(&sess->bos);
+    for (uint32_t i = 0u; i < cap; ++i) {
+        drm_dumb_t *bo = bo_table_at(&sess->bos, i);
+        if (bo->used && !render_release_gpu_bo_locked(sess, bo)) {
             all_resources_released = false;
         }
     }
@@ -1333,26 +1341,112 @@ static int render_attach_bo_to_context_locked(
     return 0;
 }
 
-static int render_create_resource(drm_render_session_t *sess,
-                                  struct drm_virtgpu_resource_create *args,
-                                  void *user_args)
+/* ---- DRM core services for the render engine's driver -------------------
+ *
+ * Driver-private commands (DRM_COMMAND_BASE .. DRM_COMMAND_END) are decoded
+ * by the render engine's driver (driver_display_t.gpu_drm_ioctl), which owns
+ * its UAPI; what it needs from the DRM core -- the file's GEM handles and
+ * render context, engine work on them, sync_files -- it asks for through
+ * this table (driver_drm_services_t, DriverBinary.h). Each service takes
+ * g_lock itself, so buffer lifetime and locking stay here. The opaque file
+ * handle a driver is given is the render session. */
+_Static_assert(DRIVER_DRM_WOULD_BLOCK == DRM_WOULD_BLOCK,
+               "the driver API and the DRM core park callers the same way");
+
+static drm_render_session_t *svc_session(driver_drm_file_t *file)
+{
+    drm_render_session_t *sess = (drm_render_session_t *)(void *)file;
+    return (sess != NULL && sess->used) ? sess : NULL;
+}
+
+static uint64_t svc_copy_from_user(void *dst, const void *user_src,
+                                   uint64_t len)
+{
+    return copy_from_user(dst, user_src, len);
+}
+
+static uint64_t svc_copy_to_user(void *user_dst, const void *src, uint64_t len)
+{
+    return copy_to_user(user_dst, src, len);
+}
+
+static int64_t svc_copy_user_string(char *dst, uint64_t cap,
+                                    const char *user_src)
+{
+    return copy_user_cstring_s(dst, cap, user_src) < 0 ? E_FAULT : 0;
+}
+
+static void *svc_malloc(uint64_t size)
+{
+    return malloc((size_t)size);
+}
+
+static void svc_free(void *ptr)
+{
+    free(ptr);
+}
+
+static bool svc_context_exists(driver_drm_file_t *file)
+{
+    drm_render_session_t *sess = svc_session(file);
+    if (sess == NULL) return false;
+    spinlock_lock(&g_lock);
+    bool exists = sess->context_id != 0u;
+    spinlock_unlock(&g_lock);
+    return exists;
+}
+
+static int64_t svc_context_init(driver_drm_file_t *file, uint32_t capset_id,
+                                const char *debug_name)
 {
     const driver_display_t *gpu = render_gpu_backend();
-    if (gpu == NULL) return E_NOSYS;
+    drm_render_session_t *sess = svc_session(file);
+    if (sess == NULL) return E_INVAL;
+    if (gpu == NULL || gpu->gpu_context_create == NULL) return E_NODEV;
+    char name[64];
+    if (debug_name != NULL) {
+        drm_copy_name(name, sizeof(name), debug_name);
+    } else {
+        render_default_context_name(name, sizeof(name));
+    }
+    spinlock_lock(&g_lock);
+    if (sess->context_id != 0u) {
+        spinlock_unlock(&g_lock);
+        return E_EXIST;
+    }
+    sess->context_capset_id = capset_id;
+    sess->context_id = gpu->gpu_context_create(capset_id, name);
+    uint32_t created = sess->context_id;
+    if (created == 0u) sess->context_capset_id = 0u;
+    spinlock_unlock(&g_lock);
+    return created != 0u ? 0 : E_NOMEM;
+}
+
+static int64_t svc_context_ensure(driver_drm_file_t *file)
+{
+    drm_render_session_t *sess = svc_session(file);
+    if (sess == NULL) return E_INVAL;
+    return render_ensure_context(sess);
+}
+
+/* A GEM object with an engine resource behind it: guest pages, the
+ * resource, and the two attached. */
+static int64_t svc_bo_create(driver_drm_file_t *file,
+                             const driver_drm_resource_desc_t *desc,
+                             uint32_t *out_handle, uint32_t *out_resource,
+                             uint32_t *out_size)
+{
+    const driver_display_t *gpu = render_gpu_backend();
+    drm_render_session_t *sess = svc_session(file);
+    if (sess == NULL || desc == NULL) return E_INVAL;
+    if (gpu == NULL || gpu->gpu_resource_id_alloc == NULL ||
+        gpu->gpu_resource_create_3d == NULL ||
+        gpu->gpu_resource_attach_backing == NULL) return E_NOSYS;
 
     int rc = render_ensure_context(sess);
     if (rc < 0) return rc;
-    /* target is a gallium pipe_texture_target. 0 is PIPE_BUFFER -- every
-     * vertex, index, uniform and staging buffer Mesa makes -- so it is the
-     * most common value, not an invalid one; refusing it turned each
-     * glBufferData() into GL_OUT_OF_MEMORY. 9 is PIPE_MAX_TEXTURE_TYPES. */
-    if (args->width == 0u || args->height == 0u || args->depth == 0u ||
-        args->target >= 9u || args->array_size == 0u) return E_INVAL;
-    /* The kernel currently allocates the backing BO together with the
-     * resource. Rebinding an existing GEM handle is not implemented. */
-    if (args->bo_handle != 0u) return E_NOTSUPP;
 
-    uint32_t requested_size = args->size != 0u ? args->size : 4096u;
+    uint32_t requested_size = desc->size != 0u ? desc->size : 4096u;
     if (requested_size > (64u * 1024u * 1024u)) return E_NOMEM;
     uint32_t npages = (requested_size + 4095u) / 4096u;
     if (npages == 0u) return E_INVAL;
@@ -1366,31 +1460,29 @@ static int render_create_resource(drm_render_session_t *sess,
         return E_NODEV;
     }
 
-    drm_dumb_t *slot = NULL;
-    for (int i = 0; i < DRM_MAX_DUMB; ++i) {
-        if (!sess->dumbs[i].used) { slot = &sess->dumbs[i]; break; }
-    }
+    drm_dumb_t *slot = bo_table_claim_locked(&sess->bos);
     if (slot == NULL) { spinlock_unlock(&g_lock); return E_NOMEM; }
 
     void *kva = drm_pages_alloc(npages);
-    if (kva == NULL) { spinlock_unlock(&g_lock); return E_NOMEM; }
+    if (kva == NULL) {
+        bo_table_unclaim(slot);
+        spinlock_unlock(&g_lock);
+        return E_NOMEM;
+    }
     memset(kva, 0, (size_t)allocation_bytes);
     uint64_t phys = paging_virt_to_phys(paging_get_kernel_cr3(),
                                         (uint64_t)(uintptr_t)kva);
     if (phys == 0u) {
         drm_pages_free(kva, npages);
+        bo_table_unclaim(slot);
         spinlock_unlock(&g_lock);
         return E_NODEV;
     }
 
-    memset(slot, 0, sizeof(*slot));
-    slot->used = 1u;
-    slot->handle = sess->next_handle++;
-    if (sess->next_handle == 0u) sess->next_handle = 1u;
-    slot->width = args->width;
-    slot->height = args->height;
+    slot->width = desc->width;
+    slot->height = desc->height;
     slot->bpp = 0u;
-    slot->pitch = args->stride;
+    slot->pitch = desc->stride;
     slot->size = allocation_bytes;
     slot->npages = npages;
     slot->kva = kva;
@@ -1403,11 +1495,11 @@ static int render_create_resource(drm_render_session_t *sess,
     bool resource_created = false;
     bool backing_attached = false;
     if (resource_id != 0u &&
-        gpu->gpu_resource_create_3d(resource_id, args->target, args->format,
-                                    args->bind, args->width, args->height,
-                                    args->depth, args->array_size,
-                                    args->last_level, args->nr_samples,
-                                    args->flags)) {
+        gpu->gpu_resource_create_3d(resource_id, desc->target, desc->format,
+                                    desc->bind, desc->width, desc->height,
+                                    desc->depth, desc->array_size,
+                                    desc->last_level, desc->nr_samples,
+                                    desc->flags)) {
         resource_created = true;
         backing_attached = gpu->gpu_resource_attach_backing(
             resource_id, phys, (uint32_t)allocation_bytes);
@@ -1428,19 +1520,212 @@ static int render_create_resource(drm_render_session_t *sess,
     }
 
     slot->gpu_resource_id = resource_id;
-    args->bo_handle = slot->handle;
-    args->res_handle = resource_id;
-    args->size = (uint32_t)allocation_bytes;
-    /* Keep the GEM slot alive until its output handle has been copied. */
-    if (copy_to_user(user_args, args, sizeof(*args)) != 0u) {
-        render_dumb_release_locked(sess, slot);
-        spinlock_unlock(&g_lock);
-        return E_FAULT;
-    }
-
+    uint32_t handle = slot->handle;
     spinlock_unlock(&g_lock);
+
+    if (out_handle != NULL) *out_handle = handle;
+    if (out_resource != NULL) *out_resource = resource_id;
+    if (out_size != NULL) *out_size = (uint32_t)allocation_bytes;
     return 0;
 }
+
+static int64_t svc_bo_close(driver_drm_file_t *file, uint32_t handle)
+{
+    drm_render_session_t *sess = svc_session(file);
+    if (sess == NULL) return E_INVAL;
+    spinlock_lock(&g_lock);
+    drm_dumb_t *bo = render_dumb_by_handle(sess, handle);
+    bool released = bo == NULL || render_dumb_release_locked(sess, bo);
+    spinlock_unlock(&g_lock);
+    return released ? 0 : E_BUSY;
+}
+
+static int64_t svc_bo_query(driver_drm_file_t *file, uint32_t handle,
+                            uint32_t *out_resource, uint64_t *out_size,
+                            uint64_t *out_map_offset)
+{
+    drm_render_session_t *sess = svc_session(file);
+    if (sess == NULL) return E_INVAL;
+    spinlock_lock(&g_lock);
+    drm_dumb_t *bo = render_dumb_by_handle(sess, handle);
+    if (bo == NULL) {
+        spinlock_unlock(&g_lock);
+        return E_INVAL;
+    }
+    /* An imported PRIME handle resolves through the dma-buf block. */
+    uint32_t resource = render_bo_gpu_resource_id_locked(bo);
+    uint64_t size = bo->size;
+    uint64_t map_offset = bo->map_offset;
+    spinlock_unlock(&g_lock);
+    if (out_resource != NULL) *out_resource = resource;
+    if (out_size != NULL) *out_size = size;
+    if (out_map_offset != NULL) *out_map_offset = map_offset;
+    return 0;
+}
+
+static int64_t svc_bo_wait(driver_drm_file_t *file, uint32_t handle,
+                           bool nowait)
+{
+    const driver_display_t *gpu = render_gpu_backend();
+    drm_render_session_t *sess = svc_session(file);
+    if (sess == NULL) return E_INVAL;
+    spinlock_lock(&g_lock);
+    drm_dumb_t *bo = render_dumb_by_handle(sess, handle);
+    uint64_t fence = bo != NULL ? bo_fence_locked(bo) : 0u;
+    spinlock_unlock(&g_lock);
+    if (bo == NULL) return E_INVAL;
+    if (fence == 0u || fence <= gpu_fence_done(gpu)) return 0;
+    /* Still busy on the engine: a blocking wait parks the thread and runs
+     * the ioctl again (DRM_WOULD_BLOCK), woken by drm_timer_tick() or the
+     * driver's fence callback when fences retire. */
+    return nowait ? E_BUSY : DRM_WOULD_BLOCK;
+}
+
+static int64_t svc_submit(driver_drm_file_t *file, const void *commands,
+                          uint32_t command_bytes, const uint32_t *handles,
+                          uint32_t handle_count, uint64_t *out_fence)
+{
+    const driver_display_t *gpu = render_gpu_backend();
+    drm_render_session_t *sess = svc_session(file);
+    if (out_fence != NULL) *out_fence = 0u;
+    if (sess == NULL || commands == NULL || command_bytes == 0u ||
+        (handle_count != 0u && handles == NULL)) return E_INVAL;
+    if (gpu == NULL || gpu->gpu_submit_3d == NULL) return E_NOSYS;
+    int rc = render_ensure_context(sess);
+    if (rc < 0) return rc;
+
+    /* Keep the GEM resources alive across both the attachments and the
+     * submission; the lock can go as soon as the engine has the stream. */
+    spinlock_lock(&g_lock);
+    if (!sess->used || sess->context_id == 0u) {
+        rc = E_NODEV;
+    }
+    for (uint32_t i = 0u; rc == 0 && i < handle_count; ++i) {
+        drm_dumb_t *bo = render_dumb_by_handle(sess, handles[i]);
+        if (bo == NULL) {
+            rc = E_INVAL;
+            break;
+        }
+        rc = render_attach_bo_to_context_locked(sess, bo, gpu);
+    }
+    if (rc == 0) {
+        if (gpu->gpu_submit_3d_async != NULL) {
+            /* Fenced: queue it and return. The buffers it names are busy
+             * until the fence retires (bo_wait). */
+            uint64_t fence = gpu->gpu_submit_3d_async(sess->context_id,
+                                                      commands, command_bytes);
+            if (fence == 0u) {
+                rc = E_INVAL;
+            } else {
+                gpu_stats_note_submit(current_pid_get(), fence);
+                if (out_fence != NULL) *out_fence = fence;
+                for (uint32_t i = 0u; i < handle_count; ++i) {
+                    drm_dumb_t *bo = render_dumb_by_handle(sess, handles[i]);
+                    if (bo != NULL) bo_fence_set_locked(bo, fence);
+                }
+            }
+        } else {
+            uint64_t t0 = timer_monotonic_ns();
+            if (!gpu->gpu_submit_3d(sess->context_id, commands,
+                                    command_bytes)) {
+                rc = E_INVAL;
+            }
+            gpu_stats_note_sync(current_pid_get(),
+                                timer_monotonic_ns() - t0);
+        }
+    }
+    spinlock_unlock(&g_lock);
+    return rc;
+}
+
+static int64_t svc_transfer(driver_drm_file_t *file, uint32_t handle,
+                            bool to_host, const driver_drm_box_t *box,
+                            uint64_t offset, uint32_t level, uint32_t stride,
+                            uint32_t layer_stride, uint64_t *out_fence)
+{
+    const driver_display_t *gpu = render_gpu_backend();
+    drm_render_session_t *sess = svc_session(file);
+    if (out_fence != NULL) *out_fence = 0u;
+    if (sess == NULL || box == NULL) return E_INVAL;
+    if (gpu == NULL || gpu->gpu_transfer_3d == NULL) return E_NOSYS;
+    int rc = render_ensure_context(sess);
+    if (rc < 0) return rc;
+
+    spinlock_lock(&g_lock);
+    drm_dumb_t *bo = render_dumb_by_handle(sess, handle);
+    if (!sess->used || sess->context_id == 0u || bo == NULL ||
+        render_bo_gpu_resource_id_locked(bo) == 0u || offset >= bo->size) {
+        spinlock_unlock(&g_lock);
+        return E_INVAL;
+    }
+    rc = render_attach_bo_to_context_locked(sess, bo, gpu);
+    uint32_t resource_id = render_bo_gpu_resource_id_locked(bo);
+    if (rc == 0 && gpu->gpu_transfer_3d_async != NULL) {
+        uint64_t fence = gpu->gpu_transfer_3d_async(
+            sess->context_id, resource_id, to_host,
+            box->x, box->y, box->z, box->w, box->h, box->d,
+            offset, level, stride, layer_stride);
+        if (fence == 0u) {
+            rc = E_INVAL;
+        } else {
+            gpu_stats_note_submit(current_pid_get(), fence);
+            bo_fence_set_locked(bo, fence);
+            if (out_fence != NULL) *out_fence = fence;
+        }
+    } else if (rc == 0 &&
+               !gpu->gpu_transfer_3d(sess->context_id, resource_id, to_host,
+                                     box->x, box->y, box->z,
+                                     box->w, box->h, box->d,
+                                     offset, level, stride, layer_stride)) {
+        rc = E_INVAL;
+    }
+    spinlock_unlock(&g_lock);
+    return rc;
+}
+
+static int32_t (*g_drm_fd_resolve)(int32_t fd);
+static int32_t (*g_drm_fd_install)(int32_t global_fd);
+
+void drm_set_fd_hooks(int32_t (*resolve)(int32_t fd),
+                      int32_t (*install)(int32_t global_fd))
+{
+    g_drm_fd_resolve = resolve;
+    g_drm_fd_install = install;
+}
+
+/* The descriptor numbers a driver sees are the caller's own. */
+static int32_t svc_sync_file_create(uint64_t fence)
+{
+    int32_t global_fd = drm_sync_file_create(fence);
+    if (global_fd < 0 || g_drm_fd_install == NULL) return global_fd;
+    return g_drm_fd_install(global_fd);
+}
+
+static int64_t svc_sync_file_fence(int32_t fd, uint64_t *out_fence)
+{
+    int32_t global_fd = g_drm_fd_resolve != NULL ? g_drm_fd_resolve(fd) : fd;
+    if (global_fd < 0) return E_INVAL;
+    return drm_sync_fence_of_fd(global_fd, out_fence) < 0 ? E_INVAL : 0;
+}
+
+static const driver_drm_services_t g_drm_services = {
+    .copy_from_user = svc_copy_from_user,
+    .copy_to_user = svc_copy_to_user,
+    .copy_user_string = svc_copy_user_string,
+    .malloc = svc_malloc,
+    .free = svc_free,
+    .context_exists = svc_context_exists,
+    .context_init = svc_context_init,
+    .context_ensure = svc_context_ensure,
+    .bo_create = svc_bo_create,
+    .bo_close = svc_bo_close,
+    .bo_query = svc_bo_query,
+    .bo_wait = svc_bo_wait,
+    .submit = svc_submit,
+    .transfer = svc_transfer,
+    .sync_file_create = svc_sync_file_create,
+    .sync_file_fence = svc_sync_file_fence,
+};
 
 int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
 {
@@ -1474,28 +1759,30 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_VERSION: {
         struct drm_version v;
         if (!uarg || copy_from_user(&v, uarg, sizeof(v)) != 0u) return E_FAULT;
-        static const char virtio_name[] = "virtio_gpu";
-        static const char generic_name[] = "implusdrm";
+        /* The render engine's driver names itself (Mesa picks its Gallium
+         * driver by this name); without one, the generic identity. */
         static const char date[] = "20261101";
-        static const char desc[] = "ImplusOS VirtIO-GPU render node";
-        const char *name = gpu != NULL ? virtio_name : generic_name;
+        const char *name = drm_render_driver_name(gpu);
+        const char *desc = (gpu != NULL && gpu->gpu_drm_desc != NULL)
+                               ? gpu->gpu_drm_desc : DRM_GENERIC_DESC;
         uint64_t nl = (uint64_t)strlen(name);
         uint64_t dl = sizeof(date) - 1u;
-        uint64_t sl = sizeof(desc) - 1u;
+        uint64_t sl = (uint64_t)strlen(desc);
         if (v.name && v.name_len >= nl &&
             copy_to_user((void *)(uintptr_t)v.name, name, nl) != 0u) return E_FAULT;
         if (v.date && v.date_len >= dl &&
             copy_to_user((void *)(uintptr_t)v.date, date, dl) != 0u) return E_FAULT;
         if (v.desc && v.desc_len >= sl &&
             copy_to_user((void *)(uintptr_t)v.desc, desc, sl) != 0u) return E_FAULT;
-        /* 0.1: sync_file fence fds (EXECBUFFER FENCE_FD_IN/OUT) are
-         * supported, which is what Mesa's virgl winsys checks before using
-         * them -- and what gives EGL_ANDROID_native_fence_sync. Only with a
-         * fencing backend; otherwise 0.0 and Mesa's BO-wait fences. */
-        v.version_major = 0;
-        v.version_minor = (gpu != NULL && gpu->gpu_submit_3d_async != NULL)
-                              ? 1 : 0;
-        v.version_patchlevel = 0;
+        /* The numbers are the driver's UAPI version (virtio_gpu's 0.1 means
+         * sync_file fence fds); 0.0.0 without one. */
+        int32_t major = 0, minor = 0, patchlevel = 0;
+        if (gpu != NULL && gpu->gpu_drm_version != NULL) {
+            gpu->gpu_drm_version(&major, &minor, &patchlevel);
+        }
+        v.version_major = major;
+        v.version_minor = minor;
+        v.version_patchlevel = patchlevel;
         v.name_len = nl;
         v.date_len = dl;
         v.desc_len = sl;
@@ -1549,24 +1836,23 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         if (size == 0u || size > (64u * 1024u * 1024u)) return E_NOMEM;
         uint32_t npages = (uint32_t)((size + 4095u) / 4096u);
         spinlock_lock(&g_lock);
-        drm_dumb_t *slot = NULL;
-        for (int i = 0; i < DRM_MAX_DUMB; ++i)
-            if (!sess->dumbs[i].used) { slot = &sess->dumbs[i]; break; }
+        drm_dumb_t *slot = bo_table_claim_locked(&sess->bos);
         if (!slot) { spinlock_unlock(&g_lock); return E_NOMEM; }
         void *kva = drm_pages_alloc(npages);
-        if (!kva) { spinlock_unlock(&g_lock); return E_NOMEM; }
+        if (!kva) {
+            bo_table_unclaim(slot);
+            spinlock_unlock(&g_lock);
+            return E_NOMEM;
+        }
         memset(kva, 0, (size_t)npages * 4096u);
         uint64_t phys = paging_virt_to_phys(paging_get_kernel_cr3(),
                                             (uint64_t)(uintptr_t)kva);
         if (phys == 0u) {
             drm_pages_free(kva, npages);
+            bo_table_unclaim(slot);
             spinlock_unlock(&g_lock);
             return E_NODEV;
         }
-        memset(slot, 0, sizeof(*slot));
-        slot->used = 1u;
-        slot->handle = sess->next_handle++;
-        if (sess->next_handle == 0u) sess->next_handle = 1u;
         slot->width = d.width;
         slot->height = d.height;
         slot->bpp = d.bpp;
@@ -1584,31 +1870,14 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         spinlock_unlock(&g_lock);
         return copy_to_user(uarg, &d, sizeof(d)) == 0u ? 0 : E_FAULT;
     }
-    case DRM_NR_MODE_MAP_DUMB:
-    case DRM_NR_VIRTGPU_MAP: {
-        uint32_t handle;
-        uint64_t offset;
-        if (nr == DRM_NR_MODE_MAP_DUMB) {
-            struct drm_mode_map_dumb map;
-            if (!uarg || copy_from_user(&map, uarg, sizeof(map)) != 0u) return E_FAULT;
-            handle = map.handle;
-            spinlock_lock(&g_lock);
-            drm_dumb_t *bo = render_dumb_by_handle(sess, handle);
-            if (!bo) { spinlock_unlock(&g_lock); return E_INVAL; }
-            offset = bo->map_offset;
-            spinlock_unlock(&g_lock);
-            map.offset = offset;
-            return copy_to_user(uarg, &map, sizeof(map)) == 0u ? 0 : E_FAULT;
-        }
-        struct drm_virtgpu_map map;
+    case DRM_NR_MODE_MAP_DUMB: {
+        struct drm_mode_map_dumb map;
         if (!uarg || copy_from_user(&map, uarg, sizeof(map)) != 0u) return E_FAULT;
-        handle = map.handle;
         spinlock_lock(&g_lock);
-        drm_dumb_t *bo = render_dumb_by_handle(sess, handle);
+        drm_dumb_t *bo = render_dumb_by_handle(sess, map.handle);
         if (!bo) { spinlock_unlock(&g_lock); return E_INVAL; }
-        offset = bo->map_offset;
+        map.offset = bo->map_offset;
         spinlock_unlock(&g_lock);
-        map.offset = offset;
         return copy_to_user(uarg, &map, sizeof(map)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_MODE_DESTROY_DUMB:
@@ -1635,368 +1904,10 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return E_INVAL;
 
     case DRM_NR_PRIME_HANDLE_TO_FD:
-        return prime_handle_to_fd(sess->dumbs, uarg);
+        return prime_handle_to_fd(&sess->bos, uarg);
     case DRM_NR_PRIME_FD_TO_HANDLE:
-        return prime_fd_to_handle(sess->dumbs, uarg, &sess->next_handle,
-                                  &sess->next_map_off);
+        return prime_fd_to_handle(&sess->bos, uarg, &sess->next_map_off);
 
-    case DRM_NR_VIRTGPU_GETPARAM: {
-        struct drm_virtgpu_getparam param;
-        if (!uarg || copy_from_user(&param, uarg, sizeof(param)) != 0u) return E_FAULT;
-        if (param.param > UINT32_MAX) return E_INVAL;
-        uint32_t value = 0u;
-        switch ((uint32_t)param.param) {
-        case VIRTGPU_PARAM_3D_FEATURES:
-            value = gpu != NULL ? 1u : 0u;
-            break;
-        case VIRTGPU_PARAM_CAPSET_QUERY_FIX:
-            value = gpu != NULL ? 1u : 0u;
-            break;
-        case VIRTGPU_PARAM_RESOURCE_BLOB:
-        case VIRTGPU_PARAM_HOST_VISIBLE:
-        case VIRTGPU_PARAM_CROSS_DEVICE:
-            value = 0u;
-            break;
-        case VIRTGPU_PARAM_CONTEXT_INIT:
-            value = (gpu != NULL && gpu->gpu_has_context_init != NULL &&
-                     gpu->gpu_has_context_init()) ? 1u : 0u;
-            break;
-        case VIRTGPU_PARAM_SUPPORTED_CAPSET_IDS:
-            value = render_supported_capset_mask(gpu);
-            break;
-        case VIRTGPU_PARAM_EXPLICIT_DEBUG_NAME:
-            value = (gpu != NULL && gpu->gpu_has_context_init != NULL &&
-                     gpu->gpu_has_context_init()) ? 1u : 0u;
-            break;
-        case VIRTGPU_PARAM_BLOB_ALIGNMENT:
-            /* RESOURCE_CREATE_BLOB is deliberately not advertised yet. */
-            return E_NOENT;
-        default:
-            return E_INVAL;
-        }
-        return copy_to_user((void *)(uintptr_t)param.value,
-                            &value, sizeof(value)) == 0u ? 0 : E_FAULT;
-    }
-    case DRM_NR_VIRTGPU_CONTEXT_INIT: {
-        struct drm_virtgpu_context_init init;
-        struct drm_virtgpu_context_set_param params[4];
-        uint32_t capset_id = 0u;
-        uint32_t seen = 0u;
-        char debug_name[64];
-        bool have_debug_name = false;
-        if (gpu == NULL || gpu->gpu_has_context_init == NULL ||
-            !gpu->gpu_has_context_init()) return E_NOSYS;
-        if (!uarg || copy_from_user(&init, uarg, sizeof(init)) != 0u) return E_FAULT;
-        if (init.num_params > 4u) return E_INVAL;
-        if (sess->context_id != 0u) return E_EXIST;
-        memset(params, 0, sizeof(params));
-        memset(debug_name, 0, sizeof(debug_name));
-        if (init.num_params != 0u) {
-            if (init.ctx_set_params == 0u ||
-                copy_from_user(params,
-                    (const void *)(uintptr_t)init.ctx_set_params,
-                    (uint64_t)init.num_params * sizeof(params[0])) != 0u) {
-                return E_FAULT;
-            }
-        }
-        for (uint32_t i = 0u; i < init.num_params; ++i) {
-            uint64_t value = params[i].value;
-            uint32_t bit;
-            switch (params[i].param) {
-            case VIRTGPU_CONTEXT_PARAM_CAPSET_ID:
-                bit = 1u << 0;
-                if ((seen & bit) != 0u || value > 63u ||
-                    !render_find_capset(gpu, (uint32_t)value, 1u)) return E_INVAL;
-                capset_id = (uint32_t)value;
-                break;
-            case VIRTGPU_CONTEXT_PARAM_NUM_RINGS:
-                bit = 1u << 1;
-                /* This backend exposes one synchronous control timeline. */
-                if ((seen & bit) != 0u || value > 1u) return E_INVAL;
-                break;
-            case VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK:
-                bit = 1u << 2;
-                /* Fence completion is synchronous; no poll ring is exposed. */
-                if ((seen & bit) != 0u || value != 0u) return E_INVAL;
-                break;
-            case VIRTGPU_CONTEXT_PARAM_DEBUG_NAME:
-                bit = 1u << 3;
-                if ((seen & bit) != 0u || value == 0u ||
-                    copy_user_cstring_s(debug_name, sizeof(debug_name),
-                        (const char *)(uintptr_t)value) < 0) return E_FAULT;
-                have_debug_name = true;
-                break;
-            default:
-                return E_INVAL;
-            }
-            seen |= bit;
-        }
-        spinlock_lock(&g_lock);
-        if (sess->context_id != 0u) {
-            spinlock_unlock(&g_lock);
-            return E_EXIST;
-        }
-        sess->context_capset_id = capset_id;
-        sess->context_id = gpu->gpu_context_create(
-            capset_id, have_debug_name ? debug_name : "ImplusOS Mesa");
-        uint32_t created = sess->context_id;
-        if (created == 0u) sess->context_capset_id = 0u;
-        spinlock_unlock(&g_lock);
-        return created != 0u ? 0 : E_NOMEM;
-    }
-    case DRM_NR_VIRTGPU_RESOURCE_CREATE: {
-        struct drm_virtgpu_resource_create create;
-        if (!uarg || copy_from_user(&create, uarg, sizeof(create)) != 0u) return E_FAULT;
-        return render_create_resource(sess, &create, uarg);
-    }
-    case DRM_NR_VIRTGPU_RESOURCE_INFO: {
-        struct drm_virtgpu_resource_info info;
-        if (!uarg || copy_from_user(&info, uarg, sizeof(info)) != 0u) return E_FAULT;
-        spinlock_lock(&g_lock);
-        drm_dumb_t *bo = render_dumb_by_handle(sess, info.bo_handle);
-        /* An imported PRIME handle carries no resource id of its own -- it
-         * resolves through the dma-buf block. Mesa's virgl winsys calls
-         * RESOURCE_INFO on every import (DRI3 pixmaps, EGLImages), so
-         * testing bo->gpu_resource_id directly made each cross-process
-         * buffer share fail. */
-        uint32_t res_handle = render_bo_gpu_resource_id_locked(bo);
-        if (bo == NULL || res_handle == 0u) {
-            spinlock_unlock(&g_lock);
-            return E_INVAL;
-        }
-        info.res_handle = res_handle;
-        info.size = (uint32_t)bo->size;
-        info.blob_mem = 0u;
-        spinlock_unlock(&g_lock);
-        return copy_to_user(uarg, &info, sizeof(info)) == 0u ? 0 : E_FAULT;
-    }
-    case DRM_NR_VIRTGPU_EXECBUFFER: {
-        struct drm_virtgpu_execbuffer exec;
-        uint32_t request_size = IOC_SIZE(request);
-        uint8_t *commands = NULL;
-        uint32_t *handles = NULL;
-        int rc = 0;
-        if (gpu == NULL) return E_NOSYS;
-        if (!uarg || (request_size != 40u &&
-                      request_size != sizeof(exec))) return E_INVAL;
-        memset(&exec, 0, sizeof(exec));
-        if (copy_from_user(&exec, uarg, request_size) != 0u) return E_FAULT;
-
-        /* One timeline, ring zero (a selected ring zero is the implicit
-         * default). Fence fds are sync_files; DRM syncobjs are not
-         * implemented and not advertised (DRM_CAP_SYNCOBJ = 0). */
-        if ((exec.flags & ~VIRTGPU_EXECBUF_FLAGS) != 0u ||
-            ((exec.flags & VIRTGPU_EXECBUF_RING_IDX) != 0u &&
-             exec.ring_idx != 0u) ||
-            exec.num_in_syncobjs != 0u || exec.num_out_syncobjs != 0u ||
-            exec.syncobj_stride != 0u ||
-            exec.in_syncobjs != 0u || exec.out_syncobjs != 0u) {
-            return E_NOTSUPP;
-        }
-        if ((exec.flags & VIRTGPU_EXECBUF_FENCE_FD_IN) != 0u) {
-            /* The in-fence (a global fd -- the Linux ABI layer rewrote it)
-             * must be ours: every fence of this device is on the same
-             * in-order control queue, so work queued now already runs after
-             * it and there is nothing to wait for here. */
-            uint64_t in_fence = 0u;
-            if (drm_sync_fence_of_fd(exec.fence_fd, &in_fence) < 0) {
-                return E_INVAL;
-            }
-        }
-        if (exec.size == 0u || exec.size > (16u * 1024u * 1024u) ||
-            (exec.size & 3u) != 0u || exec.command == 0u ||
-            exec.num_bo_handles > DRM_MAX_DUMB ||
-            (exec.num_bo_handles != 0u && exec.bo_handles == 0u)) {
-            return E_INVAL;
-        }
-
-        rc = render_ensure_context(sess);
-        if (rc < 0) return rc;
-        commands = (uint8_t *)malloc(exec.size);
-        if (commands == NULL) return E_NOMEM;
-        if (copy_from_user(commands, (const void *)(uintptr_t)exec.command,
-                           exec.size) != 0u) {
-            free(commands);
-            return E_FAULT;
-        }
-        if (exec.num_bo_handles != 0u) {
-            handles = (uint32_t *)malloc((uint64_t)exec.num_bo_handles *
-                                         sizeof(uint32_t));
-            if (handles == NULL) {
-                free(commands);
-                return E_NOMEM;
-            }
-            if (copy_from_user(handles,
-                    (const void *)(uintptr_t)exec.bo_handles,
-                    (uint64_t)exec.num_bo_handles * sizeof(uint32_t)) != 0u) {
-                free(handles);
-                free(commands);
-                return E_FAULT;
-            }
-        }
-
-        /* Keep GEM resources alive across both resource attachment and
-         * submission.  The driver queue is synchronous, so the lock can be
-         * released as soon as the host has consumed this command stream. */
-        spinlock_lock(&g_lock);
-        if (!sess->used || sess->context_id == 0u) {
-            rc = E_NODEV;
-        }
-        for (uint32_t i = 0u; rc == 0 && i < exec.num_bo_handles; ++i) {
-            drm_dumb_t *bo = render_dumb_by_handle(sess, handles[i]);
-            if (bo == NULL) {
-                rc = E_INVAL;
-                break;
-            }
-            rc = render_attach_bo_to_context_locked(sess, bo, gpu);
-        }
-        uint64_t out_fence = 0u;
-        if (rc == 0) {
-            if (gpu->gpu_submit_3d_async != NULL) {
-                /* Fenced: queue it and return. The buffers it names are
-                 * busy until the fence retires (DRM_VIRTGPU_WAIT). */
-                uint64_t fence = gpu->gpu_submit_3d_async(sess->context_id,
-                                                          commands, exec.size);
-                if (fence == 0u) {
-                    rc = E_INVAL;
-                } else {
-                    gpu_stats_note_submit(current_pid_get(), fence);
-                    out_fence = fence;
-                    for (uint32_t i = 0u; i < exec.num_bo_handles; ++i) {
-                        drm_dumb_t *bo = render_dumb_by_handle(sess, handles[i]);
-                        if (bo != NULL) bo_fence_set_locked(bo, fence);
-                    }
-                }
-            } else {
-                uint64_t t0 = timer_monotonic_ns();
-                if (!gpu->gpu_submit_3d(sess->context_id, commands,
-                                        exec.size)) {
-                    rc = E_INVAL;
-                }
-                gpu_stats_note_sync(current_pid_get(),
-                                    timer_monotonic_ns() - t0);
-            }
-        }
-        spinlock_unlock(&g_lock);
-
-        if (handles != NULL) free(handles);
-        free(commands);
-        if (rc == 0 && (exec.flags & VIRTGPU_EXECBUF_FENCE_FD_OUT) != 0u) {
-            /* Outside g_lock: installing the descriptor takes the file
-             * table lock. The Linux ABI layer publishes the global number
-             * into the caller's own fd table on the way out. */
-            int32_t fd = drm_sync_file_create(out_fence);
-            if (fd < 0) return fd;
-            exec.fence_fd = fd;
-            if (copy_to_user(uarg, &exec, request_size) != 0u) return E_FAULT;
-        }
-        return rc;
-    }
-    case DRM_NR_VIRTGPU_TRANSFER_TO_HOST:
-    case DRM_NR_VIRTGPU_TRANSFER_FROM_HOST: {
-        struct drm_virtgpu_3d_transfer transfer;
-        if (gpu == NULL) return E_NOSYS;
-        if (!uarg || copy_from_user(&transfer, uarg, sizeof(transfer)) != 0u) {
-            return E_FAULT;
-        }
-        if (transfer.box.w == 0u || transfer.box.h == 0u ||
-            transfer.box.d == 0u) return E_INVAL;
-        int rc = render_ensure_context(sess);
-        if (rc < 0) return rc;
-
-        spinlock_lock(&g_lock);
-        drm_dumb_t *bo = render_dumb_by_handle(sess, transfer.bo_handle);
-        if (!sess->used || sess->context_id == 0u || bo == NULL ||
-            render_bo_gpu_resource_id_locked(bo) == 0u ||
-            (uint64_t)transfer.offset >= bo->size) {
-            spinlock_unlock(&g_lock);
-            return E_INVAL;
-        }
-        rc = render_attach_bo_to_context_locked(sess, bo, gpu);
-        if (rc == 0 && gpu->gpu_transfer_3d_async != NULL) {
-            /* Fenced as well: Mesa waits on the buffer (DRM_VIRTGPU_WAIT)
-             * before it reads what a TRANSFER_FROM_HOST brought back. */
-            uint64_t fence = gpu->gpu_transfer_3d_async(
-                sess->context_id, render_bo_gpu_resource_id_locked(bo),
-                nr == DRM_NR_VIRTGPU_TRANSFER_TO_HOST,
-                transfer.box.x, transfer.box.y, transfer.box.z,
-                transfer.box.w, transfer.box.h, transfer.box.d,
-                (uint64_t)transfer.offset, transfer.level,
-                transfer.stride, transfer.layer_stride);
-            if (fence == 0u) {
-                rc = E_INVAL;
-            } else {
-                gpu_stats_note_submit(current_pid_get(), fence);
-                bo_fence_set_locked(bo, fence);
-            }
-        } else if (rc == 0 &&
-            !gpu->gpu_transfer_3d(
-                sess->context_id, render_bo_gpu_resource_id_locked(bo),
-                nr == DRM_NR_VIRTGPU_TRANSFER_TO_HOST,
-                transfer.box.x, transfer.box.y, transfer.box.z,
-                transfer.box.w, transfer.box.h, transfer.box.d,
-                (uint64_t)transfer.offset, transfer.level,
-                transfer.stride, transfer.layer_stride)) {
-            rc = E_INVAL;
-        }
-        spinlock_unlock(&g_lock);
-        return rc;
-    }
-    case DRM_NR_VIRTGPU_WAIT: {
-        struct drm_virtgpu_3d_wait wait;
-        if (!uarg || copy_from_user(&wait, uarg, sizeof(wait)) != 0u) return E_FAULT;
-        if ((wait.flags & ~VIRTGPU_WAIT_NOWAIT) != 0u) return E_INVAL;
-        spinlock_lock(&g_lock);
-        drm_dumb_t *bo = render_dumb_by_handle(sess, wait.handle);
-        uint64_t fence = bo != NULL ? bo_fence_locked(bo) : 0u;
-        spinlock_unlock(&g_lock);
-        if (bo == NULL) return E_INVAL;
-        if (fence == 0u || fence <= gpu_fence_done(gpu)) return 0;
-        /* Still busy on the host. NOWAIT is Mesa's "is it busy?" probe
-         * (buffer cache reuse); a blocking wait parks the thread and runs
-         * the ioctl again (see DRM_WOULD_BLOCK), woken by drm_timer_tick()
-         * when fences retire. */
-        if ((wait.flags & VIRTGPU_WAIT_NOWAIT) != 0u) return E_BUSY;
-        return DRM_WOULD_BLOCK;
-    }
-    case DRM_NR_VIRTGPU_GET_CAPS: {
-        struct drm_virtgpu_get_caps caps;
-        uint8_t *buffer;
-        uint32_t cap_size = 0u;
-        uint32_t copy_size;
-        if (gpu == NULL) return E_NOSYS;
-        if (!uarg || copy_from_user(&caps, uarg, sizeof(caps)) != 0u) return E_FAULT;
-        if (caps.size == 0u || caps.size > (64u * 1024u) || caps.addr == 0u) {
-            return E_INVAL;
-        }
-        bool found = false;
-        for (uint32_t index = 0u; index < 16u; ++index) {
-            uint32_t id = 0u, version = 0u, size = 0u;
-            if (!gpu->gpu_get_capset_info(index, &id, &version, &size)) break;
-            if (id == caps.cap_set_id && caps.cap_set_ver <= version) {
-                cap_size = size;
-                found = true;
-                break;
-            }
-        }
-        if (!found || cap_size == 0u) return E_INVAL;
-        copy_size = caps.size < cap_size ? caps.size : cap_size;
-        buffer = (uint8_t *)malloc(copy_size);
-        if (buffer == NULL) return E_NOMEM;
-        memset(buffer, 0, copy_size);
-        if (!gpu->gpu_get_capset(caps.cap_set_id, caps.cap_set_ver,
-                                 buffer, copy_size)) {
-            free(buffer);
-            return E_INVAL;
-        }
-        int64_t result =
-            copy_to_user((void *)(uintptr_t)caps.addr, buffer, copy_size) == 0u
-                ? 0 : E_FAULT;
-        free(buffer);
-        return result;
-    }
-    case DRM_COMMAND_BASE + 0x0Au: /* RESOURCE_CREATE_BLOB */
-        return E_NOTSUPP;
     case DRM_NR_IMPLUS_SCANOUT: {
         struct drm_implus_scanout so;
         if (gpu == NULL || gpu->gpu_scanout_set == NULL ||
@@ -2060,6 +1971,15 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return rc;
     }
     default:
+        /* Every other driver-private command is the render engine driver's
+         * UAPI (virtio_gpu's DRM_IOCTL_VIRTGPU_*, ...): it decodes it and
+         * calls back through g_drm_services. */
+        if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_END &&
+            gpu != NULL && gpu->gpu_drm_ioctl != NULL) {
+            return gpu->gpu_drm_ioctl(&g_drm_services,
+                                      (driver_drm_file_t *)(void *)sess, nr,
+                                      IOC_SIZE(request), uarg);
+        }
         return E_NOTTY;
     }
 }
@@ -2206,7 +2126,7 @@ void drm_kms_notify_process_exit(int32_t pid)
 }
 
 static void kms_readback_service_locked(drm_session_t *s);
-static int kms_virgl_mode(void);
+static int kms_render_mode(void);
 static void blit_fb_to_display(drm_session_t *s, drm_render_session_t *rs,
                                drm_fb_t *fb);
 
@@ -2223,7 +2143,7 @@ int drm_kms_mirror_take_dirty(void)
     spinlock_lock(&g_lock);
     kms_readback_service_locked(s);
     if (s->trail_stage != 0u && s->mirror_page_count != 0u &&
-        s->scanout_fb_id != 0u && !kms_virgl_mode()) {
+        s->scanout_fb_id != 0u && !kms_render_mode()) {
         uint64_t waited = timer_monotonic_ns() - s->trail_ns;
         uint64_t due = s->trail_stage == 1u ? DRM_TRAIL_FIRST_NS
                                             : DRM_TRAIL_SECOND_NS;
@@ -2234,7 +2154,7 @@ int drm_kms_mirror_take_dirty(void)
             g_trailing_copy = 0;
             s->trail_stage = s->trail_stage == 1u ? 2u : 0u;
         }
-    } else if (s->trail_stage != 0u && kms_virgl_mode()) {
+    } else if (s->trail_stage != 0u && kms_render_mode()) {
         s->trail_stage = 0u;
     }
     spinlock_unlock(&g_lock);
@@ -2244,23 +2164,23 @@ int drm_kms_mirror_take_dirty(void)
 }
 
 /* memcpy into the page-scattered mirror at a byte offset. */
-/* ---- card0 on a virgl backend --------------------------------------------
+/* ---- card0 on a render engine ---------------------------------------------
  *
- * On Linux, virtio_gpu's card node is the same driver as its render node: a
- * GEM handle made by RESOURCE_CREATE on card0 can be scanned out with
- * ADDFB. Xorg depends on that -- glamor builds its GBM device on the card
- * fd its modesetting DDX opened, and DRI3Open hands every GL client another
- * open of that same card0. So when a 3D backend exists, card0 forwards the
- * buffer half of the API (GEM, PRIME, every DRM_VIRTGPU_* command) to the
- * render-node code, which keys its handles by process exactly as it does for
+ * On Linux, a GPU driver's card node is the same driver as its render node:
+ * a GEM handle its driver-private create ioctl made on card0 can be scanned
+ * out with ADDFB. Xorg depends on that -- glamor builds its GBM device on the
+ * card fd its modesetting DDX opened, and DRI3Open hands every GL client
+ * another open of that same card0. So when a render engine exists, card0
+ * forwards the buffer half of the API (GEM, PRIME, every driver-private
+ * command) to the render-node code, which keys its handles by process exactly as it does for
  * renderD128, and keeps only modesetting for itself. A framebuffer handle is
  * then looked up in the calling server's render session. */
-static int kms_virgl_mode(void)
+static int kms_render_mode(void)
 {
     return render_gpu_backend() != NULL;
 }
 
-/* Caller holds g_lock. A card session's own dumb buffer, else (virgl mode)
+/* Caller holds g_lock. A card session's own dumb buffer, else (render mode)
  * a buffer of the render session behind the card0 file the server is
  * calling through. */
 static drm_dumb_t *kms_bo_by_handle_locked(drm_session_t *s,
@@ -2268,11 +2188,11 @@ static drm_dumb_t *kms_bo_by_handle_locked(drm_session_t *s,
                                            uint32_t h)
 {
     drm_dumb_t *bo = dumb_by_handle(s, h);
-    if (bo != NULL || !kms_virgl_mode() || rs == NULL) return bo;
+    if (bo != NULL || !kms_render_mode() || rs == NULL) return bo;
     return render_dumb_by_handle(rs, h);
 }
 
-/* Caller holds g_lock. A virgl resource is drawn on the host; its guest
+/* Caller holds g_lock. An engine resource is drawn by the engine; its guest
  * backing only holds what was last transferred. Read the frame back before
  * the CPU copies it into the window manager's surface. */
 static void kms_bo_sync_from_host_locked(drm_render_session_t *rs,
@@ -2437,7 +2357,7 @@ static void blit_fb_to_display(drm_session_t *s, drm_render_session_t *rs,
         (uint64_t)src_pitch * (uint64_t)fb->height > bo->size) {
         return;
     }
-    /* A virgl frame for the window manager's surface: read it back
+    /* An engine-rendered frame for the window manager's surface: read it back
      * asynchronously (see rb_cur). The panel path stays synchronous -- it
      * has no consumer polling for the result. */
     if (s->mirror_page_count != 0u && rs != NULL &&
@@ -2727,7 +2647,7 @@ void drm_timer_tick(void)
      * time by the high-resolution timer; this is the tick-rate fallback). */
     drm_hires_service(timer_monotonic_ns());
 
-    /* GPU fences: wake waiters (DRM_VIRTGPU_WAIT) when the retired fence
+    /* GPU fences: wake buffer waiters when the retired fence
      * advances. The driver hook drains completions with a try-lock. */
     static uint64_t last_fence;
     const driver_display_t *gpu = g_tick_gpu;
@@ -2748,10 +2668,10 @@ void drm_timer_tick(void)
 int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
 {
     ensure_init();
-    if (kms_virgl_mode() && IOC_TYPE(request) == (uint32_t)DRM_IOCTL_BASE) {
+    if (kms_render_mode() && IOC_TYPE(request) == (uint32_t)DRM_IOCTL_BASE) {
         uint32_t fwd = IOC_NR(request);
         switch (fwd) {
-        case DRM_NR_VERSION:          /* name it virtio_gpu, as Linux does */
+        case DRM_NR_VERSION:          /* the render driver's name, as on Linux */
         case DRM_NR_MODE_CREATE_DUMB:
         case DRM_NR_MODE_MAP_DUMB:
         case DRM_NR_MODE_DESTROY_DUMB:
@@ -2762,7 +2682,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_NR_PRIME_FD_TO_HANDLE:
             return drm_render_ioctl(file_slot, request, arg);
         default:
-            /* Driver-private commands (DRM_VIRTGPU_*) only: 0xA0 and up
+            /* Driver-private commands only: 0xA0 and up
              * is the core KMS range again (DRM_COMMAND_END). */
             if (fwd >= DRM_COMMAND_BASE && fwd < DRM_COMMAND_END) {
                 return drm_render_ioctl(file_slot, request, arg);
@@ -2773,7 +2693,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     drm_session_t *sess = session_for_current();
     if (!sess) return E_NOMEM;
     /* The render session behind this card0 file: where a framebuffer's
-     * GEM handle lives in virgl mode. */
+     * GEM handle lives in render mode. */
     drm_render_session_t *kms_rs = render_session_by_slot(file_slot);
     if (IOC_TYPE(request) != (uint32_t)DRM_IOCTL_BASE) return E_NOTTY;
     uint32_t nr = IOC_NR(request);
@@ -2944,14 +2864,15 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         uint64_t size = (uint64_t)pitch * d.height;
         uint32_t npages = (uint32_t)((size + 4095u) / 4096u);
         spinlock_lock(&g_lock);
-        drm_dumb_t *slot = NULL;
-        for (int i = 0; i < DRM_MAX_DUMB; i++) if (!sess->dumbs[i].used) { slot = &sess->dumbs[i]; break; }
+        drm_dumb_t *slot = bo_table_claim_locked(&sess->bos);
         if (!slot) { spinlock_unlock(&g_lock); return E_NOMEM; }
         void *kva = drm_pages_alloc(npages);
-        if (!kva) { spinlock_unlock(&g_lock); return E_NOMEM; }
+        if (!kva) {
+            bo_table_unclaim(slot);
+            spinlock_unlock(&g_lock);
+            return E_NOMEM;
+        }
         memset(kva, 0, (size_t)npages * 4096u);
-        slot->used = 1;
-        slot->handle = sess->next_handle++;
         slot->width = d.width; slot->height = d.height;
         slot->bpp = bpp; slot->pitch = pitch;
         slot->size = size; slot->npages = npages;
@@ -3435,10 +3356,9 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_GEM_OPEN:
         return E_INVAL; /* no flink name sharing */
     case DRM_NR_PRIME_HANDLE_TO_FD:
-        return prime_handle_to_fd(sess->dumbs, uarg);
+        return prime_handle_to_fd(&sess->bos, uarg);
     case DRM_NR_PRIME_FD_TO_HANDLE:
-        return prime_fd_to_handle(sess->dumbs, uarg, &sess->next_handle,
-                                  &sess->next_map_off);
+        return prime_fd_to_handle(&sess->bos, uarg, &sess->next_map_off);
     default:
         return E_NOTTY;
     }
@@ -3493,9 +3413,9 @@ int64_t drm_kms_mmap(int32_t slot, uint64_t offset, uint64_t length,
                      uint64_t prot, uint64_t flags)
 {
     ensure_init();
-    /* In virgl mode every buffer card0 hands out lives in this file's
+    /* In render mode every buffer card0 hands out lives in this file's
      * render session (its GEM ioctls are forwarded there). */
-    if (kms_virgl_mode()) {
+    if (kms_render_mode()) {
         return drm_render_mmap(slot, offset, length, prot, flags);
     }
     drm_session_t *sess = session_for_current();
@@ -3543,8 +3463,8 @@ int64_t drm_kms_mmap(int32_t slot, uint64_t offset, uint64_t length,
 void drm_kms_close(void)
 {
     ensure_init();
-    if (kms_virgl_mode()) {
-        /* In virgl mode card0 is also every DRI3 client's GPU device, so a
+    if (kms_render_mode()) {
+        /* In render mode card0 is also every DRI3 client's GPU device, so a
          * close from Chromium's GPU process must not reach the panel
          * session the way an unbound caller's ioctls do. Only the server a
          * session is bound to resets it. */
@@ -3563,12 +3483,14 @@ void drm_kms_close(void)
     /* Xorg is the only DRM client; on its exit reclaim everything. */
     ensure_init();
     spinlock_lock(&g_lock);
-    for (int i = 0; i < DRM_MAX_DUMB; i++) {
+    uint32_t cap = bo_table_capacity(&sess->bos);
+    for (uint32_t i = 0u; i < cap; i++) {
         /* Releases the handle's reference. A buffer that was exported keeps
          * its pages -- and its mapping -- alive until the dma-buf fd that
          * owns them closes too; only an unexported one is freed outright. */
-        dumb_release_locked(&sess->dumbs[i]);
+        dumb_release_locked(bo_table_at(&sess->bos, i));
     }
+    bo_table_free_chunks(&sess->bos);
     memset(sess->fbs, 0, sizeof(sess->fbs));
     vbl_clear_locked(sess);
     sess->rb_inflight = 0u;
@@ -3824,15 +3746,15 @@ int64_t drm_sync_file_ioctl(int32_t slot, uint64_t request, uint64_t arg)
     case SYNC_IOC_FILE_INFO_NR: {
         struct sync_file_info info;
         if (!uarg || copy_from_user(&info, uarg, sizeof(info)) != 0u) return E_FAULT;
+        /* Fences are the render engine's; its driver names them. */
+        const char *fence_name = drm_render_driver_name(render_gpu_backend());
         if (info.flags != 0u) return E_INVAL;
         int32_t status = sync_fence_signaled(fence) ? 1 : 0;
         if (info.num_fences != 0u && info.sync_fence_info != 0u) {
             struct sync_fence_info fi;
             memset(&fi, 0, sizeof(fi));
-            static const char obj[] = "virtio_gpu";
-            static const char drv[] = "virtio_gpu";
-            memcpy(fi.obj_name, obj, sizeof(obj));
-            memcpy(fi.driver_name, drv, sizeof(drv));
+            drm_copy_name(fi.obj_name, sizeof(fi.obj_name), fence_name);
+            drm_copy_name(fi.driver_name, sizeof(fi.driver_name), fence_name);
             fi.status = status;
             fi.timestamp_ns = status ? timer_monotonic_ns() : 0u;
             if (copy_to_user((void *)(uintptr_t)info.sync_fence_info, &fi,
@@ -3841,8 +3763,7 @@ int64_t drm_sync_file_ioctl(int32_t slot, uint64_t request, uint64_t arg)
             }
         }
         memset(info.name, 0, sizeof(info.name));
-        static const char nm[] = "virtio_gpu";
-        memcpy(info.name, nm, sizeof(nm));
+        drm_copy_name(info.name, sizeof(info.name), fence_name);
         info.status = status;
         info.num_fences = 1u;
         return copy_to_user(uarg, &info, sizeof(info)) == 0u ? 0 : E_FAULT;

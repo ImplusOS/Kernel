@@ -242,6 +242,9 @@ uint64_t timer_monotonic_ns(void) {
     if (hpet_is_available()) {
         return hpet_monotonic_ns();
     }
+    if (g_timer_hal != NULL && g_timer_hal->monotonic_ns != NULL) {
+        return g_timer_hal->monotonic_ns();
+    }
     uint32_t hz = timer_hz();
     uint64_t ticks = timer_ticks();
     if (hz == 0u) {

@@ -60,6 +60,10 @@ int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
                                       uint16_t *src_port_out,
                                       uint32_t flags);
 int32_t syscall_socket_close(int32_t fd);
+/* Arrival counter of the socket (edge-triggered epoll). */
+uint32_t syscall_socket_event_seq(int32_t fd);
+/* connect(2) with AF_UNSPEC on a UDP socket: drop the default peer. */
+int32_t syscall_socket_disconnect(int32_t fd);
 int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out);
 int32_t syscall_socket_set_option(int32_t fd, int32_t level,
                                   int32_t option, int32_t value);

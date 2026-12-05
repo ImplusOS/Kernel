@@ -2,6 +2,7 @@
 
 #include "Core/process/ProcessManager.h"
 #include "Core/sync/Spinlock.h"
+#include "Network/ipv4.h"
 #include "Network/tcp/TCP.h"
 #include "Network/udp/UDP.h"
 #include "Core/timer/Timer.h"
@@ -320,14 +321,18 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
     kernel_socket_t *socket = socket_held_locked(fd);
-    if (socket == NULL || ip == 0u || port == 0u) {
+    if (socket == NULL || ip == 0u) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     if (socket->type == SOCKET_TYPE_DGRAM) {
         /* UDP "connect" just records a default peer for plain send()/
          * recv(); there is no handshake and it never fails for being
-         * unreachable (matches Linux). */
+         * unreachable (matches Linux). Port 0 is accepted, as Linux does:
+         * glibc's getaddrinfo() orders its answers (RFC 3484) by connecting
+         * a UDP socket to each address -- with the port the caller asked
+         * for, 0 when it gave no service -- and reading the source address
+         * back with getsockname(). Only sending to port 0 fails. */
         if (socket_udp_auto_bind_locked(socket) < 0) {
             spinlock_unlock(&g_socket_lock);
             return (int32_t)OS_STATUS_LIMIT_REACHED;
@@ -338,7 +343,7 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
         spinlock_unlock(&g_socket_lock);
         return 0;
     }
-    if (socket->connection_id >= 0) {
+    if (port == 0u || socket->connection_id >= 0) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
@@ -372,6 +377,26 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
     }
     socket->connection_id = connection_id;
     socket->bound_port = tcp_info.local_port;
+    spinlock_unlock(&g_socket_lock);
+    return 0;
+}
+
+/* connect(2) with AF_UNSPEC: a UDP socket forgets its default peer and takes
+ * datagrams from anyone again (glibc's getaddrinfo() does this between the
+ * addresses it probes; see syscall_socket_connect()). Not modelled for TCP,
+ * where Linux would abort the connection. */
+int32_t syscall_socket_disconnect(int32_t fd)
+{
+    socket_ensure_initialized();
+    spinlock_lock(&g_socket_lock);
+    kernel_socket_t *socket = socket_held_locked(fd);
+    if (socket == NULL || socket->type != SOCKET_TYPE_DGRAM) {
+        spinlock_unlock(&g_socket_lock);
+        return (int32_t)OS_STATUS_NOT_SUPPORTED;
+    }
+    socket->udp_peer_ip = 0u;
+    socket->udp_peer_port = 0u;
+    socket->udp_connected = 0u;
     spinlock_unlock(&g_socket_lock);
     return 0;
 }
@@ -588,6 +613,11 @@ static int32_t socket_sendto_common(int32_t fd, const void *data,
             }
             effective_ip = socket->udp_peer_ip;
             effective_port = socket->udp_peer_port;
+        }
+        if (effective_port == 0u) {
+            /* connected to port 0 (see syscall_socket_connect()) */
+            spinlock_unlock(&g_socket_lock);
+            return (int32_t)OS_STATUS_INVALID_ARG;
         }
         if (socket_udp_auto_bind_locked(socket) < 0) {
             spinlock_unlock(&g_socket_lock);
@@ -849,7 +879,21 @@ int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out)
     memset(info_out, 0, sizeof(*info_out));
     info_out->local_port = socket->bound_port;
     info_out->error = socket->last_error;
+    const int udp_connected = socket->type == SOCKET_TYPE_DGRAM &&
+                              socket->udp_connected != 0u;
+    if (udp_connected) {
+        info_out->remote_ip = socket->udp_peer_ip;
+        info_out->remote_port = socket->udp_peer_port;
+    }
     spinlock_unlock(&g_socket_lock);
+
+    /* A connected UDP socket has the source address the route to its peer
+     * would use: the one interface's, or loopback for a loopback peer. */
+    if (udp_connected) {
+        info_out->local_ip = (info_out->remote_ip >> 24) == 127u
+                                 ? info_out->remote_ip
+                                 : ipv4_local_address();
+    }
 
     if (connection_id >= 0) {
         tcp_connection_info_t tcp_info;
@@ -975,6 +1019,31 @@ int64_t syscall_socket_available(int32_t fd)
         return (int64_t)OS_STATUS_IO_ERROR;
     }
     return (int64_t)info.receive_available;
+}
+
+/* An arrival counter for edge-triggered epoll (Syscall_Epoll.c
+ * epoll_fd_ready_seq()): it moves with every segment of a TCP connection,
+ * every handshake a listener completes, and every datagram queued on a UDP
+ * socket, so an arrival that leaves the readiness level unchanged is still
+ * an edge. 0 for a socket with nothing underneath yet. */
+uint32_t syscall_socket_event_seq(int32_t fd)
+{
+    socket_ensure_initialized();
+    spinlock_lock(&g_socket_lock);
+    kernel_socket_t *socket = socket_held_locked(fd);
+    if (socket == NULL) {
+        spinlock_unlock(&g_socket_lock);
+        return 0u;
+    }
+    if (socket->type == SOCKET_TYPE_DGRAM) {
+        int32_t udp_key = socket_udp_key(socket);
+        uint16_t port = socket->bound_port;
+        spinlock_unlock(&g_socket_lock);
+        return port != 0u ? udp_user_rx_seq(udp_key, port) : 0u;
+    }
+    int32_t connection_id = socket->connection_id;
+    spinlock_unlock(&g_socket_lock);
+    return connection_id >= 0 ? tcp_event_seq(connection_id) : 0u;
 }
 
 uint32_t syscall_socket_poll(int32_t fd, uint32_t events)

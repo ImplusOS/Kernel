@@ -8,6 +8,7 @@
 #include "Core/process/ProcessManager.h"
 #include "Debug/serial/Serial.h"
 #include "Core/timer/Timer.h"
+#include "Core/vfs/VFS.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -89,15 +90,25 @@ static void filemap_init_once(void)
  * browser's 350 MB image. With Xorg, Wine and Chromium up together that
  * duplication ran an 8 GiB arm64 machine out of memory.
  *
- * A file on read-only media cannot change under a mapping, so one physical
- * copy of each of its pages can serve every private mapping of it: the
+ * One physical copy of each page of a file on a block-device filesystem
+ * (syscall_file_mmap_identity()) serves every private mapping of it: the
  * frame is entered here once, keyed on (mount, file id, page), and mapped
  * into each address space read-only + copy-on-write with the frame's
- * refcount counting the cache and every mapping. A write gets a private
- * copy (paging_handle_cow_fault: refcount > 1), so the cached frame never
- * changes. A frame only the cache still holds (refcount <= 1) is reclaimed
- * when a process exits or execs, and whenever a fault runs out of memory
- * (filemap_reclaim_shared_pages()).
+ * refcount counting the cache and every mapping. A write through a mapping
+ * gets a private copy (paging_handle_cow_fault: refcount > 1), so the
+ * cached frame never changes. A frame only the cache still holds
+ * (refcount <= 1) is reclaimed when a process exits or execs, and whenever
+ * a fault runs out of memory (filemap_reclaim_shared_pages()).
+ *
+ * The boot medium is a writable FAT32 disk, so a cached file can change
+ * underneath -- written, truncated, or deleted and its identity (where its
+ * directory entry was) handed to a new file. The VFS reports every such
+ * change (vfs_set_content_watch()), and the file's entries are dropped
+ * then: the cache gives up its reference and mappings that already hold a
+ * frame keep it, as a private mapping of a file another process rewrites
+ * may. A fault that read the old bytes and enters them after the change
+ * was reported is turned away by the file's generation (fmc_gen_of()),
+ * and maps its frame privately.
  *
  * arm64 only for now: a kernel write to a user page there faults on the
  * read-only descriptor like a user write and gets its private copy. x86_64
@@ -129,6 +140,32 @@ typedef struct {
 
 static fmc_entry_t *g_fmc;
 static uint32_t     g_fmc_used;
+
+/* Every file with pages in g_fmc, with how many and the highest page index
+ * + 1 ever entered: what dropping one file's pages has to visit, without a
+ * walk of the whole table. Same scheme as g_fmc (linear probing,
+ * backward-shift deletion). When it is full a fault maps privately. */
+#define FMC_FILE_BITS 14u
+#define FMC_FILE_SIZE (1u << FMC_FILE_BITS)
+#define FMC_FILE_MASK (FMC_FILE_SIZE - 1u)
+#define FMC_FILE_LIMIT (FMC_FILE_SIZE / 4u * 3u)
+
+typedef struct {
+    uint64_t mount;     /* 0: empty slot */
+    uint64_t id;
+    uint32_t pages;
+    uint32_t span;
+} fmc_file_t;
+
+static fmc_file_t  *g_fmc_files;
+static uint32_t     g_fmc_files_used;
+/* Content generations, by hash of (mount, id): bumped (under g_fmc_lock)
+ * whenever a file of the bucket changes. A fault reading a file whose
+ * bucket another file's write bumps meanwhile maps its page privately, so
+ * enough buckets that /Kernel.log's own bucket rarely holds a mapped file. */
+#define FMC_GEN_BUCKETS 4096u
+static uint32_t     g_fmc_gen[FMC_GEN_BUCKETS];
+static uint64_t     g_fmc_stat_dropped, g_fmc_stat_stale;
 /* Statistics for the memory report. */
 static uint64_t     g_fmc_stat_hits, g_fmc_stat_inserts, g_fmc_stat_full;
 static uint64_t     g_fmc_stat_sweeps, g_fmc_stat_sweep_ns, g_fmc_stat_freed;
@@ -158,10 +195,61 @@ static uint32_t fmc_slot_locked(uint64_t mount, uint64_t id, uint64_t page)
     return i;
 }
 
+static inline uint32_t fmc_file_hash(uint64_t mount, uint64_t id)
+{
+    uint64_t h = mount * 0x9E3779B97F4A7C15ull ^ id * 0xC2B2AE3D27D4EB4Full;
+    h ^= h >> 31;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 29;
+    return (uint32_t)h;
+}
+
+static inline uint32_t *fmc_gen_of(uint64_t mount, uint64_t id)
+{
+    return &g_fmc_gen[fmc_file_hash(mount, id) % FMC_GEN_BUCKETS];
+}
+
+/* Caller holds g_fmc_lock: the slot of g_fmc_files holding (mount, id), or
+ * the empty slot ending its probe sequence. */
+static uint32_t fmc_file_slot_locked(uint64_t mount, uint64_t id)
+{
+    uint32_t i = fmc_file_hash(mount, id) & FMC_FILE_MASK;
+    while (g_fmc_files[i].mount != 0u &&
+           (g_fmc_files[i].mount != mount || g_fmc_files[i].id != id)) {
+        i = (i + 1u) & FMC_FILE_MASK;
+    }
+    return i;
+}
+
+static void fmc_file_delete_locked(uint32_t i)
+{
+    uint32_t j = i;
+    for (;;) {
+        j = (j + 1u) & FMC_FILE_MASK;
+        if (g_fmc_files[j].mount == 0u) {
+            break;
+        }
+        const uint32_t k =
+            fmc_file_hash(g_fmc_files[j].mount, g_fmc_files[j].id) & FMC_FILE_MASK;
+        const int stays = (i <= j) ? (k > i && k <= j) : (k > i || k <= j);
+        if (!stays) {
+            g_fmc_files[i] = g_fmc_files[j];
+            i = j;
+        }
+    }
+    g_fmc_files[i].mount = 0u;
+    --g_fmc_files_used;
+}
+
 /* Caller holds g_fmc_lock. Backward-shift deletion keeps every remaining
  * key reachable from its home slot without tombstones. */
 static void fmc_delete_locked(uint32_t i)
 {
+    const uint32_t f = fmc_file_slot_locked(g_fmc[i].mount, g_fmc[i].id);
+    if (g_fmc_files[f].mount != 0u && --g_fmc_files[f].pages == 0u) {
+        fmc_file_delete_locked(f);
+    }
+
     uint32_t j = i;
     for (;;) {
         j = (j + 1u) & FMC_MASK;
@@ -204,6 +292,8 @@ static uint64_t fmc_reclaim_locked(void)
     return freed;
 }
 
+static const vfs_content_watch_t g_fmc_watch;
+
 static int fmc_ready(void)
 {
     if (g_fmc != NULL) {
@@ -216,11 +306,21 @@ static int fmc_ready(void)
     spinlock_lock(&g_fmc_lock);
     if (g_fmc == NULL && !g_fmc_failed) {
         const uint32_t pages = (uint32_t)((FMC_SIZE * sizeof(fmc_entry_t)) / PAGE_SIZE);
+        const uint32_t file_pages =
+            (uint32_t)((FMC_FILE_SIZE * sizeof(fmc_file_t)) / PAGE_SIZE);
         fmc_entry_t *t = (fmc_entry_t *)alloc_contiguous_pages(pages, 1u);
-        if (t == NULL) {
+        fmc_file_t *ft = (fmc_file_t *)alloc_contiguous_pages(file_pages, 1u);
+        if (t == NULL || ft == NULL) {
+            if (t != NULL) pmm_free_pages(t, pages);
+            if (ft != NULL) pmm_free_pages(ft, file_pages);
             g_fmc_failed = 1u;
         } else {
             memset(t, 0, (size_t)pages * PAGE_SIZE);
+            memset(ft, 0, (size_t)file_pages * PAGE_SIZE);
+            g_fmc_files = ft;
+            /* Before anything can be entered: from here on every change to
+             * a file reaches fmc_file_changed(). */
+            vfs_set_content_watch(&g_fmc_watch);
             __atomic_store_n(&g_fmc, t, __ATOMIC_RELEASE);
         }
     }
@@ -252,25 +352,46 @@ static uint64_t fmc_get(uint64_t mount, uint64_t id, uint64_t page)
  * taken for that mapping: `frame` itself once the cache has adopted it, or
  * the copy another CPU entered first (then `frame` is the caller's to free).
  * 0 when the table is full: map `frame` privately. */
-static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page, uint64_t frame)
+static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page,
+                        uint64_t frame, uint32_t gen)
 {
     uint64_t out = 0;
     uint64_t irq = irq_save_disable();
     spinlock_lock(&g_fmc_lock);
+    if (*fmc_gen_of(mount, id) != gen) {
+        /* The file changed after `frame` was read: it may hold old bytes. */
+        ++g_fmc_stat_stale;
+        spinlock_unlock(&g_fmc_lock);
+        irq_restore(irq);
+        return 0;
+    }
     uint32_t i = fmc_slot_locked(mount, id, page);
     if (g_fmc[i].mount == 0u && g_fmc_used >= FMC_LIMIT &&
         fmc_reclaim_locked() > 0u) {
         i = fmc_slot_locked(mount, id, page);
     }
+    uint32_t f = fmc_file_slot_locked(mount, id);
     if (g_fmc[i].mount != 0u) {
         out = g_fmc[i].phys;
         pmm_page_ref_inc(out);
-    } else if (g_fmc_used < FMC_LIMIT) {
+    } else if (g_fmc_used < FMC_LIMIT &&
+               (g_fmc_files[f].mount != 0u || g_fmc_files_used < FMC_FILE_LIMIT)) {
         g_fmc[i].mount = mount;
         g_fmc[i].id = id;
         g_fmc[i].page = page;
         g_fmc[i].phys = frame;
         ++g_fmc_used;
+        if (g_fmc_files[f].mount == 0u) {
+            g_fmc_files[f].mount = mount;
+            g_fmc_files[f].id = id;
+            g_fmc_files[f].pages = 0u;
+            g_fmc_files[f].span = 0u;
+            ++g_fmc_files_used;
+        }
+        ++g_fmc_files[f].pages;
+        if (page >= g_fmc_files[f].span) {
+            g_fmc_files[f].span = (uint32_t)page + 1u;
+        }
         pmm_page_ref_inc(frame);    /* the cache's reference + the mapping's */
         out = frame;
         ++g_fmc_stat_inserts;
@@ -281,6 +402,54 @@ static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page, uint64_t fra
     irq_restore(irq);
     return out;
 }
+
+/* vfs_content_watch_t: a file's contents changed (or it went away). Drop
+ * every page of it the cache holds -- its own reference only; a mapping
+ * keeps the frame it has -- and move its generation, so a fault that is
+ * reading it now does not enter what it read. */
+static void fmc_file_changed(const vfs_driver_t *drv, uint64_t internal_id)
+{
+    const uint64_t mount = (uint64_t)(uintptr_t)drv;
+    if (g_fmc == NULL || mount == 0u) {
+        return;
+    }
+    uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_fmc_lock);
+    ++*fmc_gen_of(mount, internal_id);
+    uint32_t f = fmc_file_slot_locked(mount, internal_id);
+    const uint32_t span = g_fmc_files[f].mount != 0u ? g_fmc_files[f].span : 0u;
+    for (uint32_t page = 0; page < span; ++page) {
+        const uint32_t i = fmc_slot_locked(mount, internal_id, page);
+        if (g_fmc[i].mount == 0u) {
+            continue;
+        }
+        const uint64_t phys = g_fmc[i].phys;
+        const int last = g_fmc_files[f].pages == 1u;
+        fmc_delete_locked(i);       /* also deletes the file record last */
+        free_page((void *)(uintptr_t)phys);
+        ++g_fmc_stat_dropped;
+        if (last) {
+            break;
+        }
+        f = fmc_file_slot_locked(mount, internal_id);
+    }
+    spinlock_unlock(&g_fmc_lock);
+    irq_restore(irq);
+}
+
+/* Whether anything of `drv` could be cached: only block-device filesystems
+ * are, and only once the cache exists. */
+static bool fmc_watching(const vfs_driver_t *drv)
+{
+    return g_fmc != NULL && drv != NULL &&
+           (drv->media_kind == VFS_MEDIA_KIND_DISK ||
+            drv->media_kind == VFS_MEDIA_KIND_OPTICAL);
+}
+
+static const vfs_content_watch_t g_fmc_watch = {
+    .watching = fmc_watching,
+    .changed  = fmc_file_changed,
+};
 
 uint64_t filemap_reclaim_shared_pages(void)
 {
@@ -302,7 +471,7 @@ void filemap_debug_read_stats(uint64_t out[3])
     out[2] = g_fm_stat_read_ns;
 }
 
-void filemap_debug_cache_stats(uint64_t out[6])
+void filemap_debug_cache_stats(uint64_t out[8])
 {
     out[0] = g_fmc_stat_hits;
     out[1] = g_fmc_stat_inserts;
@@ -310,6 +479,8 @@ void filemap_debug_cache_stats(uint64_t out[6])
     out[3] = g_fmc_stat_sweeps;
     out[4] = g_fmc_stat_sweep_ns;
     out[5] = g_fmc_stat_freed;
+    out[6] = g_fmc_stat_dropped;
+    out[7] = g_fmc_stat_stale;
 }
 
 uint32_t filemap_debug_shared_pages(uint32_t *unmapped_out)
@@ -508,12 +679,17 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         return 0;
     }
 
-    /* Pages of a file on read-only media come from the shared cache: map the
-     * cached run that starts here, if there is one. */
+    /* Pages of a file on a block-device filesystem come from the shared
+     * cache: map the cached run that starts here, if there is one. */
     uint64_t share_mount = 0, share_id = 0;
     int share = FILEMAP_SHARE_PAGES && fmc_ready() &&
                 syscall_file_mmap_identity(handle, &share_mount, &share_id);
     const uint64_t first_index = file_offset / PAGE_SIZE;
+    /* Taken before the read: fmc_put() enters what was read only if the
+     * file has not changed since. */
+    const uint32_t share_gen =
+        share ? __atomic_load_n(fmc_gen_of(share_mount, share_id), __ATOMIC_ACQUIRE)
+              : 0u;
     if (share) {
         uint64_t phys = fmc_get(share_mount, share_id, first_index);
         if (phys != 0u) {
@@ -530,9 +706,9 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
     }
 
     /* Fault in a run of pages, not just one. Each fault otherwise costs a
-     * separate ATAPI command against the boot ISO, and a process like Xorg
-     * touches tens of thousands of pages; ISO9660 reads whole sector runs in
-     * one transfer, so a contiguous batch is close to the cost of a single
+     * separate command to the boot disk, and a process like Xorg touches
+     * tens of thousands of pages; the filesystem reads a contiguous run of
+     * the file in one transfer, so a batch is close to the cost of a single
      * page. The run stops at the first page that is already present. */
     uint64_t pages = 1;
     while (page + pages * PAGE_SIZE < window_end &&
@@ -582,7 +758,8 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         int serviced = 0;
         for (uint64_t i = 0; i < pages; ++i) {
             uint64_t frame = (uint64_t)(uintptr_t)(frames + i * PAGE_SIZE);
-            uint64_t phys = fmc_put(share_mount, share_id, first_index + i, frame);
+            uint64_t phys = fmc_put(share_mount, share_id, first_index + i,
+                                    frame, share_gen);
             int shared = phys != 0u;
             if (!shared) {
                 phys = frame;                   /* table full: a private page */

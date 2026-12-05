@@ -16,6 +16,7 @@
 #include "Core/process/ProcessScheduler.h"
 #include "Core/sync/Spinlock.h"
 #include "Core/timer/Timer.h"
+#include "Core/syscall/Syscall_Clock.h"
 #include "Core/memory/SharedMemory.h"
 #include "IPC/UnixSocket.h"
 
@@ -148,6 +149,9 @@ typedef struct {
      * system (Poll_Wait.h). */
     poll_wait_chan_t rchan;
     poll_wait_chan_t wchan;
+    /* Writes so far: edge-triggered epoll's arrival counter for the read end
+     * (syscall_file_ready_seq()). */
+    uint32_t write_seq;
 } kernel_pipe_t;
 
 enum {
@@ -172,6 +176,8 @@ typedef struct {
      * case: it is how Chromium (and anything else driving delayed work off a
      * timerfd) arms every single timer. Cleared when a one-shot expires. */
     uint8_t armed;
+    /* Counts CLOCK_REALTIME: only matters for an absolute deadline. */
+    uint8_t realtime;
 } kernel_timerfd_t;
 
 typedef struct {
@@ -1363,7 +1369,43 @@ int32_t syscall_file_mkdir(const char *path)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
 
-    return vfs_mkdir(path) ? 0 : (int32_t)OS_STATUS_IO_ERROR;
+    if (vfs_mkdir(path)) {
+        return 0;
+    }
+    /* Why not, as mkdir(2) has to say. EEXIST for a name that is taken -- a
+     * directory an earlier run or another process made -- is what lets
+     * every "create unless present" caller go on: mkdir -p, and Chromium's
+     * crashpad, which CHECK()-aborts the browser when "Crash Reports/new"
+     * cannot be made. Every failure used to be EIO; nobody noticed while
+     * the boot medium was read-only, because programs then kept their files
+     * in tmpfs, where mkdir always succeeds. */
+    vfs_file_t file;
+    if (vfs_find_file(path, &file)) {
+        (void)vfs_close_file(&file);
+        return (int32_t)OS_STATUS_ALREADY_EXISTS;
+    }
+    int32_t dir = vfs_opendir(path);
+    if (dir >= 0) {
+        (void)vfs_closedir(dir);
+        return (int32_t)OS_STATUS_ALREADY_EXISTS;
+    }
+    /* ENOENT when the parent is missing, which mkdir -p relies on too. */
+    char parent[256];
+    size_t len = strlen(path);
+    if (len < sizeof(parent)) {
+        memcpy(parent, path, len + 1u);
+        while (len > 1u && parent[len - 1u] == '/') parent[--len] = '\0';
+        char *slash = strrchr(parent, '/');
+        if (slash != NULL && slash != parent) {
+            *slash = '\0';
+            int32_t pdir = vfs_opendir(parent);
+            if (pdir < 0) {
+                return (int32_t)OS_STATUS_NOT_FOUND;
+            }
+            (void)vfs_closedir(pdir);
+        }
+    }
+    return (int32_t)OS_STATUS_IO_ERROR;
 }
 
 int32_t syscall_file_opendir(const char *path)
@@ -1443,8 +1485,8 @@ int32_t syscall_file_rename(const char *old_path, const char *new_path)
         process_get_current_pid() < 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    return vfs_rename(old_path, new_path) ?
-        0 : (int32_t)OS_STATUS_IO_ERROR;
+    /* A negative errno, which is what os_status_t codes are. */
+    return vfs_rename(old_path, new_path);
 }
 
 /* link(2): no true hard links in the pseudo filesystems, so implement it as a
@@ -1818,6 +1860,7 @@ static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
             pipe->write_pos = (pipe->write_pos + 1u) % PIPE_BUF_SIZE;
             pipe->count++;
         }
+        if (bytes_written > 0u) ++pipe->write_seq;
 
         spinlock_unlock(&pipe->lock);
         irq_restore(irq_flags);
@@ -1859,6 +1902,7 @@ static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t le
         pipe->write_pos = (pipe->write_pos + 1u) % PIPE_BUF_SIZE;
         pipe->count++;
     }
+    if (bytes_written > 0u) ++pipe->write_seq;
 
     spinlock_unlock(&pipe->lock);
     irq_restore(irq_flags);
@@ -2007,7 +2051,8 @@ int syscall_file_mmap_identity(int32_t handle, uint64_t *mount_out,
     const kernel_open_file_t *open_file = &g_open_files[handle];
     const struct vfs_driver *fs = open_file->file.fs_driver;
     if (open_file->used == 0 || fs == NULL ||
-        fs->media_kind != VFS_MEDIA_KIND_OPTICAL ||
+        (fs->media_kind != VFS_MEDIA_KIND_OPTICAL &&
+         fs->media_kind != VFS_MEDIA_KIND_DISK) ||
         open_file->file.internal_id == 0u) {
         return 0;
     }
@@ -2041,6 +2086,31 @@ int syscall_file_is_dir(int32_t fd)
     if (fd < 0 || fd >= FILE_MAX_FD) return 0;
     return (g_files[fd].used == FILE_USED_DIR &&
             fd_is_owned_by_current_process(fd)) ? 1 : 0;
+}
+
+/* An arrival counter for edge-triggered epoll: Linux wakes a pipe's
+ * EPOLLET waiters on every write, not only when the pipe goes from empty to
+ * readable, and event loops that wake each other through a pipe they do not
+ * drain at once depend on it (see epoll_fd_ready_seq()). The write count of
+ * a pipe's read end; 0 for anything else. */
+uint32_t syscall_file_ready_seq(int32_t fd)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used == 0 ||
+        !fd_is_owned_by_current_process(fd)) {
+        return 0u;
+    }
+    if (g_files[fd].used == 1 || g_files[fd].used >= 4) {
+        return 0u;
+    }
+    int is_read_end = 0;
+    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read_end);
+    if (pipe == NULL || !is_read_end) return 0u;
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&pipe->lock);
+    uint32_t seq = pipe->write_seq;
+    spinlock_unlock(&pipe->lock);
+    irq_restore(irq_flags);
+    return seq;
 }
 
 uint32_t syscall_file_poll(int32_t fd, uint32_t events)
@@ -2869,7 +2939,7 @@ int32_t syscall_file_get_file_info(int32_t fd, vfs_file_t *file_out,
     return 0;
 }
 
-int32_t syscall_file_create_timerfd(void)
+int32_t syscall_file_create_timerfd(bool realtime)
 {
     int32_t current_pid = process_get_current_pid();
     uint64_t irq_flags = irq_save_disable();
@@ -2885,6 +2955,7 @@ int32_t syscall_file_create_timerfd(void)
             memset(&g_timerfds[fd], 0, sizeof(g_timerfds[fd]));
             g_timerfds[fd].used = 1;
             g_timerfds[fd].owner_pid = current_pid;
+            g_timerfds[fd].realtime = realtime ? 1u : 0u;
             result = fd;
             break;
         }
@@ -2894,7 +2965,17 @@ int32_t syscall_file_create_timerfd(void)
     return result;
 }
 
+/* Whole milliseconds, rounded up: a timer may expire late (this one counts
+ * in ms) but never early. Rounding down made a 16.6 ms frame timer fire at
+ * 16 ms, and a loop that then re-armed it for the 0.6 ms left got a
+ * deadline of "now" -- a spin until the real deadline passed. */
+static uint64_t timerfd_ms_ceil(uint64_t sec, uint64_t nsec)
+{
+    return sec * 1000u + (nsec + 999999u) / 1000000u;
+}
+
 int32_t syscall_file_timerfd_settime(int32_t fd,
+                                     uint32_t flags,
                                      uint64_t it_value_sec,
                                      uint64_t it_value_nsec,
                                      uint64_t it_interval_sec,
@@ -2905,15 +2986,30 @@ int32_t syscall_file_timerfd_settime(int32_t fd,
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     kernel_timerfd_t *timerfd = &g_timerfds[fd];
-    uint64_t interval_ms = it_interval_sec * 1000u + it_interval_nsec / 1000000u;
+    uint64_t interval_ms = timerfd_ms_ceil(it_interval_sec, it_interval_nsec);
     if (it_value_sec == 0u && it_value_nsec == 0u) {
         timerfd->next_deadline_ms = 0;
         timerfd->interval_ms = 0;
         timerfd->armed = 0;
         return 0;
     }
-    timerfd->next_deadline_ms = timer_ms_now() +
-        (it_value_sec * 1000u + it_value_nsec / 1000000u);
+    uint64_t now_ms = timer_ms_now();
+    uint64_t value_ms = timerfd_ms_ceil(it_value_sec, it_value_nsec);
+    if ((flags & SYSCALL_FILE_TIMERFD_ABSTIME) != 0u) {
+        /* An absolute time on the timer's clock: the monotonic clock is
+         * timer_ms_now() itself; a realtime one is converted through the
+         * current offset between the two. A deadline already past expires
+         * at once, as on Linux. */
+        uint64_t clock_now_ms = now_ms;
+        if (timerfd->realtime != 0u) {
+            int64_t real_ns = clock_realtime_ns();
+            clock_now_ms = real_ns > 0 ? (uint64_t)real_ns / 1000000u : 0u;
+        }
+        timerfd->next_deadline_ms = value_ms > clock_now_ms ?
+            now_ms + (value_ms - clock_now_ms) : now_ms;
+    } else {
+        timerfd->next_deadline_ms = now_ms + value_ms;
+    }
     timerfd->interval_ms = interval_ms;
     timerfd->armed = 1;
     return 0;

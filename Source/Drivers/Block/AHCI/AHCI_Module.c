@@ -27,7 +27,7 @@ static void *ahci_module_memcpy(void *dst, const void *src, size_t bytes);
 #define memset          ahci_module_memset
 #define memcpy          ahci_module_memcpy
 
-#include "../../../Platform/io/Protocol/AHCI/Protocol_AHCI.c"
+#include "AHCI_Protocol.c"
 
 #undef dma_init
 #undef dma_alloc

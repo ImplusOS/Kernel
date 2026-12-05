@@ -3,6 +3,7 @@
 #include "cpu/CPU.h"
 #include "cpu/Exception.h"
 #include "mmu/Paging_Main.h"
+#include "mmu/UserWindows.h"
 
 static void arm64_init_cpu_tables(void)
 {
@@ -39,6 +40,8 @@ static const arch_ops_t g_arm64_arch_ops = {
     .enter_user_mode = arm64_enter_user_mode,
     .virtualization_init = arm64_virtualization_init,
     .get_timer_hal = arm64_get_timer_hal,
+    .reserve_user_windows = arm64_reserve_user_windows,
+    .user_windows_after_pci = arm64_user_windows_after_pci,
 };
 
 const arch_ops_t *arch_ops_get(void)

@@ -41,13 +41,19 @@
  * Directories are implicit (mkdir is a no-op success); a path is a valid
  * tmpfs path iff it starts with one of these prefixes followed by '/' or end. */
 /* "/var" is here for the same reason a diskless/live Linux keeps /var on
- * tmpfs: the boot medium is read-only ISO9660, but programs still expect a
- * writable /var. Xorg specifically picks its compiled-keymap output directory
- * by probing access("/var/lib/xkb", W_OK|X_OK) (ddxLoad.c OutputDirectory),
- * and without a writable one it cannot run xkbcomp at all -- which is fatal
+ * tmpfs: what programs keep there is per-boot state, and the boot medium
+ * (the LiveCD / install USB stick, FAT32) should not collect it -- nor can
+ * FAT hold the symlinks and modes programs create under /var. Xorg
+ * specifically picks its compiled-keymap output directory by probing
+ * access("/var/lib/xkb", W_OK|X_OK) (ddxLoad.c OutputDirectory), and
+ * without a writable one it cannot run xkbcomp at all -- which is fatal
  * ("Failed to activate virtual core keyboard"). Directories are implicit in
  * this flat namespace, so /var/lib/xkb needs no mkdir. */
-static const char *const TMPFS_PREFIXES[] = { "/dev/shm", "/tmp", "/run", "/var" };
+/* "/etc" is an overlay (vfs_mount_overlay()): the fixed configuration is a
+ * plain file on the boot medium (Userland/RootFS/etc), and what the system
+ * writes at run time -- the DHCP client's resolv.conf -- lands here, over it,
+ * as on a live system with a writable /etc. */
+static const char *const TMPFS_PREFIXES[] = { "/dev/shm", "/tmp", "/run", "/var", "/etc" };
 
 static bool tmpfs_path_ok(const char *path)
 {
@@ -1275,6 +1281,137 @@ static bool tmpfs_vfs_get_case_sensitive(void)
     return true;
 }
 
+/* Drops `slot`'s name as unlink() does: freed at once, or -- still open --
+ * kept nameless until its last close. */
+static void tmpfs_drop_name_locked(tmpfs_slot_t *slot, const vfs_timespec_t *now)
+{
+    if (slot->open_count > 0u) {
+        slot->times.ctime = *now;
+        slot->unlinked = 1u;
+        tmpfs_hash_remove_locked(slot);
+        slot->path[0] = '\0';
+        return;
+    }
+    tmpfs_free_slot_locked(slot);
+}
+
+/* Whether anything is named below directory `path` (len bytes). */
+static bool tmpfs_has_children_locked(const char *path, size_t len)
+{
+    for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
+        const tmpfs_slot_t *s = &g_tmpfs_slots[i];
+        if (s->in_use && s->hashed && strncmp(s->path, path, len) == 0 &&
+            s->path[len] == '/') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* rename(2). Every node is a slot keyed by its full path, so a rename is a
+ * re-key: the slot -- and for a directory every slot below it -- keeps its
+ * data, mode, times and open descriptors and only takes the new name. The
+ * VFS used to copy a file's contents to the new name instead, which cannot
+ * move a directory: Discord's updater unpacks the application into
+ * .app-<version>.installing and renames that to app-<version>, and the
+ * install failed there with EIO. */
+static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
+{
+    if (!tmpfs_path_ok(old_path) || !tmpfs_path_ok(new_path)) {
+        return VFS_RENAME_NOT_MINE;
+    }
+    size_t old_len = strlen(old_path);
+    size_t new_len = strlen(new_path);
+    if (old_len >= TMPFS_PATH_MAX || new_len >= TMPFS_PATH_MAX) {
+        return -36; /* ENAMETOOLONG */
+    }
+    if (tmpfs_root_index(old_path, old_len) >= 0 ||
+        tmpfs_root_index(new_path, new_len) >= 0) {
+        return -16; /* EBUSY: a mount point */
+    }
+    vfs_timespec_t now;
+    tmpfs_roots_prepare();
+    vfs_time_now(&now);
+    spinlock_lock(&g_tmpfs_lock);
+
+    tmpfs_slot_t *src = tmpfs_find_locked(old_path);
+    /* Directories are implicit: one may exist only through what is in it. */
+    bool src_dir = src != NULL ? src->is_dir != 0u : tmpfs_is_dir_locked(old_path);
+    if (src == NULL && !src_dir) {
+        spinlock_unlock(&g_tmpfs_lock);
+        return -2; /* ENOENT */
+    }
+    if (src_dir && strncmp(new_path, old_path, old_len) == 0 &&
+        new_path[old_len] == '/') {
+        spinlock_unlock(&g_tmpfs_lock);
+        return -22; /* EINVAL: into itself */
+    }
+
+    tmpfs_slot_t *dst = tmpfs_find_locked(new_path);
+    bool dst_dir = dst != NULL ? dst->is_dir != 0u : tmpfs_is_dir_locked(new_path);
+    if (dst != NULL || dst_dir) {
+        if (src_dir && !dst_dir) {
+            spinlock_unlock(&g_tmpfs_lock);
+            return -20; /* ENOTDIR */
+        }
+        if (!src_dir && dst_dir) {
+            spinlock_unlock(&g_tmpfs_lock);
+            return -21; /* EISDIR */
+        }
+        if (dst_dir && tmpfs_has_children_locked(new_path, new_len)) {
+            spinlock_unlock(&g_tmpfs_lock);
+            return -39; /* ENOTEMPTY */
+        }
+    }
+
+    /* Every new name must fit before anything is renamed. */
+    if (src_dir) {
+        for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
+            const tmpfs_slot_t *s = &g_tmpfs_slots[i];
+            if (s->in_use && s->hashed &&
+                strncmp(s->path, old_path, old_len) == 0 &&
+                s->path[old_len] == '/' &&
+                new_len + strlen(s->path + old_len) >= TMPFS_PATH_MAX) {
+                spinlock_unlock(&g_tmpfs_lock);
+                return -36; /* ENAMETOOLONG */
+            }
+        }
+    }
+
+    if (dst != NULL) {
+        tmpfs_drop_name_locked(dst, &now);
+    }
+    if (src != NULL) {
+        tmpfs_hash_remove_locked(src);
+        memset(src->path, 0, sizeof(src->path));
+        memcpy(src->path, new_path, new_len);
+        tmpfs_hash_insert_locked(src);
+        src->times.ctime = now;
+    }
+    if (src_dir) {
+        for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
+            tmpfs_slot_t *s = &g_tmpfs_slots[i];
+            if (!s->in_use || !s->hashed || s == src ||
+                strncmp(s->path, old_path, old_len) != 0 ||
+                s->path[old_len] != '/') {
+                continue;
+            }
+            char renamed[TMPFS_PATH_MAX];
+            size_t tail = strlen(s->path + old_len);
+            memcpy(renamed, new_path, new_len);
+            memcpy(renamed + new_len, s->path + old_len, tail + 1u);
+            tmpfs_hash_remove_locked(s);
+            memset(s->path, 0, sizeof(s->path));
+            memcpy(s->path, renamed, new_len + tail);
+            tmpfs_hash_insert_locked(s);
+        }
+    }
+    tmpfs_parent_changed_locked(old_path, &now);
+    tmpfs_parent_changed_locked(new_path, &now);
+    spinlock_unlock(&g_tmpfs_lock);
+    return 0;
+}
+
 static const vfs_driver_t g_tmpfs_vfs_driver = {
     .fs_type = "tmpfs",
     .media_kind = VFS_MEDIA_KIND_PSEUDO,
@@ -1305,6 +1442,7 @@ static const vfs_driver_t g_tmpfs_vfs_driver = {
     .creat_excl = tmpfs_vfs_creat_excl,
     .get_times = tmpfs_vfs_get_times,
     .set_times = tmpfs_vfs_set_times,
+    .rename = tmpfs_vfs_rename,
 };
 
 void tmpfs_init(void)

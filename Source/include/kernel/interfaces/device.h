@@ -22,7 +22,7 @@ typedef enum device_type {
      * see Docs/Others/TODO_OS_Refactor.md phase P5, 9.1 (decision #3,
      * "Plan A"), and Kernel/Drivers/Module/PlatformBuiltinDrivers.c. */
     DEVICE_TYPE_PLATFORM = 10,
-    /* One network protocol layer (Ethernet/ARP/IPv4/ICMP/UDP/TCP/DHCP).
+    /* One network protocol layer (Ethernet/ARP/IPv4/ICMP/UDP/TCP).
      * Registered the same "built-in driver" way as DEVICE_TYPE_PLATFORM,
      * NOT as separately loaded .ELF modules -- see Docs/Others/
      * TODO_OS_Refactor.md phase P5, 9.2 (decision #4's individual-ELF
@@ -34,6 +34,8 @@ typedef enum device_type {
      * timing-sensitive protocol code in one pass -- see
      * Kernel/Drivers/Module/NetworkBuiltinDrivers.c). */
     DEVICE_TYPE_NET_PROTOCOL = 11,
+    /* A real-time clock module (driver_rtc_t, Drivers/RTC/). */
+    DEVICE_TYPE_RTC = 12,
 } device_type_t;
 
 typedef struct device {

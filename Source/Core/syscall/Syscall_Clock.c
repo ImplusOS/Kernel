@@ -3,10 +3,13 @@
 #include "Core/usercopy/Usercopy.h"
 #include "Core/timer/Timer.h"
 #include "Platform/timer/HPET.h"
-#include "Platform/rtc/RTC.h"
+#include "Drivers/Module/DriverBinary.h"
+#include "Drivers/Module/DriverManager.h"
 #include "Core/sync/Spinlock.h"
 #include "Syscall_Clock.h"
+#include "Debug/serial/Serial.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -44,58 +47,121 @@ static void clock_monotonic_now(kernel_timespec_t *out)
     out->tv_nsec = (int64_t)(ns % 1000000000ULL);
 }
 
-/* The RTC's reading at the moment the monotonic clock read `base_mono_ns`,
- * as nanoseconds since the Unix epoch. Taken once: the RTC only counts whole
- * seconds and every read is a dozen port exits, while monotonic time is
- * precise and cheap. */
+/* CLOCK_REALTIME is a base -- Unix-epoch nanoseconds at the moment the
+ * monotonic clock read `base_mono_ns` -- advanced by the monotonic clock.
+ * The base comes from, in rising order of trust:
+ *   - the firmware clock the boot manager read before ExitBootServices
+ *     (BOOT_INFO.BootWallClock), dated to monotonic 0, which is about when
+ *     it was read;
+ *   - an RTC driver module (DEVICE_TYPE_RTC, driver_rtc_t), read once on a
+ *     second boundary: it counts whole seconds and every read is a dozen
+ *     port exits, while monotonic time is precise and cheap. One attaching
+ *     later replaces a firmware-dated base;
+ *   - clock_settime().
+ * The kernel has no RTC hardware code of its own. */
+enum {
+    CLOCK_BASE_NONE = 0,
+    CLOCK_BASE_FIRMWARE,
+    CLOCK_BASE_RTC,
+    CLOCK_BASE_SET,
+};
 static volatile uint8_t g_realtime_base_ready;
+static uint8_t g_realtime_base_source;
 static int64_t g_realtime_base_ns;
 static uint64_t g_realtime_base_mono_ns;
 static spinlock_t g_realtime_base_lock;
+static uint64_t g_boot_wall_clock_seconds;
 
-static int64_t clock_rtc_epoch_seconds(void)
+/* Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant). */
+static int64_t clock_days_from_civil(int64_t year, uint32_t month, uint32_t day)
 {
-    rtc_time_t rtc;
-    rtc_read_time(&rtc);
+    int64_t y = year - (month <= 2u ? 1 : 0);
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    uint64_t yoe = (uint64_t)(y - era * 400);
+    uint64_t mp = month > 2u ? month - 3u : month + 9u;
+    uint64_t doy = (153u * mp + 2u) / 5u + day - 1u;
+    uint64_t doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
 
-    uint64_t days = 0;
-    for (uint16_t y = 1970; y < rtc.year; ++y) {
-        days += (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 366 : 365;
+static bool clock_rtc_epoch_seconds(int64_t *out_seconds)
+{
+    const driver_rtc_t *rtc =
+        (const driver_rtc_t *)driver_manager_get_by_kind(DEVICE_TYPE_RTC);
+    driver_rtc_time_t t = {0};
+    if (rtc == NULL || rtc->read_time == NULL || !rtc->read_time(&t)) {
+        return false;
     }
-    static const uint16_t mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    for (uint8_t m = 1; m < rtc.month && m <= 12; ++m) {
-        days += mdays[m - 1];
-        if (m == 2 && rtc.year % 4 == 0 &&
-            (rtc.year % 100 != 0 || rtc.year % 400 == 0)) {
-            days += 1;
-        }
+    if (t.year < 1970u || t.month < 1u || t.month > 12u || t.day < 1u ||
+        t.day > 31u || t.hour > 23u || t.minute > 59u || t.second > 60u) {
+        return false;
     }
-    days += (uint64_t)(rtc.day - 1);
-    uint64_t secs = days * 86400ULL + (uint64_t)rtc.hour * 3600ULL +
-                    (uint64_t)rtc.minute * 60ULL + (uint64_t)rtc.second;
-    return (int64_t)secs;
+    *out_seconds = clock_days_from_civil(t.year, t.month, t.day) * 86400 +
+                   (int64_t)t.hour * 3600 + (int64_t)t.minute * 60 +
+                   (int64_t)t.second;
+    return true;
+}
+
+void clock_realtime_set_boot_wall_clock(uint64_t unix_seconds)
+{
+    g_boot_wall_clock_seconds = unix_seconds;
+}
+
+void clock_realtime_rtc_attached(void)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_realtime_base_lock);
+    if (g_realtime_base_source < CLOCK_BASE_RTC) {
+        /* The next reader takes the base from the RTC. */
+        __atomic_store_n(&g_realtime_base_ready, 0u, __ATOMIC_RELEASE);
+    }
+    spinlock_unlock(&g_realtime_base_lock);
+    irq_restore(irq_flags);
 }
 
 int64_t clock_realtime_ns(void)
 {
     if (__atomic_load_n(&g_realtime_base_ready, __ATOMIC_ACQUIRE) == 0u) {
+        uint8_t latched = CLOCK_BASE_NONE;
+        bool did_latch = false;
         uint64_t irq_flags = irq_save_disable();
         spinlock_lock(&g_realtime_base_lock);
         if (g_realtime_base_ready == 0u) {
-            /* Wait for the seconds digit to change so the base lands on a
-             * second boundary instead of being up to a second behind. */
-            int64_t first = clock_rtc_epoch_seconds();
-            int64_t secs = first;
-            uint64_t start = timer_monotonic_ns();
-            while (secs == first && timer_monotonic_ns() - start < 1100000000ULL) {
-                secs = clock_rtc_epoch_seconds();
+            int64_t first = 0;
+            if (clock_rtc_epoch_seconds(&first)) {
+                /* Wait for the seconds digit to change so the base lands on
+                 * a second boundary instead of being up to a second behind. */
+                int64_t secs = first;
+                uint64_t start = timer_monotonic_ns();
+                while (secs == first &&
+                       timer_monotonic_ns() - start < 1100000000ULL) {
+                    if (!clock_rtc_epoch_seconds(&secs)) break;
+                }
+                g_realtime_base_mono_ns = timer_monotonic_ns();
+                g_realtime_base_ns = secs * 1000000000LL;
+                g_realtime_base_source = CLOCK_BASE_RTC;
+            } else {
+                /* Firmware time, or the epoch on a machine with neither. */
+                g_realtime_base_mono_ns = 0u;
+                g_realtime_base_ns =
+                    (int64_t)g_boot_wall_clock_seconds * 1000000000LL;
+                g_realtime_base_source = g_boot_wall_clock_seconds != 0u
+                                             ? CLOCK_BASE_FIRMWARE
+                                             : CLOCK_BASE_NONE;
             }
-            g_realtime_base_mono_ns = timer_monotonic_ns();
-            g_realtime_base_ns = secs * 1000000000LL;
             __atomic_store_n(&g_realtime_base_ready, 1u, __ATOMIC_RELEASE);
+            latched = g_realtime_base_source;
+            did_latch = true;
         }
         spinlock_unlock(&g_realtime_base_lock);
         irq_restore(irq_flags);
+        if (did_latch) {
+            serial_write_string(latched == CLOCK_BASE_RTC
+                                    ? "[clock] wall clock from the RTC driver\n"
+                                : latched == CLOCK_BASE_FIRMWARE
+                                    ? "[clock] wall clock from the boot firmware\n"
+                                    : "[clock] no wall clock source; starting at the epoch\n");
+        }
     }
 
     /* clock_settime() can replace the base while another CPU is reading it.
@@ -111,6 +177,34 @@ int64_t clock_realtime_ns(void)
     return base_ns + (int64_t)(timer_monotonic_ns() - base_mono_ns);
 }
 
+void clock_realtime_civil(clock_civil_time_t *out)
+{
+    int64_t secs = clock_realtime_ns() / 1000000000LL;
+    if (secs < 0) secs = 0;
+    int64_t days = secs / 86400;
+    int64_t rem = secs % 86400;
+    out->hour = (uint8_t)(rem / 3600);
+    out->minute = (uint8_t)((rem % 3600) / 60);
+    out->second = (uint8_t)(rem % 60);
+
+    /* Civil-from-days (H. Hinnant), proleptic Gregorian, UTC. */
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    uint64_t doe = (uint64_t)(z - era * 146097);
+    uint64_t yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+    int64_t y = (int64_t)yoe + era * 400;
+    uint64_t doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+    uint64_t mp = (5u * doy + 2u) / 153u;
+    uint64_t d = doy - (153u * mp + 2u) / 5u + 1u;
+    uint64_t m = mp < 10u ? mp + 3u : mp - 9u;
+    if (m <= 2u) {
+        ++y;
+    }
+    out->day = (uint8_t)d;
+    out->month = (uint8_t)m;
+    out->year = (uint16_t)y;
+}
+
 void clock_realtime_set_ns(int64_t realtime_ns)
 {
     uint64_t irq_flags = irq_save_disable();
@@ -118,6 +212,7 @@ void clock_realtime_set_ns(int64_t realtime_ns)
     /* Keep the base pair coherent with clock_realtime_ns() readers. */
     g_realtime_base_mono_ns = timer_monotonic_ns();
     g_realtime_base_ns = realtime_ns;
+    g_realtime_base_source = CLOCK_BASE_SET;
     __atomic_store_n(&g_realtime_base_ready, 1u, __ATOMIC_RELEASE);
     spinlock_unlock(&g_realtime_base_lock);
     irq_restore(irq_flags);

@@ -7,23 +7,20 @@
 #include "Network/ethernet/Ethernet.h"
 #include "ipv4.h"
 #include "Network/tcp/TCP.h"
-#include "Network/dhcp/DHCP.h"
+#include "Core/timer/Timer.h"
+
+#include <string.h>
 
 static int g_network_ready = 0;
 static uint32_t g_timer_ticks_for_aging = 0u;
 
-/* DHCP is driven from here rather than from any specific NIC driver: no
- * caller anywhere kicked off dhcp_discover() before this (every NIC
- * driver -- wired or wireless -- just left the stack on the static
- * OS_CONFIG_NET_IPV4_* address above, which happens to match QEMU's
- * user-mode NAT defaults but is meaningless on a real network/AP). Kick
- * a DHCP lease the moment the active NIC reports link-up, and keep
- * retrying at a fixed interval until one is actually assigned (dhcp_init()
- * lets a lost DISCOVER/OFFER/ACK just get retried with a fresh xid rather
- * than wedging forever). */
-static bool g_dhcp_nic_was_ready = false;
-static uint32_t g_dhcp_retry_ticks = 0u;
-#define DHCP_RETRY_INTERVAL_TICKS 500u /* ~2s at the 250Hz system timer */
+/* Link-up transitions of the active NIC (a cable plugged in, a Wi-Fi
+ * association completing). Address configuration -- DHCP -- is a userland
+ * service (com.ImplusOS.dhcpclient): it watches this count through
+ * SYSCALL_NET_GET_LINK and starts a fresh lease whenever it moves, so a
+ * lease from one network is never kept on another. */
+static bool g_link_was_up = false;
+static volatile uint32_t g_link_generation = 0u;
 
 bool network_stack_init(void)
 {
@@ -31,7 +28,7 @@ bool network_stack_init(void)
         return true;
     }
 
-    /* Ethernet -> ARP -> IPv4 -> {ICMP,UDP,TCP} -> DHCP, ordered from the
+    /* Ethernet -> ARP -> IPv4 -> {ICMP,UDP,TCP}, ordered from the
      * DEVICE_TYPE_NET_PROTOCOL layers' recorded deps[] rather than spelled
      * out here. The kernel's network subsystem does not name or call the
      * individual layer init functions any more. */
@@ -49,13 +46,63 @@ bool network_stack_is_ready(void)
     return g_network_ready != 0;
 }
 
+/* One CPU runs the receive path at a time. Two used to be able to (the
+ * timer flags a poll every tick, and whichever CPU makes the next system
+ * call takes it, while another may still be inside the previous one): each
+ * took a batch off the NIC and pushed it through TCP on its own, so
+ * segments of one connection could reach TCP out of order -- and TCP keeps
+ * only the in-sequence segment, so the other one had to be resent. A CPU
+ * that finds the path busy leaves a note instead, and the CPU inside takes
+ * one more round for it. */
+static volatile uint32_t g_poll_busy = 0u;
+static volatile uint32_t g_poll_again = 0u;
+/* timer_monotonic_ns() when the last poll started (network_stack_poll_due). */
+static volatile uint64_t g_poll_last_ns = 0u;
+
 void network_stack_poll(void)
 {
     if (g_network_ready == 0) {
         return;
     }
 
-    ethernet_poll();
+    for (;;) {
+        if (__atomic_exchange_n(&g_poll_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
+            __atomic_store_n(&g_poll_again, 1u, __ATOMIC_SEQ_CST);
+            /* The CPU inside may have finished between the two steps; if
+             * so it did not see the note, and the round is ours. */
+            if (__atomic_load_n(&g_poll_busy, __ATOMIC_SEQ_CST) != 0u) {
+                return;
+            }
+            continue;
+        }
+        __atomic_store_n(&g_poll_again, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_poll_last_ns, timer_monotonic_ns(), __ATOMIC_RELAXED);
+        tcp_rx_batch_begin();
+        ethernet_poll();
+        tcp_rx_batch_end();
+        __atomic_store_n(&g_poll_busy, 0u, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&g_poll_again, __ATOMIC_SEQ_CST) == 0u) {
+            return;
+        }
+    }
+}
+
+/* There is no receive interrupt: frames wait in the NIC's ring until a
+ * poll. The timer asks for one every tick (network_stack_on_timer_tick), so
+ * a frame used to wait up to a whole tick, 4 ms -- and a TCP sender that
+ * has filled our window waits for our ACK, so a download received at most
+ * one window per tick. Every system call now also polls when the last poll
+ * is older than this; while anything runs, that is far more often than the
+ * tick. */
+#define NETWORK_SYSCALL_POLL_NS 100000ULL /* 0.1 ms */
+
+bool network_stack_poll_due(void)
+{
+    if (g_network_ready == 0) {
+        return false;
+    }
+    const uint64_t last = __atomic_load_n(&g_poll_last_ns, __ATOMIC_RELAXED);
+    return timer_monotonic_ns() - last >= NETWORK_SYSCALL_POLL_NS;
 }
 
 void network_stack_schedule_poll(void)
@@ -89,25 +136,38 @@ void network_stack_on_timer_tick(void)
         tcp_process_timer();
     }
 
-    bool nic_ready = driver_manager_nic_is_ready();
-    if (nic_ready && !g_dhcp_nic_was_ready) {
-        /* Fresh link (including a just-completed Wi-Fi association):
-         * reset DHCP's own state machine so a lease held over from a
-         * previous NIC/AP isn't reused against a network it was never
-         * issued on. */
-        dhcp_init();
-        (void)dhcp_discover();
-        g_dhcp_retry_ticks = 0u;
+    bool link_up = driver_manager_nic_is_ready();
+    if (link_up && !g_link_was_up) {
+        __atomic_add_fetch(&g_link_generation, 1u, __ATOMIC_RELEASE);
     }
-    g_dhcp_nic_was_ready = nic_ready;
+    g_link_was_up = link_up;
+}
 
-    if (nic_ready && dhcp_get_assigned_ip() == 0u) {
-        g_dhcp_retry_ticks++;
-        if (g_dhcp_retry_ticks >= DHCP_RETRY_INTERVAL_TICKS) {
-            g_dhcp_retry_ticks = 0u;
-            (void)dhcp_discover();
-        }
+void network_stack_get_link(network_link_info_t *out)
+{
+    if (out == NULL) {
+        return;
     }
+    memset(out, 0, sizeof(*out));
+    if (g_network_ready == 0) {
+        return;
+    }
+    out->generation = __atomic_load_n(&g_link_generation, __ATOMIC_ACQUIRE);
+    out->up = driver_manager_nic_is_ready() ? 1u : 0u;
+    ethernet_get_local_mac(out->mac);
+    out->ipv4 = ipv4_local_address();
+    out->netmask = ipv4_subnet_mask();
+    out->gateway = ipv4_gateway();
+}
+
+bool network_stack_set_ipv4(uint32_t address, uint32_t netmask,
+                            uint32_t gateway)
+{
+    if (g_network_ready == 0) {
+        return false;
+    }
+    ipv4_set_address(address, netmask, gateway);
+    return true;
 }
 
 uint32_t network_stack_local_ipv4(void)

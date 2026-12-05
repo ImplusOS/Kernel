@@ -15,10 +15,14 @@
  * TCP_SEND_BUF_SIZE from the kernel heap), so an unused slot costs only
  * the bookkeeping. */
 #define TCP_MAX_CONNECTIONS  1024u
-#define TCP_RECV_BUF_SIZE    32768u
+/* The receive buffer is also the most we let a peer send ahead of our
+ * reader (the window we advertise). 65535 is the most a window can say
+ * without the window-scale option, which this stack does not negotiate.
+ * It was 32 KB: a download then came at most 32 KB per round trip. */
+#define TCP_RECV_BUF_SIZE    65535u
 #define TCP_SEND_BUF_SIZE    16384u
 #define TCP_MAX_SEGMENT_DATA 1460u
-#define TCP_DEFAULT_WINDOW   32768u
+#define TCP_DEFAULT_WINDOW   TCP_RECV_BUF_SIZE
 #define TCP_RETRANSMIT_MS    1000u
 /* Retransmissions before a connection is given up. The timeout doubles each
  * time (1, 2, 4 ... s, capped at 2^TCP_MAX_BACKOFF_SHIFT s).
@@ -126,6 +130,12 @@ typedef struct {
     uint8_t  recovering;
     int32_t  parent_conn_id;
     uint16_t listen_backlog;
+    /* Bumped for every segment that reaches this connection (data, an ACK
+     * that frees send space, FIN, RST) and, on a listener, for every
+     * connection that completes its handshake. Edge-triggered epoll compares
+     * it to tell a fresh arrival from a level that merely stayed up: see
+     * tcp_event_seq(). */
+    uint32_t event_seq;
 } tcp_connection_t;
 
 typedef struct {
@@ -181,6 +191,13 @@ int32_t tcp_shutdown_write(int32_t conn_id);
 tcp_state_t tcp_get_state(int32_t conn_id);
 int tcp_get_connection_info(int32_t conn_id, tcp_connection_info_t *info_out);
 uint32_t tcp_poll(int32_t conn_id, uint32_t events);
+/* tcp_connection_t.event_seq of a connection (0 for an unused slot). */
+uint32_t tcp_event_seq(int32_t conn_id);
 
 
 void tcp_process_timer(void);
+
+/* network_stack_poll() brackets each receive pass with these: sockets'
+ * pollers are woken once at the end instead of per segment. */
+void tcp_rx_batch_begin(void);
+void tcp_rx_batch_end(void);

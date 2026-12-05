@@ -483,8 +483,8 @@ static bool display_driver_has_3d_api(const driver_display_t *candidate)
            candidate->gpu_context_attach_resource != NULL &&
            candidate->gpu_context_detach_resource != NULL &&
            candidate->gpu_transfer_3d != NULL &&
-           candidate->gpu_get_capset_info != NULL &&
-           candidate->gpu_get_capset != NULL;
+           /* Userland reaches the engine only through its driver's UAPI. */
+           candidate->gpu_drm_ioctl != NULL;
 }
 
 bool display_init_3d_backend(void)

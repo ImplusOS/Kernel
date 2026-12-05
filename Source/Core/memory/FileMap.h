@@ -72,8 +72,10 @@ uint64_t filemap_reclaim_shared_pages(void);
 /* Diagnostics: frames in the shared page cache, and in *unmapped_out how
  * many of them no mapping holds (reclaimable). */
 uint32_t filemap_debug_shared_pages(uint32_t *unmapped_out);
-/* hits, inserts, refused-when-full, sweeps, ns spent sweeping, frames freed */
-void filemap_debug_cache_stats(uint64_t out[6]);
+/* hits, inserts, refused-when-full, sweeps, ns spent sweeping, frames freed,
+ * pages dropped because their file changed, reads not entered because the
+ * file changed while they ran */
+void filemap_debug_cache_stats(uint64_t out[8]);
 /* file reads by the fault path: count, pages, ns */
 void filemap_debug_read_stats(uint64_t out[3]);
 

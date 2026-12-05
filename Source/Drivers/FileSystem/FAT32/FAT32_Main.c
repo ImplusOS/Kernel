@@ -88,6 +88,13 @@ static uint32_t g_fat32_partition_lba = 0;
 static uint32_t g_next_free_cluster_hint = 2u;
 static bool     g_fsinfo_valid = false;
 static uint32_t g_fsinfo_free_count = 0xFFFFFFFFu;
+/* Moves whenever an existing link in a cluster chain changes or a cluster
+ * is freed -- anything after which a FAT32_FILE's remembered chain
+ * positions (run_clusters, hint_*) could name a cluster the file no longer
+ * owns. Allocating a free cluster and appending it to a chain leaves every
+ * position already learnt true, so growing a file does not move it. Only
+ * changed and read under g_fat32_lock. */
+static uint32_t g_fat32_chain_gen = 0u;
 
 typedef struct {
     uint8_t  used;
@@ -463,6 +470,11 @@ static char to_upper_ascii(char c) {
     return c;
 }
 
+static char to_lower_ascii(char c) {
+    if (c >= 'A' && c <= 'Z') return (char)(c + ('a' - 'A'));
+    return c;
+}
+
 static bool string_case_equal(const char *a, const char *b) {
     if (!a || !b) return false;
     while (*a && *b) {
@@ -562,15 +574,29 @@ static const char *extract_path_component(const char *path,
     return p;
 }
 
+/* NT reserved byte (entry[12]) case flags. VFAT keeps a name that is a
+ * valid 8.3 name with an all-lower-case base and/or extension as a bare
+ * short entry -- no long-name slots -- and records the case here; every
+ * VFAT reader (Windows NT+, Linux vfat, mtools) applies it. mtools writes
+ * every such name of the image this way (bin, etc, usr, libglx.so, ...),
+ * so without these flags a directory listing came back as BIN, ETC, USR,
+ * LIBGLX.SO -- lookups still matched case-insensitively, but a program that
+ * compares names it got from readdir() (Xorg's module loader, for one)
+ * found nothing. */
+#define FAT32_NTRES_LOWER_BASE 0x08u
+#define FAT32_NTRES_LOWER_EXT  0x10u
+
 static void fat32_short_name_to_string(const uint8_t *entry, char out_name[13]) {
     uint32_t n = 0;
     uint8_t first_char = entry[0];
     if (first_char == 0x05) first_char = 0xE5;
+    const bool lower_base = (entry[12] & FAT32_NTRES_LOWER_BASE) != 0u;
+    const bool lower_ext  = (entry[12] & FAT32_NTRES_LOWER_EXT) != 0u;
 
     for (int i = 0; i < 8; i++) {
         uint8_t ch = (i == 0) ? first_char : entry[i];
         if (ch == ' ') break;
-        out_name[n++] = (char)ch;
+        out_name[n++] = lower_base ? to_lower_ascii((char)ch) : (char)ch;
     }
 
     bool has_ext = false;
@@ -580,12 +606,17 @@ static void fat32_short_name_to_string(const uint8_t *entry, char out_name[13]) 
         out_name[n++] = '.';
         for (int i = 8; i < 11; i++) {
             if (entry[i] == ' ') break;
-            out_name[n++] = (char)entry[i];
+            out_name[n++] = lower_ext ? to_lower_ascii((char)entry[i])
+                                      : (char)entry[i];
         }
     }
     out_name[n] = '\0';
 }
 
+static bool fat32_is_valid_83_char(char c);
+
+/* A name that is itself a valid 8.3 name (up to 8 + 3 characters a short
+ * entry can hold), whatever its case. */
 static bool fat32_name_is_simple_83(const char *name) {
     if (!name || name[0] == '\0') return false;
     uint32_t base_len = 0, ext_len = 0;
@@ -593,10 +624,33 @@ static bool fat32_name_is_simple_83(const char *name) {
     for (const char *p = name; *p != '\0'; ++p) {
         char ch = *p;
         if (ch == '.' && !seen_dot) { seen_dot = 1; continue; }
-        if (ch == '.' || ch == '/' || ch == '\\' || ch == ' ') return false;
+        if (!fat32_is_valid_83_char(to_upper_ascii(ch))) return false;
         if (seen_dot) ++ext_len; else ++base_len;
     }
+    if (seen_dot && ext_len == 0u) return false;     /* "name." */
     return (base_len > 0 && base_len <= 8 && ext_len <= 3);
+}
+
+/* Whether `name` can be stored as a bare short entry: a simple 8.3 name
+ * whose base and extension are each of one case. *ntres_out gets the NT
+ * case flags to store with it. Anything else -- "Makefile", "README.md" --
+ * needs long-name slots to keep its case. */
+static bool fat32_name_fits_short_entry(const char *name, uint8_t *ntres_out)
+{
+    if (!fat32_name_is_simple_83(name)) return false;
+    bool upper[2] = { false, false }, lower[2] = { false, false };
+    int part = 0;
+    for (const char *p = name; *p != '\0'; ++p) {
+        if (*p == '.') { part = 1; continue; }
+        if (*p >= 'a' && *p <= 'z') lower[part] = true;
+        if (*p >= 'A' && *p <= 'Z') upper[part] = true;
+    }
+    if ((upper[0] && lower[0]) || (upper[1] && lower[1])) return false;
+    uint8_t ntres = 0u;
+    if (lower[0]) ntres |= FAT32_NTRES_LOWER_BASE;
+    if (lower[1]) ntres |= FAT32_NTRES_LOWER_EXT;
+    if (ntres_out) *ntres_out = ntres;
+    return true;
 }
 
 static bool fat32_build_short_name_83(const char *name, uint8_t out_name[11]) {
@@ -739,9 +793,10 @@ static uint32_t data_start_lba(void) {
  * It used to return a volume-relative sector and leave every caller to add the
  * partition base itself, which three of them forgot: _fat32_readdir() and
  * _fat32_list_root_files() read, and _fat32_mkdir() *wrote*, that many sectors
- * too early. On the LiveCD that is invisible (ISO9660/UDF serve the root, and
- * a bare FAT32 image starts at LBA 0), but on an installed disk the partition
- * base is nonzero, so readdir() walked whatever precedes the volume, saw a
+ * too early. On the ISO LiveCD of the time that was invisible (ISO9660/UDF
+ * served the root, and a bare FAT32 image starts at LBA 0), but on an
+ * installed disk -- and on today's boot images, whose ESP starts at LBA
+ * 2048 -- the partition base is nonzero, so readdir() walked whatever precedes the volume, saw a
  * zero byte where a directory entry should be, and reported every directory as
  * empty. Xorg's FindModuleInSubdir() is opendir/readdir-driven, which is why
  * "module does not exist" came back for glx/modesetting/evdev -- and hence
@@ -820,6 +875,13 @@ static bool fat_set_next_cluster(uint32_t cluster, uint32_t next_val) {
 
         uint32_t val = fat32_read_u32_unaligned(&g_sector_buffer[offset]);
         uint32_t tmp = val & 0xF0000000u;
+        if (i == 0u) {
+            uint32_t old = val & 0x0FFFFFFFu;
+            if (next_val == 0u ||
+                (old >= 2u && old < 0x0FFFFFF8u && old != next_val)) {
+                ++g_fat32_chain_gen;
+            }
+        }
         fat32_write_u32_unaligned(&g_sector_buffer[offset], tmp | next_val);
 
         if (!disk_write(sector, g_sector_buffer, 1)) {
@@ -957,6 +1019,10 @@ static bool fat32_get_cluster_at_index_cached(const FAT32_FILE *file_const, uint
     if (!file_const || !cluster_out || file_const->first_cluster < 2u) return false;
 
     FAT32_FILE *file = (FAT32_FILE *)file_const;
+    if (file->chain_gen == g_fat32_chain_gen && index < file->run_clusters) {
+        *cluster_out = file->first_cluster + index;
+        return true;
+    }
     uint32_t cluster = file->first_cluster;
     uint32_t start_idx = 0;
 
@@ -978,24 +1044,101 @@ static bool fat32_get_cluster_at_index_cached(const FAT32_FILE *file_const, uint
     return true;
 }
 
-static bool fat32_get_cluster_at_index_uncached(const FAT32_FILE *file,
-                                                uint32_t index,
-                                                uint32_t *cluster_out,
-                                                uint32_t *cached_sector_io,
-                                                uint8_t *fat_sector_buf)
-{
-    if (!file || !cluster_out || file->first_cluster < 2u) return false;
+/* Chain lookups for fat32_read_at(), which works on a private copy of the
+ * handle (`file`) and so never needs g_fat32_lock while it walks. Each one
+ * starts from what the copy already knows -- the contiguous prefix
+ * [0, run_clusters) and the (hint_index, hint_cluster) point -- and extends
+ * the prefix as it confirms more of it. The caller has already dropped the
+ * learnt fields if the chain generation moved. */
 
-    uint32_t cluster = file->first_cluster;
-    for (uint32_t i = 0u; i < index; ++i) {
-        cluster = fat_get_next_cluster_uncached(cluster, cached_sector_io, fat_sector_buf);
-        if (cluster < 2u || cluster >= FAT32_EOC_MARKER) {
-            return false;
+/* The cluster after the one at chain index `i` (`c`). */
+static bool fat32_chain_next(FAT32_FILE *file, uint32_t i, uint32_t c,
+                             uint32_t *next_out,
+                             uint32_t *cached_sector_io,
+                             uint8_t *fat_sector_buf)
+{
+    if (i + 1u < file->run_clusters) {
+        *next_out = c + 1u;
+        return true;
+    }
+    uint32_t next = fat_get_next_cluster_uncached(c, cached_sector_io,
+                                                  fat_sector_buf);
+    if (next < 2u || next >= FAT32_EOC_MARKER) {
+        return false;
+    }
+    if (i + 1u == file->run_clusters && next == c + 1u) {
+        file->run_clusters = i + 2u;
+        /* The FAT sector that held c's link is in hand: confirm as much
+         * more of the run as it covers (128 links for 512-byte sectors), so
+         * learning a contiguous file costs one FAT read per 128 clusters
+         * rather than one per read call. */
+        uint32_t per_sector = (uint32_t)bpb.bytes_per_sector / 4u;
+        uint32_t last = c + 1u;
+        while (per_sector != 0u && last / per_sector == c / per_sector) {
+            uint32_t after = fat_get_next_cluster_uncached(last,
+                                                           cached_sector_io,
+                                                           fat_sector_buf);
+            if (after != last + 1u) {
+                break;
+            }
+            ++file->run_clusters;
+            ++last;
         }
     }
-
-    *cluster_out = cluster;
+    *next_out = next;
     return true;
+}
+
+/* The cluster at chain index `index`. */
+static bool fat32_chain_locate(FAT32_FILE *file, uint32_t index,
+                               uint32_t *cluster_out,
+                               uint32_t *cached_sector_io,
+                               uint8_t *fat_sector_buf)
+{
+    if (file->first_cluster < 2u) return false;
+    if (file->run_clusters == 0u) file->run_clusters = 1u;
+    if (index < file->run_clusters) {
+        *cluster_out = file->first_cluster + index;
+        return true;
+    }
+    uint32_t i = file->run_clusters - 1u;
+    uint32_t c = file->first_cluster + i;
+    if (file->hint_cluster >= 2u && file->hint_index > i &&
+        file->hint_index <= index) {
+        i = file->hint_index;
+        c = file->hint_cluster;
+    }
+    while (i < index) {
+        uint32_t next = 0u;
+        if (!fat32_chain_next(file, i, c, &next, cached_sector_io,
+                              fat_sector_buf)) {
+            return false;
+        }
+        c = next;
+        ++i;
+    }
+    *cluster_out = c;
+    return true;
+}
+
+/* How many clusters from index `i` (`c`) on, at most `max`, sit back to
+ * back on disk -- the ones one disk_read() can fetch together. */
+static uint32_t fat32_chain_contiguous(FAT32_FILE *file, uint32_t i,
+                                       uint32_t c, uint32_t max,
+                                       uint32_t *cached_sector_io,
+                                       uint8_t *fat_sector_buf)
+{
+    uint32_t count = 1u;
+    while (count < max) {
+        uint32_t next = 0u;
+        if (!fat32_chain_next(file, i + count - 1u, c + count - 1u, &next,
+                              cached_sector_io, fat_sector_buf) ||
+            next != c + count) {
+            break;
+        }
+        ++count;
+    }
+    return count;
 }
 
 static uint32_t fat32_count_contiguous_clusters_uncached(uint32_t start_cluster,
@@ -1279,7 +1422,8 @@ static bool fat32_write_entry_sequence(uint32_t    first_sector,
     uint16_t offset = first_offset;
 
     uint32_t name_len  = fat32_strlen(long_name);
-    bool     needs_lfn = !fat32_name_is_simple_83(long_name);
+    uint8_t  ntres     = 0u;
+    bool     needs_lfn = !fat32_name_fits_short_entry(long_name, &ntres);
     uint8_t  lfn_count = needs_lfn ? fat32_lfn_count_needed(long_name) : 0u;
     uint8_t  checksum  = fat32_lfn_checksum(short_name83);
 
@@ -1308,6 +1452,7 @@ static bool fat32_write_entry_sequence(uint32_t    first_sector,
     memset(entry, 0, FAT32_DIR_ENTRY_SIZE);
     memcpy(entry, short_name83, 11u);
     entry[11] = attr;
+    entry[12] = needs_lfn ? 0u : ntres;
     fat32_stamp_t now;
     fat32_stamp_now(&now);
     fat32_entry_put_stamp(entry, &now, true);
@@ -1364,6 +1509,10 @@ static void fat32_fill_file_from_entry(const uint8_t *entry,
     file->dir_cluster      = dir_cluster;
     file->cached_cluster_index = 0;
     file->cached_cluster_value = 0;
+    file->run_clusters = 0u;
+    file->hint_index = 0u;
+    file->hint_cluster = 0u;
+    file->chain_gen = g_fat32_chain_gen;
     file->crt_tenth = entry[13];
     file->crt_time  = read_u16(&entry[14]);
     file->crt_date  = read_u16(&entry[16]);
@@ -1780,12 +1929,32 @@ static bool fat32_zero_fill_range(FAT32_FILE *file, uint32_t offset, uint32_t si
     return true;
 }
 
+/* Reads run on a private copy of the handle with g_fat32_lock dropped (a
+ * page fault reads through here, and disk_read() takes the block layer's own
+ * lock), so concurrent readers of one file never wait on each other.
+ *
+ * Where the read starts in the cluster chain comes from what earlier reads
+ * through the same handle learnt (FAT32_FILE run_clusters / hint_*), not
+ * from a walk from the first cluster: that walk made every read cost
+ * O(file offset) FAT lookups, so reading a file front to back was quadratic
+ * -- the installer's 2.5 GiB image, or a 500 MiB browser binary paged in
+ * by faults in any order. A file written in one go is one contiguous run,
+ * and once a read has confirmed that, any offset in it maps straight to its
+ * cluster. What was learnt goes back into the handle at the end, unless a
+ * truncate or unlink moved the chain generation meanwhile. */
 bool fat32_read_at(FAT32_FILE *file, uint32_t offset, uint8_t *buffer, uint32_t size) {
     if (!file || !buffer) return false;
 
     spinlock_lock(&g_fat32_lock);
     FAT32_FILE local_file = *file;
+    const uint32_t gen = g_fat32_chain_gen;
     spinlock_unlock(&g_fat32_lock);
+
+    if (local_file.chain_gen != gen) {
+        local_file.run_clusters = 0u;
+        local_file.hint_index = 0u;
+        local_file.hint_cluster = 0u;
+    }
 
     if (offset > local_file.size) return false;
     if (size == 0u) return true;
@@ -1801,14 +1970,12 @@ bool fat32_read_at(FAT32_FILE *file, uint32_t offset, uint8_t *buffer, uint32_t 
 
     uint32_t bytes_left = size;
     uint32_t in_cluster_off = offset % cluster_size;
+    uint32_t index = offset / cluster_size;   /* chain index of `cluster` */
     uint32_t cluster = 0u;
     bool ok = true;
 
-    if (!fat32_get_cluster_at_index_uncached(&local_file,
-                                             offset / cluster_size,
-                                             &cluster,
-                                             &cached_fat_sector,
-                                             fat_sector_buf)) {
+    if (!fat32_chain_locate(&local_file, index, &cluster,
+                            &cached_fat_sector, fat_sector_buf)) {
         return false;
     }
 
@@ -1827,34 +1994,32 @@ bool fat32_read_at(FAT32_FILE *file, uint32_t offset, uint8_t *buffer, uint32_t 
             if (full_clusters > 512u) full_clusters = 512u;
 
             uint32_t contiguous_clusters =
-                fat32_count_contiguous_clusters_uncached(cluster,
-                                                         full_clusters,
-                                                         &cached_fat_sector,
-                                                         fat_sector_buf);
-            if (contiguous_clusters > 0u) {
-                uint32_t sectors_to_read = contiguous_clusters * (uint32_t)bpb.sectors_per_cluster;
-                uint32_t bytes_to_read = contiguous_clusters * cluster_size;
-                if (!disk_read(lba, buffer, sectors_to_read)) {
-                    ok = false;
-                    break;
-                }
-                buffer += bytes_to_read;
-                bytes_left -= bytes_to_read;
-                if (bytes_left == 0u) {
-                    break;
-                }
-
-                uint32_t last_cluster = cluster + contiguous_clusters - 1u;
-                cluster = fat_get_next_cluster_uncached(last_cluster,
-                                                        &cached_fat_sector,
-                                                        fat_sector_buf);
-                if (cluster < 2u || cluster >= FAT32_EOC_MARKER) {
-                    ok = false;
-                    break;
-                }
-                in_cluster_off = 0u;
-                continue;
+                fat32_chain_contiguous(&local_file, index, cluster,
+                                       full_clusters, &cached_fat_sector,
+                                       fat_sector_buf);
+            uint32_t sectors_to_read = contiguous_clusters * (uint32_t)bpb.sectors_per_cluster;
+            uint32_t bytes_to_read = contiguous_clusters * cluster_size;
+            if (!disk_read(lba, buffer, sectors_to_read)) {
+                ok = false;
+                break;
             }
+            buffer += bytes_to_read;
+            bytes_left -= bytes_to_read;
+            index += contiguous_clusters - 1u;
+            cluster += contiguous_clusters - 1u;
+            if (bytes_left == 0u) {
+                break;
+            }
+            uint32_t next = 0u;
+            if (!fat32_chain_next(&local_file, index, cluster, &next,
+                                  &cached_fat_sector, fat_sector_buf)) {
+                ok = false;
+                break;
+            }
+            cluster = next;
+            ++index;
+            in_cluster_off = 0u;
+            continue;
         }
 
         if (cluster_buf == NULL) {
@@ -1873,19 +2038,35 @@ bool fat32_read_at(FAT32_FILE *file, uint32_t offset, uint8_t *buffer, uint32_t 
         bytes_left -= chunk;
         in_cluster_off += chunk;
         if (bytes_left != 0u && in_cluster_off == cluster_size) {
-            cluster = fat_get_next_cluster_uncached(cluster,
-                                                    &cached_fat_sector,
-                                                    fat_sector_buf);
-            if (cluster < 2u || cluster >= FAT32_EOC_MARKER) {
+            uint32_t next = 0u;
+            if (!fat32_chain_next(&local_file, index, cluster, &next,
+                                  &cached_fat_sector, fat_sector_buf)) {
                 ok = false;
                 break;
             }
+            cluster = next;
+            ++index;
             in_cluster_off = 0u;
         }
     }
 
     if (cluster_buf != NULL) {
         free(cluster_buf);
+    }
+
+    if (ok) {
+        spinlock_lock(&g_fat32_lock);
+        if (g_fat32_chain_gen == gen &&
+            file->first_cluster == local_file.first_cluster) {
+            if (file->chain_gen != gen ||
+                file->run_clusters < local_file.run_clusters) {
+                file->run_clusters = local_file.run_clusters;
+            }
+            file->chain_gen = gen;
+            file->hint_index = index;
+            file->hint_cluster = cluster;
+        }
+        spinlock_unlock(&g_fat32_lock);
     }
     return ok;
 }
@@ -2060,7 +2241,7 @@ static bool _fat32_creat(const char *path)
         return false;
     }
 
-    bool    needs_lfn = !fat32_name_is_simple_83(name);
+    bool    needs_lfn = !fat32_name_fits_short_entry(name, NULL);
     uint8_t lfn_count = needs_lfn ? fat32_lfn_count_needed(name) : 0u;
     uint32_t total_slots = (uint32_t)lfn_count + 1u;
 
@@ -2145,7 +2326,7 @@ static bool _fat32_mkdir(const char *path)
         (void)fat32_free_cluster_chain(new_dir_cluster); return false;
     }
 
-    bool    needs_lfn  = !fat32_name_is_simple_83(name);
+    bool    needs_lfn  = !fat32_name_fits_short_entry(name, NULL);
     uint8_t lfn_count  = needs_lfn ? fat32_lfn_count_needed(name) : 0u;
     uint32_t total_slots = (uint32_t)lfn_count + 1u;
 
@@ -2408,15 +2589,19 @@ static int32_t _fat32_readdir(int32_t dir_handle, FAT32_DIRENT *out_entry)
                 ? lfn_name
                 : short_name;
 
-        lfn_valid = 0;
-        lfn_entry_count = 0u;
-        lfn_expected_order = 0u;
-        lfn_expected_checksum = 0u;
-        memset(lfn_name, 0, sizeof(lfn_name));
-
         if ((candidate[0] == '.' && candidate[1] == '\0') ||
-            (candidate[0] == '.' && candidate[1] == '.' && candidate[2] == '\0')) continue;
+            (candidate[0] == '.' && candidate[1] == '.' && candidate[2] == '\0')) {
+            lfn_valid = 0;
+            lfn_entry_count = 0u;
+            lfn_expected_order = 0u;
+            lfn_expected_checksum = 0u;
+            memset(lfn_name, 0, sizeof(lfn_name));
+            continue;
+        }
 
+        /* Copy before anything else touches lfn_name: `candidate` may point
+         * into it. (The state used to be cleared first, which returned an
+         * empty name for every entry that has a long name.) */
         string_copy_limit(out_entry->name, sizeof(out_entry->name), candidate);
         out_entry->attributes   = attr;
         out_entry->size         = read_u32(&entry[28]);
@@ -2477,7 +2662,11 @@ static bool fat32_ops_find_file(const char *path, void *handle,
      * followed by "undefined symbol: stderr, version GLIBC_2.2.5". ISO9660 and
      * UDF always returned a real on-disk identity (extent/FE LBA), which is
      * why this only ever reproduced off the installed disk and never from the
-     * LiveCD under QEMU.
+     * ISO LiveCD under QEMU. (The boot images are FAT32 themselves now.)
+     *
+     * FileMap's shared page cache keys on this too; the VFS tells it when
+     * the file behind an id changes or goes away (vfs_set_content_watch()),
+     * since a new file can be given a deleted one's directory entry.
      *
      * first_cluster would not do: it is 0 for every empty file. The directory
      * entry location is unique even for those, and fat32_find_file() leaves

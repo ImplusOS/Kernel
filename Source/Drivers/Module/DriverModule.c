@@ -799,7 +799,9 @@ static bool driver_module_kind_is_critical(device_type_t kind)
            kind == DEVICE_TYPE_FILESYSTEM ||
            kind == DEVICE_TYPE_DISPLAY ||
            kind == DEVICE_TYPE_INPUT ||
-           kind == DEVICE_TYPE_SERIAL;
+           kind == DEVICE_TYPE_SERIAL ||
+           /* Before userland, so its first clock read is the RTC's. */
+           kind == DEVICE_TYPE_RTC;
 }
 
 static bool driver_module_prepare_all(void)

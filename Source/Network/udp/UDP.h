@@ -53,4 +53,7 @@ int32_t udp_user_recv_ex(int32_t owner_pid,
 /* Number of queued datagrams waiting for `port` (owned by `owner_pid`),
  * or -1 if not bound / not owned. Used for FIONREAD/poll. */
 int32_t udp_user_available(int32_t owner_pid, uint16_t port);
+/* How many datagrams have been queued on the binding (an arrival counter for
+ * edge-triggered epoll); 0 when it is not bound by `owner_pid`. */
+uint32_t udp_user_rx_seq(int32_t owner_pid, uint16_t port);
 void    udp_user_release_all(int32_t owner_pid);

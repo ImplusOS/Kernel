@@ -32,6 +32,44 @@ typedef struct __attribute__((packed)) {
 
 static spinlock_t g_tcp_lock = {0};
 static tcp_connection_t g_tcp_connections[TCP_MAX_CONNECTIONS];
+
+/* Receive batches. network_stack_poll() runs the frames it takes off the
+ * NIC through the stack between tcp_rx_batch_begin() and _end(); the
+ * pollers parked on sockets are woken once at the end rather than after
+ * every segment. A download of 45 segments per window used to wake its
+ * reader 45 times, and the reader -- a translated program, for Discord's
+ * updater -- took one segment per wake-up and went back to sleep. */
+static volatile uint32_t g_rx_batch_active = 0u;
+static volatile uint32_t g_rx_batch_notify = 0u;
+
+static void tcp_wake_pollers(void)
+{
+    if (__atomic_load_n(&g_rx_batch_active, __ATOMIC_SEQ_CST) != 0u) {
+        __atomic_store_n(&g_rx_batch_notify, 1u, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&g_rx_batch_active, __ATOMIC_SEQ_CST) != 0u) {
+            return; /* tcp_rx_batch_end() will see the note */
+        }
+        /* The batch ended between the two loads and may have missed the
+         * note: whoever takes it back wakes the pollers. */
+        if (__atomic_exchange_n(&g_rx_batch_notify, 0u, __ATOMIC_SEQ_CST) == 0u) {
+            return;
+        }
+    }
+    poll_wait_notify();
+}
+
+void tcp_rx_batch_begin(void)
+{
+    __atomic_store_n(&g_rx_batch_active, 1u, __ATOMIC_SEQ_CST);
+}
+
+void tcp_rx_batch_end(void)
+{
+    __atomic_store_n(&g_rx_batch_active, 0u, __ATOMIC_SEQ_CST);
+    if (__atomic_exchange_n(&g_rx_batch_notify, 0u, __ATOMIC_SEQ_CST) != 0u) {
+        poll_wait_notify();
+    }
+}
 /* Secret for tcp_generate_isn(), drawn once from the kernel CSPRNG. */
 static uint8_t g_tcp_isn_key[32];
 static uint8_t g_tcp_isn_key_ready;
@@ -746,6 +784,9 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
     }
 
     tcp_connection_t *conn = &g_tcp_connections[conn_id];
+    /* Whatever this segment does to the connection is an event for an
+     * edge-triggered poller (tcp_event_seq()). */
+    ++conn->event_seq;
 
     if (flags & TCP_FLAG_RST) {
         if (!tcp_rst_acceptable(conn, seq_num, ack_num, flags)) {
@@ -816,6 +857,11 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
             conn->snd_wnd = window;
             conn->state   = TCP_STATE_ESTABLISHED;
             conn->retransmit_count = 0;
+            /* One more connection to accept(): an event on the listener. */
+            if (conn->parent_conn_id >= 0 &&
+                conn->parent_conn_id < (int32_t)TCP_MAX_CONNECTIONS) {
+                ++g_tcp_connections[conn->parent_conn_id].event_seq;
+            }
         }
         break;
 
@@ -954,7 +1000,7 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
 
     /* A segment landed: whatever is parked in poll()/select() on this
      * socket should see it now rather than at the end of its slice. */
-    poll_wait_notify();
+    tcp_wake_pollers();
 }
 
 void tcp_init(void)
@@ -1457,6 +1503,26 @@ int32_t tcp_connection_error(int32_t conn_id)
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
     return error;
+}
+
+/* Edge-triggered epoll (Syscall_Epoll.c) only samples readiness levels. A
+ * segment that arrives while the socket is still readable -- after a short
+ * read emptied the buffer but before the next epoll_wait() -- leaves the
+ * level where it was, and without this counter that arrival was never
+ * reported. tokio (Rust) treats a short read as "drained" and waits for the
+ * next edge, so an HTTPS response that came in a few segments stopped
+ * half-way: the Discord installer sat at "Checking for updates..." for
+ * ever, holding 2.5 KB of an 8 KB manifest. */
+uint32_t tcp_event_seq(int32_t conn_id)
+{
+    if (conn_id < 0 || conn_id >= (int32_t)TCP_MAX_CONNECTIONS) return 0u;
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_tcp_lock);
+    const tcp_connection_t *connection = &g_tcp_connections[conn_id];
+    uint32_t seq = connection->in_use != 0u ? connection->event_seq : 0u;
+    spinlock_unlock(&g_tcp_lock);
+    irq_restore(irq_flags);
+    return seq;
 }
 
 uint32_t tcp_poll(int32_t conn_id, uint32_t events)

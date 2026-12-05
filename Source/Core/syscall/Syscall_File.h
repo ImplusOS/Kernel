@@ -89,6 +89,8 @@ int32_t syscall_file_get_descriptor_flags(int32_t fd);
 int32_t syscall_file_set_descriptor_flags(int32_t fd, uint32_t flags);
 int64_t syscall_file_available(int32_t fd);
 uint32_t syscall_file_poll(int32_t fd, uint32_t events);
+/* Write count of a pipe's read end (edge-triggered epoll); 0 otherwise. */
+uint32_t syscall_file_ready_seq(int32_t fd);
 int32_t syscall_file_register_dir(const char *path);
 int32_t syscall_file_get_dir_dirent(int32_t fd, vfs_dirent_t *out_entry);
 /* The path a directory fd was opened on, so the Linux compat layer can turn
@@ -96,12 +98,19 @@ int32_t syscall_file_get_dir_dirent(int32_t fd, vfs_dirent_t *out_entry);
 int32_t syscall_file_get_dir_path(int32_t fd, char *out, uint32_t size);
 int32_t syscall_file_get_file_info(int32_t fd, vfs_file_t *file_out,
                                    uint32_t *writable_out);
-int32_t syscall_file_create_timerfd(void);
+/* `realtime`: the timer counts CLOCK_REALTIME (an absolute deadline given
+ * to syscall_file_timerfd_settime() is then wall-clock time); otherwise
+ * CLOCK_MONOTONIC/CLOCK_BOOTTIME. */
+int32_t syscall_file_create_timerfd(bool realtime);
 /* True when `fd` is a timerfd with an armed deadline; *deadline_ms_out gets
  * the absolute ms time of the next expiration. Used by the park paths to cap
  * a wait at the nearest timerfd deadline -- see the definition. */
 bool syscall_timerfd_deadline_ms(int32_t fd, uint64_t *deadline_ms_out);
+/* SYSCALL_FILE_TIMERFD_ABSTIME in `flags`: it_value is an absolute time on
+ * the timer's clock (TFD_TIMER_ABSTIME) rather than a delay. */
+#define SYSCALL_FILE_TIMERFD_ABSTIME 1u
 int32_t syscall_file_timerfd_settime(int32_t fd,
+                                     uint32_t flags,
                                      uint64_t it_value_sec,
                                      uint64_t it_value_nsec,
                                      uint64_t it_interval_sec,
@@ -152,12 +161,14 @@ int32_t syscall_file_mmap_reacquire(int32_t handle);
 int64_t syscall_file_mmap_read(int32_t handle, uint64_t offset,
                                uint8_t *kernel_buffer, uint32_t length);
 void    syscall_file_mmap_release(int32_t handle);
-/* For FileMap's shared page cache: 1 when the mmap'd file lives on
- * read-only media (a mount whose vfs_media_kind_t is OPTICAL), so its bytes
- * can never change and one physical copy of each page may serve every
- * process; *mount_out and *id_out then name the file (the mount's driver
- * copy and the filesystem's internal id). 0 otherwise. Lock-free, like
- * syscall_file_mmap_read(): the caller holds a reference. */
+/* For FileMap's shared page cache: 1 when the mmap'd file lives on a
+ * block-device filesystem (a mount whose vfs_media_kind_t is DISK or
+ * OPTICAL), whose bytes change only through the VFS -- which tells FileMap
+ * (vfs_set_content_watch()) -- so one physical copy of each page may serve
+ * every process; *mount_out and *id_out then name the file (the mount's
+ * driver copy and the filesystem's internal id). 0 otherwise: pseudo
+ * filesystems (tmpfs, devfs, ...) share their pages their own way. Lock-free,
+ * like syscall_file_mmap_read(): the caller holds a reference. */
 int     syscall_file_mmap_identity(int32_t handle, uint64_t *mount_out,
                                    uint64_t *id_out);
 

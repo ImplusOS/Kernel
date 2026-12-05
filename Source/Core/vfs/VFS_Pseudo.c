@@ -4,10 +4,10 @@
 #include "DevFS.h"
 #include "TmpFS.h"
 #include "ProcFS.h"
-#include "EtcFS.h"
 #include "SysFS.h"
 #include "Core/drm/DRM_Kms.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,28 +24,31 @@
  *   - "/dev/shm" (tmpfs) mounts after "/dev" (devfs) so VFS.c's
  *     longest-prefix routing sends paths under /dev/shm to tmpfs;
  *   - each backing filesystem's init runs exactly once even though tmpfs
- *     backs four mount points (/dev/shm, /tmp, /run, /var).
+ *     backs five mount points (/dev/shm, /tmp, /run, /var, /etc).
+ * `overlay` mounts with vfs_mount_overlay(): /etc is the boot medium's
+ * (Userland/RootFS/etc) with a writable tmpfs layer over it.
  */
 typedef struct {
     void                     (*init)(void);
     const char                *prefix;
     const vfs_driver_t *(*get_driver)(void);
+    bool                       overlay;
 } vfs_pseudo_fs_t;
 
 static const vfs_pseudo_fs_t g_vfs_pseudo_table[] = {
-    { devfs_init,   NULL,       NULL                 },
-    { drm_kms_init, NULL,       NULL                 },
+    { devfs_init,   NULL,       NULL, false },
+    { drm_kms_init, NULL,       NULL, false },
     /* sysfs_publish_drm_nodes() runs inside drm_kms_init() above -- it fills
      * the table this driver serves -- so /sys only has to be mounted here,
      * after both the init and the node set exist. */
-    { sysfs_init,   "/sys",     sysfs_vfs_get_driver },
-    { NULL,         "/dev",     devfs_vfs_get_driver },
-    { tmpfs_init,   "/dev/shm", tmpfs_vfs_get_driver },
-    { NULL,         "/tmp",     tmpfs_vfs_get_driver },
-    { NULL,         "/run",     tmpfs_vfs_get_driver },
-    { NULL,         "/var",     tmpfs_vfs_get_driver },
-    { procfs_init,  "/proc",    procfs_vfs_get_driver },
-    { etcfs_init,   "/etc",     etcfs_vfs_get_driver },
+    { sysfs_init,   "/sys",     sysfs_vfs_get_driver, false },
+    { NULL,         "/dev",     devfs_vfs_get_driver, false },
+    { tmpfs_init,   "/dev/shm", tmpfs_vfs_get_driver, false },
+    { NULL,         "/tmp",     tmpfs_vfs_get_driver, false },
+    { NULL,         "/run",     tmpfs_vfs_get_driver, false },
+    { NULL,         "/var",     tmpfs_vfs_get_driver, false },
+    { procfs_init,  "/proc",    procfs_vfs_get_driver, false },
+    { NULL,         "/etc",     tmpfs_vfs_get_driver, true },
 };
 
 void vfs_mount_pseudo_filesystems(void)
@@ -60,7 +63,11 @@ void vfs_mount_pseudo_filesystems(void)
             entry->init();
         }
         if (entry->prefix != NULL && entry->get_driver != NULL) {
-            (void)vfs_mount(entry->prefix, entry->get_driver());
+            if (entry->overlay) {
+                (void)vfs_mount_overlay(entry->prefix, entry->get_driver());
+            } else {
+                (void)vfs_mount(entry->prefix, entry->get_driver());
+            }
         }
     }
 }

@@ -654,6 +654,9 @@ static void vgpu_engine_end(uint8_t engine)
 }
 
 static int g_gpu_ready = 0;
+/* The PCI function virtio_gpu_init() last brought up. */
+static virtio_gpu_pci_t g_gpu_pci;
+static bool g_gpu_pci_valid = false;
 static uint32_t g_gpu_width = 0;
 static uint32_t g_gpu_height = 0;
 static uint32_t *g_gpu_fb = NULL;
@@ -2426,6 +2429,8 @@ bool virtio_gpu_init(void) {
     if (!find_virtio_gpu(&gpu)) {
         return false;
     }
+    g_gpu_pci = gpu;
+    g_gpu_pci_valid = true;
 
 
     if (!virtio_pci_find_caps(&gpu, &t)) {
@@ -3009,6 +3014,22 @@ static bool virtio_gpu_probe(void) {
     return find_virtio_gpu(&gpu) != 0;
 }
 
+/* driver_display_t.gpu_get_pci_location: the function virtio_gpu_init()
+ * brought up, or -- asked before that -- the first one on the bus. */
+static bool virtio_gpu_get_pci_location(uint8_t *out_bus, uint8_t *out_device,
+                                        uint8_t *out_function) {
+    virtio_gpu_pci_t gpu;
+    if (g_gpu_pci_valid) {
+        gpu = g_gpu_pci;
+    } else if (!find_virtio_gpu(&gpu)) {
+        return false;
+    }
+    *out_bus = gpu.bus;
+    *out_device = gpu.device;
+    *out_function = gpu.func;
+    return true;
+}
+
 static void *virtio_gpu_get_framebuffer(void) {
     return g_gpu_fb;
 }
@@ -3175,6 +3196,15 @@ static bool virtio_gpu_get_stats(driver_gpu_stats_t *out_stats)
     return true;
 }
 
+
+/* VirtIO_Drm.c: virtio_gpu's DRM UAPI, served for the kernel's DRM core. */
+int64_t virtio_gpu_drm_ioctl(const driver_drm_services_t *drm,
+                             driver_drm_file_t *file, uint32_t nr,
+                             uint32_t arg_size, void *user_arg);
+void virtio_gpu_drm_version(int32_t *out_major, int32_t *out_minor,
+                            int32_t *out_patchlevel);
+bool virtio_gpu_get_render_info(driver_gpu_render_info_t *out_info);
+
 static const driver_display_t g_virtio_display_driver = {
     .name = VIRTIO_GPU_DEVICE_NAME,
     .probe = virtio_gpu_probe,
@@ -3197,8 +3227,6 @@ static const driver_display_t g_virtio_display_driver = {
     .gpu_has_3d = virtio_gpu_has_3d,
     .gpu_has_context_init = virtio_gpu_has_context_init,
     .gpu_resource_id_alloc = virtio_gpu_resource_id_alloc,
-    .gpu_get_capset_info = virtio_gpu_get_capset_info,
-    .gpu_get_capset = virtio_gpu_get_capset,
     .gpu_context_create = virtio_gpu_ctx_create,
     .gpu_context_destroy = virtio_gpu_ctx_destroy,
     .gpu_submit_3d = virtio_gpu_submit_3d,
@@ -3216,6 +3244,14 @@ static const driver_display_t g_virtio_display_driver = {
     .gpu_scanout_set = virtio_gpu_scanout_set,
     .gpu_scanout_flush = virtio_gpu_scanout_flush,
     .gpu_get_stats = virtio_gpu_get_stats,
+    /* Linux's driver for this device is virtio_gpu; Mesa's virgl winsys
+     * accepts the render node only under that name. */
+    .gpu_drm_name = "virtio_gpu",
+    .gpu_drm_desc = "ImplusOS VirtIO-GPU render node",
+    .gpu_get_pci_location = virtio_gpu_get_pci_location,
+    .gpu_drm_ioctl = virtio_gpu_drm_ioctl,
+    .gpu_drm_version = virtio_gpu_drm_version,
+    .gpu_get_render_info = virtio_gpu_get_render_info,
 };
 
 static void virtio_gpu_driver_shutdown(void)

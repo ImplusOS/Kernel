@@ -165,6 +165,9 @@ typedef struct {
     uint32_t refs;
     uint64_t counter;
     int      flags;
+    /* Writes so far: the arrival counter edge-triggered epoll compares
+     * (epoll_fd_ready_seq()). */
+    uint32_t write_seq;
 } eventfd_instance_t;
 
 static epoll_instance_t  g_epoll_instances[EPOLL_MAX_INSTANCES];
@@ -179,6 +182,7 @@ extern uint32_t syscall_socket_poll(int32_t fd, uint32_t events);
  * are, since this file deliberately carries its own externs (see the note at
  * the top of the file about the fd tables' numeric ranges). */
 extern bool syscall_timerfd_deadline_ms(int32_t fd, uint64_t *deadline_ms_out);
+extern uint32_t syscall_file_ready_seq(int32_t fd);
 
 static void epoll_ensure_init(void)
 {
@@ -419,6 +423,32 @@ static uint32_t epoll_fd_ready_seq(int32_t fd)
 {
     if (unix_socket_fd_in_range(fd)) {
         return unix_socket_rx_seq(fd);
+    }
+    /* TCP/UDP: the same gap, on the network side. tokio reads until a short
+     * read and then waits for an edge; a segment that came in before the
+     * next epoll_wait() kept the socket readable, so no edge was ever seen
+     * and an HTTPS download stalled half-way (Discord's installer). */
+    if (syscall_socket_fd_in_range(fd)) {
+        return syscall_socket_event_seq(fd);
+    }
+    /* eventfd: every write is an event. mio (tokio) registers its waker
+     * eventfd EPOLLIN|EPOLLET and never reads it back down, so the counter
+     * stays non-zero after the first wake and the level never drops again:
+     * every later wake was lost, and the runtime's I/O thread slept until
+     * its next timer. The Discord installer sat at "Checking for updates..."
+     * for 90 s (its request timeout) after each response. */
+    if (fd >= EPOLL_EVENTFD_FD_BASE &&
+        fd < EPOLL_EVENTFD_FD_BASE + EVENTFD_MAX_INSTANCES) {
+        spinlock_lock(&g_eventfd_lock);
+        const eventfd_instance_t *e =
+            &g_eventfd_instances[fd - EPOLL_EVENTFD_FD_BASE];
+        uint32_t seq = e->used ? e->write_seq : 0u;
+        spinlock_unlock(&g_eventfd_lock);
+        return seq;
+    }
+    /* Pipes: the same, for a self-pipe woken more often than it is read. */
+    if (fd >= 0 && fd < (int32_t)OS_CONFIG_FILE_MAX_FD) {
+        return syscall_file_ready_seq(fd);
     }
     return 0u;
 }
@@ -711,6 +741,7 @@ int64_t syscall_eventfd_write(int32_t fd, const uint8_t *buffer, uint64_t len)
         new_counter = 0xFFFFFFFFFFFFFFFEULL;
     }
     e->counter = new_counter;
+    ++e->write_seq;
     spinlock_unlock(&g_eventfd_lock);
     /* An eventfd write is the entire point of an eventfd: it exists to break
      * somebody out of an epoll_wait(). */

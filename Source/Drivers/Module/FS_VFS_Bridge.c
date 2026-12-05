@@ -465,8 +465,9 @@ bool fs_bridge_mount_all(void)
     /*
      * Default root filesystem, chosen by media kind rather than by driver
      * name/fs_type -- see vfs_media_kind_t. Optical media wins when present
-     * (that is how a LiveCD/installer boot works), otherwise fall back to
-     * whatever writable disk filesystem mounted.
+     * (an ISO9660/UDF disc), otherwise the writable disk filesystem. The
+     * LiveCD and install media are FAT32 disk images, so they boot through
+     * the second branch, like an installed disk.
      */
     if (!vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_OPTICAL)) {
         (void)vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_DISK);

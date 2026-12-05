@@ -36,6 +36,17 @@ typedef struct {
     char     name[FAT32_NAME_MAX];
     uint32_t cached_cluster_index;
     uint32_t cached_cluster_value;
+    /* What fat32_read_at() has learnt about this file's cluster chain, so a
+     * read does not walk the FAT from the first cluster every time: clusters
+     * [0, run_clusters) are known to be first_cluster + index (a file mcopy
+     * or this driver wrote in one go is a single run), and hint_index /
+     * hint_cluster is where the last read ended. Valid only while the
+     * driver's chain generation still equals chain_gen -- it moves whenever
+     * a cluster is unlinked or freed (truncate, unlink). */
+    uint32_t run_clusters;
+    uint32_t hint_index;
+    uint32_t hint_cluster;
+    uint32_t chain_gen;
     /* The directory entry's times as stored (FAT date/time words). */
     uint16_t crt_time;
     uint16_t crt_date;

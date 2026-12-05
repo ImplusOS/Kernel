@@ -381,8 +381,8 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             return true;
         }
         case DEVFS_KIND_DRM_CARD: {
-            /* card0 too: with a virgl backend its GEM/VIRTGPU ioctls are
-             * served from a render session (DRM_Kms.c). A full session table
+            /* card0 too: with a render engine its GEM and driver-private
+             * ioctls are served from a render session (DRM_Kms.c). A full session table
              * is not fatal for plain dumb-buffer modesetting. */
             int32_t slot = drm_render_open();
             devfs_set_pty_index(file, DEVFS_KIND_DRM_CARD, slot);

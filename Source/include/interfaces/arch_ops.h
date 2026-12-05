@@ -20,6 +20,16 @@ typedef struct {
      * `&generic_timer_hal`. Every arch_ops_t implementation must set this
      * (non-NULL) -- there is no sensible "no timer" default. */
     const timer_hal_t *(*get_timer_hal)(void);
+    /* Optional (NULL: none). Withhold the physical frames behind the user
+     * address windows this architecture's paging layout needs -- ranges a
+     * process maps over the kernel's identity map of RAM, such as the fixed
+     * load addresses of foreign executables (Arch/<arch>/mmu/UserWindows.c).
+     * Called in the "pmm" boot phase, before the kernel heap exists, so no
+     * kernel object ever lands in one. */
+    void (*reserve_user_windows)(void);
+    /* Optional (NULL: none). Windows that depend on where PCI devices
+     * decode; called once the bus layer has enumerated them. */
+    void (*user_windows_after_pci)(void);
 } arch_ops_t;
 
 const arch_ops_t *arch_ops_get(void);

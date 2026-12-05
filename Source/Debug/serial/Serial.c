@@ -8,6 +8,7 @@
 #include "Core/vfs/VFS.h"
 #include "Core/sync/Spinlock.h"
 #include "smp/SMP_Main.h"
+#include "kernel/config.h"
 
 /* In-RAM scrollback for the on-screen log viewer / panic screen. 8 KiB was too
  * small to keep a verbose Chromium abort (the [FATAL:...] line plus its stack)
@@ -34,10 +35,28 @@ static char     g_app_buf[APPLOG_BUF_SIZE];
 static uint32_t g_app_pos;
 static uint64_t g_app_total;
 
+/* The log file (serial_enable_file_logging(); /Kernel.log on the boot
+ * disk). It is filled from the ring, not byte by byte as the bytes are
+ * logged: whoever logs the end of a line, or leaves a full chunk unwritten,
+ * copies what the file is missing out of the ring and writes it with one
+ * vfs_write_at() per chunk. One CPU writes at a time (g_log_file_writing);
+ * lines logged meanwhile -- by other CPUs, or by the filesystem the write
+ * goes through -- are picked up by that writer before it lets go. It used
+ * to be one vfs_write_at() per character, each a read-modify-write of a
+ * cluster of the boot disk, and nothing bounded the file.
+ *
+ * At OS_CONFIG_LOG_FILE_MAX_BYTES the file is renamed to <path>.old
+ * (replacing the one before) and a new one started, so the two hold the
+ * most recent 512 KiB to 1 MiB of log. */
+#define LOG_FILE_CHUNK 4096u
+#define LOG_FILE_PATH_MAX 64u
 static vfs_file_t g_log_file;
 static bool g_log_file_open = false;
 static uint32_t g_log_file_offset = 0;
+static uint64_t g_log_file_flushed = 0;     /* g_log_total the file holds up to */
 static volatile uint8_t g_log_file_writing = 0;
+static char g_log_file_path[LOG_FILE_PATH_MAX];
+static char g_log_file_chunk[LOG_FILE_CHUNK];
 
 /*
  * One writer at a time on the wire.
@@ -173,14 +192,88 @@ static void serial_ring_char(char c)
     ++g_log_total;
 }
 
-static void serial_log_file_char(char c)
+static void serial_log_file_rotate(void)
 {
-    if (g_log_file_open && g_log_file_writing == 0) {
-        g_log_file_writing = 1;
-        vfs_write_at(&g_log_file, g_log_file_offset, (const uint8_t *)&c, 1u);
-        g_log_file_offset += 1u;
-        g_log_file_writing = 0;
+    char old_path[LOG_FILE_PATH_MAX + 4u];
+    size_t len = strlen(g_log_file_path);
+    memcpy(old_path, g_log_file_path, len);
+    memcpy(old_path + len, ".old", 5u);
+
+    (void)vfs_close_file(&g_log_file);
+    g_log_file_open = false;
+    (void)vfs_rename(g_log_file_path, old_path);
+    (void)vfs_creat(g_log_file_path);
+    memset(&g_log_file, 0, sizeof(g_log_file));
+    if (vfs_find_file(g_log_file_path, &g_log_file)) {
+        g_log_file_offset = 0u;
+        g_log_file_open = true;
     }
+}
+
+static void serial_log_file_write(const char *data, uint32_t length)
+{
+    if ((uint64_t)g_log_file_offset + length > OS_CONFIG_LOG_FILE_MAX_BYTES) {
+        serial_log_file_rotate();
+        if (!g_log_file_open) {
+            return;
+        }
+    }
+    (void)vfs_write_at(&g_log_file, g_log_file_offset,
+                       (const uint8_t *)data, length);
+    g_log_file_offset += length;
+}
+
+/* Bring the file up to the ring. `line_end`: what was just logged ends a
+ * line, so write even a short tail; otherwise only a full chunk is worth a
+ * write. Never from inside the serial lock: the write goes through the VFS
+ * and a filesystem, which take locks of their own and log. */
+static void serial_log_file_pump(bool line_end)
+{
+    if (!g_log_file_open) {
+        return;
+    }
+    if (!line_end &&
+        __atomic_load_n(&g_log_total, __ATOMIC_RELAXED) -
+            __atomic_load_n(&g_log_file_flushed, __ATOMIC_RELAXED) < LOG_FILE_CHUNK) {
+        return;
+    }
+    if (g_serial_lock_owner == (int32_t)smp_get_current_cpu_id()) {
+        return;     /* logged from inside a serial write on this CPU */
+    }
+    if (__atomic_exchange_n(&g_log_file_writing, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        return;     /* another CPU is writing; it will take these bytes too */
+    }
+    /* Bounded, so a CPU is not kept here for good by the others' logging;
+     * whatever is left goes with the next line anyone logs. */
+    for (uint32_t round = 0; round < 64u && g_log_file_open; ++round) {
+        uint64_t irq_flags;
+        int held = serial_lock_acquire(&irq_flags);
+        const uint64_t total = g_log_total;
+        uint64_t from = g_log_file_flushed;
+        uint64_t lost = 0;
+        if (total - from > LOG_BUF_SIZE) {      /* overwritten in the ring */
+            lost = total - LOG_BUF_SIZE - from;
+            from = total - LOG_BUF_SIZE;
+        }
+        uint32_t n = (total - from > LOG_FILE_CHUNK) ? LOG_FILE_CHUNK
+                                                     : (uint32_t)(total - from);
+        for (uint32_t k = 0; k < n; ++k) {
+            g_log_file_chunk[k] = g_log_buf[(from + k) % LOG_BUF_SIZE];
+        }
+        serial_lock_release(held, irq_flags);
+
+        if (lost != 0u) {
+            static const char note[] = "\n[log] bytes lost before this point\n";
+            serial_log_file_write(note, (uint32_t)sizeof(note) - 1u);
+        }
+        if (n == 0u) {
+            __atomic_store_n(&g_log_file_flushed, from, __ATOMIC_RELAXED);
+            break;
+        }
+        serial_log_file_write(g_log_file_chunk, n);
+        __atomic_store_n(&g_log_file_flushed, from + n, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&g_log_file_writing, 0u, __ATOMIC_RELEASE);
 }
 
 void serial_write_char(char c)
@@ -190,15 +283,13 @@ void serial_write_char(char c)
     serial_ring_char(c);
     if (g_backend && g_backend->write_char) {
         g_backend->write_char(c);
-        serial_lock_release(held, irq_flags);
-        serial_log_file_char(c);
-        return;
+    } else {
+        serial_write_char_to_uart(c);
+        serial_mirror_char(c);
     }
-    serial_write_char_to_uart(c);
-    serial_mirror_char(c);
     serial_lock_release(held, irq_flags);
 
-    serial_log_file_char(c);
+    serial_log_file_pump(c == '\n');
 }
 
 /* A counted write, held under the same lock for its whole length.
@@ -224,22 +315,15 @@ void serial_write_buffer(const char *data, uint32_t length)
         for (uint32_t i = 0; i < length; ++i) {
             g_backend->write_char(data[i]);
         }
-        serial_lock_release(held, irq_flags);
+    } else {
         for (uint32_t i = 0; i < length; ++i) {
-            serial_log_file_char(data[i]);
+            serial_write_char_to_uart(data[i]);
+            serial_mirror_char(data[i]);
         }
-        return;
-    }
-
-    for (uint32_t i = 0; i < length; ++i) {
-        serial_write_char_to_uart(data[i]);
-        serial_mirror_char(data[i]);
     }
     serial_lock_release(held, irq_flags);
 
-    for (uint32_t i = 0; i < length; ++i) {
-        serial_log_file_char(data[i]);
-    }
+    serial_log_file_pump(memchr(data, '\n', length) != NULL);
 }
 
 void serial_write_string(const char *str)
@@ -257,29 +341,13 @@ void serial_write_string(const char *str)
 
     if (g_backend && g_backend->write_string) {
         g_backend->write_string(str);
-        serial_lock_release(held, irq_flags);
-        if (g_log_file_open && g_log_file_writing == 0) {
-            g_log_file_writing = 1;
-            uint32_t len = (uint32_t)strlen(str);
-            vfs_write_at(&g_log_file, g_log_file_offset,
-                         (const uint8_t *)str, len);
-            g_log_file_offset += len;
-            g_log_file_writing = 0;
-        }
-        return;
+    } else {
+        serial_write_string_to_uart(str);
+        serial_mirror_string(str);
     }
-
-    serial_write_string_to_uart(str);
-    serial_mirror_string(str);
     serial_lock_release(held, irq_flags);
 
-    if (g_log_file_open && g_log_file_writing == 0) {
-        g_log_file_writing = 1;
-        uint32_t len = (uint32_t)strlen(str);
-        vfs_write_at(&g_log_file, g_log_file_offset, (const uint8_t *)str, len);
-        g_log_file_offset += len;
-        g_log_file_writing = 0;
-    }
+    serial_log_file_pump(strchr(str, '\n') != NULL);
 }
 
 void serial_enable_file_logging(const char *path)
@@ -292,30 +360,22 @@ void serial_enable_file_logging(const char *path)
      * grounds that the file superseded it, but /dev/kmsg -- and therefore
      * every on-screen log viewer -- reads out of this ring, and the panic
      * screen does too. It is a fixed 64 KiB, so keeping it costs nothing. */
+    if (g_log_file_open || strlen(path) >= LOG_FILE_PATH_MAX) {
+        return;
+    }
     vfs_creat(path);
 
     memset(&g_log_file, 0, sizeof(g_log_file));
     if (!vfs_find_file(path, &g_log_file)) {
         return;
     }
+    memcpy(g_log_file_path, path, strlen(path) + 1u);
 
-    uint32_t size = g_log_buf_wrapped ? LOG_BUF_SIZE : g_log_buf_pos;
+    /* Start with everything the ring still holds -- the boot so far. */
     g_log_file_offset = 0u;
-    if (size > 0u) {
-        if (!g_log_buf_wrapped) {
-            vfs_write_at(&g_log_file, 0u, (const uint8_t *)g_log_buf, size);
-            g_log_file_offset = size;
-        } else {
-            uint32_t chunk1 = LOG_BUF_SIZE - g_log_buf_pos;
-            vfs_write_at(&g_log_file, 0u,
-                         (const uint8_t *)&g_log_buf[g_log_buf_pos], chunk1);
-            vfs_write_at(&g_log_file, chunk1,
-                         (const uint8_t *)g_log_buf, g_log_buf_pos);
-            g_log_file_offset = chunk1 + g_log_buf_pos;
-        }
-    }
-
+    g_log_file_flushed = g_log_total > LOG_BUF_SIZE ? g_log_total - LOG_BUF_SIZE : 0u;
     g_log_file_open = true;
+    serial_log_file_pump(true);
 }
 
 uint64_t serial_log_total(void)

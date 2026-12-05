@@ -9,7 +9,6 @@
 #include "Network/icmp/ICMP.h"
 #include "Network/udp/UDP.h"
 #include "Network/tcp/TCP.h"
-#include "Network/dhcp/DHCP.h"
 
 /*
  * See NetworkBuiltinDrivers.h for the hybrid design this implements
@@ -121,22 +120,6 @@ static const tcp_builtin_driver_t g_tcp_driver = {
     .deps = { "IPv4_Driver", NULL },
 };
 
-typedef struct {
-    bool     (*discover)(void);
-    uint32_t (*get_assigned_ip)(void);
-    uint32_t (*get_gateway)(void);
-    uint32_t (*get_subnet_mask)(void);
-    const char *deps[4];
-} dhcp_builtin_driver_t;
-
-static const dhcp_builtin_driver_t g_dhcp_driver = {
-    .discover = dhcp_discover,
-    .get_assigned_ip = dhcp_get_assigned_ip,
-    .get_gateway = dhcp_get_gateway,
-    .get_subnet_mask = dhcp_get_subnet_mask,
-    .deps = { "IPv4_Driver", "UDP_Driver", NULL },
-};
-
 /*
  * ---- one table, driven both for DeviceRegistry registration and for the
  * boot-time init sequence ----
@@ -145,7 +128,7 @@ static const dhcp_builtin_driver_t g_dhcp_driver = {
  * hand-written "ethernet_init(); arp_init(...); ipv4_init(...); ..." list.
  * It calls network_builtin_drivers_init_all(), which walks g_net_layers[]
  * honouring each row's deps[] -- so the Ethernet -> ARP -> IPv4 ->
- * {ICMP,UDP,TCP} -> DHCP order is derived from the recorded dependencies
+ * {ICMP,UDP,TCP} order is derived from the recorded dependencies
  * rather than open-coded in the kernel's network subsystem. The parameters
  * arp_init()/ipv4_init() need (the static OS_CONFIG_NET_IPV4_* address)
  * are supplied by the void adapters below, keeping that policy next to the
@@ -180,7 +163,6 @@ static bool ipv4_init_adapter(void)
 static bool udp_init_adapter(void)  { udp_init();  return true; }
 static bool tcp_init_adapter(void)  { tcp_init();  return true; }
 static bool icmp_init_adapter(void) { icmp_init(); return true; }
-static bool dhcp_init_adapter(void) { dhcp_init(); return true; }
 
 typedef struct {
     const char  *name;
@@ -196,7 +178,6 @@ static const net_layer_t g_net_layers[] = {
     { "ICMP_Driver",     &g_icmp_driver,     icmp_init_adapter,     { "IPv4_Driver", NULL } },
     { "UDP_Driver",      &g_udp_driver,      udp_init_adapter,      { "IPv4_Driver", NULL } },
     { "TCP_Driver",      &g_tcp_driver,      tcp_init_adapter,      { "IPv4_Driver", NULL } },
-    { "DHCP_Driver",     &g_dhcp_driver,     dhcp_init_adapter,     { "IPv4_Driver", "UDP_Driver", NULL } },
 };
 
 #define NET_LAYER_COUNT ((uint32_t)(sizeof(g_net_layers) / sizeof(g_net_layers[0])))

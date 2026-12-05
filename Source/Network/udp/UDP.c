@@ -45,6 +45,7 @@ typedef struct {
     uint32_t head;
     uint32_t count;
     udp_user_pkt_t *queue; /* UDP_USER_QUEUE_DEPTH entries while bound */
+    uint32_t arrivals;     /* datagrams queued so far: udp_user_rx_seq() */
 } udp_user_binding_t;
 
 static spinlock_t g_udp_user_lock = {0};
@@ -374,6 +375,7 @@ static void udp_user_dispatcher(uint32_t src_ipv4_addr,
     slot->len = payload_len;
     memcpy(slot->data, payload, payload_len);
     b->count++;
+    b->arrivals++;
 
     spinlock_unlock(&g_udp_user_lock);
     irq_restore(irq_flags);
@@ -566,6 +568,17 @@ int32_t udp_user_available(int32_t owner_pid, uint16_t port)
     spinlock_unlock(&g_udp_user_lock);
     irq_restore(irq_flags);
     return count;
+}
+
+uint32_t udp_user_rx_seq(int32_t owner_pid, uint16_t port)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_udp_user_lock);
+    udp_user_binding_t *b = udp_user_find_locked(port);
+    uint32_t seq = (b != NULL && b->owner_pid == owner_pid) ? b->arrivals : 0u;
+    spinlock_unlock(&g_udp_user_lock);
+    irq_restore(irq_flags);
+    return seq;
 }
 
 void udp_user_release_all(int32_t owner_pid)

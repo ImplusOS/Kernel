@@ -13,6 +13,7 @@
 #include "Core/vfs/VFS.h"
 #include "Drivers/Module/NIC.h"
 #include "IPC/PnP_Notifications.h"
+#include "Core/syscall/Syscall_Clock.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -153,6 +154,9 @@ bool driver_manager_attach(const char *module_name,
     bool attached = device_registry_add(&dev);
     if (attached) {
         driver_manager_publish_attach_event(module_name, kind);
+        if (kind == DEVICE_TYPE_RTC) {
+            clock_realtime_rtc_attached();
+        }
     }
     return attached;
 }

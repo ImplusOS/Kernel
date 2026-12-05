@@ -3,12 +3,13 @@
 
 /*
  * DRM_Kms — Linux DRM/KMS emulation for Xorg's "modesetting" DDX and a
- * separate VirtIO-GPU virgl render node. card0 exposes one CRTC / connector /
- * encoder and dumb-buffer scanout blitted to display_get_framebuffer().
- * renderD128 exposes the Linux VirtIO-GPU UAPI subset used by Mesa's virgl
- * Gallium winsys: context init, capsets, resources, execbuffer, transfers,
- * BO mapping/WAIT, and PRIME sharing. It intentionally does not claim blob,
- * syncobj, or sync_file fence-FD support.
+ * render node. card0 exposes one CRTC / connector / encoder and dumb-buffer
+ * scanout blitted to display_get_framebuffer(). renderD128 exposes the
+ * generic half of a DRM file -- GEM handles, mmap, PRIME, sync_file -- and
+ * hands every driver-private command (DRM_COMMAND_BASE ..) to the render
+ * engine's driver, which owns that UAPI (driver_display_t.gpu_drm_ioctl;
+ * virtio_gpu's lives in Drivers/Display/VirtIO/VirtIO_Drm.c) and reaches
+ * back here through driver_drm_services_t. No syncobj, no blob resources.
  * See Docs/Others/TODO_Doom_Xorg_MethodA.md M3.
  *
  * Entry points are called from the devfs /dev/dri/card0 node (Kernel/Core/vfs/
@@ -16,9 +17,8 @@
  *
  * Two device nodes are exposed:
  *   /dev/dri/card0      — full KMS: modeset, scanout, atomic, prime
- *   /dev/dri/renderD128 — render-only: VirtIO virgl GEM resources, exec,
- *                         transfer, mmap, WAIT, and PRIME. No modesetting,
- *                         scanout, syncobj, or sync_file fence-FD support.
+ *   /dev/dri/renderD128 — render-only: GEM, mmap, PRIME and the render
+ *                         driver's commands. No modesetting.
  *   Mesa opens renderD128 for GL contexts; Xorg opens card0 for display.
  */
 
@@ -44,7 +44,7 @@ int64_t drm_kms_mmap(int32_t slot, uint64_t offset, uint64_t length,
 void    drm_kms_close(void);
 
 /* Returned by drm_kms_ioctl()/drm_render_ioctl() when the call has to wait
- * (DRM_VIRTGPU_WAIT on a busy buffer, WAIT_VBLANK for a future vblank). The
+ * (a driver's wait on a busy buffer, WAIT_VBLANK for a future vblank). The
  * kernel cannot sleep inside a syscall, so the Linux ABI layer parks the
  * thread on the poll-wait generation and runs the same ioctl again;
  * drm_timer_tick() calls poll_wait_notify() when a fence retires or a vblank
@@ -62,9 +62,9 @@ uint64_t drm_hires_next_due_ns(void);
 void     drm_hires_service(uint64_t now_ns);
 
 /* ---- renderD128 (render-only) ----------------------------------------- */
-/* Separate namespace: GEM buffers, VirtIO virgl resources, exec/transfer,
- * and PRIME descriptors. Rejects modeset ioctls. Unsupported blob, syncobj,
- * and sync_file fence-FD paths return errors rather than being advertised. */
+/* Separate namespace: GEM buffers, engine resources and PRIME descriptors;
+ * driver-private commands go to the render engine's driver. Rejects modeset
+ * ioctls. */
 int64_t drm_render_ioctl(int32_t slot, uint64_t request, uint64_t arg);
 
 /* read(2) on render fd: no events on render node, always EAGAIN. */
@@ -111,14 +111,25 @@ uint32_t drm_prime_size(int32_t slot);
 uint32_t drm_prime_poll(int32_t slot, uint32_t events);
 
 /* ---- sync_file descriptors ----------------------------------------------
- * A pathless fd that signals (POLLIN) when one GPU fence retires: what
- * EXECBUFFER(FENCE_FD_OUT) and DMA_BUF_IOCTL_EXPORT_SYNC_FILE return.
+ * A pathless fd that signals (POLLIN) when one GPU fence retires: what a
+ * driver's submit (virtio_gpu EXECBUFFER FENCE_FD_OUT) and
+ * DMA_BUF_IOCTL_EXPORT_SYNC_FILE return.
  * drm_sync_file_create() returns a global fd or -errno and must not be
  * called with DRM's lock held. ioctl: SYNC_IOC_MERGE, SYNC_IOC_FILE_INFO. */
 int32_t  drm_sync_file_create(uint64_t fence);
 int64_t  drm_sync_file_ioctl(int32_t slot, uint64_t request, uint64_t arg);
 uint32_t drm_sync_file_poll(int32_t slot, uint32_t events);
 void     drm_sync_file_close(int32_t slot);
+
+/* How fence descriptors a driver reads from or writes into its own ioctl
+ * arguments (driver_drm_services_t.sync_file_*) map for the calling process.
+ * A Linux-ABI process names objects by its own numbers (Compat/Linux/
+ * Linux_FdTable.c): `resolve` turns one into the kernel-global descriptor
+ * (-1: not open), `install` gives a new global one a close-on-exec number in
+ * the caller's table (or -errno, having closed it). Unset hooks mean
+ * identity, as for unix_socket_set_fd_hooks(). */
+void     drm_set_fd_hooks(int32_t (*resolve)(int32_t fd),
+                          int32_t (*install)(int32_t global_fd));
 
 /* ---- Scanout redirection ("mirror") -------------------------------------
  *

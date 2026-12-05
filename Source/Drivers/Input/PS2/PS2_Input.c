@@ -1,4 +1,4 @@
-#include "Drivers/Module/PS2_Input.h"
+#include "PS2_Input.h"
 
 #include "Platform/io/IO_Main.h"
 #include "kernel/platform.h"

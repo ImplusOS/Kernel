@@ -16,6 +16,11 @@ bool vfs_init(void);
  * entirely bool-based already and mixing the two return conventions in one
  * header would be its own inconsistency). */
 bool vfs_mount(const char *prefix, const vfs_driver_t *driver);
+/* vfs_mount() of a writable layer over what the filesystems below already
+ * have under `prefix` (tmpfs on /etc over the boot medium): lookups fall
+ * through as for any prefix mount, and a directory both have is listed
+ * through both. */
+bool vfs_mount_overlay(const char *prefix, const vfs_driver_t *driver);
 bool vfs_set_default_fs_for_file(const char *path,
                                  uint32_t min_size,
                                  const uint8_t *magic,
@@ -71,6 +76,12 @@ int32_t vfs_opendir(const char *path);
  * by access(dir, W_OK): callers use it to choose a scratch directory, so
  * answering "no" for every directory silently degrades them. */
 bool vfs_dir_is_writable(const char *path);
+/* Whether symlinks can be made under `path` (a directory), resolved the same
+ * way: the first driver that can open the directory decides. Only tmpfs can
+ * hold them -- not FAT32, the boot disk -- and programs that keep a lock as
+ * a symlink (Chromium's and Electron's profile lock) cannot run from a
+ * directory that cannot. */
+bool vfs_dir_takes_symlinks(const char *path);
 int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry);
 int32_t vfs_closedir(int32_t handle);
 bool vfs_unlink(const char *path);
@@ -88,7 +99,27 @@ bool vfs_set_mode(const char *path, uint32_t mode);
 int32_t vfs_get_mode(const char *path);
 /* The same for an open file (fstat), -1 when its filesystem keeps none. */
 int32_t vfs_get_file_mode(vfs_file_t *file);
-bool vfs_rename(const char *old_path, const char *new_path);
+/* rename(2): 0 or a negative errno. */
+int32_t vfs_rename(const char *old_path, const char *new_path);
+
+/* Someone that keeps copies of file bytes outside the filesystem -- FileMap's
+ * page cache shared between processes -- and so has to hear when a file's
+ * contents change. A file is named the way an mmap'd one is: the mounted
+ * driver (vfs_file_t.fs_driver) and its internal_id.
+ *
+ *   changed   after a write, truncate, creat over an existing file, unlink
+ *             or rename of that file, made through this VFS. Called with no
+ *             VFS or filesystem lock held.
+ *   watching  whether it holds anything at all of `drv`'s files -- cheap;
+ *             false spares the VFS the lookup a change made by path needs
+ *             to name the file.
+ *
+ * Only one; it is set once, before it holds anything, and stays. */
+typedef struct vfs_content_watch {
+    bool (*watching)(const vfs_driver_t *drv);
+    void (*changed)(const vfs_driver_t *drv, uint64_t internal_id);
+} vfs_content_watch_t;
+void vfs_set_content_watch(const vfs_content_watch_t *watch);
 /* Timestamps (vfs_driver_t::get_times / ::set_times). `file` (a file
  * vfs_find_file() returned, or an fd's) is asked first when given, else the
  * filesystems that resolve `path`; a path is not followed through a symlink.

@@ -39,7 +39,9 @@ DRIVER_MODULE_CFLAGS += $(DRIVER_BASE_CFLAGS)
 
 DRIVER_MODULE_LDFLAGS ?= -nostdlib -shared --build-id=none -Bsymbolic -e driver_module_init -z max-page-size=4096 --gc-sections
 
-DRIVER_SRCS ?= $(sort $(shell find . -type f -name '*.c' -print | sed 's|^\./||'))
+# Every C file of the driver's directory, except a Tests/ directory: those
+# are host-compiled harnesses (FileSystem/FAT32/Tests/run.sh), not module code.
+DRIVER_SRCS ?= $(sort $(shell find . -type d -name Tests -prune -o -type f -name '*.c' -print | sed 's|^\./||'))
 DRIVER_BUILD_DIR ?= $(ROOT_DIR)/Build/Modules/$(ARCH)/$(DRIVER_NAME)
 DRIVER_ELF ?= $(DRIVER_BUILD_DIR)/$(DRIVER_NAME).ELF
 DRIVER_OBJS := $(patsubst %.c,$(DRIVER_BUILD_DIR)/%.o,$(DRIVER_SRCS))

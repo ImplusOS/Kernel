@@ -1,4 +1,5 @@
 #include "VFS.h"
+#include <stdlib.h>
 #include <string.h>
 #include "Core/sync/Spinlock.h"
 #include "Core/syscall/Syscall_Clock.h"
@@ -6,21 +7,45 @@
 #include "Debug/serial/Serial.h"
 
 static vfs_driver_t g_vfs_drivers[16];
+/* Mounted with vfs_mount_overlay(): a writable layer over the same names on
+ * the filesystems below it (tmpfs on /etc over the boot medium's /etc). */
+static bool g_vfs_overlay[16];
 static int g_vfs_driver_count = 0;
 static const vfs_driver_t *g_default_fs = NULL;
 
+/* A directory an overlay mount shares with the filesystems under it is
+ * listed through every layer that has it, top to bottom, a name an upper
+ * layer already gave being skipped -- so a file written into /etc does not
+ * hide the medium's passwd, fonts, ... from a listing, as lookups already
+ * fall through (vfs_resolve_candidates()). */
+#define VFS_DIR_LAYERS_MAX 4
 typedef struct {
     const vfs_driver_t *drv;
     int32_t driver_handle;
+    uint8_t layer;        /* layers[layer] == drv */
+    uint8_t layer_count;  /* 1: an ordinary directory */
+    uint8_t exhausted;    /* every layer read; driver_handle is closed */
+    const vfs_driver_t *layers[VFS_DIR_LAYERS_MAX];
+    char *path;           /* heap copy, only when layer_count > 1 */
 } vfs_directory_handle_t;
 
 static vfs_directory_handle_t g_vfs_directory_handles[32];
 static spinlock_t g_vfs_lock;
 
+
+bool vfs_mount_overlay(const char *prefix, const vfs_driver_t *driver) {
+    if (!vfs_mount(prefix, driver)) {
+        return false;
+    }
+    g_vfs_overlay[g_vfs_driver_count - 1] = true;
+    return true;
+}
+
 bool vfs_mount(const char *prefix, const vfs_driver_t *driver) {
     if (g_vfs_driver_count < 16) {
         g_vfs_drivers[g_vfs_driver_count] = *driver;
         g_vfs_drivers[g_vfs_driver_count].prefix = prefix;
+        g_vfs_overlay[g_vfs_driver_count] = false;
         g_vfs_driver_count++;
         return true;
     }
@@ -269,11 +294,11 @@ static int vfs_resolve_candidates(const char *path,
         }
         /* Deliberately NO early return: a prefix-mounted pseudo filesystem
          * takes priority for the names it owns but must not *hide* real files
-         * living under the same prefix on the boot medium. EtcFS is mounted at
-         * "/etc" and only knows a handful of synthesized files, yet the image
-         * also ships /etc/X11/xorg.conf and /etc/fonts/fonts.conf -- with an
-         * early return those were unreachable and Xorg fell back to its
-         * built-in config ("Unable to locate/open config file").
+         * living under the same prefix on the boot medium. tmpfs is mounted
+         * at "/etc" and holds only what was written there at run time, yet
+         * the image ships /etc/X11/xorg.conf and /etc/fonts/fonts.conf --
+         * with an early return those were unreachable and Xorg fell back to
+         * its built-in config ("Unable to locate/open config file").
          * See Docs/Others/TODO_Doom_Xorg_MethodA.md M6. */
     }
 
@@ -287,6 +312,64 @@ static int vfs_resolve_candidates(const char *path,
         }
     }
     return n;
+}
+
+/* vfs_set_content_watch(). */
+static const vfs_content_watch_t *g_vfs_content_watch;
+
+void vfs_set_content_watch(const vfs_content_watch_t *watch)
+{
+    __atomic_store_n(&g_vfs_content_watch, watch, __ATOMIC_RELEASE);
+}
+
+static const vfs_content_watch_t *vfs_watch(void)
+{
+    return __atomic_load_n(&g_vfs_content_watch, __ATOMIC_ACQUIRE);
+}
+
+static void vfs_watch_changed(const vfs_file_t *file)
+{
+    const vfs_content_watch_t *w = vfs_watch();
+    /* watching() first: tmpfs takes most writes (browser caches, logs of
+     * every program) and nothing of it is ever watched. */
+    if (w != NULL && file != NULL && file->fs_driver != NULL &&
+        file->internal_id != 0u && w->watching(file->fs_driver)) {
+        w->changed(file->fs_driver, file->internal_id);
+    }
+}
+
+/* The file `path` names now, for a change about to be made by path, when the
+ * watch holds anything of the filesystem it is on. The caller passes it to
+ * vfs_watch_done() once the change is made. */
+static bool vfs_watch_lookup(const char *path, vfs_file_t *out)
+{
+    const vfs_content_watch_t *w = vfs_watch();
+    if (w == NULL || path == NULL) {
+        return false;
+    }
+    const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+    int n = vfs_resolve_candidates(path, candidates);
+    bool any = false;
+    for (int i = 0; i < n && !any; i++) {
+        any = w->watching(candidates[i]);
+    }
+    if (!any || !vfs_find_file(path, out)) {
+        return false;
+    }
+    if (!w->watching(out->fs_driver)) {
+        (void)vfs_close_file(out);
+        return false;
+    }
+    return true;
+}
+
+static void vfs_watch_done(vfs_file_t *file, bool changed)
+{
+    vfs_file_t named = *file;
+    (void)vfs_close_file(file);
+    if (changed) {
+        vfs_watch_changed(&named);
+    }
 }
 
 bool vfs_find_file(const char *path, vfs_file_t *out_file) {
@@ -310,7 +393,9 @@ bool vfs_read_file(vfs_file_t *file, uint8_t *buffer) {
 
 bool vfs_write_file(vfs_file_t *file, const uint8_t *buffer) {
     if (!file || !file->fs_driver) return false;
-    return file->fs_driver->write_file(file, buffer);
+    bool ok = file->fs_driver->write_file(file, buffer);
+    vfs_watch_changed(file);
+    return ok;
 }
 
 bool vfs_read_at(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size) {
@@ -368,12 +453,16 @@ bool vfs_open_file(vfs_file_t *file, uint64_t flags) {
 
 bool vfs_write_at(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint32_t size) {
     if (!file || !file->fs_driver) return false;
-    return file->fs_driver->write_at(file, offset, buffer, size);
+    bool ok = file->fs_driver->write_at(file, offset, buffer, size);
+    vfs_watch_changed(file);    /* a failed write may still have written */
+    return ok;
 }
 
 bool vfs_truncate(vfs_file_t *file, uint32_t new_size) {
     if (!file || !file->fs_driver || !file->fs_driver->truncate) return false;
-    return file->fs_driver->truncate(file, new_size);
+    bool ok = file->fs_driver->truncate(file, new_size);
+    vfs_watch_changed(file);
+    return ok;
 }
 
 uint32_t vfs_get_file_size(vfs_file_t *file) {
@@ -396,12 +485,17 @@ bool vfs_close_file(vfs_file_t *file) {
 bool vfs_creat(const char *path) {
     char norm[VFS_PATH_MAX];
     path = vfs_normalize_path(path, norm, sizeof(norm));
+    /* creat() over an existing file empties it in place. */
+    vfs_file_t existing;
+    bool watched = vfs_watch_lookup(path, &existing);
+    bool ok = false;
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(path, candidates);
-    for (int i = 0; i < n; i++) {
-        if (candidates[i]->creat && candidates[i]->creat(path)) return true;
+    for (int i = 0; i < n && !ok; i++) {
+        ok = candidates[i]->creat && candidates[i]->creat(path);
     }
-    return false;
+    if (watched) vfs_watch_done(&existing, ok);
+    return ok;
 }
 
 int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size) {
@@ -442,6 +536,14 @@ bool vfs_mkdir(const char *path) {
     return false;
 }
 
+static bool vfs_is_overlay(const vfs_driver_t *drv)
+{
+    for (int i = 0; i < g_vfs_driver_count; i++) {
+        if (&g_vfs_drivers[i] == drv) return g_vfs_overlay[i];
+    }
+    return false;
+}
+
 int32_t vfs_opendir(const char *path) {
     const vfs_driver_t *drv = NULL;
     int32_t handle = -1;
@@ -450,28 +552,61 @@ int32_t vfs_opendir(const char *path) {
 
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(path, candidates);
+    int first = -1;
     for (int i = 0; i < n; i++) {
         if (!candidates[i]->opendir) continue;
         handle = candidates[i]->opendir(path);
         if (handle >= 0) {
             drv = candidates[i];
+            first = i;
             break;
         }
     }
+    if (handle < 0 || drv == NULL) {
+        return -1;
+    }
 
-    if (handle >= 0 && drv) {
-        spinlock_lock(&g_vfs_lock);
-        for (int i = 0; i < 32; i++) {
-            if (g_vfs_directory_handles[i].drv == NULL) {
-                g_vfs_directory_handles[i].drv = drv;
-                g_vfs_directory_handles[i].driver_handle = handle;
-                spinlock_unlock(&g_vfs_lock);
-                return i;
+    /* Layers under an overlay are only opened once the one above runs
+     * out (vfs_readdir()). */
+    const vfs_driver_t *layers[VFS_DIR_LAYERS_MAX];
+    uint8_t layer_count = 1u;
+    layers[0] = drv;
+    char *path_copy = NULL;
+    if (vfs_is_overlay(drv)) {
+        for (int i = first + 1; i < n && layer_count < VFS_DIR_LAYERS_MAX; i++) {
+            if (candidates[i]->opendir && candidates[i]->readdir) {
+                layers[layer_count++] = candidates[i];
             }
         }
-        spinlock_unlock(&g_vfs_lock);
-        drv->closedir(handle);
+        if (layer_count > 1u) {
+            size_t len = strlen(path);
+            path_copy = (char *)malloc(len + 1u);
+            if (path_copy != NULL) {
+                memcpy(path_copy, path, len + 1u);
+            } else {
+                layer_count = 1u; /* list the top layer alone */
+            }
+        }
     }
+
+    spinlock_lock(&g_vfs_lock);
+    for (int i = 0; i < 32; i++) {
+        vfs_directory_handle_t *h = &g_vfs_directory_handles[i];
+        if (h->drv == NULL) {
+            h->drv = drv;
+            h->driver_handle = handle;
+            h->layer = 0u;
+            h->layer_count = layer_count;
+            h->exhausted = 0u;
+            for (uint8_t k = 0u; k < layer_count; ++k) h->layers[k] = layers[k];
+            h->path = path_copy;
+            spinlock_unlock(&g_vfs_lock);
+            return i;
+        }
+    }
+    spinlock_unlock(&g_vfs_lock);
+    drv->closedir(handle);
+    free(path_copy);
     return -1;
 }
 
@@ -493,19 +628,105 @@ bool vfs_dir_is_writable(const char *path) {
     return false;
 }
 
+bool vfs_dir_takes_symlinks(const char *path) {
+    char norm[VFS_PATH_MAX];
+    path = vfs_normalize_path(path, norm, sizeof(norm));
+
+    const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+    int n = vfs_resolve_candidates(path, candidates);
+    for (int i = 0; i < n; i++) {
+        if (!candidates[i]->opendir) continue;
+        int32_t handle = candidates[i]->opendir(path);
+        if (handle < 0) continue;
+        if (candidates[i]->closedir) (void)candidates[i]->closedir(handle);
+        return candidates[i]->symlink != NULL;
+    }
+    return false;
+}
+
+/* Does a layer above `layer` already have `name` in directory `dir`? Asked
+ * through get_mode, which looks a path up without opening it; a layer
+ * without it cannot be asked and is taken not to. */
+static bool vfs_overlay_name_shadowed(const vfs_directory_handle_t *h,
+                                      uint8_t layer, const char *dir,
+                                      const char *name)
+{
+    char full[VFS_PATH_MAX];
+    size_t dlen = strlen(dir);
+    size_t nlen = strlen(name);
+    if (dlen + 1u + nlen + 1u > sizeof(full)) return false;
+    memcpy(full, dir, dlen);
+    full[dlen] = '/';
+    memcpy(full + dlen + 1u, name, nlen + 1u);
+    for (uint8_t k = 0u; k < layer; ++k) {
+        const vfs_driver_t *upper = h->layers[k];
+        if (upper->get_mode != NULL && upper->get_mode(full, NULL) >= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry) {
     if (handle < 0 || handle >= 32) return -1;
-    spinlock_lock(&g_vfs_lock);
-    vfs_directory_handle_t *h = &g_vfs_directory_handles[handle];
-    if (!h->drv) {
+    for (;;) {
+        spinlock_lock(&g_vfs_lock);
+        vfs_directory_handle_t *h = &g_vfs_directory_handles[handle];
+        if (!h->drv) {
+            spinlock_unlock(&g_vfs_lock);
+            return -1;
+        }
+        if (h->exhausted) {
+            spinlock_unlock(&g_vfs_lock);
+            return 0;
+        }
+        const vfs_driver_t *drv = h->drv;
+        int32_t driver_handle = h->driver_handle;
+        uint8_t layer = h->layer;
+        uint8_t layer_count = h->layer_count;
         spinlock_unlock(&g_vfs_lock);
-        return -1;
-    }
-    const vfs_driver_t *drv = h->drv;
-    int32_t driver_handle = h->driver_handle;
-    spinlock_unlock(&g_vfs_lock);
 
-    return drv->readdir(driver_handle, out_entry);
+        int32_t rc = drv->readdir(driver_handle, out_entry);
+        if (layer_count <= 1u) {
+            return rc;
+        }
+        if (rc > 0) {
+            if (layer > 0u &&
+                vfs_overlay_name_shadowed(h, layer, h->path, out_entry->name)) {
+                continue;
+            }
+            return rc;
+        }
+        if (rc < 0) {
+            return rc;
+        }
+
+        /* This layer is done: on to the next one that has the directory. */
+        drv->closedir(driver_handle);
+        const vfs_driver_t *next = NULL;
+        int32_t next_handle = -1;
+        uint8_t next_layer = (uint8_t)(layer + 1u);
+        for (; next_layer < layer_count; ++next_layer) {
+            next_handle = h->layers[next_layer]->opendir(h->path);
+            if (next_handle >= 0) {
+                next = h->layers[next_layer];
+                break;
+            }
+        }
+        spinlock_lock(&g_vfs_lock);
+        if (next != NULL) {
+            h->drv = next;
+            h->driver_handle = next_handle;
+            h->layer = next_layer;
+        } else {
+            h->exhausted = 1u;
+            h->driver_handle = -1;
+        }
+        spinlock_unlock(&g_vfs_lock);
+        if (next == NULL) {
+            return 0;
+        }
+    }
 }
 
 int32_t vfs_closedir(int32_t handle) {
@@ -518,20 +739,32 @@ int32_t vfs_closedir(int32_t handle) {
     }
     const vfs_driver_t *drv = h->drv;
     int32_t driver_handle = h->driver_handle;
+    bool exhausted = h->exhausted != 0u;
+    char *path = h->path;
     h->drv = NULL;
     h->driver_handle = 0;
+    h->path = NULL;
+    h->layer_count = 0u;
+    h->exhausted = 0u;
     spinlock_unlock(&g_vfs_lock);
 
-    return drv->closedir(driver_handle);
+    free(path);
+    return exhausted ? 0 : drv->closedir(driver_handle);
 }
 
 bool vfs_unlink(const char *path) {
+    /* The file's identity can be handed to the next file created (FAT32's
+     * is where its directory entry is), so what was cached of it goes. */
+    vfs_file_t victim;
+    bool watched = vfs_watch_lookup(path, &victim);
+    bool ok = false;
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(path, candidates);
-    for (int i = 0; i < n; i++) {
-        if (candidates[i]->unlink && candidates[i]->unlink(path)) return true;
+    for (int i = 0; i < n && !ok; i++) {
+        ok = candidates[i]->unlink && candidates[i]->unlink(path);
     }
-    return false;
+    if (watched) vfs_watch_done(&victim, ok);
+    return ok;
 }
 
 /* Symbolic links (vfs_driver_t::symlink / ::readlink). Only filesystems that
@@ -625,14 +858,40 @@ int32_t vfs_get_file_mode(vfs_file_t *file)
     return file->fs_driver->get_mode(NULL, file);
 }
 
-bool vfs_rename(const char *old_path, const char *new_path)
+int32_t vfs_rename(const char *old_path, const char *new_path)
 {
     if (!old_path || !new_path || old_path[0] == '\0' ||
-        new_path[0] == '\0') return false;
-    if (strcmp(old_path, new_path) == 0) return true;
+        new_path[0] == '\0') return -22;
+    char old_norm[VFS_PATH_MAX];
+    char new_norm[VFS_PATH_MAX];
+    old_path = vfs_normalize_path(old_path, old_norm, sizeof(old_norm));
+    new_path = vfs_normalize_path(new_path, new_norm, sizeof(new_norm));
+    if (strcmp(old_path, new_path) == 0) return 0;
 
+    /* A filesystem that can move the node itself: the only way a directory
+     * can be renamed, and for a file it keeps open descriptors, links and
+     * times with it instead of a copy. */
+    const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+    int n = vfs_resolve_candidates(old_path, candidates);
+    for (int i = 0; i < n; i++) {
+        if (candidates[i]->rename == NULL) continue;
+        /* Both names' files may change identity (or stop existing). */
+        vfs_file_t moved, replaced;
+        bool watched_old = vfs_watch_lookup(old_path, &moved);
+        bool watched_new = vfs_watch_lookup(new_path, &replaced);
+        int32_t rc = candidates[i]->rename(old_path, new_path);
+        if (watched_old) vfs_watch_done(&moved, rc == 0);
+        if (watched_new) vfs_watch_done(&replaced, rc == 0);
+        if (rc != VFS_RENAME_NOT_MINE) return rc;
+    }
+
+    /* Otherwise a regular file is copied to the new name and the old one
+     * removed. A directory cannot be: EXDEV, which tells mv(1) and friends
+     * to copy the tree themselves -- or ENOENT when there is nothing. */
     vfs_file_t source;
-    if (!vfs_find_file(old_path, &source)) return false;
+    if (!vfs_find_file(old_path, &source)) {
+        return vfs_get_mode(old_path) >= 0 ? VFS_RENAME_NOT_MINE : -2;
+    }
     uint32_t size = vfs_get_file_size(&source);
 
     vfs_file_t existing;
@@ -641,24 +900,24 @@ bool vfs_rename(const char *old_path, const char *new_path)
             existing.internal_id == source.internal_id) {
             (void)vfs_close_file(&existing);
             (void)vfs_close_file(&source);
-            return true;
+            return 0;
         }
         (void)vfs_close_file(&existing);
         if (!vfs_unlink(new_path)) {
             (void)vfs_close_file(&source);
-            return false;
+            return -5;
         }
     }
     if (!vfs_creat(new_path)) {
         (void)vfs_close_file(&source);
-        return false;
+        return -5;
     }
 
     vfs_file_t destination;
     if (!vfs_find_file(new_path, &destination)) {
         (void)vfs_close_file(&source);
         (void)vfs_unlink(new_path);
-        return false;
+        return -5;
     }
 
     uint8_t buffer[4096];
@@ -686,13 +945,13 @@ bool vfs_rename(const char *old_path, const char *new_path)
     (void)vfs_close_file(&destination);
     if (!ok) {
         (void)vfs_unlink(new_path);
-        return false;
+        return -5;
     }
     if (!vfs_unlink(old_path)) {
         (void)vfs_unlink(new_path);
-        return false;
+        return -5;
     }
-    return true;
+    return 0;
 }
 
 void vfs_time_now(vfs_timespec_t *out)

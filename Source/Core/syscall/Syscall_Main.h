@@ -194,7 +194,8 @@
 #define SYSCALL_WIFI_CONNECT           264
 #define SYSCALL_WIFI_DISCONNECT        265
 #define SYSCALL_WIFI_GET_STATUS        266
-#define SYSCALL_NET_GET_DHCP_DNS       267
+/* 267 was SYSCALL_NET_GET_DHCP_DNS: DHCP is a userland service now
+ * (com.ImplusOS.dhcpclient), which publishes /etc/resolv.conf itself. */
 #define SYSCALL_READ_KERNEL_LOG        268
 /* Given a memfd fd, return the shared-memory handle backing it (or <0).
  * Lets a native process map a memfd received via SCM_RIGHTS with
@@ -251,19 +252,36 @@
  * shows beside a name readdir already gave -- the four timestamps
  * (vfs_get_times), the permission bits (vfs_get_mode), a symlink's target
  * and, when `want` has SYSCALL_FILE_INFO_WANT_WRITABLE, whether new files
- * can be created inside a directory. Asks no filesystem to look the node
+ * can be created inside a directory (SYSCALL_FILE_INFO_WANT_LINKS: whether
+ * symlinks can, vfs_dir_takes_symlinks()). Asks no filesystem to look the node
  * up as a file (no vfs_find_file), so it allocates nothing on the
  * filesystems whose lookups do. Returns 0, or OS_STATUS_NOT_FOUND when no
  * filesystem records times for `path` and it is neither a symlink nor a
  * directory (the times are then the boot time, as stat(2) reports). */
 #define SYSCALL_FILE_GET_INFO          281
 #define SYSCALL_FILE_INFO_WANT_WRITABLE 0x1u
+#define SYSCALL_FILE_INFO_WANT_LINKS   0x2u
 /* syscall_file_info_t.flags */
 #define SYSCALL_FILE_INFO_TIMES_REAL   0x1u  /* a filesystem stored them  */
 #define SYSCALL_FILE_INFO_HAS_BTIME    0x2u  /* btime is a creation time  */
 #define SYSCALL_FILE_INFO_SYMLINK      0x4u  /* link_target is filled     */
 #define SYSCALL_FILE_INFO_WRITABLE     0x8u  /* directory takes new files */
 #define SYSCALL_FILE_INFO_HAS_MODE     0x10u /* mode is the stored one    */
+#define SYSCALL_FILE_INFO_LINKS        0x20u /* directory takes symlinks  */
+
+/* net_get_link(network_link_info_t *): the active NIC's link state, MAC
+ * address and IPv4 configuration, and a count of link-up transitions -- what
+ * an address-configuration service (com.ImplusOS.dhcpclient) watches. See
+ * Network/network_main.h. */
+#define SYSCALL_NET_GET_LINK           282
+/* net_set_ipv4(address, netmask, gateway): set the IPv4 configuration, host
+ * byte order -- what a DHCP lease (or a static setup) decided. */
+#define SYSCALL_NET_SET_IPV4           283
+/* udp_send_from(src, dst, ports, buf, len): SYSCALL_UDP_SEND with the source
+ * address named: the configured address, or 0.0.0.0 -- which the IPv4 layer
+ * takes only for the limited broadcast 255.255.255.255, as a DHCP client
+ * without a lease sends (RFC 2131 4.1). ports = src_port << 16 | dst_port. */
+#define SYSCALL_UDP_SEND_FROM          284
 
 #define SYSCALL_KVM_OPEN          240
 #define SYSCALL_KVM_IOCTL         241

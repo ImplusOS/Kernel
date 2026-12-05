@@ -159,11 +159,45 @@ enum {
     PROCESS_AT_HWCAP2 = 26,
 };
 
-/* AArch64 AT_HWCAP bits (arch/arm64/include/uapi/asm/hwcap.h). Only what
- * every ARMv8-A core has: glibc picks its string/memory routines from these,
- * and claiming an extension the CPU lacks would make it SIGILL. */
+/* AArch64 AT_HWCAP bits (arch/arm64/include/uapi/asm/hwcap.h). What every
+ * ARMv8-A core has, plus the crypto extensions ID_AA64ISAR0_EL1 says this
+ * one has: glibc picks its string/memory routines from these, and claiming
+ * an extension the CPU lacks would make it SIGILL. The x86_64 translator
+ * reports AES-NI and PCLMULQDQ to its guests only when AES and PMULL are
+ * here, since it runs them as those instructions. */
 #define PROCESS_ARM64_HWCAP_FP    (1ULL << 0)
 #define PROCESS_ARM64_HWCAP_ASIMD (1ULL << 1)
+#define PROCESS_ARM64_HWCAP_AES   (1ULL << 3)
+#define PROCESS_ARM64_HWCAP_PMULL (1ULL << 4)
+#define PROCESS_ARM64_HWCAP_LRCPC  (1ULL << 15)   /* LDAPR */
+#define PROCESS_ARM64_HWCAP_ILRCPC (1ULL << 26)   /* LDAPUR/STLUR (FEAT_LRCPC2) */
+
+static uint64_t process_arm64_hwcap(void)
+{
+    uint64_t hwcap = PROCESS_ARM64_HWCAP_FP | PROCESS_ARM64_HWCAP_ASIMD;
+#if defined(__aarch64__)
+    uint64_t isar0;
+    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+    const uint64_t aes = (isar0 >> 4) & 0xFu;      /* 1: AES, 2: AES + PMULL */
+    if (aes >= 1u) {
+        hwcap |= PROCESS_ARM64_HWCAP_AES;
+    }
+    if (aes >= 2u) {
+        hwcap |= PROCESS_ARM64_HWCAP_PMULL;
+    }
+    /* RCpc load-acquire: what the x86 translator orders memory with */
+    uint64_t isar1;
+    __asm__ volatile("mrs %0, id_aa64isar1_el1" : "=r"(isar1));
+    const uint64_t lrcpc = (isar1 >> 20) & 0xFu;    /* 1: LDAPR, 2: + LDAPUR/STLUR */
+    if (lrcpc >= 1u) {
+        hwcap |= PROCESS_ARM64_HWCAP_LRCPC;
+    }
+    if (lrcpc >= 2u) {
+        hwcap |= PROCESS_ARM64_HWCAP_ILRCPC;
+    }
+#endif
+    return hwcap;
+}
 
 static process_t *g_processes = NULL;
 static int32_t g_process_capacity = 0;
@@ -2994,7 +3028,7 @@ static int initialize_elf_user_stack_ex(
     hal_cpu_get_id(1u, 0u, NULL, NULL, NULL, &cpuid_edx);
     uint64_t at_hwcap = (uint64_t)cpuid_edx;
     if (image_info->abi_mode == PROCESS_ABI_LINUX_ARM64) {
-        at_hwcap = PROCESS_ARM64_HWCAP_FP | PROCESS_ARM64_HWCAP_ASIMD;
+        at_hwcap = process_arm64_hwcap();
     }
     uint64_t at_clktck = (uint64_t)timer_hz();
     if (at_clktck == 0u) {
@@ -9903,13 +9937,15 @@ void process_debug_memory_report(const char *why, int force)
                    (unsigned long long)rs[0], MEMREPORT_MIB(rs[1] * PAGE_SIZE),
                    (unsigned long long)(rs[2] / 1000000ull),
                    (unsigned long long)paging_debug_cow_copies());
-    uint64_t cs[6];
+    uint64_t cs[8];
     filemap_debug_cache_stats(cs);
     memreport_line("[mem]   file page cache: %llu hits, %llu inserts, %llu refused (full); "
-                   "%llu sweeps (%llu ms) freed %llu\n",
+                   "%llu sweeps (%llu ms) freed %llu; dropped on file change %llu, "
+                   "stale reads not entered %llu\n",
                    (unsigned long long)cs[0], (unsigned long long)cs[1],
                    (unsigned long long)cs[2], (unsigned long long)cs[3],
-                   (unsigned long long)(cs[4] / 1000000ull), (unsigned long long)cs[5]);
+                   (unsigned long long)(cs[4] / 1000000ull), (unsigned long long)cs[5],
+                   (unsigned long long)cs[6], (unsigned long long)cs[7]);
 
     uint64_t irq = irq_save_disable();
     if (__atomic_exchange_n(&g_process_table_lock.value, 1u, __ATOMIC_ACQUIRE) != 0u) {

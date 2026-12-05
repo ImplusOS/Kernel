@@ -83,3 +83,13 @@ bool virtio_gpu_scanout_set(uint32_t resource_id, uint32_t width,
                             uint32_t height);
 bool virtio_gpu_scanout_flush(uint32_t resource_id, int32_t x, int32_t y,
                               uint32_t width, uint32_t height);
+
+/* VirtIO_Drm.c: the DRM_IOCTL_VIRTGPU_* half of the Linux DRM UAPI, served
+ * for the kernel's DRM core (driver_display_t.gpu_drm_ioctl and friends). */
+#include "Drivers/Module/DriverBinary.h"
+int64_t virtio_gpu_drm_ioctl(const driver_drm_services_t *drm,
+                             driver_drm_file_t *file, uint32_t nr,
+                             uint32_t arg_size, void *user_arg);
+void virtio_gpu_drm_version(int32_t *out_major, int32_t *out_minor,
+                            int32_t *out_patchlevel);
+bool virtio_gpu_get_render_info(driver_gpu_render_info_t *out_info);

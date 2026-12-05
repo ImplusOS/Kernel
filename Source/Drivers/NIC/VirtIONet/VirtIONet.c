@@ -71,6 +71,14 @@ static inline bool dma_init(void) { return true; }
 
 #define VIRTQ_DESC_F_NEXT             1u
 #define VIRTQ_DESC_F_WRITE            2u
+/* used->flags: the device does not need to be told about new buffers (it
+ * is still working through the ring and will look again by itself). */
+#define VIRTQ_USED_F_NO_NOTIFY        1u
+
+/* Frames virtio_net_poll() hands up per call. ethernet_poll() queues them
+ * (its queue is 64 deep), runs them through the stack and calls again for
+ * as long as frames keep coming, so this bounds a batch, not a poll. */
+#define VIRTIO_NET_POLL_BATCH         16u
 
 #define VIRTIO_NET_RX_QUEUE_INDEX     0u
 #define VIRTIO_NET_TX_QUEUE_INDEX     1u
@@ -427,6 +435,22 @@ static void virtqueue_notify(const virtqueue_t *vq)
         return;
     }
     *vq->notify_addr = vq->queue_index;
+}
+
+/* Whether the device has to be told about buffers just made available: not
+ * when it said it does not need to hear (VIRTQ_USED_F_NO_NOTIFY). A notify is a write to
+ * the device's notify register: a VM exit into QEMU each time, which used
+ * to happen for every frame received and every frame sent. The fence orders
+ * the avail->idx store before the flags load (virtio 1.x 2.7.13: otherwise
+ * the device can turn notifications back on, find the ring empty, and wait
+ * for a notify this driver decided to skip). */
+static int virtqueue_needs_kick(const virtqueue_t *vq)
+{
+    if (vq == NULL || vq->used == NULL) {
+        return 0;
+    }
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return (vq->used->flags & VIRTQ_USED_F_NO_NOTIFY) == 0u;
 }
 
 static int virtqueue_setup(virtio_transport_t *transport, virtqueue_t *vq, uint16_t queue_index)
@@ -877,9 +901,11 @@ bool virtio_net_send(const uint8_t *frame, uint16_t frame_len)
     memory_barrier();
     g_tx_queue.avail_idx = (uint16_t)(g_tx_queue.avail_idx + 1u);
     g_tx_queue.avail->idx = g_tx_queue.avail_idx;
-    memory_barrier();
 
-    should_notify = 1;
+    /* Decided under the lock, after this frame's avail->idx store (see
+     * virtqueue_needs_kick); the notify itself, a VM exit, is made after
+     * the lock is dropped. */
+    should_notify = virtqueue_needs_kick(&g_tx_queue);
 
     spinlock_unlock(&g_virtio_net_lock);
     irq_restore(irq_flags);
@@ -896,14 +922,14 @@ void virtio_net_poll(void)
     uint8_t frame_buffer[VIRTIO_NET_MAX_FRAME_BYTES];
     uint32_t processed = 0u;
 
-    for (;;) {
+    /* Each frame taken gives its buffer straight back to the device
+     * (virtio_net_pop_rx_locked); the device is notified once, after the
+     * batch, and only if it asked to be. It used to be notified after every
+     * frame -- a VM exit per received frame. */
+    while (processed < VIRTIO_NET_POLL_BATCH) {
         uint16_t frame_len = 0u;
         virtio_net_rx_callback_t cb = NULL;
         int got_packet = 0;
-
-        if (processed >= 16u) {
-            break;
-        }
 
         uint64_t irq_flags = irq_save_disable();
         spinlock_lock(&g_virtio_net_lock);
@@ -922,15 +948,25 @@ void virtio_net_poll(void)
         irq_restore(irq_flags);
 
         if (got_packet == 0) {
-            return;
+            break;
         }
 
         if (frame_len > 0u && cb != NULL) {
             cb(frame_buffer, frame_len);
         }
-
-        virtqueue_notify(&g_rx_queue);
         processed++;
+    }
+
+    if (processed == 0u) {
+        return;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_virtio_net_lock);
+    int kick = virtqueue_needs_kick(&g_rx_queue);
+    spinlock_unlock(&g_virtio_net_lock);
+    irq_restore(irq_flags);
+    if (kick != 0) {
+        virtqueue_notify(&g_rx_queue);
     }
 }
 

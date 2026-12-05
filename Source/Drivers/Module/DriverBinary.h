@@ -9,7 +9,7 @@
 #include "kernel/interfaces/vfs_file.h"
 
 #define DRIVER_API_VERSION_MAJOR 2u
-#define DRIVER_API_VERSION_MINOR 4u
+#define DRIVER_API_VERSION_MINOR 6u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -660,6 +660,104 @@ typedef struct {
     uint64_t dedicated_memory_bytes;   /* device-local memory, 0 if none */
 } driver_gpu_stats_t;
 
+/*
+ * API 2.6: what a render engine offers userland, in its own words
+ * (driver_display_t.gpu_get_render_info). `api` is a short name for the
+ * command-stream protocol Mesa speaks to it ("virgl", ...), and the capset
+ * is the one its contexts are created with. The kernel passes both through
+ * to the system-information call without interpreting them.
+ */
+#define DRIVER_GPU_RENDER_API_MAX 16u
+
+typedef struct {
+    char     api[DRIVER_GPU_RENDER_API_MAX];
+    uint32_t capset_id;
+    uint32_t capset_version;
+} driver_gpu_render_info_t;
+
+/*
+ * API 2.6: DRM core services for a render engine's driver-private ioctls.
+ *
+ * As on Linux, the kernel's DRM layer owns the generic part of a DRM file --
+ * GEM handles, PRIME, sync_file, modesetting -- and hands every
+ * driver-private command (DRM_COMMAND_BASE .. DRM_COMMAND_END) to the render
+ * engine's driver (driver_display_t.gpu_drm_ioctl), which decodes its own
+ * UAPI structures. The driver reaches back into the core through this
+ * table; each call does its own locking, so the driver never sees the
+ * core's lock or its buffer objects.
+ *
+ * `file` names the open DRM file the ioctl arrived on (a render node, or
+ * card0 when it is served by the render engine). Return values are 0 or a
+ * negated Linux errno, except where noted.
+ */
+#define DRIVER_DRM_WOULD_BLOCK (-513)  /* park the caller, re-run the ioctl
+                                          when a fence retires */
+
+typedef struct driver_drm_file driver_drm_file_t;
+
+typedef struct {
+    uint32_t target, format, bind, width, height, depth;
+    uint32_t array_size, last_level, nr_samples, flags;
+    uint32_t stride;
+    uint32_t size;        /* bytes of guest backing wanted (0: one page) */
+} driver_drm_resource_desc_t;
+
+typedef struct {
+    uint32_t x, y, z, w, h, d;
+} driver_drm_box_t;
+
+typedef struct {
+    /* The calling process's memory. 0 on success. */
+    uint64_t (*copy_from_user)(void *dst, const void *user_src, uint64_t len);
+    uint64_t (*copy_to_user)(void *user_dst, const void *src, uint64_t len);
+    /* NUL-terminated string into dst[cap]; < 0 on a fault. */
+    int64_t (*copy_user_string)(char *dst, uint64_t cap, const char *user_src);
+    void *(*malloc)(uint64_t size);
+    void (*free)(void *ptr);
+
+    /* The file's render context (one per file, as Linux's drm_file).
+     * context_init() creates it with the given capset and debug name (NULL:
+     * the calling process's name) and fails with -EEXIST when there is one
+     * already; context_ensure() creates the default one if none exists. */
+    bool (*context_exists)(driver_drm_file_t *file);
+    int64_t (*context_init)(driver_drm_file_t *file, uint32_t capset_id,
+                            const char *debug_name);
+    int64_t (*context_ensure)(driver_drm_file_t *file);
+
+    /* GEM objects with an engine resource behind them. bo_create()
+     * allocates the guest backing, creates the resource from `desc` and
+     * attaches the two; bo_query() resolves a handle (an imported PRIME
+     * handle resolves to the exporter's resource). Out-pointers may be
+     * NULL. */
+    int64_t (*bo_create)(driver_drm_file_t *file,
+                         const driver_drm_resource_desc_t *desc,
+                         uint32_t *out_handle, uint32_t *out_resource,
+                         uint32_t *out_size);
+    int64_t (*bo_close)(driver_drm_file_t *file, uint32_t handle);
+    int64_t (*bo_query)(driver_drm_file_t *file, uint32_t handle,
+                        uint32_t *out_resource, uint64_t *out_size,
+                        uint64_t *out_map_offset);
+    /* 0 when the last work on the buffer has retired; -EBUSY (nowait) or
+     * DRIVER_DRM_WOULD_BLOCK while it is still in flight. */
+    int64_t (*bo_wait)(driver_drm_file_t *file, uint32_t handle, bool nowait);
+
+    /* Engine work on the file's context. Each attaches the named buffers to
+     * the context first and marks them busy until the work's fence retires.
+     * *out_fence is the fence (0: the work completed synchronously). */
+    int64_t (*submit)(driver_drm_file_t *file, const void *commands,
+                      uint32_t command_bytes, const uint32_t *handles,
+                      uint32_t handle_count, uint64_t *out_fence);
+    int64_t (*transfer)(driver_drm_file_t *file, uint32_t handle,
+                        bool to_host, const driver_drm_box_t *box,
+                        uint64_t offset, uint32_t level, uint32_t stride,
+                        uint32_t layer_stride, uint64_t *out_fence);
+
+    /* sync_file descriptors: create one for a fence (returns the fd, or < 0),
+     * or read the fence back from one (fails for a foreign descriptor). */
+    int32_t (*sync_file_create)(uint64_t fence);
+    int64_t (*sync_file_fence)(int32_t fd, uint64_t *out_fence);
+} driver_drm_services_t;
+
 typedef struct {
     const char *name;
     bool (*probe)(void);
@@ -690,6 +788,9 @@ typedef struct {
     bool (*gpu_has_3d)(void);
     bool (*gpu_has_context_init)(void);
     uint32_t (*gpu_resource_id_alloc)(void);
+    /* Unused since API 2.6 and left NULL: capability sets are the driver's
+     * own UAPI (gpu_drm_ioctl, gpu_get_render_info). The slots stay so the
+     * table keeps its layout. */
     bool (*gpu_get_capset_info)(uint32_t index, uint32_t *out_id,
                                 uint32_t *out_version, uint32_t *out_size);
     bool (*gpu_get_capset)(uint32_t capset_id, uint32_t version,
@@ -758,7 +859,59 @@ typedef struct {
      * interrupt. NULL: the kernel times presents itself and reports the
      * display as having no engine of its own. */
     bool (*gpu_get_stats)(driver_gpu_stats_t *out_stats);
+
+    /* API 2.5 (optional): the render engine's identity as Linux userland
+     * sees it, so the DRM layer and sysfs name no particular hardware.
+     * gpu_drm_name is the DRM driver name drmGetVersion() returns and the
+     * module sysfs links .../device/driver to -- Mesa picks its Gallium
+     * driver by it -- and also names its sync files; gpu_drm_desc is
+     * drmGetVersion()'s description. gpu_get_pci_location() gives the PCI
+     * function behind the engine, whose IDs sysfs reports for the render
+     * node (and for card0, which a render engine also serves). NULL keeps
+     * the DRM layer's generic identity. */
+    const char *gpu_drm_name;
+    const char *gpu_drm_desc;
+    bool (*gpu_get_pci_location)(uint8_t *out_bus, uint8_t *out_device,
+                                 uint8_t *out_function);
+
+    /* API 2.6 (optional): the driver-private half of the DRM UAPI.
+     * gpu_drm_ioctl() serves every command in DRM_COMMAND_BASE ..
+     * DRM_COMMAND_END that the DRM core does not own itself; `nr` is the
+     * ioctl's command number, `arg_size` its encoded _IOC_SIZE and `user_arg`
+     * the caller's argument. Returns 0, a negated errno or
+     * DRIVER_DRM_WOULD_BLOCK (see driver_drm_services_t). gpu_drm_version()
+     * fills DRM_IOCTL_VERSION's numbers. NULL: driver-private commands fail
+     * with -ENOTTY and the version is 0.0.0. */
+    int64_t (*gpu_drm_ioctl)(const driver_drm_services_t *drm,
+                             driver_drm_file_t *file, uint32_t nr,
+                             uint32_t arg_size, void *user_arg);
+    void (*gpu_drm_version)(int32_t *out_major, int32_t *out_minor,
+                            int32_t *out_patchlevel);
+    /* API 2.6 (optional): see driver_gpu_render_info_t. */
+    bool (*gpu_get_render_info)(driver_gpu_render_info_t *out_info);
 } driver_display_t;
+
+/*
+ * API 2.6: a real-time clock (DEVICE_TYPE_RTC). read_time() returns the
+ * clock's current reading in UTC, false when the clock could not be read.
+ * The kernel's wall clock takes its base from the first RTC that registers
+ * (Core/syscall/Syscall_Clock.c); without one it uses the time the boot
+ * firmware reported (BOOT_INFO.BootWallClock).
+ */
+typedef struct {
+    uint16_t year;     /* e.g. 2026 */
+    uint8_t  month;    /* 1..12 */
+    uint8_t  day;      /* 1..31 */
+    uint8_t  hour;
+    uint8_t  minute;
+    uint8_t  second;
+    uint8_t  reserved;
+} driver_rtc_time_t;
+
+typedef struct {
+    const char *name;
+    bool (*read_time)(driver_rtc_time_t *out_time);
+} driver_rtc_t;
 
 #define DRIVER_KBD_MOD_SHIFT (1u << 0)
 #define DRIVER_KBD_MOD_CTRL  (1u << 1)

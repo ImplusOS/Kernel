@@ -120,6 +120,94 @@ static void check(const vfs_driver_t *drv, vfs_file_t *f, int i, const char *wha
     free(buf);
 }
 
+/* ---- rename(2) ------------------------------------------------------ */
+
+#define EXPECT(cond, ...) do { if (!(cond)) { printf("FAIL " __VA_ARGS__); printf("\n"); ++g_failures; } } while (0)
+
+static bool make_file(const vfs_driver_t *drv, const char *p, const char *text)
+{
+    vfs_file_t file;
+    if (!drv->creat(p) || !drv->find_file(p, &file)) return false;
+    uint32_t n = (uint32_t)strlen(text);
+    return n == 0u || drv->write_at(&file, 0, (const uint8_t *)text, n);
+}
+
+static bool has_text(const vfs_driver_t *drv, const char *p, const char *text)
+{
+    vfs_file_t file;
+    char buf[64];
+    uint32_t n = (uint32_t)strlen(text);
+    if (!drv->find_file(p, &file) || drv->get_file_size(&file) != n) return false;
+    if (n != 0u && !drv->read_at(&file, 0, (uint8_t *)buf, n)) return false;
+    return memcmp(buf, text, n) == 0;
+}
+
+/* get_mode() has only the permission bits: a directory is a node that has
+ * a mode but cannot be opened as a file. */
+static bool is_dir(const vfs_driver_t *drv, const char *p)
+{
+    vfs_file_t file;
+    return drv->get_mode(p, NULL) >= 0 && !drv->find_file(p, &file);
+}
+
+static void test_rename(const vfs_driver_t *drv)
+{
+    /* An installer's staging tree, renamed into place with a file in it
+     * still open (Discord's updater: .app-<v>.installing -> app-<v>). */
+    EXPECT(drv->mkdir("/tmp/stage"), "mkdir stage");
+    EXPECT(drv->mkdir("/tmp/stage/sub"), "mkdir stage/sub");
+    EXPECT(make_file(drv, "/tmp/stage/a", "alpha"), "create stage/a");
+    EXPECT(make_file(drv, "/tmp/stage/sub/b", "bravo"), "create stage/sub/b");
+    vfs_file_t open_b;
+    EXPECT(drv->find_file("/tmp/stage/sub/b", &open_b) &&
+           drv->open_file(&open_b, 0), "open stage/sub/b");
+    int32_t rc = drv->rename("/tmp/stage", "/tmp/app");
+    EXPECT(rc == 0, "rename dir: %d", rc);
+    EXPECT(has_text(drv, "/tmp/app/a", "alpha"), "app/a after rename");
+    EXPECT(has_text(drv, "/tmp/app/sub/b", "bravo"), "app/sub/b after rename");
+    EXPECT(is_dir(drv, "/tmp/app") && is_dir(drv, "/tmp/app/sub"), "renamed dirs are dirs");
+    vfs_file_t gone;
+    EXPECT(!drv->find_file("/tmp/stage/a", &gone), "stage/a still there");
+    EXPECT(!is_dir(drv, "/tmp/stage"), "stage still a dir");
+    char buf[8];
+    EXPECT(drv->read_at(&open_b, 0, (uint8_t *)buf, 5) && memcmp(buf, "bravo", 5) == 0,
+           "open handle lost its file");
+    (void)drv->close_file(&open_b);
+
+    /* Errors, as rename(2) reports them. */
+    EXPECT(drv->rename("/tmp/app", "/tmp/app/sub/x") == -22, "into itself");
+    EXPECT(drv->rename("/tmp/nothing", "/tmp/x") == -2, "missing source");
+    EXPECT(drv->rename("/home/x", "/tmp/x") == VFS_RENAME_NOT_MINE, "not tmpfs");
+    EXPECT(drv->rename("/tmp/app/a", "/tmp/app/sub") == -21, "file onto dir");
+    EXPECT(drv->rename("/tmp/app/sub", "/tmp/app/a") == -20, "dir onto file");
+    EXPECT(drv->mkdir("/tmp/full"), "mkdir full");
+    EXPECT(make_file(drv, "/tmp/full/x", ""), "create full/x");
+    EXPECT(drv->rename("/tmp/app", "/tmp/full") == -39, "onto non-empty dir");
+    EXPECT(drv->mkdir("/tmp/empty"), "mkdir empty");
+    EXPECT(drv->rename("/tmp/app", "/tmp/empty") == 0, "onto empty dir");
+    EXPECT(has_text(drv, "/tmp/empty/sub/b", "bravo"), "empty/sub/b");
+
+    /* A file replaces a file. */
+    EXPECT(make_file(drv, "/tmp/new", "new"), "create new");
+    EXPECT(make_file(drv, "/tmp/old", "old!"), "create old");
+    EXPECT(drv->rename("/tmp/new", "/tmp/old") == 0, "file onto file");
+    EXPECT(has_text(drv, "/tmp/old", "new"), "replaced contents");
+    EXPECT(!drv->find_file("/tmp/new", &gone), "source name left behind");
+
+    /* A directory that exists only through its contents (never mkdir'ed). */
+    EXPECT(make_file(drv, "/tmp/implicit/deep/f", "f"), "create implicit/deep/f");
+    EXPECT(drv->rename("/tmp/implicit", "/tmp/explicit") == 0, "implicit dir");
+    EXPECT(has_text(drv, "/tmp/explicit/deep/f", "f"), "explicit/deep/f");
+
+    const char *const leftovers[] = {
+        "/tmp/empty/a", "/tmp/empty/sub/b", "/tmp/empty/sub", "/tmp/empty",
+        "/tmp/full/x", "/tmp/full", "/tmp/old", "/tmp/explicit/deep/f",
+    };
+    for (size_t i = 0; i < sizeof(leftovers) / sizeof(leftovers[0]); ++i) {
+        (void)drv->unlink(leftovers[i]);
+    }
+}
+
 int main(void)
 {
     tmpfs_init();
@@ -225,6 +313,9 @@ int main(void)
         (void)drv->close_file(&f[i]);
         (void)drv->unlink(path[i]);
     }
+
+    test_rename(drv);
+
     if (g_pages_live != 0) {
         printf("FAIL %ld pages still allocated after unlinking every file\n", g_pages_live);
         ++g_failures;

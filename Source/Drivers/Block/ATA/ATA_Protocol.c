@@ -1,8 +1,11 @@
-#include "Protocol_ATA.h"
-#include "../../IO_Main.h"
-#include <string.h>
-#include "Drivers/Module/DriverManager.h"
-#include "Debug/serial/Serial.h"
+/*
+ * Legacy ATA/ATAPI over the IDE task-file registers, in PIO mode.
+ *
+ * Compiled into ATA_Driver.ELF by ATA_Module.c, which provides the port I/O
+ * (outb/inb/outw/inw/outsw), memcpy and ata_find_ide_controller() this file
+ * uses -- it reaches nothing of the kernel directly.
+ */
+#include "ATA_Protocol.h"
 
 #define ATA_PRI_DATA     0x1F0u
 #define ATA_PRI_SECCOUNT 0x1F2u
@@ -116,48 +119,31 @@ static uint16_t mask_io_bar(uint32_t bar) {
 }
 
 static void ide_configure_ports_from_pci(void) {
-    for (uint16_t bus = 0; bus < 256; ++bus) {
-        for (uint8_t dev = 0; dev < 32; ++dev) {
-            uint32_t vd0 = pci_read_config((uint8_t)bus, dev, 0u, 0x00u);
-            if ((vd0 & 0xFFFFu) == 0xFFFFu) {
-                continue;
-            }
-
-            uint32_t hdr0 = pci_read_config((uint8_t)bus, dev, 0u, 0x0Cu);
-            uint8_t  max_func = (((hdr0 >> 16) & 0x80u) != 0u) ? 8u : 1u;
-
-            for (uint8_t func = 0; func < max_func; ++func) {
-                uint32_t vd = pci_read_config((uint8_t)bus, dev, func, 0x00u);
-                if ((vd & 0xFFFFu) == 0xFFFFu) continue;
-
-                uint32_t class_reg = pci_read_config((uint8_t)bus, dev, func, 0x08u);
-                uint8_t class_code = (uint8_t)((class_reg >> 24) & 0xFFu);
-                uint8_t subclass   = (uint8_t)((class_reg >> 16) & 0xFFu);
-
-                if (class_code != 0x01u || subclass != 0x01u) continue;
-
-                uint32_t bar0 = pci_read_config((uint8_t)bus, dev, func, 0x10u);
-                uint32_t bar1 = pci_read_config((uint8_t)bus, dev, func, 0x14u);
-                uint32_t bar2 = pci_read_config((uint8_t)bus, dev, func, 0x18u);
-                uint32_t bar3 = pci_read_config((uint8_t)bus, dev, func, 0x1Cu);
-                uint32_t cmd  = pci_read_config((uint8_t)bus, dev, func, 0x04u);
-
-                pci_write_config((uint8_t)bus, dev, func, 0x04u, cmd | 0x05u);
-
-                ata_channel_t primary   = g_primary;
-                ata_channel_t secondary = g_secondary;
-
-                if (bar0 != 0u && (bar0 & 0x1u)) primary.cmd_io   = mask_io_bar(bar0);
-                if (bar1 != 0u && (bar1 & 0x1u)) primary.ctrl_io  = mask_io_bar(bar1);
-                if (bar2 != 0u && (bar2 & 0x1u)) secondary.cmd_io  = mask_io_bar(bar2);
-                if (bar3 != 0u && (bar3 & 0x1u)) secondary.ctrl_io = mask_io_bar(bar3);
-
-                g_primary   = primary;
-                g_secondary = secondary;
-                return;
-            }
-        }
+    uint8_t bus = 0u;
+    uint8_t dev = 0u;
+    uint8_t func = 0u;
+    if (!ata_find_ide_controller(&bus, &dev, &func)) {
+        return; /* the ISA compatibility ports in g_primary/g_secondary */
     }
+
+    uint32_t bar0 = pci_read_config(bus, dev, func, 0x10u);
+    uint32_t bar1 = pci_read_config(bus, dev, func, 0x14u);
+    uint32_t bar2 = pci_read_config(bus, dev, func, 0x18u);
+    uint32_t bar3 = pci_read_config(bus, dev, func, 0x1Cu);
+    uint32_t cmd  = pci_read_config(bus, dev, func, 0x04u);
+
+    pci_write_config(bus, dev, func, 0x04u, cmd | 0x05u);
+
+    ata_channel_t primary   = g_primary;
+    ata_channel_t secondary = g_secondary;
+
+    if (bar0 != 0u && (bar0 & 0x1u)) primary.cmd_io   = mask_io_bar(bar0);
+    if (bar1 != 0u && (bar1 & 0x1u)) primary.ctrl_io  = mask_io_bar(bar1);
+    if (bar2 != 0u && (bar2 & 0x1u)) secondary.cmd_io  = mask_io_bar(bar2);
+    if (bar3 != 0u && (bar3 & 0x1u)) secondary.ctrl_io = mask_io_bar(bar3);
+
+    g_primary   = primary;
+    g_secondary = secondary;
 }
 
 static int ata_poll(uint32_t timeout)
