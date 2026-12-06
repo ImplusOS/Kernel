@@ -9,6 +9,7 @@
 #include "Core/elf/ELF_Loader.h"
 #include "Core/memory/SharedMemory.h"
 #include "Compat/Linux/SysvShm.h"
+#include "Compat/Linux/Linux_FdTable.h"
 #include "Core/memory/FileMap.h"
 #include "Core/vfs/TmpFS.h"
 #include "Compat/Linux/Syscall_LinuxCompat.h"
@@ -6239,8 +6240,21 @@ int32_t process_execve(const char *path, const char *const *argv,
      * carry no per-fd CLOEXEC bit yet, so they always inherit (the POSIX
      * default); a failed exec still tears everything down via
      * process_exit_current().
+     *
+     * Not for a Linux program: its descriptor numbers, and FD_CLOEXEC with
+     * them, are per process (Compat/Linux/Linux_FdTable.c), and the Linux
+     * layer closes the ones marked there once execve() has succeeded
+     * (lxfd_exec_close_cloexec()). The file table's own flag is stale for
+     * it -- pipe2(O_CLOEXEC), dup3(O_CLOEXEC) and memfd_create(MFD_CLOEXEC)
+     * set it, while fcntl(F_SETFD) and dup2() only ever change the
+     * per-process one. Closing by it took away every such descriptor a
+     * program had deliberately handed across exec: Chromium maps the
+     * shared-memory regions a --no-zygote renderer needs onto fixed numbers
+     * in the forked child, and the renderer found them closed (EBADF).
      */
-    syscall_file_close_cloexec_for_pid(proc_pid);
+    if (!lxfd_table_exists(proc_pid)) {
+        syscall_file_close_cloexec_for_pid(proc_pid);
+    }
     shared_memory_cleanup_process(proc_pid);
     linux_sysv_shm_cleanup_process(proc_pid);
     drm_kms_notify_process_exit(proc_pid);

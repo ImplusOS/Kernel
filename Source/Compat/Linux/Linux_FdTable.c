@@ -1,11 +1,14 @@
 #include "Linux_FdTable.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "Core/process/ProcessManager.h"
 #include "Core/sync/Spinlock.h"
 #include "kernel/config.h"
+#include "Core/syscall/Syscall_File.h"
+#include "Debug/serial/Serial.h"
 
 /* See Linux_FdTable.h for what this is and why. */
 
@@ -187,6 +190,89 @@ int32_t lxfd_get_for(int32_t pid, int32_t ufd)
     return g;
 }
 
+/* A full table is EMFILE for a Linux program, which a browser turns into
+ * "Too many open files" on shared memory and then into failed page loads,
+ * with nothing to say what the descriptors are. Say it once per 256
+ * failures: how many of each kind the process holds. */
+static int32_t g_lxfd_report_copy[LXFD_MAX];
+static volatile uint32_t g_lxfd_report_busy;
+
+static void lxfd_report_full(int32_t pid)
+{
+    static uint32_t failures;
+    if (failures++ % 256u != 0u ||
+        __atomic_exchange_n(&g_lxfd_report_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        return;
+    }
+    uint64_t flags = lxfd_lock();
+    lxfd_table_t *t = lxfd_current_locked();
+    if (t != NULL) {
+        memcpy(g_lxfd_report_copy, t->global, sizeof(g_lxfd_report_copy));
+    }
+    lxfd_unlock(flags);
+    if (t == NULL) {
+        __atomic_store_n(&g_lxfd_report_busy, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    /* file, tmpfs, dir, pipe, timerfd, memfd, signalfd, other-file,
+     * inet, unix, epoll, eventfd, drm, evdev, other */
+    uint32_t n[15];
+    memset(n, 0, sizeof(n));
+    /* Files by mount (first four seen) and by size. */
+    const char *mnt[4] = {NULL, NULL, NULL, NULL};
+    uint32_t mnt_n[5] = {0u, 0u, 0u, 0u, 0u};
+    uint32_t sz_n[4] = {0u, 0u, 0u, 0u};     /* 0, <=64K, <=1M, >1M */
+    for (int32_t i = 0; i < LXFD_MAX; ++i) {
+        const int32_t g = g_lxfd_report_copy[i];
+        if (g == LXFD_EMPTY) continue;
+        if ((g >= 512 && g < 768) || (g >= 0x9000 && g < 0xA000)) { ++n[8]; continue; }
+        if ((g >= 768 && g < 1024) || (g >= 0x8000 && g < 0x9000)) { ++n[9]; continue; }
+        if (g >= 0x4000 && g < 0x5000) { ++n[10]; continue; }
+        if (g >= 0x5000 && g < 0x6000) { ++n[11]; continue; }
+        if (g >= 0x6000 && g < 0x7000) { ++n[12]; continue; }
+        if (g >= 0x7000 && g < 0x8000) { ++n[13]; continue; }
+        const char *prefix = NULL;
+        uint32_t size = 0u;
+        const char kind = syscall_file_debug_kind(g, &prefix, &size);
+        if (kind == 'f' || kind == 't') {
+            int slot = 4;
+            for (int m = 0; m < 4; ++m) {
+                if (mnt[m] == NULL) { mnt[m] = prefix != NULL ? prefix : "?"; slot = m; break; }
+                if (prefix != NULL && strcmp(mnt[m], prefix) == 0) { slot = m; break; }
+            }
+            ++mnt_n[slot];
+            ++sz_n[size == 0u ? 0 : size <= 65536u ? 1 : size <= 1048576u ? 2 : 3];
+        }
+        switch (kind) {
+        case 'f': ++n[0]; break;
+        case 't': ++n[1]; break;
+        case 'd': ++n[2]; break;
+        case 'r': case 'w': ++n[3]; break;
+        case 'T': ++n[4]; break;
+        case 'm': ++n[5]; break;
+        case 's': ++n[6]; break;
+        case 0: ++n[14]; break;
+        default: ++n[7]; break;
+        }
+    }
+    __atomic_store_n(&g_lxfd_report_busy, 0u, __ATOMIC_RELEASE);
+    char line[240];
+    snprintf(line, sizeof(line),
+             "[OS] [FD] pid %d: all %d descriptors in use (%u failures): file %u tmpfs %u "
+             "dir %u pipe %u timerfd %u memfd %u signalfd %u inet %u unix %u epoll %u "
+             "eventfd %u drm %u evdev %u other %u stale %u\n",
+             pid, LXFD_MAX, failures, n[0], n[1], n[2], n[3], n[4], n[5], n[6],
+             n[8], n[9], n[10], n[11], n[12], n[13], n[7], n[14]);
+    serial_write_string(line);
+    snprintf(line, sizeof(line),
+             "[OS] [FD]   files by mount: '%s' %u, '%s' %u, '%s' %u, '%s' %u, more %u;"
+             " by size: 0 %u, <=64K %u, <=1M %u, >1M %u\n",
+             mnt[0] ? mnt[0] : "-", mnt_n[0], mnt[1] ? mnt[1] : "-", mnt_n[1],
+             mnt[2] ? mnt[2] : "-", mnt_n[2], mnt[3] ? mnt[3] : "-", mnt_n[3], mnt_n[4],
+             sz_n[0], sz_n[1], sz_n[2], sz_n[3]);
+    serial_write_string(line);
+}
+
 int32_t lxfd_install(int32_t global, int cloexec, int32_t min_ufd)
 {
     if (min_ufd < 0) {
@@ -206,6 +292,9 @@ int32_t lxfd_install(int32_t global, int cloexec, int32_t min_ufd)
         }
     }
     lxfd_unlock(flags);
+    if (result < 0 && t != NULL && min_ufd < LXFD_MAX) {
+        lxfd_report_full(process_get_current_pid());
+    }
     return result;
 }
 
@@ -292,6 +381,14 @@ int lxfd_set_cloexec(int32_t ufd, int on)
     }
     lxfd_unlock(flags);
     return rc;
+}
+
+int lxfd_table_exists(int32_t owner_pid)
+{
+    if (owner_pid < 0 || owner_pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) {
+        return 0;
+    }
+    return __atomic_load_n(&g_lxfd[owner_pid], __ATOMIC_ACQUIRE) != NULL;
 }
 
 void lxfd_exec_close_cloexec(void (*closer)(int32_t global))

@@ -5,8 +5,10 @@
 #include "MemoryManagement/Memory_Main.h"
 #include "kernel/status.h"
 #include "mmu/Paging_Main.h"
+#include "Debug/serial/Serial.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -166,6 +168,17 @@ int32_t shared_memory_create(uint32_t size)
 
     for (uint32_t i = 0u; i < page_count; ++i) free_page(pages[i]);
     free(pages);
+    /* A browser turns this into a failed mmap of a /dev/shm file and then
+     * into page loads failing with ERR_INSUFFICIENT_RESOURCES, with no
+     * message of its own. */
+    static uint32_t table_full;
+    if (table_full++ % 256u == 0u) {
+        char line[120];
+        snprintf(line, sizeof(line),
+                 "[OS] [SHM] all %u shared-memory objects in use (%u failures)\n",
+                 SHARED_MEMORY_OBJECT_MAX, table_full);
+        serial_write_string(line);
+    }
     return (int32_t)OS_STATUS_LIMIT_REACHED;
 }
 

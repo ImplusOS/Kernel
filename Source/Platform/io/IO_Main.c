@@ -792,6 +792,65 @@ bool disk_get_stats(uint32_t index, system_disk_stats_t *out_stats) {
     return true;
 }
 
+/* The device disk_read_on()/disk_write_on() are working on, for the block
+ * cache's fill callback. Only touched with g_disk_lock held. */
+static const block_device_t *g_io_target_device;
+static uint32_t              g_io_target_index;
+
+static bool disk_read_raw_target(uint64_t lba, uint8_t *buffer, uint32_t sectors)
+{
+    const block_device_t *device = g_io_target_device;
+    io_stats_token_t t = io_stats_begin(device, g_io_target_index);
+    bool ok = device->read(lba, buffer, sectors);
+    io_stats_end(device, g_io_target_index, t, false, sectors, ok);
+    return ok;
+}
+
+static bool disk_on_io(uint32_t index, uint64_t lba, uint8_t *read_buffer,
+                       const uint8_t *write_buffer, uint32_t sectors)
+{
+    if (sectors == 0u) return true;
+    disk_scan_devices();
+    if (index >= g_detected_disk_count) return false;
+    const block_device_t *device  = g_detected_disks[index];
+    uint32_t              dev_idx = g_detected_disks_indices[index];
+    if ((read_buffer != NULL && device->read == NULL) ||
+        (write_buffer != NULL && device->write == NULL)) {
+        return false;
+    }
+    spinlock_lock(&g_disk_lock);
+    if (device->select_device)
+        device->select_device(dev_idx);
+    bool ok;
+    uint64_t key = disk_cache_key(device, dev_idx);
+    if (read_buffer != NULL) {
+        g_io_target_device = device;
+        g_io_target_index = dev_idx;
+        ok = block_cache_read(key, lba, read_buffer, sectors, disk_read_raw_target);
+    } else {
+        io_stats_token_t t = io_stats_begin(device, dev_idx);
+        ok = device->write(lba, write_buffer, sectors);
+        io_stats_end(device, dev_idx, t, true, sectors, ok);
+        /* Unconditional: a failed write may still have landed partially. */
+        block_cache_invalidate(key, lba, sectors);
+    }
+    /* Leave the boot disk selected, as everything else expects. */
+    if (g_current_block_device && g_current_block_device->select_device)
+        g_current_block_device->select_device(g_current_device_index);
+    spinlock_unlock(&g_disk_lock);
+    return ok;
+}
+
+bool disk_read_on(uint32_t index, uint64_t lba, uint8_t *buffer, uint32_t sectors)
+{
+    return buffer != NULL && disk_on_io(index, lba, buffer, NULL, sectors);
+}
+
+bool disk_write_on(uint32_t index, uint64_t lba, const uint8_t *buffer, uint32_t sectors)
+{
+    return buffer != NULL && disk_on_io(index, lba, NULL, buffer, sectors);
+}
+
 static bool disk_raw_io(uint32_t       index,
                         uint64_t       lba,
                         uint8_t       *read_buffer,

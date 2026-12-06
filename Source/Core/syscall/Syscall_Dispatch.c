@@ -1771,6 +1771,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 
         case SYSCALL_SYSTEM_SHUTDOWN: {
             extern void acpi_shutdown(void);
+            vfs_sync();   /* leave disk volumes marked clean */
             acpi_shutdown();
             set_syscall_result(saved_rsp, 0);
             break;
@@ -1785,6 +1786,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 
         case SYSCALL_SYSTEM_REBOOT: {
             extern void acpi_reboot(void);
+            vfs_sync();
             acpi_reboot();
             set_syscall_result(saved_rsp, 0);
             break;

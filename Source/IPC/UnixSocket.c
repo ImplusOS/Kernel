@@ -275,9 +275,9 @@ static void usock_release_passed(struct usock_passed p) {
         }
     } else if (p.kind == USOCK_PASS_INET) {
         syscall_socket_pass_release(p.h);
+    } else if (p.kind == USOCK_PASS_FILE) {
+        syscall_file_pass_drop(p.h);
     }
-    /* USOCK_PASS_FILE: the grant made at send time stays with the receiving
-     * processes until they exit, like any descriptor they never closed. */
 }
 
 /* Tear the endpoint down for good: the last holder has let go. Descriptors
@@ -1077,7 +1077,13 @@ static int usock_capture(int32_t global, unix_sock_t *peer,
         return 0;
     }
     if (syscall_file_get_status_flags(global) >= 0 || syscall_file_is_dir(global)) {
-        usock_grant_to_holders(peer, global, -1);
+        /* The message holds the slot itself until it is received or thrown
+         * away (syscall_file_pass_hold()), and only the process that receives
+         * it becomes an owner. It used to be granted to every holder of the
+         * receiving endpoint at send time instead, which kept each region
+         * Chromium passed alive in processes that never received it -- a
+         * /dev/shm file stays allocated while anyone owns a descriptor. */
+        if (syscall_file_pass_hold(global) < 0) return -1;
         out->kind = USOCK_PASS_FILE;
         out->h = global;
         out->status_flags = 0;
@@ -1220,9 +1226,8 @@ static int32_t usock_adopt(struct usock_passed p) {
         int32_t g = syscall_socket_pass_adopt(p.h);
         return g >= 0 ? g : -1;
     }
-    /* FILE: already granted at send time. */
-    (void)syscall_file_grant(p.h, self);
-    return p.h;
+    /* FILE: the message's hold becomes the receiver's claim. */
+    return syscall_file_pass_adopt(p.h, self) == 0 ? p.h : -1;
 }
 
 int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {

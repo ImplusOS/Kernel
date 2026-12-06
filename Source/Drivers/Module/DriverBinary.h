@@ -9,7 +9,7 @@
 #include "kernel/interfaces/vfs_file.h"
 
 #define DRIVER_API_VERSION_MAJOR 2u
-#define DRIVER_API_VERSION_MINOR 6u
+#define DRIVER_API_VERSION_MINOR 7u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -263,6 +263,30 @@ typedef struct {
     void (*io_outsw)(uint16_t port, const void *addr, uint32_t count);
 } driver_api_hal_t;
 
+/*
+ * Every disk, added in API 2.7. hw.disk_read/disk_write only reach the boot
+ * disk; these take a disk index -- the numbering of disk_get_info() and of
+ * the disk list userland sees (0 .. count()-1) -- and go through the same
+ * block cache and disk lock as the boot disk's I/O. lba and sectors are in
+ * 512-byte units whatever the medium's sector size (the block layer splits
+ * and bounces for 4Kn disks). Used by the ext2/3/4 driver, which mounts
+ * volumes on any disk under /mnt.
+ *   count : how many disks there are (the first call probes every transport)
+ *   info  : the disk's logical sector size, size in bytes and
+ *           DRIVER_DISK_FLAG_* bits; false past the last disk
+ */
+#define DRIVER_DISK_FLAG_BOOT     0x1u
+#define DRIVER_DISK_FLAG_WRITABLE 0x2u
+
+typedef struct {
+    uint32_t (*count)(void);
+    bool (*info)(uint32_t index, uint32_t *sector_size, uint64_t *total_bytes,
+                 uint32_t *flags);
+    bool (*read)(uint32_t index, uint64_t lba, uint8_t *buffer, uint32_t sector_count);
+    bool (*write)(uint32_t index, uint64_t lba, const uint8_t *buffer,
+                  uint32_t sector_count);
+} driver_api_disk_t;
+
 typedef struct {
     uint16_t version_major;
     uint16_t version_minor;
@@ -304,6 +328,9 @@ typedef struct {
     void (*serial_write_string)(const char *str);
     void (*serial_write_uint32)(uint32_t val);
     void (*pnp_notify)(const pnp_event_t *event);
+
+    /* API 2.7 (appended so older modules' offsets stay put). */
+    driver_api_disk_t disk;
 } driver_binary_t;
 
 /*

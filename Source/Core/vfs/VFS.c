@@ -71,7 +71,8 @@ bool vfs_set_default_fs(const char *fs_type) {
 
 bool vfs_set_default_fs_by_kind(vfs_media_kind_t kind) {
     for (int i = 0; i < g_vfs_driver_count; i++) {
-        if (g_vfs_drivers[i].media_kind == kind) {
+        if (g_vfs_drivers[i].media_kind == kind &&
+            g_vfs_drivers[i].prefix != NULL && g_vfs_drivers[i].prefix[0] == '\0') {
             g_default_fs = &g_vfs_drivers[i];
             return true;
         }
@@ -821,11 +822,20 @@ bool vfs_set_mode(const char *path, uint32_t mode)
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(path, candidates);
     for (int i = 0; i < n; i++) {
-        if (candidates[i]->set_mode && candidates[i]->set_mode(path, mode)) {
+        if (candidates[i]->set_mode && candidates[i]->set_mode(path, NULL, mode)) {
             return true;
         }
     }
     return false;
+}
+
+bool vfs_set_file_mode(vfs_file_t *file, uint32_t mode)
+{
+    if (file == NULL || file->fs_driver == NULL ||
+        file->fs_driver->set_mode == NULL) {
+        return false;
+    }
+    return file->fs_driver->set_mode(NULL, file, mode & 07777u);
 }
 
 int32_t vfs_get_mode(const char *path)
@@ -952,6 +962,15 @@ int32_t vfs_rename(const char *old_path, const char *new_path)
         return -5;
     }
     return 0;
+}
+
+void vfs_sync(void)
+{
+    for (int i = 0; i < g_vfs_driver_count; i++) {
+        if (g_vfs_drivers[i].sync != NULL) {
+            g_vfs_drivers[i].sync();
+        }
+    }
 }
 
 void vfs_time_now(vfs_timespec_t *out)

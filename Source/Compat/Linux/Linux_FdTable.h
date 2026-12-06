@@ -63,6 +63,12 @@ int lxfd_set_cloexec(int32_t ufd, int on);
 /* execve() succeeded: drop every close-on-exec user fd. `closer` is called for
  * each global that loses its last user fd. */
 void lxfd_exec_close_cloexec(void (*closer)(int32_t global));
+/* Whether the process whose address-space owner is `owner_pid` numbers its
+ * descriptors through a table here (every Linux program does from its first
+ * descriptor call on). Takes no lock, so it can be asked under the process
+ * table's lock; the answer can only change by that process's own calls,
+ * fork() or exit. */
+int lxfd_table_exists(int32_t owner_pid);
 
 /* Ascending walk of a process's user fds (for /proc/<pid>/fd). -1 to start,
  * -1 when done. Returns -2 if the process has no table (not a Linux process

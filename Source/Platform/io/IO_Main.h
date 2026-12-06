@@ -80,5 +80,10 @@ bool disk_get_info(uint32_t index, io_disk_info_t *out_info);
  * or of every disk together for SYSTEM_DISK_STATS_ALL; see IO_Stats.h.
  * False for an index past the last disk. */
 bool disk_get_stats(uint32_t index, system_disk_stats_t *out_stats);
+/* Disk `index` (the disk_get_info() numbering) through the block cache and
+ * under the disk lock, as disk_read()/disk_write() are for the boot disk.
+ * The driver-module disk API (DriverBinary.h, API 2.7) is these. */
+bool disk_read_on(uint32_t index, uint64_t lba, uint8_t *buffer, uint32_t sectors);
+bool disk_write_on(uint32_t index, uint64_t lba, const uint8_t *buffer, uint32_t sectors);
 bool disk_raw_read(uint32_t index, uint64_t lba, uint8_t *buffer, uint32_t sectors);
 bool disk_raw_write(uint32_t index, uint64_t lba, const uint8_t *buffer, uint32_t sectors);

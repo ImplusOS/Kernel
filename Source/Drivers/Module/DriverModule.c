@@ -332,6 +332,7 @@ typedef struct {
     uint8_t present;
     uint8_t loaded;
     uint8_t activating;
+    uint8_t declined_logged;
     char name[LOADED_FILE_NAME_MAX];
     const void *file_data;
     uint64_t file_size;
@@ -369,6 +370,27 @@ static uint8_t g_deferred_init_done = 0u;
  * locking (e.g. a per-module state machine + a mutex_t), not this
  * spinlock. */
 static spinlock_t g_modules_lock;
+
+/* API 2.7 disk table: disk_get_info() reduced to what a module needs. */
+static bool driver_disk_info(uint32_t index, uint32_t *sector_size,
+                             uint64_t *total_bytes, uint32_t *flags)
+{
+    io_disk_info_t info;
+    if (!disk_get_info(index, &info)) {
+        return false;
+    }
+    if (sector_size != NULL) {
+        *sector_size = info.sector_size != 0u ? info.sector_size : 512u;
+    }
+    if (total_bytes != NULL) {
+        *total_bytes = info.total_bytes;
+    }
+    if (flags != NULL) {
+        *flags = ((info.flags & IO_DISK_FLAG_BOOT) ? DRIVER_DISK_FLAG_BOOT : 0u) |
+                 ((info.flags & IO_DISK_FLAG_WRITABLE) ? DRIVER_DISK_FLAG_WRITABLE : 0u);
+    }
+    return true;
+}
 
 static const driver_binary_t g_driver_api = {
     .version_major = DRIVER_API_VERSION_MAJOR,
@@ -495,6 +517,12 @@ static const driver_binary_t g_driver_api = {
     .serial_write_string = serial_write_string,
     .serial_write_uint32 = serial_write_uint32,
     .pnp_notify = driver_module_pnp_notify,
+    .disk = {
+        .count = disk_get_count,
+        .info = driver_disk_info,
+        .read = disk_read_on,
+        .write = disk_write_on,
+    },
 };
 
 static module_state_t *driver_module_find_state(const char *name)
@@ -748,6 +776,15 @@ static bool driver_module_prepare(module_state_t *state)
         descriptor->version < DRIVER_DESCRIPTOR_VERSION ||
         descriptor->driver_api == NULL ||
         descriptor->kind == DEVICE_TYPE_UNKNOWN) {
+        /* A module declines when its hardware cannot exist here (PS/2 or
+         * the CMOS clock on arm64) or when it needs a newer driver API than
+         * this kernel's. Said once, or the latter just never appears. */
+        if (state->declined_logged == 0u) {
+            state->declined_logged = 1u;
+            serial_write_string("[driver] ");
+            serial_write_string(state->name);
+            serial_write_string(": not started (driver_module_init declined)\n");
+        }
         return false;
     }
 

@@ -1,4 +1,5 @@
 #include <string.h>
+#include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <math.h>
@@ -11,6 +12,7 @@
 #include "Core/vfs/VFS.h"
 #include "Core/vfs/DevFS.h"
 #include "Core/vfs/ProcFS.h"
+#include "Core/vfs/TmpFS.h"
 #include "kernel/config.h"
 #include "Core/process/ProcessManager.h"
 #include "Core/process/ProcessScheduler.h"
@@ -19,6 +21,7 @@
 #include "Core/syscall/Syscall_Clock.h"
 #include "Core/memory/SharedMemory.h"
 #include "IPC/UnixSocket.h"
+#include "Debug/serial/Serial.h"
 
 enum {
     FILE_MAX_FD = FILE_MAX_FD_CONFIG,
@@ -97,6 +100,10 @@ typedef struct {
     int32_t open_index;
     uint32_t status_flags;
     uint32_t descriptor_flags;
+    /* SCM_RIGHTS messages that carry this slot and have not been received
+     * yet (syscall_file_pass_hold()). While any are queued the slot outlives
+     * its last owner, with owner_pid -1 meaning "held by no process". */
+    uint32_t inflight;
     uint64_t extra_owners[FD_OWNER_WORDS];
 } kernel_file_t;
 
@@ -133,6 +140,11 @@ typedef struct {
      * fstatat with anything other than AT_FDCWD had to answer ENOTSUP without
      * it, which is how base::DeleteFile's directory walk failed in Chromium. */
     char path[FILE_DIR_PATH_MAX];
+    /* One entry read from the VFS and handed back unconsumed
+     * (syscall_file_unget_dir_dirent): getdents64 reads an entry before it
+     * knows whether it fits the caller's buffer, and must not lose it. */
+    uint8_t has_pending;
+    vfs_dirent_t pending;
 } kernel_dir_t;
 
 typedef struct {
@@ -356,6 +368,19 @@ static void open_file_cache_invalidate(kernel_open_file_t *file)
     file->cache_size = 0;
 }
 
+/* An open file's size is a copy taken at open(); on tmpfs another descriptor
+ * of the same file may have changed it since (tmpfs_file_size_now()). Bring
+ * the copy up to date before it is used as the file's size. */
+static void open_file_sync_size(kernel_open_file_t *file)
+{
+    uint32_t now;
+    if (file != NULL && tmpfs_file_size_now(&file->file, &now) &&
+        now != file->file.size) {
+        file->file.size = now;
+        open_file_cache_invalidate(file);
+    }
+}
+
 static int open_file_cache_refill(kernel_open_file_t *file, uint32_t offset)
 {
     if (file == NULL) {
@@ -450,6 +475,56 @@ static int fd_in_unix_hole(int32_t fd)
 
 static kernel_open_file_t *fd_open_file(int32_t fd);
 
+/* The table is system-wide, so "Too many open files" in one process is
+ * usually another process's doing. Say who holds the slots: the three
+ * biggest holders (main owner; a slot shared by fork or SCM_RIGHTS counts
+ * once, for its main owner), and the slots no process holds but a queued
+ * AF_UNIX message still carries. Rate-limited -- a full table fails every
+ * allocation until something closes. Caller holds g_file_table_lock. */
+static void report_table_full_locked(void)
+{
+    static uint32_t failures;
+    if (failures++ % 512u != 0u) {
+        return;
+    }
+    static uint16_t per_owner[OS_CONFIG_PROCESS_MAX_COUNT];
+    memset(per_owner, 0, sizeof(per_owner));
+    uint32_t used = 0, orphaned = 0, inflight = 0;
+    for (int32_t fd = 0; fd < FILE_MAX_FD; ++fd) {
+        if (g_files[fd].used == 0) {
+            continue;
+        }
+        ++used;
+        inflight += g_files[fd].inflight;
+        int32_t o = g_files[fd].owner_pid;
+        if (o < 0) {
+            ++orphaned;
+        } else if (o < (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) {
+            ++per_owner[o];
+        }
+    }
+    int32_t top[3] = {-1, -1, -1};
+    for (int32_t p = 0; p < (int32_t)OS_CONFIG_PROCESS_MAX_COUNT; ++p) {
+        if (per_owner[p] == 0u) continue;
+        for (int k = 0; k < 3; ++k) {
+            if (top[k] < 0 || per_owner[p] > per_owner[top[k]]) {
+                for (int m = 2; m > k; --m) top[m] = top[m - 1];
+                top[k] = p;
+                break;
+            }
+        }
+    }
+    char line[200];
+    snprintf(line, sizeof(line),
+             "[OS] [FILE] descriptor table full (%u failures): %u used, %u held only by "
+             "queued messages, %u in flight; top owners pid %d:%u pid %d:%u pid %d:%u\n",
+             failures, used, orphaned, inflight,
+             top[0], top[0] >= 0 ? per_owner[top[0]] : 0u,
+             top[1], top[1] >= 0 ? per_owner[top[1]] : 0u,
+             top[2], top[2] >= 0 ? per_owner[top[2]] : 0u);
+    serial_write_string(line);
+}
+
 static int32_t allocate_fd_locked(int32_t minimum, int32_t pid)
 {
     if (minimum < 0) {
@@ -464,6 +539,7 @@ static int32_t allocate_fd_locked(int32_t minimum, int32_t pid)
         }
         return fd;
     }
+    report_table_full_locked();
     return -1;
 }
 
@@ -506,6 +582,12 @@ static void release_fd_locked_for(int32_t fd, int32_t pid)
         }
     } else if (fd_extra_owner_test(&g_files[fd], pid)) {
         fd_extra_owner_clear(&g_files[fd], pid);
+        return;
+    }
+    if (g_files[fd].inflight != 0u) {
+        /* The last process let go, but a message on an AF_UNIX socket still
+         * carries it: the receiver becomes its owner. */
+        g_files[fd].owner_pid = -1;
         return;
     }
     release_fd_locked(fd);
@@ -686,6 +768,7 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
     }
 
     memcpy(&g_files[newfd], &g_files[oldfd], sizeof(g_files[newfd]));
+    g_files[newfd].inflight = 0u; /* the queued messages name oldfd */
     g_files[newfd].owner_pid = self_pid;
     memset(g_files[newfd].extra_owners, 0, sizeof(g_files[newfd].extra_owners));
     /* A reopen is an open(): the caller's flags decide the access mode and
@@ -907,6 +990,55 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
                                         uint64_t len, uint32_t *end_out)
 {
     *end_out = position;
+    uint32_t live_size;
+    if (tmpfs_file_size_now(&file->file, &live_size)) {
+        /* tmpfs: the contents are memory already, and another descriptor of
+         * the file can rewrite them at any time -- a cached copy here would
+         * go stale without notice. Read the file itself, to its size now. */
+        file->file.size = live_size;
+        open_file_cache_invalidate(file);
+        if (position >= live_size) {
+            return 0;
+        }
+        uint64_t to_read = (uint64_t)live_size - (uint64_t)position;
+        if (len < to_read) {
+            to_read = len;
+        }
+        if (to_read < FILE_READ_DIRECT_THRESHOLD) {
+            /* Through the cache buffer, as before: the caller's memory is
+             * touched outside the filesystem's lock. Kept only for this read. */
+            if (file->cache_data == NULL) {
+                file->cache_data = malloc(FILE_READ_CACHE_SIZE);
+                if (file->cache_data == NULL) {
+                    return (int64_t)OS_STATUS_LIMIT_REACHED;
+                }
+            }
+            if (!vfs_read_at(&file->file, position, file->cache_data,
+                             (uint32_t)to_read)) {
+                return (int64_t)OS_STATUS_IO_ERROR;
+            }
+            memcpy(buffer, file->cache_data, (size_t)to_read);
+            *end_out = position + (uint32_t)to_read;
+            return (int64_t)to_read;
+        }
+        uint64_t done = 0;
+        while (done < to_read) {
+            uint64_t chunk = to_read - done;
+            if (chunk > FILE_IO_CHUNK_SIZE) {
+                chunk = FILE_IO_CHUNK_SIZE;
+            }
+            if (!vfs_read_at(&file->file, position + (uint32_t)done,
+                             buffer + (size_t)done, (uint32_t)chunk)) {
+                break; /* truncated meanwhile: what was read stands */
+            }
+            done += chunk;
+        }
+        if (done == 0u) {
+            return (int64_t)OS_STATUS_IO_ERROR;
+        }
+        *end_out = position + (uint32_t)done;
+        return (int64_t)done;
+    }
     if (position >= file->file.size) {
         return 0;
     }
@@ -1043,6 +1175,7 @@ int64_t syscall_file_pread(int32_t fd, uint8_t *buffer, uint64_t len,
     if (file->file.fs_driver != NULL && file->file.fs_driver->dev_read != NULL) {
         return (int64_t)OS_STATUS_NOT_SUPPORTED;
     }
+    open_file_sync_size(file);
     if (len == 0 || position >= (uint64_t)file->file.size) {
         return 0;
     }
@@ -1146,6 +1279,7 @@ int64_t syscall_file_write(int32_t fd, const uint8_t *buffer, uint64_t len)
     }
     spinlock_lock(&file->io_lock);
     if ((g_files[fd].status_flags & FILE_O_APPEND) != 0u) {
+        open_file_sync_size(file);
         file->offset = file->file.size;
     }
     uint32_t write_start = file->offset;
@@ -1254,6 +1388,7 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
             base = (int64_t)file->offset;
             break;
         case FILE_SEEK_END:
+            open_file_sync_size(file);
             base = (int64_t)file->file.size;
             break;
         default:
@@ -1279,8 +1414,79 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
     return next;
 }
 
-/* Let `pid` use a file-table descriptor it did not open: what receiving one
- * over SCM_RIGHTS means. Same mechanism fork() uses to share a descriptor. */
+/* SCM_RIGHTS keeps what it carries alive by itself, the way a file
+ * reference in a queued skb does on Linux. Without that, a descriptor in
+ * flight lived only as long as some process still owned its slot: the sender
+ * closes its copy as soon as sendmsg() returns, and a receiver that held the
+ * same slot by inheritance can drop it before the message arrives -- an
+ * Electron renderer started with --no-zygote is forked from the browser
+ * holding all of the browser's descriptors and closes the close-on-exec ones
+ * at exec. The slot was then freed, the receiver was handed a dead number,
+ * and every /dev/shm region the browser sent it failed fcntl(F_GETFL) with
+ * EBADF (Discord's main window never rendered). */
+int32_t syscall_file_pass_hold(int32_t fd)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    int32_t rc = (int32_t)OS_STATUS_INVALID_ARG;
+    if (g_files[fd].used != 0) {
+        ++g_files[fd].inflight;
+        rc = 0;
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return rc;
+}
+
+/* The message carrying `fd` was received by `pid`: its hold becomes one of
+ * pid's claims on the slot. */
+int32_t syscall_file_pass_adopt(int32_t fd, int32_t pid)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || pid < 0) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    int32_t rc = (int32_t)OS_STATUS_INVALID_ARG;
+    if (g_files[fd].used != 0 && g_files[fd].inflight != 0u) {
+        --g_files[fd].inflight;
+        if (g_files[fd].owner_pid < 0) {
+            g_files[fd].owner_pid = pid;
+        } else if (g_files[fd].owner_pid != pid &&
+                   !fd_extra_owner_test(&g_files[fd], pid)) {
+            fd_extra_owner_set(&g_files[fd], pid);
+        }
+        rc = 0;
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return rc;
+}
+
+/* The message carrying `fd` is gone unreceived (its socket was destroyed, or
+ * the receiver had no room for it). */
+void syscall_file_pass_drop(int32_t fd)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD) {
+        return;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    if (g_files[fd].used != 0 && g_files[fd].inflight != 0u) {
+        --g_files[fd].inflight;
+        if (g_files[fd].inflight == 0u && g_files[fd].owner_pid < 0) {
+            release_fd_locked(fd);
+        }
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+}
+
+/* Let `pid` use a file-table descriptor it did not open. Same mechanism
+ * fork() uses to share a descriptor. */
 int32_t syscall_file_grant(int32_t fd, int32_t pid)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || pid < 0) {
@@ -2235,6 +2441,7 @@ int32_t syscall_file_dup(int32_t oldfd)
     }
 
     memcpy(&g_files[newfd], &g_files[oldfd], sizeof(g_files[newfd]));
+    g_files[newfd].inflight = 0u; /* the queued messages name oldfd */
     /* A dup is a new descriptor in the CALLING process, so it starts with
      * exactly one owner. Carrying the source's inherited-owner set over would
      * leave the copy attributed to whoever else held the original -- after
@@ -2311,7 +2518,10 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
     memset(inherited_owners, 0, sizeof(inherited_owners));
 
     if (g_files[newfd].used != 0) {
-        if (!fd_is_owned_by_current_process(newfd)) {
+        if (!fd_is_owned_by_current_process(newfd) ||
+            g_files[newfd].inflight != 0u) {
+            /* A slot a queued SCM_RIGHTS message names cannot be rebound
+             * under it: the receiver would get the new binding. */
             spinlock_unlock(&g_file_table_lock);
             irq_restore(irq_flags);
             return (int32_t)OS_STATUS_ACCESS_DENIED;
@@ -2324,6 +2534,7 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
     }
 
     memcpy(&g_files[newfd], &g_files[oldfd], sizeof(g_files[newfd]));
+    g_files[newfd].inflight = 0u; /* the queued messages name oldfd */
     /* A dup is a new descriptor in the CALLING process, so it starts with
      * exactly one owner. Carrying the source's inherited-owner set over would
      * leave the copy attributed to whoever else held the original -- after
@@ -2390,6 +2601,7 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
     }
 
     memcpy(&g_files[newfd], &g_files[oldfd], sizeof(g_files[newfd]));
+    g_files[newfd].inflight = 0u; /* the queued messages name oldfd */
     /* A dup is a new descriptor in the CALLING process, so it starts with
      * exactly one owner. Carrying the source's inherited-owner set over would
      * leave the copy attributed to whoever else held the original -- after
@@ -2611,6 +2823,7 @@ int64_t syscall_file_available(int32_t fd)
     if (g_files[fd].used == 1) {
         kernel_open_file_t *file = fd_open_file(fd);
         if (file == NULL) return (int64_t)OS_STATUS_FAULT;
+        open_file_sync_size(file);
         return file->offset < file->file.size ?
             (int64_t)(file->file.size - file->offset) : 0;
     }
@@ -2905,7 +3118,28 @@ int32_t syscall_file_get_dir_dirent(int32_t fd, vfs_dirent_t *out_entry)
         g_dirs[dir_index].used == 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
+    if (g_dirs[dir_index].has_pending != 0u) {
+        *out_entry = g_dirs[dir_index].pending;
+        g_dirs[dir_index].has_pending = 0u;
+        return 1;
+    }
     return vfs_readdir(g_dirs[dir_index].vfs_handle, out_entry);
+}
+
+int32_t syscall_file_unget_dir_dirent(int32_t fd, const vfs_dirent_t *entry)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_DIR ||
+        entry == NULL || !fd_is_owned_by_current_process(fd)) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    int32_t dir_index = g_files[fd].open_index;
+    if (dir_index < 0 || dir_index >= FILE_MAX_DIR_HANDLE ||
+        g_dirs[dir_index].used == 0 || g_dirs[dir_index].has_pending != 0u) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    g_dirs[dir_index].pending = *entry;
+    g_dirs[dir_index].has_pending = 1u;
+    return 0;
 }
 
 int32_t syscall_file_get_file_info(int32_t fd, vfs_file_t *file_out,
@@ -2934,6 +3168,7 @@ int32_t syscall_file_get_file_info(int32_t fd, vfs_file_t *file_out,
     if (file == NULL) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
+    open_file_sync_size(file);
     if (file_out != NULL) *file_out = file->file;
     if (writable_out != NULL) *writable_out = file->writable;
     return 0;
@@ -3098,6 +3333,44 @@ int32_t syscall_file_create_memfd(const char *name)
 }
 
 /* True when `fd` names a memfd, promoted to shared memory or not. */
+/* For diagnostics only: what kind of object global fd `fd` is, as a letter --
+ * 'f' file (tmpfs 't'), 'd' directory, 'r'/'w' pipe end, 'T' timerfd,
+ * 'm' memfd, 's' signalfd, '?' anything else in this table, 0 unused. */
+char syscall_file_debug_kind(int32_t fd, const char **prefix_out, uint32_t *size_out)
+{
+    if (prefix_out != NULL) *prefix_out = NULL;
+    if (size_out != NULL) *size_out = 0u;
+    if (fd < 0 || fd >= FILE_MAX_FD) {
+        return 0;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    char k = 0;
+    switch (g_files[fd].used) {
+    case 0: k = 0; break;
+    case FILE_USED_FILE: {
+        /* tmpfs by its share_map hook: a mounted driver is a copy, so its
+         * address never matches tmpfs_vfs_get_driver() (TmpFS.c). */
+        kernel_open_file_t *of = fd_open_file(fd);
+        const vfs_driver_t *drv = of != NULL ? of->file.fs_driver : NULL;
+        k = (drv != NULL && drv->share_map == tmpfs_share_mapping) ? 't' : 'f';
+        if (drv != NULL && prefix_out != NULL) *prefix_out = drv->prefix;
+        if (of != NULL && size_out != NULL) *size_out = of->file.size;
+        break;
+    }
+    case 2: k = 'r'; break;
+    case 3: k = 'w'; break;
+    case FILE_USED_DIR: k = 'd'; break;
+    case FILE_USED_TIMERFD: k = 'T'; break;
+    case FILE_USED_MEMFD: k = 'm'; break;
+    case FILE_USED_SIGNALFD: k = 's'; break;
+    default: k = '?'; break;
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return k;
+}
+
 int syscall_file_is_memfd(int32_t fd)
 {
     return fd >= 0 && fd < FILE_MAX_FD && g_files[fd].used == FILE_USED_MEMFD;

@@ -23,6 +23,14 @@ const vfs_driver_t *tmpfs_vfs_get_driver(void);
  * (or is empty, or too large) and the caller should use its normal path. */
 int32_t tmpfs_share_mapping(vfs_file_t *file, uint64_t length);
 
+/* The size of a tmpfs file as it is now; false if `file` is not on tmpfs.
+ * Every open file keeps its own vfs_file_t, size included, copied at open():
+ * on tmpfs another descriptor of the same file can grow or shrink it since.
+ * Chromium opens each shared-memory file read-write and read-only before it
+ * ftruncate()s the read-write one, and the read-only one -- the one a child
+ * process gets -- still said 0 bytes. */
+bool tmpfs_file_size_now(const vfs_file_t *file, uint32_t *size_out);
+
 /* Diagnostics (the out-of-memory report): bytes of file data tmpfs holds
  * itself (allocated capacity), the number of files, and in
  * *shared_bytes_out the size of the files mapped MAP_SHARED, whose bytes

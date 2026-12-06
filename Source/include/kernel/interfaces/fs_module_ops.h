@@ -102,6 +102,31 @@ typedef struct fs_module_ops {
     bool (*get_times)(const char *path, void *handle, vfs_times_t *out);
     bool (*set_times)(const char *path, void *handle,
                       const vfs_timespec_t *atime, const vfs_timespec_t *mtime);
+
+    /* ---- added with the ext2/3/4 module (all optional) ----
+     * Like get_times/set_times before them, appended and read without a
+     * size check: filesystem modules are built and staged with the kernel
+     * (driver API 2.7), so a module built against the shorter struct must
+     * not be loaded by this kernel. Each mirrors the vfs_driver_t hook of the same name (Core/vfs/
+     * vfs_types.h), with the module's handle in place of a vfs_file_t.
+     *   mount_prefix : where the bridge mounts the module; NULL or "" is the
+     *                  catch-all root the boot filesystems share. Paths
+     *                  reach the module whole, prefix included.
+     *   open         : a find_file() handle became an open(2) descriptor;
+     *                  paired with release(). A plain lookup (stat) never
+     *                  calls it, so it is where "this file is open" is known.
+     *   set_mode, get_mode : `handle` (non-NULL) or `path`.
+     *   sync         : make what was written durable and the volumes clean
+     *                  (sync(2), shutdown). */
+    const char *mount_prefix;
+    bool    (*open)(void *handle, uint64_t flags);
+    bool    (*symlink)(const char *target, const char *linkpath);
+    int32_t (*readlink)(const char *path, char *buf, uint32_t size);
+    bool    (*set_mode)(const char *path, void *handle, uint32_t mode);
+    int32_t (*get_mode)(const char *path, void *handle);
+    int32_t (*rename)(const char *old_path, const char *new_path);
+    int32_t (*creat_excl)(const char *path, const uint8_t *data, uint32_t size);
+    void    (*sync)(void);
 } fs_module_ops_t;
 
 /*

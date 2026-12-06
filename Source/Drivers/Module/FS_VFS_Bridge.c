@@ -5,6 +5,7 @@
 #include "Drivers/Module/DeviceRegistry.h"
 #include "Core/vfs/VFS.h"
 #include "kernel/interfaces/fs_module_ops.h"
+#include "Debug/serial/Serial.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -159,6 +160,15 @@ static uint32_t thunk_get_file_size(vfs_file_t *file)
     return open->state->ops->get_file_size(open->handle);
 }
 
+static bool thunk_open_file(vfs_file_t *file, uint64_t flags)
+{
+    fs_open_t *open = fs_open_of(file);
+    if (!open || !fs_bridge_ensure(open->state)) {
+        return false;
+    }
+    return open->state->ops->open == NULL || open->state->ops->open(open->handle, flags);
+}
+
 static bool thunk_close_file(vfs_file_t *file)
 {
     fs_open_t *open = fs_open_of(file);
@@ -243,6 +253,71 @@ static bool bridge_set_times(fs_bridge_state_t *state, const char *path,
     return state->ops->set_times(open != NULL ? NULL : path,
                                  open != NULL ? open->handle : NULL,
                                  atime, mtime);
+}
+
+static int32_t bridge_get_mode(fs_bridge_state_t *state, const char *path,
+                               vfs_file_t *file)
+{
+    fs_open_t *open = fs_open_of(file);
+    if (open != NULL) {
+        state = open->state;
+    } else if (file != NULL) {
+        return -1;
+    }
+    if (!fs_bridge_ensure(state) || state->ops->get_mode == NULL) {
+        return -1;
+    }
+    return state->ops->get_mode(open != NULL ? NULL : path,
+                                open != NULL ? open->handle : NULL);
+}
+
+static bool bridge_symlink(fs_bridge_state_t *state, const char *target,
+                           const char *linkpath)
+{
+    return fs_bridge_ensure(state) && state->ops->symlink &&
+           state->ops->symlink(target, linkpath);
+}
+
+static int32_t bridge_readlink(fs_bridge_state_t *state, const char *path,
+                               char *buf, uint32_t size)
+{
+    return (fs_bridge_ensure(state) && state->ops->readlink)
+               ? state->ops->readlink(path, buf, size) : -1;
+}
+
+static bool bridge_set_mode(fs_bridge_state_t *state, const char *path,
+                            vfs_file_t *file, uint32_t mode)
+{
+    fs_open_t *open = fs_open_of(file);
+    if (open != NULL) {
+        state = open->state;
+    } else if (file != NULL) {
+        return false;
+    }
+    return fs_bridge_ensure(state) && state->ops->set_mode &&
+           state->ops->set_mode(open != NULL ? NULL : path,
+                                open != NULL ? open->handle : NULL, mode);
+}
+
+static int32_t bridge_rename(fs_bridge_state_t *state, const char *old_path,
+                             const char *new_path)
+{
+    return (fs_bridge_ensure(state) && state->ops->rename)
+               ? state->ops->rename(old_path, new_path) : VFS_RENAME_NOT_MINE;
+}
+
+static int32_t bridge_creat_excl(fs_bridge_state_t *state, const char *path,
+                                 const uint8_t *data, uint32_t size)
+{
+    return (fs_bridge_ensure(state) && state->ops->creat_excl)
+               ? state->ops->creat_excl(path, data, size) : -5;
+}
+
+static void bridge_sync(fs_bridge_state_t *state)
+{
+    if (fs_bridge_ensure(state) && state->ops->sync) {
+        state->ops->sync();
+    }
 }
 
 static bool bridge_creat(fs_bridge_state_t *state, const char *path)
@@ -334,9 +409,24 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
                                    const vfs_timespec_t *a,                          \
                                    const vfs_timespec_t *m)                          \
     { return bridge_set_times(&g_fs_bridges[id], p, f, a, m); }                      \
+    static int32_t tag##_get_mode(const char *p, vfs_file_t *f)                    \
+    { return bridge_get_mode(&g_fs_bridges[id], p, f); }                             \
+    static bool    tag##_symlink(const char *t, const char *l)                      \
+    { return bridge_symlink(&g_fs_bridges[id], t, l); }                              \
+    static int32_t tag##_readlink(const char *p, char *b, uint32_t n)               \
+    { return bridge_readlink(&g_fs_bridges[id], p, b, n); }                          \
+    static bool    tag##_set_mode(const char *p, vfs_file_t *f, uint32_t m)         \
+    { return bridge_set_mode(&g_fs_bridges[id], p, f, m); }                          \
+    static int32_t tag##_rename(const char *o, const char *n)                       \
+    { return bridge_rename(&g_fs_bridges[id], o, n); }                               \
+    static int32_t tag##_creat_excl(const char *p, const uint8_t *d, uint32_t n)    \
+    { return bridge_creat_excl(&g_fs_bridges[id], p, d, n); }                        \
+    static void    tag##_sync(void)                                                 \
+    { bridge_sync(&g_fs_bridges[id]); }                                              \
     static void    tag##_install_vfs(void)                                          \
     {                                                                              \
         fs_bridge_state_t *s = &g_fs_bridges[id];                                   \
+        const fs_module_ops_t *o = s->ops;                                          \
         s->vfs.fs_type    = s->ops ? s->ops->fs_type : #tag;                        \
         s->vfs.prefix     = NULL;                                                   \
         s->vfs.media_kind = s->ops ? s->ops->media_kind : VFS_MEDIA_KIND_UNKNOWN;   \
@@ -359,6 +449,16 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.get_case_sensitive = tag##_get_case_sensitive;                       \
         s->vfs.get_times      = tag##_get_times;                                    \
         s->vfs.set_times      = tag##_set_times;                                    \
+        /* Hooks whose mere presence tells the VFS what this filesystem can     \
+         * do (vfs_dir_takes_symlinks(), ...): only when the module has them. */\
+        s->vfs.open_file  = (o && o->open)       ? thunk_open_file     : NULL;      \
+        s->vfs.get_mode   = (o && o->get_mode)   ? tag##_get_mode      : NULL;      \
+        s->vfs.symlink    = (o && o->symlink)    ? tag##_symlink       : NULL;      \
+        s->vfs.readlink   = (o && o->readlink)   ? tag##_readlink      : NULL;      \
+        s->vfs.set_mode   = (o && o->set_mode)   ? tag##_set_mode      : NULL;      \
+        s->vfs.rename     = (o && o->rename)     ? tag##_rename        : NULL;      \
+        s->vfs.creat_excl = (o && o->creat_excl) ? tag##_creat_excl    : NULL;      \
+        s->vfs.sync       = (o && o->sync)       ? tag##_sync          : NULL;      \
     }
 
 FS_BRIDGE_DEFINE_ENTRY(fs_slot0, 0)
@@ -451,9 +551,23 @@ bool fs_bridge_mount_all(void)
                 continue;
             }
 
-            if (vfs_mount("", &st->vfs)) {
+            /* A module with its own prefix (the ext driver's /mnt) gets
+             * that subtree; vfs_set_default_fs_by_kind() below only ever
+             * picks the root among the catch-all mounts. */
+            const char *prefix = (st->ops->mount_prefix != NULL)
+                                     ? st->ops->mount_prefix : "";
+            /* One line per filesystem at boot: which module serves which
+             * part of the namespace is otherwise invisible. */
+            serial_write_string("[fs] ");
+            serial_write_string(st->ops->fs_type != NULL ? st->ops->fs_type : st->name);
+            serial_write_string(" at ");
+            serial_write_string(prefix[0] != '\0' ? prefix : "/ (root candidate)");
+            if (vfs_mount(prefix, &st->vfs)) {
                 st->mounted = true;
                 any = true;
+                serial_write_string("\n");
+            } else {
+                serial_write_string(": not mounted, the VFS mount table is full\n");
             }
         }
     }

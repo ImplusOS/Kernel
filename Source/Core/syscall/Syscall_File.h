@@ -93,6 +93,9 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events);
 uint32_t syscall_file_ready_seq(int32_t fd);
 int32_t syscall_file_register_dir(const char *path);
 int32_t syscall_file_get_dir_dirent(int32_t fd, vfs_dirent_t *out_entry);
+/* Hand back the entry the last get_dir_dirent() returned, unconsumed: the
+ * next call returns it again. One entry deep. */
+int32_t syscall_file_unget_dir_dirent(int32_t fd, const vfs_dirent_t *entry);
 /* The path a directory fd was opened on, so the Linux compat layer can turn
  * openat(dirfd, "relative", ...) into an absolute path. 0 on success. */
 int32_t syscall_file_get_dir_path(int32_t fd, char *out, uint32_t size);
@@ -121,6 +124,10 @@ int32_t syscall_file_timerfd_gettime(int32_t fd,
                                      uint64_t *it_interval_sec_out,
                                      uint64_t *it_interval_nsec_out);
 int32_t syscall_file_create_memfd(const char *name);
+/* Diagnostics: a letter for the kind of global fd `fd` ('f' file, 't' tmpfs
+ * file, 'd' dir, 'r'/'w' pipe, 'T' timerfd, 'm' memfd, 's' signalfd), 0 if
+ * unused; for a file also its mount prefix and size. */
+char syscall_file_debug_kind(int32_t fd, const char **prefix_out, uint32_t *size_out);
 /* True when `fd` names a memfd, promoted to shared memory or not. */
 int syscall_file_is_memfd(int32_t fd);
 /* Shared-memory handle backing an shm-promoted memfd, or -1. */
@@ -179,6 +186,11 @@ int     syscall_file_mmap_identity(int32_t handle, uint64_t *mount_out,
 int syscall_file_is_dir(int32_t fd);
 /* Give another process a claim on a file-table descriptor (SCM_RIGHTS). */
 int32_t syscall_file_grant(int32_t fd, int32_t pid);
+/* SCM_RIGHTS: a queued message's own reference on a file-table slot. hold at
+ * send, then exactly one of adopt (received by pid) or drop (discarded). */
+int32_t syscall_file_pass_hold(int32_t fd);
+int32_t syscall_file_pass_adopt(int32_t fd, int32_t pid);
+void syscall_file_pass_drop(int32_t fd);
 /* Ascending walk of a process's open descriptors; -1 to start, -1 when done.
  * Backs /proc/<pid>/fd -- see the definition. */
 int32_t syscall_file_next_open_fd(int32_t pid, int32_t after);

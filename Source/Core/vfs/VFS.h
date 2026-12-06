@@ -30,8 +30,10 @@ bool vfs_set_default_fs_for_file(const char *path,
  * kernel/interfaces/vfs_types.h. This is the boot-time selection path
  * kernel_main.c should use; vfs_set_default_fs(name) below remains only
  * for callers that already have a specific driver name in hand (e.g. a
- * POSIX-style mount(2) by filesystem name). Returns false if no mounted
- * driver reports that media kind. */
+ * POSIX-style mount(2) by filesystem name). Only catch-all ("") mounts
+ * are candidates: a filesystem mounted under its own prefix (the ext driver
+ * at /mnt) never becomes the root. Returns false if no such mounted driver
+ * reports that media kind. */
 bool vfs_set_default_fs_by_kind(vfs_media_kind_t kind);
 bool vfs_find_file(const char *path, vfs_file_t *out_file);
 /* Fold "//", "." and ".." out of an absolute path in place (lexically). */
@@ -97,10 +99,16 @@ int32_t vfs_readlink(const char *path, char *buf, uint32_t size);
  * caller should then use its own default. */
 bool vfs_set_mode(const char *path, uint32_t mode);
 int32_t vfs_get_mode(const char *path);
+/* fchmod(2): the same for an open file; false when its filesystem keeps no
+ * modes (or `file` belongs to no filesystem, a memfd). */
+bool vfs_set_file_mode(vfs_file_t *file, uint32_t mode);
 /* The same for an open file (fstat), -1 when its filesystem keeps none. */
 int32_t vfs_get_file_mode(vfs_file_t *file);
 /* rename(2): 0 or a negative errno. */
 int32_t vfs_rename(const char *old_path, const char *new_path);
+/* sync(2): every mounted filesystem's vfs_driver_t::sync. Also run before
+ * power-off and reboot, so disk volumes are left marked clean. */
+void vfs_sync(void);
 
 /* Someone that keeps copies of file bytes outside the filesystem -- FileMap's
  * page cache shared between processes -- and so has to hear when a file's

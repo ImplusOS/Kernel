@@ -309,6 +309,23 @@ static bool tmpfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     return true;
 }
 
+/* A vfs_file_t's driver_data is its slot. Bit 0 says open_file() counted
+ * this vfs_file_t in the slot's open_count, so that close_file() undoes
+ * exactly the opens that were counted. A lookup is closed as well: the VFS
+ * hands every vfs_find_file() result back to close_file() when it is done
+ * with it (FS_VFS_Bridge allocates in find_file, and its close frees that),
+ * and vfs_unlink() looks its victim up first. That close used to take one
+ * real open off the count, so an unlinked file was freed while a descriptor
+ * still had it open -- Chromium's shared memory is a /dev/shm file opened
+ * read-write and read-only and then unlinked, and every Electron child it
+ * started mapped zeros for the pseudonymization salt and died on a CHECK. */
+#define TMPFS_OPENED_TAG ((uintptr_t)1u)
+
+static tmpfs_slot_t *tmpfs_slot_of(const vfs_file_t *file)
+{
+    return (tmpfs_slot_t *)((uintptr_t)file->driver_data & ~TMPFS_OPENED_TAG);
+}
+
 /* Forward declaration for tmpfs_vfs_get_mode() */
 static bool tmpfs_is_dir_locked(const char *path);
 static void tmpfs_free_slot_locked(tmpfs_slot_t *slot);
@@ -480,7 +497,7 @@ static bool tmpfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
     if (file == NULL || file->driver_data == NULL || buffer == NULL) {
         return false;
     }
-    tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+    tmpfs_slot_t *slot = tmpfs_slot_of(file);
     spinlock_lock(&g_tmpfs_lock);
     if (offset > slot->size || size > slot->size - offset) {
         spinlock_unlock(&g_tmpfs_lock);
@@ -554,7 +571,7 @@ static bool tmpfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
     if (file == NULL || file->driver_data == NULL) {
         return false;
     }
-    tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+    tmpfs_slot_t *slot = tmpfs_slot_of(file);
     vfs_timespec_t now;
     vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
@@ -616,7 +633,7 @@ static bool tmpfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
     if (file == NULL || file->driver_data == NULL) {
         return false;
     }
-    tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+    tmpfs_slot_t *slot = tmpfs_slot_of(file);
     vfs_timespec_t now;
     vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
@@ -648,9 +665,27 @@ static bool tmpfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
     return true;
 }
 
+/* The slot's size, for a vfs_file_t known to be tmpfs's. */
+static bool tmpfs_slot_size_now(const vfs_file_t *file, uint32_t *size_out)
+{
+    if (file == NULL || file->driver_data == NULL) {
+        return false;
+    }
+    const tmpfs_slot_t *slot = tmpfs_slot_of(file);
+    spinlock_lock(&g_tmpfs_lock);
+    const bool ok = slot->in_use != 0u && slot->is_dir == 0u;
+    if (ok && size_out != NULL) {
+        *size_out = slot->size;
+    }
+    spinlock_unlock(&g_tmpfs_lock);
+    return ok;
+}
+
 static uint32_t tmpfs_vfs_get_file_size(vfs_file_t *file)
 {
-    return file != NULL ? file->size : 0u;
+    uint32_t size = file != NULL ? file->size : 0u;
+    (void)tmpfs_slot_size_now(file, &size);
+    return size;
 }
 
 static bool tmpfs_vfs_creat(const char *path)
@@ -753,16 +788,25 @@ static bool tmpfs_vfs_mkdir(const char *path)
 }
 
 /* chmod(2), and the mode mkdir(2)/open(O_CREAT) asked for -- the VFS create
- * hooks carry no mode, so the syscall layer applies it here afterwards. */
-static bool tmpfs_vfs_set_mode(const char *path, uint32_t mode)
+ * hooks carry no mode, so the syscall layer applies it here afterwards.
+ * fchmod(2) comes with the open file instead of a path. */
+static bool tmpfs_vfs_set_mode(const char *path, vfs_file_t *file, uint32_t mode)
 {
-    if (!tmpfs_path_ok(path)) {
+    if (file == NULL && !tmpfs_path_ok(path)) {
         return false;
     }
     vfs_timespec_t now;
     vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
-    tmpfs_slot_t *slot = tmpfs_find_locked(path);
+    tmpfs_slot_t *slot;
+    if (file != NULL) {
+        slot = tmpfs_slot_of(file);
+        if (slot != NULL && slot->in_use == 0u) {
+            slot = NULL; /* unlinked since it was opened */
+        }
+    } else {
+        slot = tmpfs_find_locked(path);
+    }
     if (slot != NULL) {
         slot->mode = mode & 07777u;
         slot->times.ctime = now;
@@ -774,7 +818,7 @@ static bool tmpfs_vfs_set_mode(const char *path, uint32_t mode)
 static int32_t tmpfs_vfs_get_mode(const char *path, vfs_file_t *file)
 {
     if (file != NULL) {
-        tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+        tmpfs_slot_t *slot = tmpfs_slot_of(file);
         if (slot == NULL) {
             return -1;
         }
@@ -959,10 +1003,11 @@ static bool tmpfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
     if (file == NULL || file->driver_data == NULL) {
         return true;
     }
-    tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+    tmpfs_slot_t *slot = tmpfs_slot_of(file);
     spinlock_lock(&g_tmpfs_lock);
-    if (slot->in_use) {
+    if (slot->in_use && ((uintptr_t)file->driver_data & TMPFS_OPENED_TAG) == 0u) {
         ++slot->open_count;
+        file->driver_data = (void *)((uintptr_t)slot | TMPFS_OPENED_TAG);
     }
     spinlock_unlock(&g_tmpfs_lock);
     return true;
@@ -999,7 +1044,11 @@ static bool tmpfs_vfs_close_file(vfs_file_t *file)
     if (file == NULL || file->driver_data == NULL) {
         return true;
     }
-    tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+    if (((uintptr_t)file->driver_data & TMPFS_OPENED_TAG) == 0u) {
+        return true; /* a lookup: nothing was counted for it */
+    }
+    tmpfs_slot_t *slot = tmpfs_slot_of(file);
+    file->driver_data = slot;
     spinlock_lock(&g_tmpfs_lock);
     if (slot->in_use && slot->open_count > 0u) {
         --slot->open_count;
@@ -1011,6 +1060,16 @@ static bool tmpfs_vfs_close_file(vfs_file_t *file)
     }
     spinlock_unlock(&g_tmpfs_lock);
     return true;
+}
+
+bool tmpfs_file_size_now(const vfs_file_t *file, uint32_t *size_out)
+{
+    /* Recognised by its share_map hook: see tmpfs_share_mapping(). */
+    if (file == NULL || file->fs_driver == NULL ||
+        file->fs_driver->share_map != tmpfs_share_mapping) {
+        return false;
+    }
+    return tmpfs_slot_size_now(file, size_out);
 }
 
 int32_t tmpfs_share_mapping(vfs_file_t *file, uint64_t length)
@@ -1028,7 +1087,7 @@ int32_t tmpfs_share_mapping(vfs_file_t *file, uint64_t length)
         file->driver_data == NULL) {
         return -1;
     }
-    tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+    tmpfs_slot_t *slot = tmpfs_slot_of(file);
     spinlock_lock(&g_tmpfs_lock);
     if (!slot->in_use || slot->is_dir || slot->is_symlink) {
         spinlock_unlock(&g_tmpfs_lock);
@@ -1171,7 +1230,7 @@ static bool tmpfs_vfs_get_times(const char *path, vfs_file_t *file,
                                 vfs_times_t *out)
 {
     if (file != NULL) {
-        tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+        tmpfs_slot_t *slot = tmpfs_slot_of(file);
         if (slot == NULL) {
             return false;
         }
@@ -1223,7 +1282,7 @@ static bool tmpfs_vfs_set_times(const char *path, vfs_file_t *file,
     vfs_timespec_t now;
     vfs_time_now(&now);
     if (file != NULL) {
-        tmpfs_slot_t *slot = (tmpfs_slot_t *)file->driver_data;
+        tmpfs_slot_t *slot = tmpfs_slot_of(file);
         if (slot == NULL) {
             return false;
         }

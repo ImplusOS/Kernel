@@ -91,7 +91,7 @@ enum {
     X64_timerfd_gettime = 287, X64_accept4 = 288, X64_signalfd4 = 289,
     X64_eventfd2 = 290, X64_epoll_create1 = 291, X64_dup3 = 292,
     X64_pipe2 = 293, X64_inotify_init1 = 294, X64_preadv = 295,
-    X64_pwritev = 296, X64_recvmmsg = 299, X64_prlimit64 = 302,
+    X64_pwritev = 296, X64_rt_tgsigqueueinfo = 297, X64_recvmmsg = 299, X64_prlimit64 = 302,
     X64_name_to_handle_at = 303, X64_syncfs = 306, X64_sendmmsg = 307,
     X64_setns = 308, X64_getcpu = 309, X64_sched_setattr = 314,
     X64_sched_getattr = 315, X64_renameat2 = 316, X64_seccomp = 317,

@@ -208,6 +208,53 @@ static void test_rename(const vfs_driver_t *drv)
     }
 }
 
+/* ---- opens, lookups and the size ------------------------------------ */
+
+/* Chromium's shared memory on Linux: open a /dev/shm file read-write and
+ * read-only, ftruncate the read-write one, unlink the name, write through
+ * the read-write one and close it, then hand the read-only one to a child.
+ * vfs_unlink() looks its victim up first and closes that lookup again, and
+ * the close used to take a real open off the count: the file was freed under
+ * the read-only descriptor. That descriptor also kept the size it saw at
+ * open(), 0. Every Electron child mapped zeros for its pseudonymization salt
+ * and died on a CHECK. */
+static void test_open_count(const vfs_driver_t *drv)
+{
+    const char *p = "/tmp/shm-region";
+    vfs_file_t rw, ro, lookup;
+    memset(&rw, 0, sizeof(rw));
+    memset(&ro, 0, sizeof(ro));
+    memset(&lookup, 0, sizeof(lookup));
+    EXPECT(drv->creat(p) && drv->find_file(p, &rw), "create region");
+    rw.fs_driver = drv;
+    EXPECT(drv->open_file(&rw, 2), "open read-write");
+    EXPECT(drv->find_file(p, &ro), "find region again");
+    ro.fs_driver = drv;
+    EXPECT(drv->open_file(&ro, 0), "open read-only");
+    EXPECT(drv->truncate(&rw, 4), "ftruncate");
+    uint32_t n = 0;
+    EXPECT(tmpfs_file_size_now(&ro, &n) && n == 4u, "read-only open sees size %u, want 4", n);
+    EXPECT(drv->get_file_size(&ro) == 4u, "get_file_size of the read-only open");
+
+    EXPECT(drv->find_file(p, &lookup), "lookup");
+    lookup.fs_driver = drv;
+    (void)drv->close_file(&lookup);          /* what vfs_unlink() does first */
+    EXPECT(drv->unlink(p), "unlink");
+    EXPECT(drv->write_at(&rw, 0, (const uint8_t *)"salt", 4), "write");
+    (void)drv->close_file(&rw);
+
+    char buf[4] = {0};
+    EXPECT(tmpfs_file_size_now(&ro, &n) && n == 4u, "unlinked file gone under the read-only open");
+    EXPECT(drv->read_at(&ro, 0, (uint8_t *)buf, 4) && memcmp(buf, "salt", 4) == 0,
+           "read-only open lost the contents");
+    EXPECT(tmpfs_share_mapping(&ro, 4) > 0, "MAP_SHARED of the read-only open");
+    (void)drv->close_file(&ro);
+    (void)drv->close_file(&ro);              /* a second close is a no-op */
+
+    vfs_file_t again;
+    EXPECT(!drv->find_file(p, &again), "unlinked name still found");
+}
+
 int main(void)
 {
     tmpfs_init();
@@ -315,6 +362,7 @@ int main(void)
     }
 
     test_rename(drv);
+    test_open_count(drv);
 
     if (g_pages_live != 0) {
         printf("FAIL %ld pages still allocated after unlinking every file\n", g_pages_live);

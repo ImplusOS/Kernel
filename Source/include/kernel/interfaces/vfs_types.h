@@ -112,11 +112,14 @@ typedef struct vfs_driver {
      *   set_mode : store `mode` (the low 12 bits) for an existing node.
      *   get_mode : the stored bits, or <0 when this filesystem has no node
      *              there -- the caller then falls back to its default.
-     *              `file` (an open file of this filesystem) when non-NULL,
-     *              else `path`: fstat(2) has only the open file.
+     * Both take `file` (an open file of this filesystem) when non-NULL, else
+     * `path`: fstat(2) and fchmod(2) have only the open file.
      * Chromium needs this: mkdtemp() creates its ProcessSingleton socket
-     * directory 0700 and then CHECK()s that stat() reports exactly 0700. */
-    bool (*set_mode)(const char *path, uint32_t mode);
+     * directory 0700 and then CHECK()s that stat() reports exactly 0700.
+     * And archive extractors (Rust's tar crate, as Discord's updater uses
+     * it) create a file 0644 and fchmod() it to its archived mode, which is
+     * how the program they unpacked gets its execute bits. */
+    bool (*set_mode)(const char *path, vfs_file_t *file, uint32_t mode);
     int32_t (*get_mode)(const char *path, vfs_file_t *file);
 
     /* Optional. Publish a file's bytes as shared pages so every mapping of
@@ -177,6 +180,13 @@ typedef struct vfs_driver {
      * that unpack into a staging directory and rename it into place failed
      * with EIO (Discord's updater, TODO_Discord_LinuxABI.md). */
     int32_t (*rename)(const char *old_path, const char *new_path);
+
+    /* Optional. Write back whatever this filesystem still holds and leave
+     * its volumes consistent on disk (marked clean). vfs_sync() calls it for
+     * every mounted filesystem: sync(2)/syncfs(2) and before power-off or
+     * reboot. A filesystem that writes through needs nothing here; the ext
+     * driver marks its volumes clean. */
+    void (*sync)(void);
 } vfs_driver_t;
 
 #define VFS_RENAME_NOT_MINE (-18)

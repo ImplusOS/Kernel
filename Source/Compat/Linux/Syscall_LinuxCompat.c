@@ -1270,6 +1270,8 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_EPOLL_WAIT   232u
 #define LINUX_SYS_EPOLL_CTL    233u
 #define LINUX_SYS_TGKILL       234u
+#define LINUX_SYS_RT_SIGQUEUEINFO   129u
+#define LINUX_SYS_RT_TGSIGQUEUEINFO 297u
 #define LINUX_SYS_OPENAT       257u
 #define LINUX_SYS_NEWFSTATAT   262u
 #define LINUX_SYS_SET_ROBUST_LIST 273u
@@ -3092,7 +3094,9 @@ static int64_t linux_apply_root(char *path, uint64_t capacity)
 
 static int linux_path_may_hold_links(const char *p)
 {
-    static const char *const roots[] = { "/tmp", "/run", "/var", "/dev/shm" };
+    /* /mnt: the ext2/3/4 volumes (Drivers/FileSystem/ExtFS), which carry
+     * real symbolic links -- a Linux root filesystem is full of them. */
+    static const char *const roots[] = { "/tmp", "/run", "/var", "/dev/shm", "/mnt" };
     for (uint32_t i = 0u; i < sizeof(roots) / sizeof(roots[0]); ++i) {
         uint64_t n = strlen(roots[i]);
         if (strncmp(p, roots[i], n) == 0 && (p[n] == '/' || p[n] == '\0')) {
@@ -3732,6 +3736,20 @@ static int64_t linux_fill_stat_for_fd_node(int32_t fd, linux_stat64_t *st,
         st->st_mode = LINUX_S_IFREG | 0x1A4u;
         return 0;
     }
+    /* An untouched 0/1/2 is the console (written to the serial port). It has
+     * no table entry, so it used to be EBADF here -- which Electron reads as
+     * "stdio is closed" and answers by freopen()ing all three onto /dev/null
+     * (FixStdioStreams), so nothing an Electron program such as Discord
+     * logs, nor the translator's strace, reached the serial log. Report it
+     * as /dev/console (5:1): a character device that is not a tty (TCGETS on
+     * it is ENOTTY, linux_ioctl_tty()), like /dev/null. Node.js then writes
+     * console.log() to it with plain write()s. */
+    if (syscall_file_std_is_console(fd)) {
+        linux_stat_fill_common_ino(st, 0, 0x434F4E534F4C4500ULL + (uint64_t)(uint32_t)fd);
+        st->st_mode = LINUX_S_IFCHR | 0x190u; /* crw--w---- */
+        st->st_rdev = 0x0501u;
+        return 0;
+    }
     return LINUX_EBADF;
 }
 
@@ -3795,6 +3813,13 @@ static int64_t linux_getdents64(int32_t fd, uint64_t buf_ptr, uint64_t count)
             (uint16_t)((offsetof(linux_dirent64_t, d_name) + name_len + 1u + 7u) &
                        ~7ULL);
         if (written + reclen > count) {
+            /* Already read from the directory: put it back for the next
+             * call (it used to be dropped -- one name lost per buffer a
+             * listing filled). Not even one entry fits: EINVAL, as Linux. */
+            (void)syscall_file_unget_dir_dirent(fd, &entry);
+            if (written == 0u) {
+                return LINUX_EINVAL;
+            }
             break;
         }
         linux_dirent64_t d;
@@ -5162,6 +5187,37 @@ static int64_t linux_readlink_common(const char *path, uint64_t buf,
     return (int64_t)len; /* readlink() does NOT NUL-terminate the buffer. */
 }
 
+/* Does directory `path` hold anything besides "." and ".."? */
+static bool linux_dir_has_entries(const char *path)
+{
+    int32_t h = vfs_opendir(path);
+    if (h < 0) {
+        return false;
+    }
+    bool any = false;
+    vfs_dirent_t e;
+    while (vfs_readdir(h, &e) > 0) {
+        if (strcmp(e.name, ".") != 0 && strcmp(e.name, "..") != 0) {
+            any = true;
+            break;
+        }
+    }
+    (void)vfs_closedir(h);
+    return any;
+}
+
+/* unlink/rmdir through the VFS, whose remove hook only says yes or no:
+ * a directory that is still populated is ENOTEMPTY, not EIO (rm -r, rmdir
+ * and "rmdir --ignore-fail-on-non-empty" tell those apart). */
+static int64_t linux_remove_path(const char *path)
+{
+    int64_t rc = (int64_t)syscall_file_unlink(path);
+    if (rc < 0 && linux_dir_has_entries(path)) {
+        return LINUX_ENOTEMPTY;
+    }
+    return rc;
+}
+
 /* unlink(2)/unlinkat(2) on an absolute path. syscall_file_unlink() reports
  * every failure as EIO, including "there was nothing there" -- and callers do
  * read the errno: Chromium's ProcessSingleton removes stale lock files before
@@ -5171,7 +5227,7 @@ static int64_t linux_unlink_resolved(const char *path)
     if (!linux_path_exists(path)) {
         return LINUX_ENOENT;
     }
-    return (int64_t)syscall_file_unlink(path);
+    return linux_remove_path(path);
 }
 
 /* mkdir(2)/open(O_CREAT) carry a mode the VFS create hooks cannot take, so it
@@ -5182,7 +5238,8 @@ static void linux_apply_create_mode(const char *path, uint64_t mode)
     (void)vfs_set_mode(path, (uint32_t)(mode & 07777u));
 }
 
-/* symlink(2) / symlinkat(2). Only the writable tmpfs trees can hold links;
+/* symlink(2) / symlinkat(2). Only filesystems with a symlink hook can hold
+ * links -- the writable tmpfs trees and ext2/3/4 volumes under /mnt;
  * everywhere else this reports EPERM, which is what Linux returns for a
  * filesystem that does not support them. */
 static int64_t linux_symlink_at(uint64_t target_ptr, uint64_t dirfd,
@@ -5230,6 +5287,53 @@ static int64_t linux_readlinkat(uint64_t dirfd, uint64_t path_ptr,
     rc = linux_resolve_at(dirfd, path, sizeof(path));
     if (rc < 0) return rc;
     return linux_readlink_common(path, buf, bufsiz);
+}
+
+/* chmod(2) / fchmodat(2). Both follow a symlink in the last component (the
+ * link itself has no mode of its own on Linux). */
+#define LINUX_AT_FDCWD_U64 ((uint64_t)(int64_t)LINUX_AT_FDCWD)
+
+static int64_t linux_chmod_at(uint64_t dirfd, uint64_t path_ptr, uint64_t mode)
+{
+    char path[256];
+    int64_t rc = linux_copy_cstring(path, sizeof(path),
+                                    (const char *)(uintptr_t)path_ptr);
+    if (rc < 0) return rc;
+    rc = linux_resolve_at(dirfd, path, sizeof(path));
+    if (rc == 0) {
+        rc = linux_follow_links(path, sizeof(path), 1);
+    }
+    if (rc < 0) return rc;
+    if (vfs_set_mode(path, (uint32_t)(mode & 07777u))) {
+        return 0;
+    }
+    return linux_path_exists(path) ? 0 : LINUX_ENOENT;
+}
+
+/* fchmod(2). It used to succeed without doing anything, as nothing tied a
+ * descriptor to its node's mode. Archive extractors depend on it: Rust's
+ * tar crate creates each file 0644 and fchmod()s it to the archived mode
+ * afterwards, so Discord's updater unpacked its Electron host without the
+ * execute bit and the launcher then rejected the install ("Bootstrap
+ * installed no usable host"). */
+static int64_t linux_fchmod(int32_t fd, uint64_t mode)
+{
+    vfs_file_t vf;
+    if (syscall_file_get_file_info(fd, &vf, NULL) == 0) {
+        (void)vfs_set_file_mode(&vf, (uint32_t)(mode & 07777u));
+        return 0;
+    }
+    char path[256];
+    if (syscall_file_is_dir(fd) &&
+        syscall_file_get_dir_path(fd, path, sizeof(path)) == 0) {
+        (void)vfs_set_mode(path, (uint32_t)(mode & 07777u));
+        return 0;
+    }
+    /* Sockets, pipes, eventfds...: Linux changes the anonymous inode's mode,
+     * which nothing here keeps. Anything else is not a descriptor. */
+    linux_stat64_t st;
+    vfs_times_t times;
+    return linux_fill_stat_for_fd(fd, &st, &times);
 }
 
 /* struct statx / struct statx_timestamp, matching the Linux uapi layout
@@ -5300,9 +5404,14 @@ static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
         int64_t rc = linux_copy_cstring(path, sizeof(path),
                                         (const char *)(uintptr_t)path_ptr);
         if (rc < 0) return rc;
+        /* Like newfstatat(): the last component is followed unless the
+         * caller asked for the link itself. statx() used to return the link
+         * for every call, so Rust's fs::metadata() -- which is statx() --
+         * reported a symlink to a file as neither a file nor a directory. */
         rc = linux_resolve_at(dirfd, path, sizeof(path));
-        if (rc < 0) return rc;
-        rc = linux_resolve_path(path, sizeof(path));
+        if (rc == 0 && (flags & LINUX_AT_SYMLINK_NOFOLLOW) == 0u) {
+            rc = linux_follow_links(path, sizeof(path), 1);
+        }
         if (rc < 0) return rc;
 
         rc = linux_fill_stat_for_path(path, &st, &times);
@@ -6346,8 +6455,15 @@ static int64_t linux_prctl_ext(uint64_t option, uint64_t arg2, uint64_t arg3,
         case 42u:  /* PR_GET_THP_DISABLE  */
         case 24u:  /* PR_CAPBSET_DROP     */
         case 47u:  /* PR_CAP_AMBIENT      */
-        case 45u:  /* PR_SET_PTRACER      */
-        case 53u:  /* PR_SET_VMA (naming anon mappings) */
+        case 45u:  /* PR_SET_FP_MODE      */
+        case 53u:  /* PR_SET_SPECULATION_CTRL */
+        /* PR_SET_PTRACER ('Yama'): there is no ptrace scope to widen. It was
+         * ENOTSUP, which crashpad logs from every Electron/Chromium process
+         * ("crashpad_client_linux.cc: prctl: Operation not supported"). */
+        case 0x59616D61u:
+        /* PR_SET_VMA ('SVMA', naming anonymous mappings), which V8 and
+         * PartitionAlloc call for every region they reserve. */
+        case 0x53564D41u:
         case 59u:  /* PR_SET_SYSCALL_USER_DISPATCH */
         case 65u:  /* PR_GET_AUXV via prctl on newer kernels (accept, no-op) */
             return 0;
@@ -7195,7 +7311,10 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
         case LINUX_SYS_SCHED_SETAFFINITY:
             lx_pid_in(&a[0]);
             return 0;
-        case LINUX_SYS_TGKILL:
+        case LINUX_SYS_RT_SIGQUEUEINFO:
+            lx_pid_in(&a[0]);
+            return 0;
+        case LINUX_SYS_TGKILL: case LINUX_SYS_RT_TGSIGQUEUEINFO:
             lx_pid_in(&a[0]);
             lx_pid_in(&a[1]);
             return 0;
@@ -8036,7 +8155,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 result = LINUX_ENOTDIR;
                 break;
             }
-            result = (int64_t)syscall_file_unlink(path);
+            result = linux_remove_path(path);
             break;
         }
 
@@ -8283,6 +8402,51 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
         case LINUX_SYS_EPOLL_CTL:
             result = linux_epoll_ctl(arg1, arg2, arg3, arg4);
             break;
+
+        /* rt_tgsigqueueinfo(2) is tgkill(2) with a caller-built siginfo,
+         * rt_sigqueueinfo(2) kill(2) with one. Only the signal is delivered
+         * (no siginfo is queued with a signal here). They were ENOSYS, and
+         * crashpad re-raises every crash signal with rt_tgsigqueueinfo()
+         * once it has taken its dump -- and _exit(191)s when that fails, so
+         * each crashed Electron/Chromium child was reported as "exit code
+         * 191" instead of by the signal that killed it. */
+        case LINUX_SYS_RT_SIGQUEUEINFO:
+        case LINUX_SYS_RT_TGSIGQUEUEINFO: {
+            const bool tg = num == LINUX_SYS_RT_TGSIGQUEUEINFO;
+            int32_t si_head[3]; /* si_signo, si_errno, si_code */
+            if (copy_from_user(si_head, (const void *)(uintptr_t)(tg ? arg4 : arg3),
+                               sizeof(si_head)) != 0u) {
+                result = LINUX_EFAULT;
+                break;
+            }
+            int32_t signum = (int32_t)(tg ? arg3 : arg2);
+            if (signum < 0 || signum >= (int32_t)PROCESS_SIGNAL_MAX) {
+                result = LINUX_EINVAL;
+                break;
+            }
+            int32_t target = (int32_t)arg1;
+            if (tg) {
+                if (!process_signal_validate_group(target, (int32_t)arg2)) {
+                    result = LINUX_ESRCH;
+                    break;
+                }
+                target = (int32_t)arg2;
+            } else if (target <= 0) {
+                result = LINUX_ESRCH;
+                break;
+            }
+            if (signum == 0) {
+                result = 0;
+                break;
+            }
+            result = tg ? (int64_t)process_signal_deliver(target, signum)
+                        : (int64_t)process_signal_deliver_group(target, signum);
+            if (result == 0 && target == process_get_current_pid() &&
+                process_signal_maybe_self_terminate(signum)) {
+                request_switch = 1;
+            }
+            break;
+        }
 
         case LINUX_SYS_TGKILL: {
             int32_t tgid = (int32_t)arg1;
@@ -8851,7 +9015,6 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_FSYNC:
         case LINUX_SYS_FDATASYNC:
-        case LINUX_SYS_SYNCFS:
         case LINUX_SYS_FLOCK:
         case LINUX_SYS_FADVISE64:
         case LINUX_SYS_MLOCK:
@@ -8859,30 +9022,23 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
         case LINUX_SYS_MLOCKALL:
         case LINUX_SYS_MUNLOCKALL:
         case LINUX_SYS_MLOCK2:
-        /* chmod(2)/fchmodat(2): store the bits on a filesystem that keeps
-           them (tmpfs) and otherwise accept-and-ignore as before. fchmod(2)
-           still has nothing to key on, so it stays a no-op success. */
-        case LINUX_SYS_CHMOD:
-        case LINUX_SYS_FCHMODAT: {
-            /* The calls above share only the "accept and succeed" result;
-               their arguments are not a path and a mode. */
-            if (num != LINUX_SYS_CHMOD && num != LINUX_SYS_FCHMODAT) {
-                result = 0;
-                break;
-            }
-            uint64_t path_arg = (num == LINUX_SYS_CHMOD) ? arg1 : arg2;
-            uint64_t mode_arg = (num == LINUX_SYS_CHMOD) ? arg2 : arg3;
-            char path[256];
-            int64_t rc = linux_copy_cstring(path, sizeof(path),
-                                            (const char *)(uintptr_t)path_arg);
-            if (rc == 0 && linux_resolve_path(path, sizeof(path)) >= 0) {
-                (void)vfs_set_mode(path, (uint32_t)(mode_arg & 07777u));
-            }
             result = 0;
             break;
-        }
+
+        /* chmod(2)/fchmodat(2)/fchmod(2): store the bits on a filesystem
+           that keeps them (tmpfs, ext2/3/4) and accept-and-ignore them on
+           one that does not (FAT32, read-only media). */
+        case LINUX_SYS_CHMOD:
+        case LINUX_SYS_FCHMODAT:
+            result = linux_chmod_at(num == LINUX_SYS_CHMOD ? LINUX_AT_FDCWD_U64 : arg1,
+                                    num == LINUX_SYS_CHMOD ? arg1 : arg2,
+                                    num == LINUX_SYS_CHMOD ? arg2 : arg3);
+            break;
 
         case LINUX_SYS_FCHMOD:
+            result = linux_fchmod((int32_t)arg1, arg2);
+            break;
+
         case LINUX_SYS_FCHOWN:
         case LINUX_SYS_CHOWN:
         case LINUX_SYS_LCHOWN:
@@ -8892,7 +9048,13 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             result = 0;
             break;
 
+        /* Writes reach the disk as they are made; what is left for sync is
+         * marking the volumes that keep a clean/dirty state (ext2/3/4)
+         * clean. fsync(2) does not: it would rewrite a superblock on every
+         * call SQLite and friends make. */
         case LINUX_SYS_SYNC:
+        case LINUX_SYS_SYNCFS:
+            vfs_sync();
             result = 0;
             break;
 

@@ -119,6 +119,11 @@
 
 
 #define EPOLL_EVENTFD_FD_BASE 0x5000
+/* epoll descriptors themselves: 0x4000 + instance index. */
+#define EPOLL_FD_BASE 0x4000
+/* How deep an epoll may sit inside other epolls (Linux: EP_MAX_NESTS, 4).
+ * Bounds the readiness recursion, which also makes a cycle harmless. */
+#define EPOLL_MAX_NEST 4u
 
 #define LINUX_EFD_SEMAPHORE 1u
 
@@ -300,6 +305,11 @@ static epoll_instance_t *epoll_lookup(int32_t epfd)
 
 static uint32_t epoll_fd_ready_seq(int32_t fd);
 
+static int epoll_fd_is_epoll(int32_t fd)
+{
+    return fd >= EPOLL_FD_BASE && fd < EPOLL_FD_BASE + EPOLL_MAX_INSTANCES;
+}
+
 /* Could `fd` ever name something one of the fd tables owns?
  *
  * epoll_ctl() on Linux rejects a bad fd with EBADF; this accepted anything.
@@ -325,6 +335,11 @@ static int epoll_fd_is_addressable(int32_t fd)
         fd < EPOLL_EVENTFD_FD_BASE + EVENTFD_MAX_INSTANCES) {
         return 1;
     }
+    /* Another epoll (nested epoll; see epoll_nested_poll()). The caller holds
+     * g_epoll_lock. */
+    if (epoll_fd_is_epoll(fd)) {
+        return g_epoll_instances[fd - EPOLL_FD_BASE].used != 0u;
+    }
     return unix_socket_fd_in_range(fd);
 }
 
@@ -342,6 +357,10 @@ int32_t syscall_epoll_ctl(int32_t epfd, int32_t op, int32_t fd,
     if (!epoll_fd_is_addressable(fd)) {
         spinlock_unlock(&g_epoll_lock);
         return -9; /* EBADF */
+    }
+    if (fd == epfd) {
+        spinlock_unlock(&g_epoll_lock);
+        return -22; /* EINVAL: an epoll cannot watch itself */
     }
 
     uint32_t found = inst->count;
@@ -453,7 +472,71 @@ static uint32_t epoll_fd_ready_seq(int32_t fd)
     return 0u;
 }
 
+static uint32_t epoll_poll_fd_at(int32_t fd, uint32_t requested,
+                                 uint32_t depth);
+
+/* Readiness of an epoll descriptor that is itself registered in an epoll (or
+ * passed to poll()): readable when an epoll_wait() on it would return
+ * something right now.
+ *
+ * Electron needs this. Its embed thread (NodeBindingsLinux::PollEvents)
+ * sleeps in epoll_wait(maxevents 1) on an epoll of its own, whose only member
+ * is libuv's backend epoll; when that wakes, it hands the main thread a
+ * uv_run(). epoll_ctl() refused the inner epoll with EBADF, so the outer set
+ * stayed empty: libuv work in a renderer (fs, child processes, async
+ * handles) ran only when a libuv timer happened to expire, and the embed
+ * thread never woke at all with no timer armed. Discord's main window then
+ * built its login page in the DOM and froze: shutting the bindings down
+ * wrote libuv's async eventfd and joined the embed thread, which slept on.
+ *
+ * A peek: the inner set's edge-trigger bookkeeping belongs to whoever waits
+ * on the inner epoll, so it is computed the same way but not recorded.
+ * Entries are copied out one at a time instead of snapshotted as
+ * epoll_check_once() does, to keep the stack small at each nesting level.
+ * The wakeup needs nothing extra: every waiter parks in the global
+ * poll_wait set, so the notify that makes an inner member ready also wakes
+ * the outer waiter, which rescans through here. */
+static uint32_t epoll_nested_poll(int32_t epfd, uint32_t requested,
+                                  uint32_t depth)
+{
+    if ((requested & EPOLLIN) == 0u || depth >= EPOLL_MAX_NEST) {
+        return 0u;
+    }
+    for (uint32_t i = 0;; ++i) {
+        spinlock_lock(&g_epoll_lock);
+        epoll_instance_t *inst = epoll_lookup(epfd);
+        if (inst == NULL || i >= inst->count) {
+            spinlock_unlock(&g_epoll_lock);
+            return 0u;
+        }
+        epoll_entry_t e = inst->entries[i];
+        spinlock_unlock(&g_epoll_lock);
+
+        uint32_t want = e.events & (EPOLLIN | EPOLLOUT);
+        if (want == 0u) {
+            want = EPOLLIN | EPOLLOUT;
+        }
+        uint32_t ready = epoll_poll_fd_at(e.fd, want, depth + 1u) &
+                         (e.events | EPOLLERR | EPOLLHUP);
+        if ((e.events & EPOLLET) != 0u) {
+            uint32_t seq = epoll_fd_ready_seq(e.fd);
+            uint32_t since_report = (seq != e.last_seq) ? ready : 0u;
+            ready = (ready & ~e.last_ready) | since_report |
+                    (ready & (EPOLLERR | EPOLLHUP));
+        }
+        if (ready != 0u) {
+            return EPOLLIN;
+        }
+    }
+}
+
 static uint32_t epoll_poll_fd(int32_t fd, uint32_t requested)
+{
+    return epoll_poll_fd_at(fd, requested, 0u);
+}
+
+static uint32_t epoll_poll_fd_at(int32_t fd, uint32_t requested,
+                                 uint32_t depth)
 {
     /* Sockets first: their low ranges (inet 512..767, AF_UNIX 768..1023) sit
      * inside the file table's numeric span (files are 0..511 and
@@ -470,6 +553,12 @@ static uint32_t epoll_poll_fd(int32_t fd, uint32_t requested)
     if (fd >= EPOLL_EVENTFD_FD_BASE &&
         fd < EPOLL_EVENTFD_FD_BASE + EVENTFD_MAX_INSTANCES) {
         return eventfd_poll_locked(fd, requested);
+    }
+    if (epoll_fd_is_epoll(fd)) {
+        /* A closed inner epoll is dropped from its holder's sets on close
+         * (syscall_epoll_forget_fd_for()); one that is gone anyway reports
+         * nothing rather than an EPOLLERR that would never clear. */
+        return epoll_nested_poll(fd, requested, depth);
     }
     if (unix_socket_fd_in_range(fd)) {
         return unix_socket_poll(fd, requested);
