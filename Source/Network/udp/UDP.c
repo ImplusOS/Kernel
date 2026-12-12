@@ -298,7 +298,7 @@ bool udp_send_from(uint64_t src_ipv4_addr,
 
     uint32_t src_ip;
     if (src_ipv4_addr == IPV4_SRC_LOCAL) {
-        src_ip = ipv4_local_address();
+        src_ip = ipv4_source_for(dst_ipv4_addr);
         if (src_ip == 0u) {
             return false;
         }

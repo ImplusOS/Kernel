@@ -127,6 +127,25 @@ typedef struct fs_module_ops {
     int32_t (*rename)(const char *old_path, const char *new_path);
     int32_t (*creat_excl)(const char *path, const uint8_t *data, uint32_t size);
     void    (*sync)(void);
+
+    /* ---- appended the same way (optional) ----
+     *   release_id : release(), and whether the id find_file() gave the
+     *                handle is retired with it. FAT32 names a file by its
+     *                directory slot and keeps that id for the handles of a
+     *                file renamed or deleted while open, so it stays unique
+     *                and stable while open as an inode number does; once
+     *                the last of those handles goes, the slot's next file
+     *                may be given the id. The bridge then reports it as
+     *                changed (vfs_note_content_changed()), so nothing
+     *                cached under it -- FileMap's shared pages of the old
+     *                file -- is served for the new one. A module with this
+     *                hook leaves release() NULL. */
+    bool    (*release_id)(void *handle);
+    /*   get_space  : size of the volume that holds `path`, or the open file
+     *                `handle` when that is not NULL, and what is free on it,
+     *                both in bytes. */
+    bool    (*get_space)(const char *path, void *handle,
+                         uint64_t *total_bytes, uint64_t *free_bytes);
 } fs_module_ops_t;
 
 /*

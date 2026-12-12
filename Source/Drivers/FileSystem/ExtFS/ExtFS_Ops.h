@@ -56,6 +56,8 @@ int32_t  extfs_op_opendir(const char *path);
 int32_t  extfs_op_readdir(int32_t handle, vfs_dirent_t *out_entry);
 int32_t  extfs_op_closedir(int32_t handle);
 
+bool     extfs_op_get_space(const char *path, void *handle,
+                            uint64_t *total_bytes, uint64_t *free_bytes);
 void     extfs_op_sync(void);
 /* Sync and forget every volume (module unload, the host tests). */
 void     extfs_op_shutdown(void);

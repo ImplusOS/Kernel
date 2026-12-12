@@ -59,6 +59,10 @@ void filemap_unregister_range(int32_t pid, uint64_t start, uint64_t length);
  * those in place destroys it. */
 int  filemap_addr_is_file_backed(int32_t pid, uint64_t addr);
 
+/* Whether any record of `pid` (file-backed or a zero-fill shadow) overlaps
+ * [start, end). */
+int  filemap_range_has_records(int32_t pid, uint64_t start, uint64_t end);
+
 /* Diagnostics: records in use, for `pid` (or for everyone when pid < 0),
  * and the size of the table. */
 uint32_t filemap_debug_count(int32_t pid);

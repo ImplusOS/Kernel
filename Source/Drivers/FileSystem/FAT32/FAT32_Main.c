@@ -96,6 +96,9 @@ static uint32_t g_fsinfo_free_count = 0xFFFFFFFFu;
  * changed and read under g_fat32_lock. */
 static uint32_t g_fat32_chain_gen = 0u;
 
+/* Every handle the VFS bridge holds open (fat32_handle_register()). */
+static FAT32_FILE *g_open_files;
+
 typedef struct {
     uint8_t  used;
     uint32_t directory_cluster;
@@ -111,7 +114,8 @@ static bool _fat32_write_at(FAT32_FILE *file, uint32_t offset, const uint8_t *bu
 static uint32_t fat_get_next_cluster(uint32_t cluster);
 static bool     fat_set_next_cluster(uint32_t cluster, uint32_t next);
 static bool     fat32_free_cluster_chain(uint32_t first_cluster);
-static bool     fat32_ensure_cluster_count(FAT32_FILE *file, uint32_t required_clusters);
+static bool     fat32_ensure_cluster_count(FAT32_FILE *file, uint32_t required_clusters,
+                                           uint32_t keep_first, uint32_t keep_end);
 static bool     fat32_get_cluster_at_index_cached(const FAT32_FILE *file, uint32_t index, uint32_t *cluster_out);
 static bool     fat32_update_file_directory_entry(FAT32_FILE *file);
 static void     fat32_note_write(FAT32_FILE *file);
@@ -498,7 +502,10 @@ static bool fat32_name_equal(const char *a, const char *b) {
                                    : string_case_equal(a, b);
 }
 
-static bool _fat32_truncate(FAT32_FILE *file, uint32_t new_size) {
+/* Sets the file's size. Clusters added at chain indexes [keep_first,
+ * keep_end) are left unzeroed for the caller to fill (fat32_ensure_cluster_count). */
+static bool fat32_resize(FAT32_FILE *file, uint32_t new_size,
+                         uint32_t keep_first, uint32_t keep_end) {
     if (!file) return false;
     if (new_size == file->size) return true;
 
@@ -510,8 +517,8 @@ static bool _fat32_truncate(FAT32_FILE *file, uint32_t new_size) {
             file->first_cluster = 0u;
         }
     } else {
-        uint32_t needed = (new_size + cluster_size - 1u) / cluster_size;
-        if (!fat32_ensure_cluster_count(file, needed)) return false;
+        uint32_t needed = (new_size - 1u) / cluster_size + 1u;
+        if (!fat32_ensure_cluster_count(file, needed, keep_first, keep_end)) return false;
 
         if (new_size < file->size) {
             uint32_t last_keep;
@@ -527,6 +534,10 @@ static bool _fat32_truncate(FAT32_FILE *file, uint32_t new_size) {
     g_cluster_cache.cluster_value = 0;
     bool ok = fat32_update_file_directory_entry(file);
     return ok;
+}
+
+static bool _fat32_truncate(FAT32_FILE *file, uint32_t new_size) {
+    return fat32_resize(file, new_size, 0u, 0u);
 }
 
 bool fat32_truncate(FAT32_FILE *file, uint32_t new_size) {
@@ -909,6 +920,13 @@ static uint32_t fat32_total_clusters(void) {
     return (fat_entries < data_clusters) ? fat_entries : data_clusters;
 }
 
+/* One past the last cluster number: they count from 2. */
+static uint32_t fat32_cluster_end(void) {
+    uint32_t fat_entries = (bpb.fat_size_sectors * bpb.bytes_per_sector) / 4u;
+    uint32_t end = fat32_total_clusters() + 2u;
+    return end < fat_entries ? end : fat_entries;
+}
+
 static bool fat32_zero_cluster(uint32_t cluster) {
     uint32_t lba = cluster_to_lba(cluster);
     if (lba == 0u) return false;
@@ -919,13 +937,13 @@ static bool fat32_zero_cluster(uint32_t cluster) {
 }
 
 static uint32_t fat32_find_free_cluster(void) {
-    uint32_t total = fat32_total_clusters();
-    if (total <= 2u) return 0u;
+    uint32_t end = fat32_cluster_end();
+    if (end <= 2u) return 0u;
 
     uint32_t start = g_next_free_cluster_hint;
-    if (start < 2u || start >= total) start = 2u;
+    if (start < 2u || start >= end) start = 2u;
 
-    for (uint32_t c = start; c < total; ++c) {
+    for (uint32_t c = start; c < end; ++c) {
         if (fat_get_next_cluster(c) == 0u) {
             g_next_free_cluster_hint = c;
             return c;
@@ -956,86 +974,297 @@ static uint32_t fat32_allocate_cluster_zeroed(void) {
     return cluster;
 }
 
+/* A FAT sector at a time: an entry at a time took a read and a write per FAT
+ * for every cluster, a minute of them for a 2 GiB file, with the lock held.
+ * Stops where the chain ends, or where it runs into a cluster that is free
+ * already or not on the volume (false: the chain was damaged). */
 static bool fat32_free_cluster_chain(uint32_t first_cluster) {
     if (first_cluster < 2u) return true;
-    uint32_t cluster = first_cluster;
-    uint32_t guard   = fat32_total_clusters();
-    uint32_t freed_count = 0u;
-    for (uint32_t i = 0u; i < guard; ++i) {
-        uint32_t next = fat_get_next_cluster(cluster);
-        if (!fat_set_next_cluster(cluster, 0u)) return false;
-        ++freed_count;
-        if (next < 2u || next >= FAT32_EOC_MARKER) {
-            if (g_fsinfo_valid && g_fsinfo_free_count != 0xFFFFFFFFu) {
-                g_fsinfo_free_count += freed_count;
-            }
-            (void)fat32_store_fsinfo();
-            return true;
+    const uint32_t per_sector = bpb.bytes_per_sector / 4u;
+    const uint32_t end = fat32_cluster_end();
+    uint32_t cluster = first_cluster, lowest = first_cluster, freed = 0u;
+    bool ok = true;
+    ++g_fat32_chain_gen;
+    g_cached_fat_sector = 0xFFFFFFFFu;
+    while (ok && cluster < 0x0FFFFFF8u) {
+        if (cluster < 2u || cluster >= end) {
+            ok = false;
+            break;
         }
-        cluster = next;
+        const uint32_t sector_offset = cluster / per_sector;
+        const uint32_t sector = g_fat32_partition_lba + fat_start_lba() + sector_offset;
+        if (!disk_read(sector, g_sector_buffer, 1)) {
+            ok = false;
+            break;
+        }
+        uint32_t here = 0u;
+        while (cluster >= 2u && cluster < end && cluster / per_sector == sector_offset) {
+            uint8_t *p = &g_sector_buffer[(cluster % per_sector) * 4u];
+            uint32_t val = fat32_read_u32_unaligned(p);
+            uint32_t next = val & 0x0FFFFFFFu;
+            if (next == 0u) {
+                cluster = 0u;
+                break;
+            }
+            fat32_write_u32_unaligned(p, val & 0xF0000000u);
+            if (cluster < lowest) lowest = cluster;
+            ++here;
+            cluster = next;
+        }
+        for (uint32_t f = 0u; here != 0u && f < bpb.num_fats; ++f) {
+            if (!disk_write(sector + f * bpb.fat_size_sectors, g_sector_buffer, 1)) ok = false;
+        }
+        freed += here;
     }
-    if (g_fsinfo_valid && g_fsinfo_free_count != 0xFFFFFFFFu) {
-        g_fsinfo_free_count += freed_count;
+    if (freed != 0u) {
+        if (lowest < g_next_free_cluster_hint) g_next_free_cluster_hint = lowest;
+        if (g_fsinfo_valid && g_fsinfo_free_count != 0xFFFFFFFFu) g_fsinfo_free_count += freed;
+        (void)fat32_store_fsinfo();
     }
-    (void)fat32_store_fsinfo();
-    return false;
+    return ok;
 }
 
-static bool fat32_get_last_cluster(const FAT32_FILE *file,
+/* Size and free space of the volume. The free count is FSInfo's, kept current
+ * by every allocation; counted from the FAT when the volume came without a
+ * valid one. */
+bool fat32_get_space(uint64_t *total_bytes, uint64_t *free_bytes)
+{
+    spinlock_lock(&g_fat32_lock);
+    const uint32_t total = fat32_total_clusters();
+    if (total != 0u && (!g_fsinfo_valid || g_fsinfo_free_count > total)) {
+        const uint32_t end = fat32_cluster_end();
+        uint32_t count = 0u;
+        for (uint32_t c = 2u; c < end; ++c) {
+            if (fat_get_next_cluster(c) == 0u) ++count;
+        }
+        g_fsinfo_free_count = count;
+    }
+    const uint64_t cluster_bytes = fat32_cluster_size_bytes();
+    *total_bytes = (uint64_t)total * cluster_bytes;
+    *free_bytes = (uint64_t)g_fsinfo_free_count * cluster_bytes;
+    spinlock_unlock(&g_fat32_lock);
+    return total != 0u;
+}
+
+/* Growing a file used to take a cluster at a time: mark it EOC (a sector
+ * read-modify-write in each FAT), zero it, store FSInfo, then link the old
+ * last cluster to it (another write per FAT) -- six synchronous disk writes
+ * per 4 KiB, on top of a walk of the whole chain from the first cluster to
+ * find its end. Writing a large file ran at under 2 MB/s, and a Wine prefix
+ * (hundreds of MiB of DLLs) took over ten minutes to create. Now a file
+ * grows by runs of free clusters: a run's FAT entries are written one FAT
+ * sector at a time, its clusters are zeroed in multi-cluster writes (or not
+ * at all where the caller overwrites them whole), FSInfo is stored once per
+ * call, and the end of the chain is found from the handle's position cache. */
+
+/* Never written: the source of every zeroing write. */
+static uint8_t g_zero_run[FAT32_CLUSTER_BUFFER_SIZE] __attribute__((aligned(4096)));
+
+/* The first free cluster from the allocation hint on, and in *count_out how
+ * many free clusters follow on from it (it included, at most `max`). */
+static uint32_t fat32_find_free_run(uint32_t max, uint32_t *count_out) {
+    uint32_t first = fat32_find_free_cluster();
+    if (first < 2u) return 0u;
+    uint32_t end = fat32_cluster_end();
+    uint32_t n = 1u;
+    while (n < max && first + n < end && fat_get_next_cluster(first + n) == 0u) {
+        ++n;
+    }
+    *count_out = n;
+    return first;
+}
+
+/* Makes the free clusters [start, start + count) one chain -- each entry
+ * pointing at the next, the last at EOC -- writing each FAT sector touched
+ * once per FAT copy. */
+static bool fat32_fat_write_run(uint32_t start, uint32_t count) {
+    const uint32_t per_sector = bpb.bytes_per_sector / 4u;
+    const uint32_t end = start + count;
+    g_cached_fat_sector = 0xFFFFFFFFu;
+    for (uint32_t c = start; c < end;) {
+        uint32_t sector_offset = c / per_sector;
+        uint32_t stop = (sector_offset + 1u) * per_sector;
+        if (stop > end) stop = end;
+        for (uint32_t f = 0u; f < bpb.num_fats; ++f) {
+            uint32_t sector = g_fat32_partition_lba + fat_start_lba() +
+                              f * bpb.fat_size_sectors + sector_offset;
+            if (!disk_read(sector, g_sector_buffer, 1)) return false;
+            for (uint32_t k = c; k < stop; ++k) {
+                uint8_t *p = &g_sector_buffer[(k % per_sector) * 4u];
+                uint32_t next = (k + 1u < end) ? k + 1u : FAT32_EOC_MARKER;
+                fat32_write_u32_unaligned(p, (fat32_read_u32_unaligned(p) & 0xF0000000u) | next);
+            }
+            if (!disk_write(sector, g_sector_buffer, 1)) return false;
+        }
+        c = stop;
+    }
+    return true;
+}
+
+static bool fat32_zero_clusters(uint32_t first, uint32_t count) {
+    uint32_t cluster_size = fat32_cluster_size_bytes();
+    if (cluster_size == 0u || cluster_size > (uint32_t)sizeof(g_zero_run)) return false;
+    uint32_t per_write = (uint32_t)sizeof(g_zero_run) / cluster_size;
+    while (count > 0u) {
+        uint32_t n = count < per_write ? count : per_write;
+        uint32_t lba = cluster_to_lba(first);
+        if (lba == 0u || !disk_write(lba, g_zero_run, n * bpb.sectors_per_cluster)) {
+            return false;
+        }
+        first += n;
+        count -= n;
+    }
+    return true;
+}
+
+/* The file's last cluster and chain length. Starts at the cluster its size
+ * makes last -- found through the handle's position cache, so appending to
+ * a file does not walk its chain from the first cluster every time -- and
+ * follows the chain from there in case it runs on. */
+static bool fat32_find_last_cluster(FAT32_FILE *file,
                                     uint32_t *cluster_out, uint32_t *count_out) {
-    if (!file || !cluster_out || !count_out || file->first_cluster < 2u) return false;
-    uint32_t cluster = file->first_cluster, count = 1u;
+    uint32_t cluster_size = fat32_cluster_size_bytes();
+    uint32_t index = 0u, cluster = file->first_cluster;
+    if (cluster_size != 0u && file->size > 0u) {
+        uint32_t want = (file->size - 1u) / cluster_size, at = 0u;
+        if (fat32_get_cluster_at_index_cached(file, want, &at)) {
+            index = want;
+            cluster = at;
+        }
+    }
     uint32_t guard = fat32_total_clusters();
     for (uint32_t i = 0u; i < guard; ++i) {
         uint32_t next = fat_get_next_cluster(cluster);
         if (next < 2u || next >= FAT32_EOC_MARKER) {
-            *cluster_out = cluster; *count_out = count; return true;
+            *cluster_out = cluster;
+            *count_out = index + 1u;
+            return true;
         }
-        cluster = next; ++count;
+        cluster = next;
+        ++index;
     }
     return false;
 }
 
-static bool fat32_ensure_cluster_count(FAT32_FILE *file, uint32_t required_clusters) {
+/* Grows the file's chain to `required_clusters`. The new clusters are
+ * zeroed, except those at chain indexes [keep_first, keep_end): the caller
+ * is about to overwrite those whole (a write past the end of the file), and
+ * zeroing them first only doubled what went to the disk. */
+static bool fat32_ensure_cluster_count(FAT32_FILE *file, uint32_t required_clusters,
+                                       uint32_t keep_first, uint32_t keep_end) {
     if (!file) return false;
-    if (required_clusters == 0u) return true;
-    if (file->first_cluster < 2u) {
-        uint32_t c = fat32_allocate_cluster_zeroed();
-        if (c < 2u) return false;
-        file->first_cluster = c;
-    }
     uint32_t last = 0u, current = 0u;
-    if (!fat32_get_last_cluster(file, &last, &current)) return false;
-    while (current < required_clusters) {
-        uint32_t nc = fat32_allocate_cluster_zeroed();
-        if (nc < 2u) return false;
-        if (!fat_set_next_cluster(last, nc)) { (void)fat_set_next_cluster(nc, 0u); return false; }
-        last = nc; ++current;
+    if (file->first_cluster >= 2u && !fat32_find_last_cluster(file, &last, &current)) {
+        return false;
     }
-    return true;
+    const uint32_t orig_last = last, orig_current = current;
+    bool ok = true;
+    while (current < required_clusters) {
+        uint32_t count = 0u;
+        uint32_t first = fat32_find_free_run(required_clusters - current, &count);
+        if (first < 2u) {
+            ok = false;
+            break;
+        }
+        ok = fat32_fat_write_run(first, count);
+        for (uint32_t k = 0u; ok && k < count;) {
+            uint32_t index = current + k;
+            uint32_t n = 1u;
+            if (index >= keep_first && index < keep_end) {
+                while (k + n < count && index + n < keep_end) ++n;
+            } else {
+                while (k + n < count && !(index + n >= keep_first && index + n < keep_end)) ++n;
+                ok = fat32_zero_clusters(first + k, n);
+            }
+            k += n;
+        }
+        if (ok) {
+            ok = last >= 2u ? fat_set_next_cluster(last, first) : true;
+        }
+        if (!ok) {
+            /* Not linked into the file: give the run back. FSInfo's count
+             * no longer matches; "unknown" makes the next mount count. */
+            (void)fat32_free_cluster_chain(first);
+            g_fsinfo_free_count = 0xFFFFFFFFu;
+            break;
+        }
+        if (last < 2u) {
+            file->first_cluster = first;
+            file->run_clusters = count;
+            file->hint_cluster = 0u;
+            file->cached_cluster_value = 0u;
+            file->chain_gen = g_fat32_chain_gen;
+        } else if (first == last + 1u && file->run_clusters == current &&
+                   file->chain_gen == g_fat32_chain_gen) {
+            file->run_clusters += count;
+        }
+        g_next_free_cluster_hint = first + count;
+        if (g_fsinfo_valid && g_fsinfo_free_count != 0xFFFFFFFFu) {
+            g_fsinfo_free_count = g_fsinfo_free_count > count ? g_fsinfo_free_count - count : 0u;
+        }
+        last = first + count - 1u;
+        current += count;
+    }
+    if (!ok && current > orig_current) {
+        /* Runs already linked go too: past the file's size they would be
+         * taken as its clusters by the next growth, unzeroed. */
+        if (orig_last >= 2u) {
+            uint32_t tail = fat_get_next_cluster(orig_last);
+            (void)fat_set_next_cluster(orig_last, FAT32_EOC_MARKER);
+            if (tail >= 2u && tail < 0x0FFFFFF8u) (void)fat32_free_cluster_chain(tail);
+        } else {
+            (void)fat32_free_cluster_chain(file->first_cluster);
+            file->first_cluster = 0u;
+        }
+        g_fsinfo_free_count = 0xFFFFFFFFu;
+        current = orig_current;
+        last = orig_last;
+    }
+    (void)fat32_store_fsinfo();
+    /* The cached position stays at what was the last cluster: a write that
+     * grew the file starts there, and every append from a position after it
+     * would walk the chain from the first cluster. */
+    return ok;
 }
 
 static bool fat32_get_cluster_at_index_cached(const FAT32_FILE *file_const, uint32_t index, uint32_t *cluster_out) {
     if (!file_const || !cluster_out || file_const->first_cluster < 2u) return false;
 
     FAT32_FILE *file = (FAT32_FILE *)file_const;
-    if (file->chain_gen == g_fat32_chain_gen && index < file->run_clusters) {
+    if (file->chain_gen != g_fat32_chain_gen) {
+        /* A link was changed or a cluster freed since this handle learnt
+         * its positions: any of them may now name another file's cluster,
+         * and a truncate starting from one would free that file's chain. */
+        file->run_clusters = 0u;
+        file->hint_index = 0u;
+        file->hint_cluster = 0u;
+        file->cached_cluster_index = 0u;
+        file->cached_cluster_value = 0u;
+        file->chain_gen = g_fat32_chain_gen;
+    }
+    if (file->run_clusters == 0u) file->run_clusters = 1u;
+    if (index < file->run_clusters) {
         *cluster_out = file->first_cluster + index;
         return true;
     }
-    uint32_t cluster = file->first_cluster;
-    uint32_t start_idx = 0;
-
-    if (file->cached_cluster_value >= 2u && file->cached_cluster_index <= index) {
+    /* From the nearest known position at or before it, learning how far the
+     * run from the first cluster goes on the way. */
+    uint32_t i = file->run_clusters - 1u;
+    uint32_t cluster = file->first_cluster + i;
+    if (file->cached_cluster_value >= 2u && file->cached_cluster_index > i &&
+        file->cached_cluster_index <= index) {
+        i = file->cached_cluster_index;
         cluster = file->cached_cluster_value;
-        start_idx = file->cached_cluster_index;
     }
-
-    if (cluster >= 0x0FFFFFF8u) return false;
-
-    for (uint32_t i = start_idx; i < index; i++) {
-        cluster = fat_get_next_cluster(cluster);
-        if (cluster >= 0x0FFFFFF8u) return false;
+    if (file->hint_cluster >= 2u && file->hint_index > i && file->hint_index <= index) {
+        i = file->hint_index;
+        cluster = file->hint_cluster;
+    }
+    for (; i < index; ++i) {
+        uint32_t next = fat_get_next_cluster(cluster);
+        if (next < 2u || next >= 0x0FFFFFF8u) return false;
+        if (next == cluster + 1u && file->run_clusters == i + 1u) ++file->run_clusters;
+        cluster = next;
     }
 
     file->cached_cluster_index = index;
@@ -1416,7 +1645,9 @@ static bool fat32_write_entry_sequence(uint32_t    first_sector,
                                         const uint8_t short_name83[11],
                                         uint8_t     attr,
                                         uint32_t    first_cluster,
-                                        uint32_t    file_size)
+                                        uint32_t    file_size,
+                                        uint32_t   *short_sector_out,
+                                        uint16_t   *short_offset_out)
 {
     uint32_t sector = first_sector;
     uint16_t offset = first_offset;
@@ -1466,6 +1697,8 @@ static bool fat32_write_entry_sequence(uint32_t    first_sector,
     entry[29] = (uint8_t)((file_size >>  8) & 0xFFu);
     entry[30] = (uint8_t)((file_size >> 16) & 0xFFu);
     entry[31] = (uint8_t)((file_size >> 24) & 0xFFu);
+    if (short_sector_out) *short_sector_out = sector;
+    if (short_offset_out) *short_offset_out = offset;
     return disk_write(sector, g_sector_buffer, 1);
 }
 
@@ -1513,6 +1746,7 @@ static void fat32_fill_file_from_entry(const uint8_t *entry,
     file->hint_index = 0u;
     file->hint_cluster = 0u;
     file->chain_gen = g_fat32_chain_gen;
+    file->orphan = 0u;
     file->crt_tenth = entry[13];
     file->crt_time  = read_u16(&entry[14]);
     file->crt_date  = read_u16(&entry[16]);
@@ -1525,7 +1759,36 @@ static void fat32_fill_file_from_entry(const uint8_t *entry,
 /* Write the file's cluster and size back to its directory entry. Every caller
  * is recording a change to the content, so this also stamps the
  * modification time (and the access date, as Linux's vfat does). */
+/* The file's other open handles see what `file` just wrote to the entry:
+ * its size and first cluster are the file's, not one descriptor's. A
+ * handle that still thought an empty file had no cluster would otherwise
+ * allocate a second chain and write it over the first, and one with an old
+ * size would shrink the entry back. */
+static void fat32_sync_open_handles(const FAT32_FILE *file)
+{
+    for (FAT32_FILE *h = g_open_files; h; h = h->open_next) {
+        if (h == file || h->orphan ||
+            h->dir_entry_sector != file->dir_entry_sector ||
+            h->dir_entry_offset != file->dir_entry_offset) continue;
+        if (h->first_cluster != file->first_cluster) {
+            h->first_cluster = file->first_cluster;
+            h->run_clusters = 0u;
+            h->hint_index = 0u;
+            h->hint_cluster = 0u;
+            h->cached_cluster_index = 0u;
+            h->cached_cluster_value = 0u;
+            h->chain_gen = g_fat32_chain_gen;
+        }
+        h->size     = file->size;
+        h->wrt_time = file->wrt_time;
+        h->wrt_date = file->wrt_date;
+        h->acc_date = file->acc_date;
+    }
+}
+
 static bool fat32_update_file_directory_entry(FAT32_FILE *file) {
+    /* An unlinked file that is still open has no entry to update. */
+    if (file && file->orphan) return true;
     if (!file || file->dir_entry_sector == 0u ||
         file->dir_entry_offset + FAT32_DIR_ENTRY_SIZE > bpb.bytes_per_sector)
         return false;
@@ -1547,6 +1810,7 @@ static bool fat32_update_file_directory_entry(FAT32_FILE *file) {
     file->wrt_time = now.time;
     file->wrt_date = now.date;
     file->acc_date = now.date;
+    fat32_sync_open_handles(file);
     return true;
 }
 
@@ -1564,12 +1828,25 @@ static void fat32_note_write(FAT32_FILE *file) {
 /* utimensat(2): a NULL time is left as it is. */
 static bool fat32_apply_times(FAT32_FILE *file, const vfs_timespec_t *atime,
                               const vfs_timespec_t *mtime) {
+    fat32_stamp_t st;
+    if (file->orphan) {
+        /* No entry left to stamp: only what fstat() on it reports. */
+        if (mtime != NULL) {
+            fat32_stamp_from(mtime->sec, mtime->nsec, &st);
+            file->wrt_time = st.time;
+            file->wrt_date = st.date;
+        }
+        if (atime != NULL) {
+            fat32_stamp_from(atime->sec, atime->nsec, &st);
+            file->acc_date = st.date;
+        }
+        return true;
+    }
     if (file->dir_entry_sector == 0u ||
         file->dir_entry_offset + FAT32_DIR_ENTRY_SIZE > bpb.bytes_per_sector)
         return false;
     if (!disk_read(file->dir_entry_sector, g_sector_buffer, 1)) return false;
     uint8_t *entry = &g_sector_buffer[file->dir_entry_offset];
-    fat32_stamp_t st;
     if (mtime != NULL) {
         fat32_stamp_from(mtime->sec, mtime->nsec, &st);
         fat32_put_u16(&entry[22], st.time);
@@ -1915,15 +2192,14 @@ static bool fat32_write_existing_range(FAT32_FILE *file, uint32_t offset,
 
 static bool fat32_zero_fill_range(FAT32_FILE *file, uint32_t offset, uint32_t size) {
     if (!file || size == 0u) return true;
-    static uint8_t zero_buf[FAT32_CLUSTER_BUFFER_SIZE] __attribute__((aligned(4096)));
     uint32_t max_chunk = fat32_cluster_size_bytes();
-    if (max_chunk == 0u || max_chunk > (uint32_t)sizeof(zero_buf)) {
-        max_chunk = (uint32_t)sizeof(zero_buf);
+    if (max_chunk == 0u || max_chunk > (uint32_t)sizeof(g_zero_run)) {
+        max_chunk = (uint32_t)sizeof(g_zero_run);
     }
     uint32_t remaining = size, cursor = offset;
     while (remaining > 0u) {
         uint32_t chunk = remaining > max_chunk ? max_chunk : remaining;
-        if (!fat32_write_existing_range(file, cursor, zero_buf, chunk)) return false;
+        if (!fat32_write_existing_range(file, cursor, g_zero_run, chunk)) return false;
         cursor += chunk; remaining -= chunk;
     }
     return true;
@@ -2058,8 +2334,12 @@ bool fat32_read_at(FAT32_FILE *file, uint32_t offset, uint8_t *buffer, uint32_t 
         spinlock_lock(&g_fat32_lock);
         if (g_fat32_chain_gen == gen &&
             file->first_cluster == local_file.first_cluster) {
-            if (file->chain_gen != gen ||
-                file->run_clusters < local_file.run_clusters) {
+            if (file->chain_gen != gen) {
+                /* The write path's position is from before the change. */
+                file->cached_cluster_index = 0u;
+                file->cached_cluster_value = 0u;
+                file->run_clusters = local_file.run_clusters;
+            } else if (file->run_clusters < local_file.run_clusters) {
                 file->run_clusters = local_file.run_clusters;
             }
             file->chain_gen = gen;
@@ -2079,15 +2359,32 @@ static bool _fat32_write_at(FAT32_FILE *file, uint32_t offset, const uint8_t *bu
 
     uint32_t final_size = offset + size;
     uint32_t old_size   = file->size;
+    bool     grown      = false;
 
     if (final_size > file->size) {
-        if (!_fat32_truncate(file, final_size)) return false;
+        /* The clusters this write covers whole are not zeroed first. */
+        uint32_t cluster_size = fat32_cluster_size_bytes();
+        uint32_t keep_first = 0u, keep_end = 0u;
+        if (cluster_size != 0u) {
+            keep_first = offset / cluster_size + (offset % cluster_size != 0u ? 1u : 0u);
+            keep_end   = final_size / cluster_size;
+        }
+        if (!fat32_resize(file, final_size, keep_first, keep_end)) return false;
+        grown = true;
         if (offset > old_size) {
-            if (!fat32_zero_fill_range(file, old_size, offset - old_size)) return false;
+            if (!fat32_zero_fill_range(file, old_size, offset - old_size)) {
+                (void)_fat32_truncate(file, old_size);
+                return false;
+            }
         }
     }
     if (offset > file->size || size > file->size - offset) return false;
-    if (!fat32_write_existing_range(file, offset, buffer, size)) return false;
+    if (!fat32_write_existing_range(file, offset, buffer, size)) {
+        /* Clusters left unzeroed for this write would show whatever an
+         * earlier file left in them: take the growth back. */
+        if (grown) (void)_fat32_truncate(file, old_size);
+        return false;
+    }
     fat32_note_write(file);
     return true;
 }
@@ -2254,7 +2551,7 @@ static bool _fat32_creat(const char *path)
 
     if (!fat32_write_entry_sequence(first_sector, first_offset,
                                     name, short_name83,
-                                    FAT32_ATTR_ARCHIVE, 0u, 0u)) {
+                                    FAT32_ATTR_ARCHIVE, 0u, 0u, NULL, NULL)) {
         return false;
     }
     fat32_touch_directory(parent);
@@ -2341,7 +2638,7 @@ static bool _fat32_mkdir(const char *path)
     if (!fat32_write_entry_sequence(first_sector, first_offset,
                                      name, short_name83,
                                      FAT32_ATTR_DIRECTORY,
-                                     new_dir_cluster, 0u)) {
+                                     new_dir_cluster, 0u, NULL, NULL)) {
         (void)fat32_free_cluster_chain(new_dir_cluster); return false;
     }
     fat32_touch_directory(parent);
@@ -2355,28 +2652,25 @@ bool fat32_mkdir(const char *path) {
     return ret;
 }
 
-static bool _fat32_unlink(const char *path)
+/* Mark `file`'s directory entry -- its long-name slots and its short entry --
+ * deleted. Its clusters are left alone: the caller frees them, or a rename
+ * hands them to the entry it made. */
+static bool fat32_delete_entry(const FAT32_FILE *file)
 {
-    FAT32_FILE file;
-    if (!path || !fat32_lookup_path(path, &file)) return false;
-    if (file.attributes & FAT32_ATTR_DIRECTORY)   return false;
+    if (file->dir_entry_sector == 0u ||
+        file->dir_entry_offset + FAT32_DIR_ENTRY_SIZE > bpb.bytes_per_sector) return false;
 
-    if (!fat32_free_cluster_chain(file.first_cluster)) return false;
-
-    if (file.dir_entry_sector == 0u ||
-        file.dir_entry_offset + FAT32_DIR_ENTRY_SIZE > bpb.bytes_per_sector) return false;
-
-    if (file.lfn_entry_count > 0u) {
-        if (!fat32_delete_preceding_lfn(file.dir_cluster,
-                                         file.dir_entry_sector,
-                                         file.dir_entry_offset,
-                                         file.lfn_entry_count)) {
+    if (file->lfn_entry_count > 0u) {
+        if (!fat32_delete_preceding_lfn(file->dir_cluster,
+                                         file->dir_entry_sector,
+                                         file->dir_entry_offset,
+                                         file->lfn_entry_count)) {
             return false;
         }
     }
 
-    if (!disk_read(file.dir_entry_sector, g_sector_buffer, 1)) return false;
-    uint32_t off = file.dir_entry_offset;
+    if (!disk_read(file->dir_entry_sector, g_sector_buffer, 1)) return false;
+    uint32_t off = file->dir_entry_offset;
     g_sector_buffer[off]      = 0xE5u;
     g_sector_buffer[off + 20] = 0u;
     g_sector_buffer[off + 21] = 0u;
@@ -2386,7 +2680,77 @@ static bool _fat32_unlink(const char *path)
     g_sector_buffer[off + 29] = 0u;
     g_sector_buffer[off + 30] = 0u;
     g_sector_buffer[off + 31] = 0u;
-    if (!disk_write(file.dir_entry_sector, g_sector_buffer, 1)) return false;
+    return disk_write(file->dir_entry_sector, g_sector_buffer, 1);
+}
+
+/* Whether the directory starting at `dir_cluster` holds anything besides
+ * "." and "..". A read error counts as "not empty", so nothing is removed
+ * that could not be looked at. */
+static bool fat32_dir_is_empty(uint32_t dir_cluster)
+{
+    uint32_t cluster = dir_cluster;
+    uint32_t guard   = fat32_total_clusters();
+    for (uint32_t g = 0u; g < guard; ++g) {
+        if (cluster < 2u) return false;
+        uint32_t lba = cluster_to_lba(cluster);
+        if (lba == 0u) return false;
+        for (uint8_t sec = 0u; sec < bpb.sectors_per_cluster; ++sec) {
+            if (!disk_read(lba + sec, g_sector_buffer, 1)) return false;
+            for (uint32_t off = 0u; off < bpb.bytes_per_sector; off += FAT32_DIR_ENTRY_SIZE) {
+                uint8_t first = g_sector_buffer[off];
+                if (first == 0x00u) return true;
+                if (first == 0xE5u) continue;
+                uint8_t attr = g_sector_buffer[off + 11u];
+                if (attr == FAT32_ATTR_LFN || (attr & FAT32_ATTR_VOLUME_ID)) continue;
+                if (first == '.' &&
+                    (g_sector_buffer[off + 1u] == ' ' ||
+                     (g_sector_buffer[off + 1u] == '.' && g_sector_buffer[off + 2u] == ' ')))
+                    continue;
+                return false;
+            }
+        }
+        uint32_t next = fat_get_next_cluster(cluster);
+        if (next < 2u || next >= FAT32_EOC_MARKER) return true;
+        cluster = next;
+    }
+    return false;
+}
+
+/* The entry `entry` is about to be removed: every handle open on it
+ * becomes an orphan (see FAT32_FILE.orphan). true when there was one, in
+ * which case the caller leaves the clusters to fat32_handle_release(). */
+static bool fat32_orphan_open_handles(const FAT32_FILE *entry)
+{
+    bool any = false;
+    for (FAT32_FILE *h = g_open_files; h; h = h->open_next) {
+        if (h->orphan ||
+            h->dir_entry_sector != entry->dir_entry_sector ||
+            h->dir_entry_offset != entry->dir_entry_offset) continue;
+        h->orphan = 1u;
+        h->first_cluster = entry->first_cluster;
+        h->dir_entry_sector = 0u;
+        h->dir_entry_offset = 0u;
+        h->lfn_entry_count = 0u;
+        any = true;
+    }
+    return any;
+}
+
+static bool _fat32_unlink(const char *path)
+{
+    FAT32_FILE file;
+    if (!path || !fat32_lookup_path(path, &file)) return false;
+    /* rmdir(2) comes here too: a directory goes only once it is empty (the
+     * Linux layer then tells ENOTEMPTY from other failures). */
+    if ((file.attributes & FAT32_ATTR_DIRECTORY) &&
+        (file.first_cluster < 2u || !fat32_dir_is_empty(file.first_cluster)))
+        return false;
+
+    /* A file that is still open keeps its clusters until it is closed. */
+    bool still_open = fat32_orphan_open_handles(&file);
+    if (!fat32_delete_entry(&file)) return false;
+    if (!still_open) (void)fat32_free_cluster_chain(file.first_cluster);
+
     char parent[FAT32_PATH_MAX], name[FAT32_PATH_MAX];
     if (fat32_split_parent_and_name(path, parent, sizeof(parent),
                                     name, sizeof(name))) {
@@ -2400,6 +2764,396 @@ bool fat32_unlink(const char *path) {
     bool ret = _fat32_unlink(path);
     spinlock_unlock(&g_fat32_lock);
     return ret;
+}
+
+/* ------------------------------------------------------------------ */
+/* open handles                                                        */
+/* ------------------------------------------------------------------ */
+
+/* A file's id by where its directory entry is (sector, byte offset): what
+ * every file reports unless FAT32_FILE.ident says otherwise. 0 for the root
+ * directory, which has no entry. */
+static uint64_t fat32_slot_ident(const FAT32_FILE *file)
+{
+    return ((uint64_t)file->dir_entry_sector << 32) | (uint64_t)file->dir_entry_offset;
+}
+
+/* Ids handed out in place of a slot's: a low half no entry offset reaches. */
+#define FAT32_IDENT_FRESH 0x80000000u
+static uint32_t g_fat32_ident_seq;
+
+/* The id for a handle about to be registered on `file`. */
+static uint64_t fat32_ident_for(const FAT32_FILE *file)
+{
+    const uint64_t slot = fat32_slot_ident(file);
+    if (slot == 0u) return 0u;
+    bool taken = false;
+    for (FAT32_FILE *h = g_open_files; h; h = h->open_next) {
+        if (!h->orphan && h->dir_entry_sector == file->dir_entry_sector &&
+            h->dir_entry_offset == file->dir_entry_offset) {
+            return h->ident;        /* the same file, open already */
+        }
+        if (h->ident == slot) taken = true;
+    }
+    if (!taken) return slot;
+    /* Another file is open under this slot's id: it was renamed away from
+     * here, or deleted, while open. Steam's updater renames its running
+     * steam.exe to steam.exe.old, deletes that and moves the new steam.exe
+     * into the slot the old one had. */
+    ++g_fat32_ident_seq;
+    return ((uint64_t)g_fat32_ident_seq << 32) | FAT32_IDENT_FRESH;
+}
+
+static void _fat32_handle_register(FAT32_FILE *file)
+{
+    if (file->registered) return;
+    file->ident = fat32_ident_for(file);
+    file->open_prev = NULL;
+    file->open_next = g_open_files;
+    if (g_open_files) g_open_files->open_prev = file;
+    g_open_files = file;
+    file->registered = 1u;
+}
+
+void fat32_handle_register(FAT32_FILE *file)
+{
+    if (!file) return;
+    spinlock_lock(&g_fat32_lock);
+    _fat32_handle_register(file);
+    spinlock_unlock(&g_fat32_lock);
+}
+
+bool fat32_handle_release(FAT32_FILE *file)
+{
+    if (!file) return false;
+    bool retired = false;
+    spinlock_lock(&g_fat32_lock);
+    if (file->registered) {
+        if (file->open_prev) file->open_prev->open_next = file->open_next;
+        else                 g_open_files = file->open_next;
+        if (file->open_next) file->open_next->open_prev = file->open_prev;
+        file->open_prev = file->open_next = NULL;
+        file->registered = 0u;
+        /* An id that is not where the file is now (it moved, or was
+         * deleted, or never had its slot's id) goes with its last handle. */
+        if (file->ident != 0u &&
+            (file->orphan || file->ident != fat32_slot_ident(file))) {
+            retired = true;
+            for (FAT32_FILE *h = g_open_files; h && retired; h = h->open_next)
+                retired = h->ident != file->ident;
+        }
+        /* The last handle of an unlinked file takes its clusters with it. */
+        if (file->orphan && file->first_cluster >= 2u) {
+            bool shared = false;
+            for (FAT32_FILE *h = g_open_files; h && !shared; h = h->open_next)
+                shared = h->orphan && h->first_cluster == file->first_cluster;
+            if (!shared) (void)fat32_free_cluster_chain(file->first_cluster);
+        }
+        file->orphan = 0u;
+        file->first_cluster = 0u;
+    }
+    spinlock_unlock(&g_fat32_lock);
+    return retired;
+}
+
+/* ------------------------------------------------------------------ */
+/* rename                                                              */
+/* ------------------------------------------------------------------ */
+
+#define FAT32_ENOENT       (-2)
+#define FAT32_EIO          (-5)
+#define FAT32_EEXIST       (-17)
+#define FAT32_ENOTDIR      (-20)
+#define FAT32_EISDIR       (-21)
+#define FAT32_EINVAL       (-22)
+#define FAT32_ENAMETOOLONG (-36)
+#define FAT32_ENOTEMPTY    (-39)
+
+/* The directory a directory sits in, from its ".." entry (0 there means the
+ * root). 0 when it cannot be read. */
+static uint32_t fat32_dir_parent_cluster(uint32_t dir_cluster)
+{
+    if (dir_cluster < 2u || dir_cluster == bpb.root_cluster) return bpb.root_cluster;
+    uint32_t lba = cluster_to_lba(dir_cluster);
+    if (lba == 0u || !disk_read(lba, g_sector_buffer, 1)) return 0u;
+    const uint8_t *dotdot = &g_sector_buffer[FAT32_DIR_ENTRY_SIZE];
+    if (dotdot[0] != '.' || dotdot[1] != '.') return 0u;
+    uint32_t c = ((uint32_t)read_u16(&dotdot[20]) << 16) | read_u16(&dotdot[26]);
+    return c < 2u ? bpb.root_cluster : c;
+}
+
+/* Whether `dir_cluster` is `ancestor` or lies anywhere below it. */
+static bool fat32_dir_is_within(uint32_t dir_cluster, uint32_t ancestor)
+{
+    uint32_t c = dir_cluster;
+    for (uint32_t depth = 0u; depth < 4096u; ++depth) {
+        if (c == ancestor) return true;
+        if (c < 2u || c == bpb.root_cluster) return false;
+        c = fat32_dir_parent_cluster(c);
+    }
+    return true;   /* a loop on disk: refuse rather than make it worse */
+}
+
+static int32_t _fat32_rename(const char *old_path, const char *new_path)
+{
+    FAT32_FILE src;
+    if (!old_path || !new_path || !fat32_lookup_path(old_path, &src)) return FAT32_ENOENT;
+
+    char old_parent[FAT32_PATH_MAX], old_name[FAT32_PATH_MAX];
+    char new_parent[FAT32_PATH_MAX], new_name[FAT32_PATH_MAX];
+    if (!fat32_split_parent_and_name(old_path, old_parent, sizeof(old_parent),
+                                     old_name, sizeof(old_name)) ||
+        !fat32_split_parent_and_name(new_path, new_parent, sizeof(new_parent),
+                                     new_name, sizeof(new_name)))
+        return FAT32_ENOENT;
+    if (fat32_strlen(new_name) >= FAT32_MAX_NAME_LEN) return FAT32_ENAMETOOLONG;
+    if (new_name[0] == '.' && (new_name[1] == '\0' ||
+                               (new_name[1] == '.' && new_name[2] == '\0')))
+        return FAT32_EINVAL;
+
+    uint32_t new_parent_cluster = 0u;
+    if (!fat32_resolve_directory_cluster(new_parent, &new_parent_cluster)) return FAT32_ENOENT;
+
+    bool src_dir = (src.attributes & FAT32_ATTR_DIRECTORY) != 0u;
+    /* A directory cannot be moved into itself or below itself. */
+    if (src_dir && src.first_cluster >= 2u &&
+        fat32_dir_is_within(new_parent_cluster, src.first_cluster))
+        return FAT32_EINVAL;
+
+    FAT32_FILE dst;
+    bool dst_exists = fat32_lookup_entry_in_directory(new_parent_cluster, new_name, &dst);
+    if (dst_exists && dst.dir_entry_sector == src.dir_entry_sector &&
+        dst.dir_entry_offset == src.dir_entry_offset) {
+        /* The same entry under another spelling (lookups ignore case): only
+         * a change of case is left to do -- or nothing at all. */
+        if (string_exact_equal(src.name, new_name)) return 0;
+        dst_exists = false;
+    }
+    if (dst_exists) {
+        bool dst_dir = (dst.attributes & FAT32_ATTR_DIRECTORY) != 0u;
+        if (src_dir && !dst_dir) return FAT32_ENOTDIR;
+        if (!src_dir && dst_dir) return FAT32_EISDIR;
+        if (dst_dir && (dst.first_cluster < 2u || !fat32_dir_is_empty(dst.first_cluster)))
+            return FAT32_ENOTEMPTY;
+    }
+
+    /* The old entry's own bytes, for the times the new one inherits. */
+    uint8_t old_entry[FAT32_DIR_ENTRY_SIZE];
+    if (!disk_read(src.dir_entry_sector, g_sector_buffer, 1)) return FAT32_EIO;
+    memcpy(old_entry, &g_sector_buffer[src.dir_entry_offset], FAT32_DIR_ENTRY_SIZE);
+
+    /* The new entry goes in first: a failure from here on leaves the old
+     * name (and whatever the new one named) in place. */
+    uint8_t short_name83[11];
+    if (!fat32_gen_short_name(new_name, new_parent_cluster, short_name83)) return FAT32_EIO;
+    bool    needs_lfn = !fat32_name_fits_short_entry(new_name, NULL);
+    uint8_t lfn_count = needs_lfn ? fat32_lfn_count_needed(new_name) : 0u;
+    uint32_t first_sector = 0u, short_sector = 0u;
+    uint16_t first_offset = 0u, short_offset = 0u;
+    if (!fat32_find_consecutive_free(new_parent_cluster, (uint32_t)lfn_count + 1u,
+                                     &first_sector, &first_offset))
+        return FAT32_EIO;
+    if (!fat32_write_entry_sequence(first_sector, first_offset, new_name, short_name83,
+                                    src.attributes, src.first_cluster, src.size,
+                                    &short_sector, &short_offset))
+        return FAT32_EIO;
+    /* Keep the creation, access and modification stamps: a rename changes
+     * the name, not the file. */
+    if (disk_read(short_sector, g_sector_buffer, 1)) {
+        uint8_t *e = &g_sector_buffer[short_offset];
+        memcpy(&e[13], &old_entry[13], 7u);   /* crt tenth/time/date, acc date */
+        memcpy(&e[22], &old_entry[22], 4u);   /* wrt time/date */
+        (void)disk_write(short_sector, g_sector_buffer, 1);
+    }
+
+    /* What the new name named goes -- its clusters too, unless it is
+     * still open, when its last handle frees them. */
+    if (dst_exists) {
+        bool still_open = fat32_orphan_open_handles(&dst);
+        (void)fat32_delete_entry(&dst);
+        if (!still_open) (void)fat32_free_cluster_chain(dst.first_cluster);
+    }
+    /* The old name goes; its clusters now belong to the new entry. */
+    if (!fat32_delete_entry(&src)) return FAT32_EIO;
+
+    /* A directory that changed parents points its ".." at the new one. */
+    if (src_dir && src.first_cluster >= 2u && src.dir_cluster != new_parent_cluster) {
+        uint32_t lba = cluster_to_lba(src.first_cluster);
+        if (lba != 0u && disk_read(lba, g_sector_buffer, 1) &&
+            g_sector_buffer[FAT32_DIR_ENTRY_SIZE] == '.' &&
+            g_sector_buffer[FAT32_DIR_ENTRY_SIZE + 1u] == '.') {
+            fat32_write_cluster_to_entry(&g_sector_buffer[FAT32_DIR_ENTRY_SIZE],
+                new_parent_cluster == bpb.root_cluster ? 0u : new_parent_cluster);
+            (void)disk_write(lba, g_sector_buffer, 1);
+        }
+    }
+
+    /* Every open handle of the entry now finds it under its new name. */
+    for (FAT32_FILE *h = g_open_files; h; h = h->open_next) {
+        if (h->dir_entry_sector != src.dir_entry_sector ||
+            h->dir_entry_offset != src.dir_entry_offset) continue;
+        h->dir_entry_sector = short_sector;
+        h->dir_entry_offset = short_offset;
+        h->lfn_entry_count  = lfn_count;
+        h->dir_cluster      = new_parent_cluster;
+        string_copy_limit(h->name, sizeof(h->name), new_name);
+    }
+
+    fat32_touch_directory(old_parent);
+    if (!string_case_equal(old_parent, new_parent)) fat32_touch_directory(new_parent);
+    return 0;
+}
+
+int32_t fat32_rename(const char *old_path, const char *new_path)
+{
+    spinlock_lock(&g_fat32_lock);
+    int32_t ret = _fat32_rename(old_path, new_path);
+    spinlock_unlock(&g_fat32_lock);
+    return ret;
+}
+
+/* ------------------------------------------------------------------ */
+/* symbolic links (Minshall+French "XSym" files)                       */
+/* ------------------------------------------------------------------ */
+
+/* MD5 (RFC 1321), only for the checksum line of a link file. */
+typedef struct { uint32_t a, b, c, d; } fat32_md5_t;
+
+static uint32_t fat32_md5_rol(uint32_t x, uint32_t n) { return (x << n) | (x >> (32u - n)); }
+
+static void fat32_md5_block(fat32_md5_t *h, const uint8_t blk[64])
+{
+    static const uint32_t K[64] = {
+        0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu, 0xf57c0fafu, 0x4787c62au,
+        0xa8304613u, 0xfd469501u, 0x698098d8u, 0x8b44f7afu, 0xffff5bb1u, 0x895cd7beu,
+        0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u, 0xf61e2562u, 0xc040b340u,
+        0x265e5a51u, 0xe9b6c7aau, 0xd62f105du, 0x02441453u, 0xd8a1e681u, 0xe7d3fbc8u,
+        0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu, 0xa9e3e905u, 0xfcefa3f8u,
+        0x676f02d9u, 0x8d2a4c8au, 0xfffa3942u, 0x8771f681u, 0x6d9d6122u, 0xfde5380cu,
+        0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u, 0x289b7ec6u, 0xeaa127fau,
+        0xd4ef3085u, 0x04881d05u, 0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u,
+        0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u, 0x655b59c3u, 0x8f0ccc92u,
+        0xffeff47du, 0x85845dd1u, 0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u,
+        0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u,
+    };
+    static const uint8_t R[16] = { 7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21 };
+    uint32_t m[16];
+    for (uint32_t i = 0u; i < 16u; ++i) m[i] = read_u32(&blk[i * 4u]);
+    uint32_t a = h->a, b = h->b, c = h->c, d = h->d;
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        uint32_t f, g;
+        if (i < 16u)      { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32u) { f = (d & b) | (~d & c); g = (5u * i + 1u) & 15u; }
+        else if (i < 48u) { f = b ^ c ^ d;          g = (3u * i + 5u) & 15u; }
+        else              { f = c ^ (b | ~d);       g = (7u * i) & 15u; }
+        uint32_t t = d;
+        d = c;
+        c = b;
+        b = b + fat32_md5_rol(a + f + K[i] + m[g], R[(i / 16u) * 4u + (i & 3u)]);
+        a = t;
+    }
+    h->a += a; h->b += b; h->c += c; h->d += d;
+}
+
+/* The lower-case hex MD5 of `len` bytes at `data` into out[32]. */
+static void fat32_md5_hex(const uint8_t *data, uint32_t len, char out[32])
+{
+    fat32_md5_t h = { 0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u };
+    uint8_t blk[64];
+    uint32_t done = 0u;
+    while (len - done >= 64u) { fat32_md5_block(&h, data + done); done += 64u; }
+    uint32_t rest = len - done;
+    memset(blk, 0, sizeof(blk));
+    memcpy(blk, data + done, rest);
+    blk[rest] = 0x80u;
+    if (rest >= 56u) { fat32_md5_block(&h, blk); memset(blk, 0, sizeof(blk)); }
+    uint64_t bits = (uint64_t)len * 8u;
+    for (uint32_t i = 0u; i < 8u; ++i) blk[56u + i] = (uint8_t)(bits >> (8u * i));
+    fat32_md5_block(&h, blk);
+    const uint32_t words[4] = { h.a, h.b, h.c, h.d };
+    static const char hexd[] = "0123456789abcdef";
+    for (uint32_t w = 0u; w < 4u; ++w)
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            uint8_t byte = (uint8_t)(words[w] >> (8u * i));
+            out[w * 8u + i * 2u]      = hexd[byte >> 4];
+            out[w * 8u + i * 2u + 1u] = hexd[byte & 15u];
+        }
+}
+
+/* Layout of the link file: "XSym\n" "%04u\n" "<md5 hex>\n" target "\n",
+ * padded with spaces to FAT32_SYMLINK_FILE_SIZE. */
+#define FAT32_SYMLINK_LEN_OFFSET  5u
+#define FAT32_SYMLINK_MD5_OFFSET  10u
+#define FAT32_SYMLINK_LINK_OFFSET 43u
+
+static bool _fat32_symlink(const char *target, const char *linkpath)
+{
+    uint32_t tlen = target ? fat32_strlen(target) : 0u;
+    if (tlen == 0u || tlen > FAT32_SYMLINK_TARGET_MAX || !linkpath) return false;
+
+    FAT32_FILE file;
+    if (fat32_lookup_path(linkpath, &file)) return false;   /* EEXIST */
+    if (!_fat32_creat(linkpath) || !fat32_lookup_path(linkpath, &file)) return false;
+
+    static uint8_t buf[FAT32_SYMLINK_FILE_SIZE];
+    memset(buf, ' ', sizeof(buf));
+    memcpy(buf, "XSym\n", 5u);
+    buf[FAT32_SYMLINK_LEN_OFFSET + 0u] = (uint8_t)('0' + (tlen / 1000u) % 10u);
+    buf[FAT32_SYMLINK_LEN_OFFSET + 1u] = (uint8_t)('0' + (tlen / 100u) % 10u);
+    buf[FAT32_SYMLINK_LEN_OFFSET + 2u] = (uint8_t)('0' + (tlen / 10u) % 10u);
+    buf[FAT32_SYMLINK_LEN_OFFSET + 3u] = (uint8_t)('0' + tlen % 10u);
+    buf[FAT32_SYMLINK_LEN_OFFSET + 4u] = '\n';
+    fat32_md5_hex((const uint8_t *)target, tlen, (char *)&buf[FAT32_SYMLINK_MD5_OFFSET]);
+    buf[FAT32_SYMLINK_MD5_OFFSET + 32u] = '\n';
+    memcpy(&buf[FAT32_SYMLINK_LINK_OFFSET], target, tlen);
+    if (FAT32_SYMLINK_LINK_OFFSET + tlen < sizeof(buf))
+        buf[FAT32_SYMLINK_LINK_OFFSET + tlen] = '\n';
+
+    if (_fat32_write_at(&file, 0u, buf, (uint32_t)sizeof(buf))) return true;
+    (void)fat32_free_cluster_chain(file.first_cluster);
+    (void)fat32_delete_entry(&file);
+    return false;
+}
+
+bool fat32_symlink(const char *target, const char *linkpath)
+{
+    spinlock_lock(&g_fat32_lock);
+    bool ret = _fat32_symlink(target, linkpath);
+    spinlock_unlock(&g_fat32_lock);
+    return ret;
+}
+
+int32_t fat32_readlink(const char *path, char *buf, uint32_t size)
+{
+    if (!path || !buf) return -1;
+    FAT32_FILE file;
+    spinlock_lock(&g_fat32_lock);
+    bool found = fat32_lookup_path(path, &file);
+    spinlock_unlock(&g_fat32_lock);
+    /* The size alone rules out almost every file without reading it. */
+    if (!found || (file.attributes & FAT32_ATTR_DIRECTORY) ||
+        file.size != FAT32_SYMLINK_FILE_SIZE)
+        return -1;
+
+    uint8_t data[FAT32_SYMLINK_FILE_SIZE];
+    if (!fat32_read_at(&file, 0u, data, (uint32_t)sizeof(data))) return -1;
+    if (memcmp(data, "XSym\n", 5u) != 0 || data[FAT32_SYMLINK_LEN_OFFSET + 4u] != '\n' ||
+        data[FAT32_SYMLINK_MD5_OFFSET + 32u] != '\n')
+        return -1;
+    uint32_t tlen = 0u;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        uint8_t ch = data[FAT32_SYMLINK_LEN_OFFSET + i];
+        if (ch < '0' || ch > '9') return -1;
+        tlen = tlen * 10u + (uint32_t)(ch - '0');
+    }
+    if (tlen == 0u || tlen > FAT32_SYMLINK_TARGET_MAX) return -1;
+    char md5[32];
+    fat32_md5_hex(&data[FAT32_SYMLINK_LINK_OFFSET], tlen, md5);
+    if (memcmp(md5, &data[FAT32_SYMLINK_MD5_OFFSET], 32u) != 0) return -1;
+
+    uint32_t n = tlen < size ? tlen : size;
+    memcpy(buf, &data[FAT32_SYMLINK_LINK_OFFSET], n);
+    return (int32_t)tlen;
 }
 
 static void _fat32_list_root_files(void) {
@@ -2647,9 +3401,10 @@ static bool fat32_ops_find_file(const char *path, void *handle,
     if (!fat32_find_file(path, file)) {
         return false;
     }
-    /* Stable per-file identity: the on-disk location of the file's directory
+    /* Per-file identity: the on-disk location of the file's directory
      * entry (sector + byte offset within it), which is unique per file and
-     * the same for every open of it.
+     * the same for every open of it -- unless the file, or one that was in
+     * its slot, is open across a rename or unlink (FAT32_FILE.ident).
      *
      * NOT the handle pointer this used to return. The Linux compat layer maps
      * this to st_ino, and glibc's ld.so treats two objects with the same
@@ -2666,15 +3421,35 @@ static bool fat32_ops_find_file(const char *path, void *handle,
      *
      * FileMap's shared page cache keys on this too; the VFS tells it when
      * the file behind an id changes or goes away (vfs_set_content_watch()),
-     * since a new file can be given a deleted one's directory entry.
+     * since a new file can be given a deleted one's directory entry; and the
+     * bridge tells it when an id a moved or deleted file kept is retired
+     * (fat32_handle_release()).
      *
      * first_cluster would not do: it is 0 for every empty file. The directory
      * entry location is unique even for those, and fat32_find_file() leaves
      * dir_entry_sector == 0 only for a file it did not find. */
-    *out_id = ((uint64_t)file->dir_entry_sector << 32) |
-              (uint64_t)file->dir_entry_offset;
+    /* The handle is the bridge's until its release hook: on the list so a
+     * rename can move it along with its entry. */
+    file->registered = 0u;
+    file->orphan = 0u;
+    fat32_handle_register(file);
+    *out_id = file->ident;
     *out_size = file->size;
     return true;
+}
+
+static bool fat32_ops_release_id(void *handle)
+{
+    return fat32_handle_release((FAT32_FILE *)handle);
+}
+
+/* One volume is mounted: path and handle do not matter. */
+static bool fat32_ops_get_space(const char *path, void *handle,
+                                uint64_t *total_bytes, uint64_t *free_bytes)
+{
+    (void)path;
+    (void)handle;
+    return fat32_get_space(total_bytes, free_bytes);
 }
 
 static bool fat32_ops_get_times(const char *path, void *handle,
@@ -2806,6 +3581,11 @@ static const fs_module_ops_t g_fat32_driver = {
     .probe_media        = fat32_probe_media,
     .get_times          = fat32_ops_get_times,
     .set_times          = fat32_ops_set_times,
+    .release_id         = fat32_ops_release_id,
+    .get_space          = fat32_ops_get_space,
+    .symlink            = fat32_symlink,
+    .readlink           = fat32_readlink,
+    .rename             = fat32_rename,
 };
 
 static void fat32_driver_shutdown(void)

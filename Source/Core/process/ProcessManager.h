@@ -352,8 +352,8 @@ int process_user_buffer_is_valid(const void *ptr, uint64_t len);
 int process_user_buffer_is_writable(const void *ptr, uint64_t len);
 /* Unshare copy-on-write pages under a buffer the kernel is about to write.
  * Every kernel->user write path needs this before its memcpy -- see the
- * definition. */
-void process_user_break_cow(const void *ptr, uint64_t len);
+ * definition. 0, or -1 when there is no memory for a copy: do not write. */
+int process_user_break_cow(const void *ptr, uint64_t len);
 int process_user_cstring_length(const char *str, uint64_t max_len, uint64_t *len_out);
 void *process_user_alloc(uint64_t size);
 uint64_t process_get_heap_cursor(void);
@@ -375,6 +375,9 @@ void *process_user_reserve(uint64_t length);
  * falls below the arena's cursor (space already handed out), else 0, the
  * cursor moved past the mapping. See ProcessManager_Create.c. */
 int process_user_arena_fixed(uint64_t addr, uint64_t length, int noreplace);
+/* munmap() of [start, end) by a Linux process: the arena's cursor comes back
+ * down to `start` when the range reaches it (see ProcessManager_Create.c). */
+void process_user_arena_released(int32_t pid, uint64_t start, uint64_t end);
 int   process_user_addr_in_mmap_arena(uint64_t addr, uint64_t length);
 int process_user_munmap(void *ptr, uint64_t length);
 uint64_t process_signal_set_handler(int32_t signum, uint64_t handler);

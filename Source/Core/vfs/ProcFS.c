@@ -18,6 +18,8 @@
 #include "Core/vfs/VFS.h"
 
 #define PROCFS_BUFFER_CAP 4096u
+/* /proc/net/tcp has a line for each of up to 1024 connections. */
+#define PROCFS_NET_BUFFER_CAP (160u * 1024u)
 
 /* Linux-ABI processes see their own descriptor numbers, not the kernel's
  * global ones (Compat/Linux/Linux_FdTable.c). /proc/<pid>/fd has to list and
@@ -31,6 +33,13 @@ void procfs_set_fd_hooks(int32_t (*translate)(int32_t pid, int32_t fd),
 {
     g_procfs_fd_translate = translate;
     g_procfs_fd_next = next;
+}
+
+static int (*g_procfs_nofile)(int32_t pid, uint32_t *cur, uint32_t *max);
+
+void procfs_set_nofile_hook(int (*get)(int32_t pid, uint32_t *cur, uint32_t *max))
+{
+    g_procfs_nofile = get;
 }
 
 static bool (*g_procfs_net_gen)(const char *name, char *buf, uint32_t cap,
@@ -531,8 +540,13 @@ static uint32_t procfs_build_filesystems(char *buf, uint32_t cap)
     return written;
 }
 
-static uint32_t procfs_build_self_limits(char *buf, uint32_t cap)
+static uint32_t procfs_build_self_limits(int32_t pid, char *buf, uint32_t cap)
 {
+    uint32_t nofile_cur = (uint32_t)OS_CONFIG_FILE_MAX_FD;
+    uint32_t nofile_max = (uint32_t)OS_CONFIG_FILE_MAX_FD;
+    if (g_procfs_nofile != NULL && g_procfs_nofile(pid, &nofile_cur, &nofile_max) != 0) {
+        nofile_cur = nofile_max = (uint32_t)OS_CONFIG_FILE_MAX_FD;
+    }
     return (uint32_t)snprintf(buf, cap,
         "Limit                     Soft Limit           Hard Limit           Units\n"
         "Max cpu time              unlimited            unlimited            seconds\n"
@@ -552,7 +566,7 @@ static uint32_t procfs_build_self_limits(char *buf, uint32_t cap)
         "Max realtime priority     0                    0\n"
         "Max realtime timeout      unlimited            unlimited            us\n",
         (int)process_get_capacity(), (int)process_get_capacity(),
-        (int)OS_CONFIG_FILE_MAX_FD, (int)OS_CONFIG_FILE_MAX_FD,
+        (int)nofile_cur, (int)nofile_max,
         4096, 4096);
 }
 
@@ -617,7 +631,7 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             return true;
         }
         if (strcmp(suffix, "limits") == 0) {
-            *size_out = procfs_build_self_limits(buf, cap);
+            *size_out = procfs_build_self_limits(pid, buf, cap);
             return true;
         }
         if (strcmp(suffix, "oom_score") == 0 ||
@@ -862,12 +876,14 @@ static int32_t procfs_dir_next_fd(procfs_dir_t *dir)
 
 static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
-    char *buffer = (char *)malloc(PROCFS_BUFFER_CAP);
+    const uint32_t cap = strstr(path, "/net/") != NULL ? PROCFS_NET_BUFFER_CAP
+                                                     : PROCFS_BUFFER_CAP;
+    char *buffer = (char *)malloc(cap);
     if (buffer == NULL) {
         return false;
     }
     uint32_t size = 0;
-    if (!procfs_generate(path, buffer, PROCFS_BUFFER_CAP, &size)) {
+    if (!procfs_generate(path, buffer, cap, &size)) {
         free(buffer);
         return false;
     }
@@ -1069,6 +1085,12 @@ static bool procfs_vfs_close_file(vfs_file_t *file)
     return true;
 }
 
+/* find_file() renders the node into a buffer: a lookup owns it too. */
+static void procfs_vfs_release_lookup(vfs_file_t *file)
+{
+    (void)procfs_vfs_close_file(file);
+}
+
 static bool procfs_vfs_unlink(const char *path)
 {
     (void)path;
@@ -1106,6 +1128,7 @@ static const vfs_driver_t g_procfs_vfs_driver = {
     .readdir = procfs_vfs_readdir,
     .closedir = procfs_vfs_closedir,
     .close_file = procfs_vfs_close_file,
+    .release_lookup = procfs_vfs_release_lookup,
     .unlink = procfs_vfs_unlink,
     .list_root = procfs_vfs_list_root,
     .set_case_sensitive = procfs_vfs_set_case_sensitive,

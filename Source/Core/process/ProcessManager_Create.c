@@ -7,6 +7,7 @@
 #include "IPC/UnixSocket.h"
 #include "Core/vfs/ProcFS.h"
 #include "Core/elf/ELF_Loader.h"
+#include "Core/memory/SharedFile.h"
 #include "Core/memory/SharedMemory.h"
 #include "Compat/Linux/SysvShm.h"
 #include "Compat/Linux/Linux_FdTable.h"
@@ -1122,6 +1123,54 @@ typedef struct {
     linux_siginfo_t info;
 } linux_rt_sigframe_t;
 
+/* Make every page of [lo, hi) of `proc`'s address space present, private and
+ * writable before a signal frame goes there. Runs with proc's address space
+ * active and g_process_table_lock held.
+ *
+ * The frame is written with that lock held, and the page-fault handler takes
+ * the same lock: a fault inside the write deadlocks the CPU on itself and
+ * the rest of the machine follows. A sigaltstack or a deep thread stack is
+ * lazily committed and may still be shared with the fork parent, so absent
+ * and copy-on-write pages are the common case, not a corner -- and so is
+ * failing to get a page for one when memory has run out. That used to be
+ * ignored for the copy: on arm64 the write then faulted on the read-only
+ * page and the machine stopped, on x86_64 (CR0.WP clear) it went into the
+ * parent's page. The frame cannot be delivered then, and neither can one for
+ * a stack the program itself has made read-only: -1, and the signal kills
+ * the process, as on Linux. */
+static int signal_prepare_user_range(process_t *proc, uint64_t lo, uint64_t hi)
+{
+    char line[160];
+    if (!process_user_buffer_is_valid((void *)(uintptr_t)lo, hi - lo)) {
+        snprintf(line, sizeof(line),
+                 "[OS] [SIG] pid %d: no signal frame: %llx..%llx is not its memory\n",
+                 (int)(proc - g_processes), (unsigned long long)lo,
+                 (unsigned long long)hi);
+        serial_write_string(line);
+        return -1;
+    }
+    for (uint64_t pg = lo & ~0xFFFULL; pg < hi; pg += 0x1000u) {
+        if (paging_virt_to_phys(proc->cr3, pg) == 0u &&
+            paging_handle_swap_fault(proc->cr3, pg) <= 0) {
+            snprintf(line, sizeof(line),
+                     "[OS] [SIG] pid %d: no signal frame: page %llx could not be made present\n",
+                     (int)(proc - g_processes), (unsigned long long)pg);
+            serial_write_string(line);
+            return -1;
+        }
+    }
+    if (paging_user_range_break_cow(proc->cr3, lo, hi - lo) < 0 ||
+        !paging_user_range_is_writable(proc->cr3, lo, hi - lo)) {
+        snprintf(line, sizeof(line),
+                 "[OS] [SIG] pid %d: no signal frame: %llx..%llx cannot be written\n",
+                 (int)(proc - g_processes), (unsigned long long)lo,
+                 (unsigned long long)hi);
+        serial_write_string(line);
+        return -1;
+    }
+    return 0;
+}
+
 /* Builds a Linux-ABI rt_sigframe on `proc`'s user stack (switching to its
  * address space to do so) and reports where execution should resume
  * (`*out_new_rip`/`*out_new_rsp`) to run the handler. Does not touch
@@ -1221,30 +1270,8 @@ static int write_signal_frame_locked(process_t *proc, int32_t signum,
 
     uint64_t old_cr3 = paging_get_active_cr3();
     paging_switch_cr3(proc->cr3);
-    int copy_ok = process_user_buffer_is_valid((void *)(uintptr_t)sp,
-                                               (size_t)(base - sp));
-    /* Make every page of the frame present first. The memcpy below runs
-     * with g_process_table_lock held, and a demand fault taken inside it
-     * would enter the page-fault handler, which takes that same lock: the
-     * CPU deadlocks on itself and the rest follow it (a sigaltstack or a
-     * deep thread stack is lazily committed, so this is the common case,
-     * not a corner). paging_handle_swap_fault() is what that handler would
-     * have done, and it needs only its own lock. */
+    int copy_ok = signal_prepare_user_range(proc, sp, base) == 0;
     if (copy_ok) {
-        for (uint64_t pg = sp & ~0xFFFULL; pg < base; pg += 0x1000u) {
-            if (paging_virt_to_phys(proc->cr3, pg) == 0u &&
-                paging_handle_swap_fault(proc->cr3, pg) <= 0) {
-                copy_ok = 0;
-                break;
-            }
-        }
-    }
-    if (copy_ok) {
-#if KERNEL_COW_FORK
-        /* The target's stack may still be shared with its fork parent, and
-         * this memcpy does not trap. */
-        (void)paging_user_range_break_cow(proc->cr3, sp, base - sp);
-#endif
         memcpy((void *)(uintptr_t)sp, &frame, sizeof(frame));
         if (fp_addr != 0u) {
             memcpy((void *)(uintptr_t)fp_addr, fxstate,
@@ -1289,11 +1316,29 @@ static int write_signal_frame_locked(process_t *proc, int32_t signum,
  * parent is told only once it has run -- reaping before it would release a
  * slot whose descriptors were still being closed. */
 static volatile uint32_t g_teardown_pending;
+/* process_t.teardown_pending */
+#define TEARDOWN_QUEUED  1u
+#define TEARDOWN_RUNNING 2u
 
 /* How long an exiting thread waits for its siblings to leave the CPUs they
  * are running on before the group's descriptors are closed (see
  * process_exit_current()). A few timer ticks. */
 #define EXIT_SIBLING_WAIT_NS (20ULL * 1000ULL * 1000ULL)
+
+/* Every thread of group `leader` but `except_tid` is dead: the scheduler does
+ * not run it again, and a CPU it is on drops it at the next system call or
+ * timer tick. */
+static void process_mark_threads_dead_locked(int32_t leader, int32_t except_tid)
+{
+    for (int32_t i = 1; i < g_process_capacity; ++i) {
+        process_t *t = &g_processes[i];
+        if (i != except_tid && i != leader && t->is_thread &&
+            t->memory_owner_pid == leader &&
+            t->state != PROCESS_STATE_UNUSED) {
+            t->state = PROCESS_STATE_DEAD;
+        }
+    }
+}
 
 static void process_signal_kill_locked(process_t *proc, int32_t signum)
 {
@@ -1308,8 +1353,12 @@ static void process_signal_kill_locked(process_t *proc, int32_t signum)
     proc->exit_by_signal = owner->exit_by_signal;
     proc->exit_term_signal = owner->exit_term_signal;
     if (owner->state != PROCESS_STATE_ZOMBIE && !owner->teardown_pending) {
-        owner->teardown_pending = 1u;
+        owner->teardown_pending = TEARDOWN_QUEUED;
         __atomic_fetch_add(&g_teardown_pending, 1u, __ATOMIC_RELEASE);
+        /* The signal ends every thread. One left runnable would run on while
+         * the descriptors are closed and the memory is freed under it. */
+        process_mark_threads_dead_locked((int32_t)(owner - g_processes),
+                                         (int32_t)(proc - g_processes));
     }
     owner->state = PROCESS_STATE_ZOMBIE;
     proc->state = PROCESS_STATE_ZOMBIE;
@@ -1371,34 +1420,6 @@ static uint64_t compat_signal_stack_top(const process_t *proc, int32_t signum,
                    sp >= proc->altstack_sp + proc->altstack_size);
     *on_altstack = use_alt;
     return use_alt ? proc->altstack_sp + proc->altstack_size : sp;
-}
-
-/* Make every page of [lo, hi) of `proc`'s address space present and
- * private before the kernel writes there with the table lock held (see the
- * comment in write_signal_frame_locked() for why a fault there would
- * deadlock). Runs with proc's address space active. */
-static int compat_signal_prepare_user_range(process_t *proc, uint64_t lo,
-                                            uint64_t hi)
-{
-    if (!process_user_buffer_is_valid((void *)(uintptr_t)lo, hi - lo)) {
-        serial_write_string("[OS] [SIG] frame range not a valid user buffer\n");
-        return -1;
-    }
-    for (uint64_t pg = lo & ~0xFFFULL; pg < hi; pg += 0x1000u) {
-        if (paging_virt_to_phys(proc->cr3, pg) == 0u &&
-            paging_handle_swap_fault(proc->cr3, pg) <= 0) {
-            char line[120];
-            snprintf(line, sizeof(line),
-                     "[OS] [SIG] frame page %llx could not be made present (range %llx..%llx)\n",
-                     (unsigned long long)pg, (unsigned long long)lo, (unsigned long long)hi);
-            serial_write_string(line);
-            return -1;
-        }
-    }
-#if KERNEL_COW_FORK
-    (void)paging_user_range_break_cow(proc->cr3, lo, hi - lo);
-#endif
-    return 0;
 }
 
 #if defined(__x86_64__)
@@ -1580,7 +1601,7 @@ static int write_signal_frame32_locked(process_t *proc, int32_t signum,
 
     uint64_t old_cr3 = paging_get_active_cr3();
     paging_switch_cr3(proc->cr3);
-    int ok = compat_signal_prepare_user_range(proc, sp, fp_addr + sizeof(fp)) == 0;
+    int ok = signal_prepare_user_range(proc, sp, fp_addr + sizeof(fp)) == 0;
     if (ok) {
         memcpy((void *)(uintptr_t)sp, &frame, (size_t)frame_size);
         memcpy((void *)(uintptr_t)fp_addr, fp, sizeof(fp));
@@ -1690,7 +1711,7 @@ static int push_signal_frame_arm64_locked(process_t *proc, int32_t signum,
 
     uint64_t old_cr3 = paging_get_active_cr3();
     paging_switch_cr3(proc->cr3);
-    if (compat_signal_prepare_user_range(proc, sp, record + 16u) < 0) {
+    if (signal_prepare_user_range(proc, sp, record + 16u) < 0) {
         paging_switch_cr3(old_cr3);
         return -1;
     }
@@ -2469,6 +2490,9 @@ static void release_process_table(void)
     process_scheduler_init(g_timeslice_ticks);
 }
 
+/* How long a freed slot (pid) is passed over while another is free. */
+#define PROCESS_PID_REUSE_COOLDOWN_NS (3000ull * 1000ull * 1000ull)
+
 static int32_t find_free_slot(void)
 {
     if (!process_table_ready()) {
@@ -2482,11 +2506,13 @@ static int32_t find_free_slot(void)
      * "free lazily when this exact index is needed" let physical memory leak
      * until demand-zero faults started failing (PMM OOM). A full 256-entry
      * sweep here is cheap and keeps memory bounded to what is actually live. */
+    const uint64_t now_ns = process_perf_now_ns();
     for (int32_t i = 1; i < g_process_capacity; ++i) {
         if (g_processes[i].state == PROCESS_STATE_DEAD &&
             !process_group_on_cpu_locked(i)) {
             release_process_resources(&g_processes[i]);
             reset_process_slot(&g_processes[i]);
+            g_processes[i].slot_freed_ns = now_ns;
         } else if (g_processes[i].state == PROCESS_STATE_ZOMBIE &&
                    !process_group_on_cpu_locked(i)) {
             int32_t pp = g_processes[i].parent_pid;
@@ -2495,6 +2521,7 @@ static int32_t find_free_slot(void)
                 g_processes[pp].state == PROCESS_STATE_DEAD) {
                 release_process_resources(&g_processes[i]);
                 reset_process_slot(&g_processes[i]);
+                g_processes[i].slot_freed_ns = now_ns;
             }
         }
     }
@@ -2505,12 +2532,33 @@ static int32_t find_free_slot(void)
     while (limit > 2 && g_processes[limit - 1].state == PROCESS_STATE_UNUSED) {
         --limit;
     }
+    /* A pid is the slot's index, so a slot freed a moment ago is not handed
+     * out again while another one is free: on Linux pids are allocated
+     * cyclically and a dead pid comes back only after the whole range.
+     * Programs count on that. wineserver polls a Windows process's Unix pid
+     * with kill(pid, 0) for about half a second after the process has gone
+     * and then sends it SIGKILL; when the lowest free slot was reused at
+     * once, the process started next -- services.exe, right after a
+     * winemenubuilder.exe that exits in 25 ms -- got that SIGKILL. */
+    int32_t fallback = -1;
     for (int32_t i = 1; i < g_process_capacity; ++i) {
-        if (g_processes[i].state == PROCESS_STATE_UNUSED) {
-            /* ...and raise it over the slot handed out. */
-            g_process_slot_limit = i + 1 > limit ? i + 1 : limit;
-            return i;
+        if (g_processes[i].state != PROCESS_STATE_UNUSED) {
+            continue;
         }
+        const uint64_t freed = g_processes[i].slot_freed_ns;
+        if (freed != 0u && now_ns - freed < PROCESS_PID_REUSE_COOLDOWN_NS) {
+            if (fallback < 0) {
+                fallback = i;
+            }
+            continue;
+        }
+        /* ...and raise it over the slot handed out. */
+        g_process_slot_limit = i + 1 > limit ? i + 1 : limit;
+        return i;
+    }
+    if (fallback >= 0) {
+        g_process_slot_limit = fallback + 1 > limit ? fallback + 1 : limit;
+        return fallback;
     }
     g_process_slot_limit = limit;
     return -1;
@@ -3590,7 +3638,20 @@ int process_user_addr_in_mmap_arena(uint64_t addr, uint64_t length)
  * way (create_view: "Assertion 'view->protect & VPROT_SYSTEM' failed") and
  * services.exe died. MAP_FIXED (`noreplace` 0) only moves the cursor.
  * Anything outside [USER_MMAP_BASE, USER_MMAP_LIMIT) is not the arena's
- * business: 0. */
+ * business: 0.
+ *
+ * MAP_FIXED_NOREPLACE far above the cursor is refused too. Chromium places
+ * its reservations at random hints (VirtualAlloc(hint), which Wine turns
+ * into a NOREPLACE mapping) anywhere up to 64 TiB, and one at 8.2 TiB took
+ * the cursor with it: every later allocation came from above 8 TiB, where
+ * the Steam processes' lock-free lists, which keep 43 bits of a pointer,
+ * cannot reach -- steamwebhelper crashed on its first list. Refused, the
+ * hint gives way to VirtualAlloc(NULL), the cursor. Near the cursor a fixed
+ * reservation is the second half of an aligned one (reserve size +
+ * alignment, free it, reserve the aligned address inside): V8's cage
+ * aligns to 4 GiB. */
+#define USER_ARENA_FIXED_REACH (64ULL << 30)
+
 int process_user_arena_fixed(uint64_t addr, uint64_t length, int noreplace)
 {
     if (length == 0u || addr < USER_MMAP_BASE || addr >= USER_MMAP_LIMIT) {
@@ -3610,7 +3671,8 @@ int process_user_arena_fixed(uint64_t addr, uint64_t length, int noreplace)
         if (cursor < USER_MMAP_BASE || cursor >= USER_MMAP_LIMIT) {
             cursor = USER_MMAP_BASE;
         }
-        if (noreplace && addr < cursor) {
+        if (noreplace &&
+            (addr < cursor || addr - cursor >= USER_ARENA_FIXED_REACH)) {
             rc = -1;
         } else if (end > cursor) {
             proc->user_mmap_cursor = (end + 0xFFFFULL) & ~0xFFFFULL;
@@ -3619,6 +3681,51 @@ int process_user_arena_fixed(uint64_t addr, uint64_t length, int noreplace)
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
     return rc;
+}
+
+/* munmap() of the top of the arena: [start, end) reaches the cursor, so
+ * everything the arena gave out from `start` up is gone and the cursor
+ * comes back down to it. Below the cursor the arena cannot tell a freed
+ * range from an untouched reservation, and refuses MAP_FIXED_NOREPLACE
+ * there (process_user_arena_fixed). Windows programs align a reservation by
+ * reserving size + alignment, freeing it and reserving the aligned address
+ * inside -- the 64-bit Steam client does so for its 2 MiB blocks -- and
+ * every such retry was refused while the cursor climbed 4 MiB a round
+ * (half a million rounds in ten minutes, the client never started). A
+ * demand-paged file record of `pid` that survives the munmap (a partial
+ * unmap leaves it whole, filemap_unregister_range) keeps the cursor where
+ * it is: a fresh reservation there would fault in the file's pages. */
+void process_user_arena_released(int32_t pid, uint64_t start, uint64_t end)
+{
+    if (start < USER_MMAP_BASE || start >= USER_MMAP_LIMIT || end <= start) {
+        return;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    process_t *proc = is_valid_pid(current_pid_get()) ?
+        process_memory_owner_locked(&g_processes[current_pid_get()]) : NULL;
+    uint64_t cursor = 0;
+    if (proc != NULL && !PROCESS_ABI_IS_COMPAT32(proc->abi_mode)) {
+        cursor = proc->user_mmap_cursor;
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+    if (cursor <= start || cursor > end || cursor > USER_MMAP_LIMIT) {
+        return;
+    }
+    if (filemap_range_has_records(pid, start, cursor)) {
+        return;
+    }
+    irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    proc = is_valid_pid(current_pid_get()) ?
+        process_memory_owner_locked(&g_processes[current_pid_get()]) : NULL;
+    /* Unless another thread took arena space meanwhile. */
+    if (proc != NULL && proc->user_mmap_cursor == cursor) {
+        proc->user_mmap_cursor = start;
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
 }
 
 void *process_user_reserve(uint64_t length)
@@ -5656,7 +5763,9 @@ static int process_poke_user_u32(uint64_t cr3, uint64_t addr, uint32_t value)
         return -1;
     }
 #if KERNEL_COW_FORK
-    (void)paging_user_range_break_cow(cr3, addr, sizeof(value));
+    if (paging_user_range_break_cow(cr3, addr, sizeof(value)) < 0) {
+        return -1;
+    }
 #endif
     uint64_t phys = paging_virt_to_phys(cr3, addr);
     if (phys == 0u) {
@@ -6038,9 +6147,11 @@ int32_t process_execve(const char *path, const char *const *argv,
             uint32_t want = sb_file.size < sizeof(shebang_line)
                                 ? sb_file.size
                                 : (uint32_t)sizeof(shebang_line);
-            if (want >= 2u &&
+            bool is_script = want >= 2u &&
                 vfs_read_at(&sb_file, 0u, (uint8_t *)shebang_line, want) &&
-                shebang_line[0] == '#' && shebang_line[1] == '!') {
+                shebang_line[0] == '#' && shebang_line[1] == '!';
+            vfs_release_lookup(&sb_file);
+            if (is_script) {
                 /* NUL-terminate at end of the first line (or buffer end). */
                 uint32_t eol = 2u;
                 while (eol < want && shebang_line[eol] != '\n' &&
@@ -6210,7 +6321,9 @@ int32_t process_execve(const char *path, const char *const *argv,
         if (!vfs_find_file(path_buf, &probe)) {
             return -2; /* ENOENT */
         }
-        if (probe.size < 4u) {
+        uint32_t probe_size = probe.size;
+        vfs_release_lookup(&probe);
+        if (probe_size < 4u) {
             return -8; /* ENOEXEC: not an ELF, not a script */
         }
     }
@@ -6256,6 +6369,7 @@ int32_t process_execve(const char *path, const char *const *argv,
         syscall_file_close_cloexec_for_pid(proc_pid);
     }
     shared_memory_cleanup_process(proc_pid);
+    shared_file_unmapped();
     linux_sysv_shm_cleanup_process(proc_pid);
     drm_kms_notify_process_exit(proc_pid);
 
@@ -6893,14 +7007,7 @@ void process_exit_current(void)
      * never told, the descriptors never closed, and after a few such exits
      * /tmp had no file left to give Xorg its lock. */
     int32_t self_pid = current_pid_get();
-    for (int32_t i = 1; i < g_process_capacity; ++i) {
-        process_t *t = &g_processes[i];
-        if (i != self_pid && i != pid_to_exit && t->is_thread &&
-            t->memory_owner_pid == pid_to_exit &&
-            t->state != PROCESS_STATE_UNUSED) {
-            t->state = PROCESS_STATE_DEAD;
-        }
-    }
+    process_mark_threads_dead_locked(pid_to_exit, self_pid);
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
 
@@ -6953,6 +7060,7 @@ static void process_teardown(int32_t pid_to_exit)
         g_exit_hook(pid_to_exit, -1);
     }
     shared_memory_cleanup_process(pid_to_exit);
+    shared_file_unmapped();
     linux_sysv_shm_cleanup_process(pid_to_exit);
     drm_kms_notify_process_exit(pid_to_exit);
     filemap_release_pid(pid_to_exit);
@@ -6971,7 +7079,6 @@ static void process_teardown(int32_t pid_to_exit)
             g_processes[i].state = PROCESS_STATE_DEAD;
         }
     }
-    process_notify_parent_sigchld_locked(&g_processes[pid_to_exit]);
     /* Another CPU naming the group leader as current is only stale when the
      * leader itself is the one exiting here. When a secondary thread runs
      * exit_group(), the leader may be legitimately mid-syscall on another
@@ -7056,7 +7163,16 @@ static void process_teardown(int32_t pid_to_exit)
      * pipe and socket it held readable (EOF). Both of those are readiness
      * events, so cut short whoever is sleeping on them rather than making them
      * serve out the slice: Xorg's Pclose() waits for xkbcomp this way, twice,
-     * for every keyboard it configures. */
+     * for every keyboard it configures.
+     *
+     * Last of all, because from here on the parent may reap: the slot is then
+     * somebody else's. */
+    irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    g_processes[pid_to_exit].teardown_pending = 0u;
+    process_notify_parent_sigchld_locked(&g_processes[pid_to_exit]);
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
     poll_wait_notify();
 }
 
@@ -7107,9 +7223,9 @@ void process_run_pending_teardowns(void)
         spinlock_lock(&g_process_table_lock);
         for (int32_t i = 1; i < g_process_capacity; ++i) {
             process_t *p = &g_processes[i];
-            if (p->teardown_pending && !p->is_thread &&
+            if (p->teardown_pending == TEARDOWN_QUEUED && !p->is_thread &&
                 !process_group_on_cpu_locked(i)) {
-                p->teardown_pending = 0u;
+                p->teardown_pending = TEARDOWN_RUNNING;
                 victim = i;
                 break;
             }
@@ -7642,6 +7758,47 @@ void process_debug_dump_pid(int32_t pid)
     irq_restore(irq_flags);
 }
 
+static int process_is_dead(const process_t *proc)
+{
+    return proc->state == PROCESS_STATE_ZOMBIE ||
+           proc->state == PROCESS_STATE_DEAD;
+}
+
+/* Deliver what is pending for `pid`, the scheduler's pick; 0 when that killed
+ * it. The handler's frame goes on its stack, and the checks on the way ask
+ * about the current process, so it is that for the time being. */
+static int process_signal_picked_locked(int32_t pid)
+{
+    const int32_t was = current_pid_get();
+    current_pid_set(pid);
+    process_deliver_pending_signals_locked(&g_processes[pid]);
+    current_pid_set(was);
+    return !process_is_dead(&g_processes[pid]);
+}
+
+/* The next task for this CPU, its pending signal delivered, or -1.
+ *
+ * Delivering may kill it, and then it must not run: it used to be dispatched
+ * all the same, which made it RUNNING again. It went on in user space -- or,
+ * from a blocking call being made again, back to sleep -- with its teardown
+ * queued, and another CPU closed its descriptors and freed its memory under
+ * it; or nobody did, as long as the CPU it slept on stayed idle, and the
+ * parent's wait4() did not return. */
+static int32_t process_pick_next_locked(void)
+{
+    for (;;) {
+        int32_t pid = process_scheduler_pick_next(g_processes,
+                                                  g_process_capacity,
+                                                  current_pid_get());
+        if (pid < 0) {
+            return -1;
+        }
+        if (process_signal_picked_locked(pid)) {
+            return pid;
+        }
+    }
+}
+
 uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
                                      uint64_t current_user_rsp,
                                      int request_switch,
@@ -7709,20 +7866,24 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
         (current->state == PROCESS_STATE_RUNNING ||
          current->state == PROCESS_STATE_READY)) {
         process_deliver_pending_signals_locked(current);
-        uint64_t return_saved_rsp = current->saved_rsp;
-        uint64_t return_user_rsp = current->saved_user_rsp;
-        current->state = PROCESS_STATE_RUNNING;
+        if (current->state != PROCESS_STATE_ZOMBIE) {
+            uint64_t return_saved_rsp = current->saved_rsp;
+            uint64_t return_user_rsp = current->saved_user_rsp;
+            current->state = PROCESS_STATE_RUNNING;
 
-        process_fpu_restore(current->fpu_state);
-        activate_process_context(current);
-        
-        spinlock_unlock(&g_process_table_lock);
-        irq_restore(irq_flags);
-        
-        if (next_user_rsp_out != NULL) {
-            *next_user_rsp_out = return_user_rsp;
+            process_fpu_restore(current->fpu_state);
+            activate_process_context(current);
+
+            spinlock_unlock(&g_process_table_lock);
+            irq_restore(irq_flags);
+
+            if (next_user_rsp_out != NULL) {
+                *next_user_rsp_out = return_user_rsp;
+            }
+            return return_saved_rsp;
         }
-        return return_saved_rsp;
+        /* The signal killed it: leave it as exit_group() does. */
+        process_perf_account_runtime_locked(current, now_ns);
     }
 
     /* exit_group() lands here on the dying process's own kernel stack, and the
@@ -7730,12 +7891,12 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
      * and stop naming the corpse, so the parent's wait4() can reap it. */
     process_detach_dead_current_locked();
 
-    int32_t next_pid = process_scheduler_pick_next(g_processes,
-                                                   g_process_capacity,
-                                                   current_pid_get());
+    int32_t next_pid = process_pick_next_locked();
 
     while (next_pid < 0) {
-        uint32_t ecpu = smp_get_current_cpu_id();
+        /* The task this CPU was on, idling on its stack since, may have been
+         * killed meanwhile. */
+        process_detach_dead_current_locked();
         spinlock_unlock(&g_process_table_lock);
         uint64_t idle_start_ns = timer_monotonic_ns();
         process_scheduler_idle_wait();
@@ -7745,9 +7906,7 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
 
         now_ns = process_perf_now_ns();
         process_wake_sleepers_locked(now_ns);
-        next_pid = process_scheduler_pick_next(g_processes,
-                                               g_process_capacity,
-                                               current_pid_get());
+        next_pid = process_pick_next_locked();
     }
 
     int32_t old_pid = current_pid_get();
@@ -7757,7 +7916,6 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
 
     current_pid_set(next_pid);
     process_t *next = &g_processes[current_pid_get()];
-    process_deliver_pending_signals_locked(next);
     process_perf_prepare_run_locked(next, now_ns, involuntary);
     process_scheduler_prepare_run(next);
 
@@ -7795,9 +7953,7 @@ uint64_t process_schedule_after_exit(uint64_t *next_user_rsp_out)
 
     process_perf_account_runtime_locked(&g_processes[current_pid_get()], now_ns);
 
-    int32_t next_pid = process_scheduler_pick_next(g_processes,
-                                                   g_process_capacity,
-                                                   current_pid_get());
+    int32_t next_pid = process_pick_next_locked();
     if (next_pid < 0) {
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
@@ -7811,7 +7967,6 @@ uint64_t process_schedule_after_exit(uint64_t *next_user_rsp_out)
 
     current_pid_set(next_pid);
     process_t *next = &g_processes[current_pid_get()];
-    process_deliver_pending_signals_locked(next);
     process_perf_prepare_run_locked(next, now_ns, 0);
     process_scheduler_prepare_run(next);
 
@@ -7848,6 +8003,57 @@ int process_timeslice_expired(void)
     return pending;
 }
 
+/* This CPU's task was ended from another CPU while it ran user code: run
+ * something else. The stack this is on is the dead task's; see
+ * process_detach_dead_current_locked(). */
+static void process_leave_dead_current(void)
+{
+    while (!process_run_next_on_current_cpu()) {
+        process_scheduler_idle_wait();
+        hal_cpu_disable_interrupts();
+    }
+}
+
+/* Whether `proc` has a signal to take that it does not block. */
+static int process_signal_waits(const process_t *proc)
+{
+    const uint32_t unblockable = (1u << 9u) | (1u << 19u);
+    const uint32_t blocked = (uint32_t)(proc->signal_mask << 1u); /* bit 0 is signal 1 */
+    return (proc->pending_signals & (~blocked | unblockable)) != 0u;
+}
+
+/* What a timer interrupt puts in the place of `cur`, whose user registers are
+ * not saved yet (so it takes no signals here), or -1 for nothing. */
+static int32_t process_pick_preempting_locked(int32_t cur)
+{
+    for (;;) {
+        int32_t pid = process_scheduler_pick_next(g_processes,
+                                                  g_process_capacity, cur);
+        if (pid < 0 || pid == cur) {
+            return -1;
+        }
+        if (process_signal_picked_locked(pid)) {
+            return pid;
+        }
+    }
+}
+
+/* `cur` was interrupted in user code, its registers are saved now, and it has
+ * a signal to take and nobody to make way for. It goes on with that -- the
+ * handler, if it has one; the return value is `cur` -- or this does not
+ * return. Signals used to reach a task only when a CPU switched to it, so one
+ * that computed without a system call, on a machine with a CPU to spare,
+ * could not be killed. */
+static int32_t process_signal_preempted_locked(int32_t cur)
+{
+    process_deliver_pending_signals_locked(&g_processes[cur]);
+    if (process_is_dead(&g_processes[cur])) {
+        spinlock_unlock(&g_process_table_lock);
+        process_leave_dead_current();
+    }
+    return cur;
+}
+
 #if defined(__x86_64__)
 /* Timer preemption of user code.
  *
@@ -7877,7 +8083,15 @@ void process_preempt_from_user_irq(uint64_t *isr_regs)
         (isr_regs[IR_CS] & 3u) != 3u) {
         return;
     }
-    if (!process_scheduler_consume_reschedule()) {
+    if (!is_valid_pid(current_pid_get())) {
+        return;
+    }
+    if (process_is_dead(&g_processes[current_pid_get()])) {
+        process_leave_dead_current();
+    }
+    /* A signal is taken now, not at the end of the slice. */
+    if (!process_scheduler_consume_reschedule() &&
+        !process_signal_waits(&g_processes[current_pid_get()])) {
         return;
     }
 
@@ -7936,9 +8150,13 @@ void process_preempt_from_user_irq(uint64_t *isr_regs)
     }
     process_t *current = &g_processes[cur];
 
-    int32_t next_pid = process_scheduler_pick_next(g_processes,
-                                                   g_process_capacity, cur);
-    if (next_pid < 0 || next_pid == cur) {
+    int32_t next_pid = process_pick_preempting_locked(cur);
+    if (process_is_dead(current)) {
+        /* By a signal to its process that a sibling just took. */
+        spinlock_unlock(&g_process_table_lock);
+        process_leave_dead_current();
+    }
+    if (next_pid < 0 && !process_signal_waits(current)) {
         /* Nobody else wants this CPU: keep running, with a fresh slice. */
         process_scheduler_prepare_run(current);
         spinlock_unlock(&g_process_table_lock);
@@ -7982,13 +8200,16 @@ void process_preempt_from_user_irq(uint64_t *isr_regs)
     current->state = PROCESS_STATE_READY;
     process_perf_mark_ready_locked(current, now_ns);
 
-    /* Still on cur's kernel stack until syscall_enter_user_from_frame
-     * switches: keep other CPUs off it until then. */
-    process_scheduler_set_leaving_pid(cur);
+    if (next_pid < 0) {
+        next_pid = process_signal_preempted_locked(cur);
+    } else {
+        /* Still on cur's kernel stack until syscall_enter_user_from_frame
+         * switches: keep other CPUs off it until then. */
+        process_scheduler_set_leaving_pid(cur);
+    }
 
     current_pid_set(next_pid);
     process_t *next = &g_processes[next_pid];
-    process_deliver_pending_signals_locked(next);
     process_perf_prepare_run_locked(next, now_ns, 1);
     process_scheduler_prepare_run(next);
 
@@ -8019,7 +8240,15 @@ void process_preempt_from_user_irq_arm64(arm64_exception_frame_t *frame)
     if (frame == NULL || !process_table_ready()) {
         return;
     }
-    if (!process_scheduler_consume_reschedule()) {
+    if (!is_valid_pid(current_pid_get())) {
+        return;
+    }
+    if (process_is_dead(&g_processes[current_pid_get()])) {
+        process_leave_dead_current();
+    }
+    /* A signal is taken now, not at the end of the slice. */
+    if (!process_scheduler_consume_reschedule() &&
+        !process_signal_waits(&g_processes[current_pid_get()])) {
         return;
     }
 
@@ -8037,9 +8266,13 @@ void process_preempt_from_user_irq_arm64(arm64_exception_frame_t *frame)
     }
     process_t *current = &g_processes[cur];
 
-    int32_t next_pid = process_scheduler_pick_next(g_processes,
-                                                   g_process_capacity, cur);
-    if (next_pid < 0 || next_pid == cur) {
+    int32_t next_pid = process_pick_preempting_locked(cur);
+    if (process_is_dead(current)) {
+        /* By a signal to its process that a sibling just took. */
+        spinlock_unlock(&g_process_table_lock);
+        process_leave_dead_current();
+    }
+    if (next_pid < 0 && !process_signal_waits(current)) {
         process_scheduler_prepare_run(current);
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
@@ -8058,13 +8291,16 @@ void process_preempt_from_user_irq_arm64(arm64_exception_frame_t *frame)
     current->state = PROCESS_STATE_READY;
     process_perf_mark_ready_locked(current, now_ns);
 
-    /* Still on cur's kernel stack until enter_user_mode switches: keep other
-     * CPUs off it until then. */
-    process_scheduler_set_leaving_pid(cur);
+    if (next_pid < 0) {
+        next_pid = process_signal_preempted_locked(cur);
+    } else {
+        /* Still on cur's kernel stack until enter_user_mode switches: keep
+         * other CPUs off it until then. */
+        process_scheduler_set_leaving_pid(cur);
+    }
 
     current_pid_set(next_pid);
     process_t *next = &g_processes[next_pid];
-    process_deliver_pending_signals_locked(next);
     process_perf_prepare_run_locked(next, now_ns, 1);
     process_scheduler_prepare_run(next);
 
@@ -8096,9 +8332,7 @@ int process_run_next_on_current_cpu(void)
     int32_t current_pid = current_pid_get();
     process_rseq_update_on_preempt_locked(current_pid,
                                           smp_get_current_cpu_id());
-    int32_t next_pid = process_scheduler_pick_next(g_processes,
-                                                   g_process_capacity,
-                                                   current_pid);
+    int32_t next_pid = process_pick_next_locked();
     if (next_pid < 0) {
         /* Nothing to dispatch: this CPU is going idle. Let go of the process
          * it still names if that process is already dead -- see
@@ -8115,7 +8349,6 @@ int process_run_next_on_current_cpu(void)
 
     current_pid_set(next_pid);
     process_t *next = &g_processes[next_pid];
-    process_deliver_pending_signals_locked(next);
     process_perf_prepare_run_locked(next, process_perf_now_ns(), 0);
     process_scheduler_prepare_run(next);
 
@@ -8153,30 +8386,33 @@ int process_user_buffer_is_writable(const void *ptr, uint64_t len)
         return 1;
     }
 #if KERNEL_COW_FORK
-    (void)paging_user_range_break_cow(cr3, (uint64_t)(uintptr_t)ptr, len);
+    if (paging_user_range_break_cow(cr3, (uint64_t)(uintptr_t)ptr, len) < 0) {
+        return 0;
+    }
 #endif
     return paging_user_range_is_writable(cr3, (uint64_t)(uintptr_t)ptr, len);
 }
 
 /* Unshare any copy-on-write pages under a user buffer the kernel is about to
- * write. Called from process_user_buffer_is_valid(), which nearly every
- * kernel->user copy passes through, so that a write after fork() lands in
- * this process's own page rather than the one it still shares with its
- * parent. Compiled out entirely when COW fork is off. */
-void process_user_break_cow(const void *ptr, uint64_t len)
+ * write, so that a write after fork() lands in this process's own page rather
+ * than the one it still shares with its parent. 0, or -1 when there is no
+ * memory for a copy: the caller must fail (EFAULT) instead of writing.
+ * Compiled out when COW fork is off. */
+int process_user_break_cow(const void *ptr, uint64_t len)
 {
 #if KERNEL_COW_FORK
     if (ptr == NULL || len == 0u) {
-        return;
+        return 0;
     }
     uint64_t cr3 = process_get_current_cr3();
     if (cr3 == 0u) {
-        return;
+        return 0;
     }
-    (void)paging_user_range_break_cow(cr3, (uint64_t)(uintptr_t)ptr, len);
+    return paging_user_range_break_cow(cr3, (uint64_t)(uintptr_t)ptr, len);
 #else
     (void)ptr;
     (void)len;
+    return 0;
 #endif
 }
 

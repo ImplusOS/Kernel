@@ -1718,6 +1718,24 @@ int32_t extfs_op_closedir(int32_t handle)
     return result;
 }
 
+bool extfs_op_get_space(const char *path, void *handle,
+                        uint64_t *total_bytes, uint64_t *free_bytes)
+{
+    extfs_plat_lock();
+    extfs_loc_t loc;
+    int rc = handle != NULL ? handle_node(handle, &loc.v, &loc.node)
+                            : lookup(path, &loc);
+    if (rc == EXTFS_OK && loc.v == NULL) {
+        rc = EXTFS_EROFS;       /* the directory the volumes are listed in */
+    }
+    if (rc == EXTFS_OK) {
+        *total_bytes = loc.v->blocks_count * loc.v->block_size;
+        *free_bytes = extfs_sb_free_blocks(loc.v) * loc.v->block_size;
+    }
+    extfs_plat_unlock();
+    return rc == EXTFS_OK;
+}
+
 void extfs_op_sync(void)
 {
     extfs_plat_lock();

@@ -63,6 +63,16 @@ bool     vfs_open_file(vfs_file_t *file, uint64_t flags);
 bool vfs_truncate(vfs_file_t *file, uint32_t new_size);
 uint32_t vfs_get_file_size(vfs_file_t *file);
 bool vfs_close_file(vfs_file_t *file);
+/* Done with a vfs_find_file() result that was never opened (a stat, access
+ * or exists probe): frees what the lookup allocated -- see release_lookup in
+ * vfs_types.h. Safe on any driver's file, unlike vfs_close_file(). */
+void vfs_release_lookup(vfs_file_t *file);
+/* Size and free space, in bytes, of the volume that holds an open file, or
+ * the file or directory `path`. False when its filesystem does not say. */
+bool vfs_file_get_space(vfs_file_t *file, uint64_t *total_bytes,
+                        uint64_t *free_bytes);
+bool vfs_get_space(const char *path, uint64_t *total_bytes,
+                   uint64_t *free_bytes);
 void vfs_list_root(void);
 bool vfs_creat(const char *path);
 /* Create `path` with `size` bytes of `data` only if nothing exists there,
@@ -128,6 +138,43 @@ typedef struct vfs_content_watch {
     void (*changed)(const vfs_driver_t *drv, uint64_t internal_id);
 } vfs_content_watch_t;
 void vfs_set_content_watch(const vfs_content_watch_t *watch);
+/* Tell the watch that what `file`'s internal_id named is gone, for a change
+ * the VFS does not make itself: a filesystem bridge retiring an id when the
+ * last handle that held it closes (fs_module_ops_t::release_id). Same rules
+ * as `changed`: no VFS or filesystem lock held. */
+void vfs_note_content_changed(const vfs_file_t *file);
+
+/* Files whose contents live in memory pages shared by the processes that map
+ * them (Core/memory/SharedFile.c): the pages are ahead of the disk, so every
+ * read has to look there too and every change made through this VFS has to
+ * reach them.
+ *
+ *   any        whether it holds any file of `drv` -- cheap
+ *   is_mapped  whether it holds this one
+ *   begin      enter that file (NULL: not held); until `end` nobody else
+ *              reads or changes it. The filesystem is called in between.
+ *   read       replace what was read from the disk with the pages' bytes
+ *   wrote      a write went to the disk; the pages take it too
+ *   truncated  the file is `new_size` long now */
+typedef struct vfs_mapped_files {
+    bool  (*any)(const vfs_driver_t *drv);
+    bool  (*is_mapped)(const vfs_driver_t *drv, uint64_t internal_id);
+    void *(*begin)(const vfs_driver_t *drv, uint64_t internal_id);
+    void  (*read)(void *handle, uint32_t offset, uint8_t *buffer, uint32_t size);
+    void  (*wrote)(void *handle, uint32_t offset, const uint8_t *buffer, uint32_t size);
+    void  (*truncated)(void *handle, uint32_t new_size);
+    void  (*end)(void *handle);
+} vfs_mapped_files_t;
+void vfs_set_mapped_files(const vfs_mapped_files_t *ops);
+/* vfs_read_at() / vfs_write_at() of the disk itself, past those pages: for
+ * the one that keeps them. */
+bool vfs_read_at_direct(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size);
+bool vfs_write_at_direct(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint32_t size);
+
+/* For a cache of a file's bytes: they are good as long as this returns what
+ * it did before they were read. 0: never, the file can change without a
+ * write (a process has it mapped). */
+uint32_t vfs_content_generation(const vfs_file_t *file);
 /* Timestamps (vfs_driver_t::get_times / ::set_times). `file` (a file
  * vfs_find_file() returned, or an fd's) is asked first when given, else the
  * filesystems that resolve `path`; a path is not followed through a symlink.

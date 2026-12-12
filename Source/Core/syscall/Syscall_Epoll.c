@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -65,15 +66,24 @@
  * the component updater all running, epoll_create1() started returning EMFILE
  * about six minutes in and the browser died on
  *   Check failed: epoll_.is_valid(). : Too many open files (24)
- * (message_pump_epoll.cc). The entry count per instance is what one of those
- * pumps watches at once; the browser's IO thread alone is well past 64.
+ * (message_pump_epoll.cc).
  *
- * Cost is .bss: EPOLL_MAX_INSTANCES * EPOLL_MAX_ENTRIES * sizeof(epoll_entry_t).
  * The epfd numbering is 0x4000 + index and must stay below
  * EPOLL_EVENTFD_FD_BASE (0x5000), so the instance count has 4096 of headroom.
+ *
+ * An interest list is on the heap and doubles as it fills. It was an array of
+ * 192, which is more than any one program watches for itself -- but wineserver
+ * watches a request pipe for every thread of every Windows program, and the
+ * Steam client with its Chromium is about 300 threads. epoll_ctl() then said
+ * ENOMEM, on which wineserver gives epoll up for good and uses poll() on the
+ * whole set. The limit that is left only bounds what a process can make the
+ * kernel allocate; it is above what a process can have open (LXFD_MAX).
  */
 #define EPOLL_MAX_INSTANCES   128
-#define EPOLL_MAX_ENTRIES     192
+#define EPOLL_FIRST_ENTRIES   32u
+#define EPOLL_MAX_ENTRIES     8192u
+/* How many entries a readiness pass copies out of the list at a time. */
+#define EPOLL_SCAN_BATCH      64u
 /* eventfd is how Chromium signals between its threads; 32 is a handful of
  * WaitableEvents. */
 #define EVENTFD_MAX_INSTANCES 128
@@ -162,7 +172,9 @@ typedef struct {
     uint32_t      refs;
     int32_t       owner_pid;   /* process that created it (memory owner) */
     uint32_t      count;
-    epoll_entry_t entries[EPOLL_MAX_ENTRIES];
+    uint32_t      capacity;    /* of entries; 0 until the first one is added */
+    epoll_entry_t *entries;    /* heap; order kept, removals only move entries
+                                * to lower indices (epoll_check_once()) */
 } epoll_instance_t;
 
 typedef struct {
@@ -195,8 +207,10 @@ static void epoll_ensure_init(void)
         spinlock_init(&g_epoll_lock);
         spinlock_init(&g_eventfd_lock);
         for (int i = 0; i < EPOLL_MAX_INSTANCES; ++i) {
-            g_epoll_instances[i].used  = 0;
-            g_epoll_instances[i].count = 0;
+            g_epoll_instances[i].used     = 0;
+            g_epoll_instances[i].count    = 0;
+            g_epoll_instances[i].capacity = 0;
+            g_epoll_instances[i].entries  = NULL;
         }
         for (int i = 0; i < EVENTFD_MAX_INSTANCES; ++i) {
             g_eventfd_instances[i].used = 0;
@@ -259,14 +273,21 @@ int32_t syscall_epoll_close(int32_t epfd)
         spinlock_unlock(&g_epoll_lock);
         return -9;
     }
+    epoll_entry_t *entries = NULL;
     if (inst->refs > 1u) {
         --inst->refs;
     } else {
+        entries = inst->entries;
         inst->used = 0;
         inst->refs = 0;
         inst->count = 0;
+        inst->capacity = 0;
+        inst->entries = NULL;
     }
     spinlock_unlock(&g_epoll_lock);
+    if (entries != NULL) {
+        free(entries);
+    }
     return 0;
 }
 
@@ -343,10 +364,43 @@ static int epoll_fd_is_addressable(int32_t fd)
     return unix_socket_fd_in_range(fd);
 }
 
+/* Room for one more entry in epfd's interest list. The heap is not called with
+ * g_epoll_lock held, so the caller starts over afterwards: the instance may
+ * have changed in between, which the next round finds out. */
+static int32_t epoll_grow(int32_t epfd, uint32_t full_capacity)
+{
+    if (full_capacity >= EPOLL_MAX_ENTRIES) {
+        return -28; /* ENOSPC, as for Linux's max_user_watches */
+    }
+    const uint32_t capacity = full_capacity == 0u ? EPOLL_FIRST_ENTRIES
+                                                  : full_capacity * 2u;
+    epoll_entry_t *grown = malloc(capacity * sizeof(*grown));
+    if (grown == NULL) {
+        return -12; /* ENOMEM */
+    }
+    epoll_entry_t *unused = grown;
+    spinlock_lock(&g_epoll_lock);
+    epoll_instance_t *inst = epoll_lookup(epfd);
+    if (inst != NULL && inst->capacity == full_capacity) {
+        if (inst->count != 0u) {
+            memcpy(grown, inst->entries, inst->count * sizeof(*grown));
+        }
+        unused = inst->entries;
+        inst->entries = grown;
+        inst->capacity = capacity;
+    }
+    spinlock_unlock(&g_epoll_lock);
+    if (unused != NULL) {
+        free(unused);
+    }
+    return 0;
+}
+
 int32_t syscall_epoll_ctl(int32_t epfd, int32_t op, int32_t fd,
                           const epoll_event_t *event)
 {
     epoll_ensure_init();
+again:
     spinlock_lock(&g_epoll_lock);
     epoll_instance_t *inst = epoll_lookup(epfd);
     if (!inst) {
@@ -376,9 +430,14 @@ int32_t syscall_epoll_ctl(int32_t epfd, int32_t op, int32_t fd,
             spinlock_unlock(&g_epoll_lock);
             return -17; /* EEXIST */
         }
-        if (inst->count >= EPOLL_MAX_ENTRIES) {
+        if (inst->count >= inst->capacity) {
+            const uint32_t full = inst->capacity;
             spinlock_unlock(&g_epoll_lock);
-            return -12;
+            const int32_t rc = epoll_grow(epfd, full);
+            if (rc != 0) {
+                return rc;
+            }
+            goto again;
         }
         epoll_entry_t *e = &inst->entries[inst->count++];
         e->fd     = fd;
@@ -597,81 +656,106 @@ static int32_t epoll_check_once(int32_t epfd, epoll_event_t *events,
         spinlock_unlock(&g_epoll_lock);
         return -9;
     }
-    /* Snapshot under the lock (fd/events/data are small, count is
-     * bounded), then poll each fd without the epoll table lock held -
-     * syscall_file_poll()/syscall_socket_poll() take their own locks
-     * and must not be called while holding this one. */
-    epoll_entry_t snapshot[EPOLL_MAX_ENTRIES];
-    uint32_t count = inst->count;
-    memcpy(snapshot, inst->entries, count * sizeof(epoll_entry_t));
     spinlock_unlock(&g_epoll_lock);
 
     int32_t n = 0;
     uint64_t nearest_timerfd = 0u;
-    /* Collected edge-trigger state updates, applied under the lock afterwards
-     * (epoll_poll_fd() must not run while g_epoll_lock is held). */
-    int      et_fd[EPOLL_MAX_ENTRIES];
-    uint32_t et_ready[EPOLL_MAX_ENTRIES];
-    uint32_t et_seq[EPOLL_MAX_ENTRIES];
-    uint32_t et_n = 0;
 
-    for (uint32_t i = 0; i < count && n < maxevents; ++i) {
-        if (timerfd_deadline_out != NULL) {
-            uint64_t deadline = 0u;
-            if (syscall_timerfd_deadline_ms(snapshot[i].fd, &deadline) &&
-                (nearest_timerfd == 0u || deadline < nearest_timerfd)) {
-                nearest_timerfd = deadline;
-            }
-        }
-        uint32_t requested = snapshot[i].events & (EPOLLIN | EPOLLOUT);
-        if (requested == 0u) {
-            requested = EPOLLIN | EPOLLOUT; /* Always watch for errors/hup. */
-        }
-        uint32_t ready = epoll_poll_fd(snapshot[i].fd, requested);
-        ready &= (snapshot[i].events | EPOLLERR | EPOLLHUP);
+    /* Copy a batch out under the lock, then poll each fd without it --
+     * syscall_file_poll()/syscall_socket_poll() take their own locks and must
+     * not be called while holding this one.
+     *
+     * Another thread may change the list between two batches. Removals only
+     * move entries to lower indices and additions go to the end, so no entry
+     * is seen twice; one that moved below `base` is missed by this pass, and
+     * the epoll_ctl()/close() that did it is as good as simultaneous with the
+     * wait: the next pass has it. */
+    for (uint32_t base = 0; n < maxevents;) {
+        epoll_entry_t snapshot[EPOLL_SCAN_BATCH];
+        uint32_t      et_ready[EPOLL_SCAN_BATCH];
+        uint32_t      et_seq[EPOLL_SCAN_BATCH];
+        uint64_t      et_mask = 0u;     /* entries whose edge state to record */
 
-        uint32_t deliver = ready;
-        if ((snapshot[i].events & EPOLLET) != 0u) {
-            /* Edge-triggered: surface bits that were not ready at the previous
-             * report, plus everything still ready if something has arrived
-             * since -- that arrival is the edge, and the level alone cannot
-             * show it. EPOLLERR/EPOLLHUP are always surfaced (Linux delivers
-             * them regardless; over-notification is safe for a correct
-             * drain-until-EAGAIN consumer). Record both, so the fd must go
-             * quiet, or take a fresh arrival, before it can edge again. */
-            uint32_t seq = epoll_fd_ready_seq(snapshot[i].fd);
-            uint32_t since_report = (seq != snapshot[i].last_seq) ? ready : 0u;
-            deliver = (ready & ~snapshot[i].last_ready) | since_report |
-                      (ready & (EPOLLERR | EPOLLHUP));
-            et_fd[et_n]    = snapshot[i].fd;
-            et_ready[et_n] = ready;
-            et_seq[et_n]   = seq;
-            ++et_n;
-        }
-
-        if (deliver != 0u) {
-            events[n].events = deliver;
-            events[n].data   = snapshot[i].data;
-            ++n;
-        }
-    }
-
-    if (et_n != 0u) {
         spinlock_lock(&g_epoll_lock);
-        epoll_instance_t *inst2 = epoll_lookup(epfd);
-        if (inst2) {
-            for (uint32_t k = 0; k < et_n; ++k) {
-                for (uint32_t j = 0; j < inst2->count; ++j) {
-                    if (inst2->entries[j].fd == et_fd[k]) {
-                        inst2->entries[j].last_ready = et_ready[k];
-                        inst2->entries[j].last_seq   = et_seq[k];
-                        break;
-                    }
-                }
+        inst = epoll_lookup(epfd);
+        uint32_t count = 0u;
+        if (inst != NULL && base < inst->count) {
+            count = inst->count - base;
+            if (count > EPOLL_SCAN_BATCH) {
+                count = EPOLL_SCAN_BATCH;
             }
+            memcpy(snapshot, inst->entries + base, count * sizeof(snapshot[0]));
         }
         spinlock_unlock(&g_epoll_lock);
+        if (count == 0u) {
+            break;
+        }
+
+        for (uint32_t i = 0; i < count && n < maxevents; ++i) {
+            if (timerfd_deadline_out != NULL) {
+                uint64_t deadline = 0u;
+                if (syscall_timerfd_deadline_ms(snapshot[i].fd, &deadline) &&
+                    (nearest_timerfd == 0u || deadline < nearest_timerfd)) {
+                    nearest_timerfd = deadline;
+                }
+            }
+            uint32_t requested = snapshot[i].events & (EPOLLIN | EPOLLOUT);
+            if (requested == 0u) {
+                requested = EPOLLIN | EPOLLOUT; /* Always watch for errors/hup. */
+            }
+            uint32_t ready = epoll_poll_fd(snapshot[i].fd, requested);
+            ready &= (snapshot[i].events | EPOLLERR | EPOLLHUP);
+
+            uint32_t deliver = ready;
+            if ((snapshot[i].events & EPOLLET) != 0u) {
+                /* Edge-triggered: surface bits that were not ready at the
+                 * previous report, plus everything still ready if something
+                 * has arrived since -- that arrival is the edge, and the level
+                 * alone cannot show it. EPOLLERR/EPOLLHUP are always surfaced
+                 * (Linux delivers them regardless; over-notification is safe
+                 * for a correct drain-until-EAGAIN consumer). Record both, so
+                 * the fd must go quiet, or take a fresh arrival, before it can
+                 * edge again. */
+                uint32_t seq = epoll_fd_ready_seq(snapshot[i].fd);
+                uint32_t since_report = (seq != snapshot[i].last_seq) ? ready : 0u;
+                deliver = (ready & ~snapshot[i].last_ready) | since_report |
+                          (ready & (EPOLLERR | EPOLLHUP));
+                et_ready[i] = ready;
+                et_seq[i]   = seq;
+                et_mask    |= 1ULL << i;
+            }
+
+            if (deliver != 0u) {
+                events[n].events = deliver;
+                events[n].data   = snapshot[i].data;
+                ++n;
+            }
+        }
+
+        if (et_mask != 0u) {
+            spinlock_lock(&g_epoll_lock);
+            inst = epoll_lookup(epfd);
+            for (uint32_t i = 0; inst != NULL && i < count; ++i) {
+                if ((et_mask & (1ULL << i)) == 0u) {
+                    continue;
+                }
+                /* Where it was, unless the list changed meanwhile. */
+                uint32_t j = base + i;
+                if (j >= inst->count || inst->entries[j].fd != snapshot[i].fd) {
+                    for (j = 0; j < inst->count; ++j) {
+                        if (inst->entries[j].fd == snapshot[i].fd) break;
+                    }
+                }
+                if (j < inst->count) {
+                    inst->entries[j].last_ready = et_ready[i];
+                    inst->entries[j].last_seq   = et_seq[i];
+                }
+            }
+            spinlock_unlock(&g_epoll_lock);
+        }
+        base += count;
     }
+
     if (timerfd_deadline_out != NULL) {
         *timerfd_deadline_out = nearest_timerfd;
     }

@@ -48,6 +48,7 @@ enum {
 
 #define HEAP_MAGIC      0x1BADB002
 #define HEAP_MAGIC_FREE 0x2BADB002
+#define HEAP_MAGIC_FENCE 0x3BADB002     /* start of a region; never allocated */
 
 typedef struct __attribute__((aligned(16))) memory_block {
     uint32_t magic;
@@ -67,18 +68,35 @@ static memory_block_t *heap_search_hint = NULL;
 static uint32_t        heap_initialized = 0;
 static uint64_t        used_memory      = 0;
 
-/* The kernel heap is one contiguous region sized at boot. Besides the
- * kernel's own structures it holds every tmpfs file's contents (/tmp, /run,
- * /var -- including everything Chromium downloads to $HOME/Downloads and
- * unpacks for its components), the AF_UNIX and UDP receive queues and more,
- * so the old 128 MiB ceiling ran out under a browser: "[mem] OOM at malloc"
- * with gigabytes of RAM free, downloads that could not be written, and
- * "Cannot extract file from ZIP". It now takes an eighth of free memory, up
- * to 1 GiB (the old quarter-up-to-128-MiB rule on small machines). */
-#define HEAP_PAGE_COUNT_MIN  4096U
-#define HEAP_PAGE_COUNT_MAX  262144U
+/* The kernel heap: one region taken at boot and more added while it runs, so
+ * that memory the kernel does not need stays with the programs. It holds the
+ * kernel's own structures, small tmpfs files, the AF_UNIX and UDP receive
+ * queues and the like -- under 20 MiB on an idle desktop, 100 MiB with Steam
+ * running -- but a busy browser once ran a fixed 128 MiB out ("[mem] OOM at
+ * malloc" with gigabytes of RAM free). It was then an eighth of the RAM up to
+ * 1 GiB from the start, nearly all of it unused; that is the limit it may
+ * grow to now (heap_page_limit).
+ *
+ * It grows when more than half would be in use: the allocator searches its
+ * blocks one after another for a free one, which is quick only while there
+ * is room. Regions are not given back. */
+#define HEAP_PAGE_COUNT_MIN   4096U     /* 16 MiB */
+#define HEAP_PAGE_COUNT_MAX   262144U   /* 1 GiB */
+#define HEAP_INITIAL_PAGES    16384U    /* 64 MiB, if the limit allows */
+#define HEAP_GROW_PAGES       8192U     /* 32 MiB at a time */
+#define HEAP_MAX_REGIONS      64U
 
-static uint32_t heap_page_count = HEAP_PAGE_COUNT_MIN;
+typedef struct {
+    uintptr_t start;
+    uintptr_t end;
+} heap_region_t;
+
+static heap_region_t     heap_regions[HEAP_MAX_REGIONS];
+/* Regions are only ever added; a reader that sees the count sees them. */
+static volatile uint32_t heap_region_count = 0;
+static volatile uint32_t heap_growing      = 0;
+static uint64_t          heap_total_bytes  = 0;
+static uint32_t          heap_page_limit   = HEAP_PAGE_COUNT_MIN;
 
 static spinlock_t heap_lock;
 static spinlock_t page_lock;
@@ -197,6 +215,20 @@ static memory_block_t *split_block_if_needed(memory_block_t *block, uint64_t siz
 
         block->size = size;
         block->next = new_block;
+
+        /* What realloc() cuts off a shrinking block may lie right before a
+         * free one. Two free neighbours are never merged later on. */
+        memory_block_t *after = new_block->next;
+        if (after != NULL && after->is_free) {
+            new_block->size += sizeof(memory_block_t) + after->size;
+            new_block->next  = after->next;
+            if (new_block->next != NULL) {
+                new_block->next->prev = new_block;
+            }
+            if (heap_search_hint == after) {
+                heap_search_hint = new_block;
+            }
+        }
     }
     return block;
 }
@@ -362,7 +394,7 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
         page_bitmap_set(0, 1u);
     }
 
-    heap_page_count = HEAP_PAGE_COUNT_MIN;
+    heap_page_limit = HEAP_PAGE_COUNT_MIN;
     {
         uint64_t candidate = free_pages / 8;
         if (candidate < 32768u && free_pages / 4 > candidate) {
@@ -370,7 +402,7 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
         }
         if (candidate > (uint64_t)HEAP_PAGE_COUNT_MAX) candidate = (uint64_t)HEAP_PAGE_COUNT_MAX;
         if (candidate > (uint64_t)HEAP_PAGE_COUNT_MIN) {
-            heap_page_count = (uint32_t)candidate;
+            heap_page_limit = (uint32_t)candidate;
         }
     }
 }
@@ -408,6 +440,97 @@ void physical_memory_reserve_region(uint64_t base, uint64_t size)
     mark_pages(start_page, end_page - start_page, 1);
 }
 
+/* Append `pages` pages at `base` to the heap. The region's first block is an
+ * empty one that is never free: blocks of different regions are neighbours in
+ * the list but not in memory, and it keeps free() and realloc() from merging
+ * across the gap. Caller holds heap_lock (or is memory_init()). */
+static void heap_add_region(void *base, uint32_t pages)
+{
+    const uint64_t bytes = (uint64_t)pages * PAGE_SIZE;
+    memory_block_t *fence = (memory_block_t *)base;
+    memory_block_t *block = fence + 1;
+
+    fence->magic        = HEAP_MAGIC_FENCE;
+    fence->size         = 0;
+    fence->is_free      = 0;
+    fence->is_sensitive = 0;
+    fence->next         = block;
+    block->magic        = HEAP_MAGIC_FREE;
+    block->size         = bytes - 2u * sizeof(memory_block_t);
+    block->is_free      = 1;
+    block->is_sensitive = 0;
+    block->prev         = fence;
+
+    /* In front of the older regions: their last block need not be looked
+     * for, and the new room is found first. */
+    fence->prev = NULL;
+    block->next = heap_start;
+    if (heap_start != NULL) {
+        heap_start->prev = block;
+    }
+    heap_start       = fence;
+    heap_search_hint = block;
+
+    heap_regions[heap_region_count].start = (uintptr_t)base;
+    heap_regions[heap_region_count].end   = (uintptr_t)base + bytes;
+    __atomic_store_n(&heap_region_count, heap_region_count + 1u, __ATOMIC_RELEASE);
+    heap_total_bytes += bytes;
+}
+
+static int heap_owns(uintptr_t addr)
+{
+    const uint32_t n = __atomic_load_n(&heap_region_count, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (addr >= heap_regions[i].start + 2u * sizeof(memory_block_t) &&
+            addr < heap_regions[i].end) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Another region, big enough for an allocation of `size` bytes. Called
+ * without heap_lock: the page allocator has its own. With `must` the caller
+ * has found no free block at all; otherwise this is only growing early and
+ * gives way to another CPU doing the same. Returns 1 when the heap grew. */
+static int heap_grow(uint64_t size, int must)
+{
+    const uint64_t need = (size + 2u * sizeof(memory_block_t) + PAGE_SIZE - 1u) / PAGE_SIZE;
+    const uint64_t have = heap_total_bytes / PAGE_SIZE;
+    if (need > heap_page_limit || have + need > heap_page_limit) {
+        return 0;
+    }
+    if (!must && __atomic_load_n(&heap_growing, __ATOMIC_ACQUIRE) != 0u) {
+        return 0;
+    }
+    uint64_t pages = need > HEAP_GROW_PAGES ? need : HEAP_GROW_PAGES;
+    if (have + pages > heap_page_limit) {
+        pages = heap_page_limit - have;
+    }
+    __atomic_add_fetch(&heap_growing, 1u, __ATOMIC_ACQ_REL);
+    void *region = alloc_contiguous_pages((uint32_t)pages, 1);
+    if (region == NULL && must && pages > need) {
+        pages  = need;
+        region = alloc_contiguous_pages((uint32_t)pages, 1);
+    }
+    int grown = 0;
+    if (region != NULL) {
+        uint64_t irq_flags = irq_save_disable();
+        spinlock_lock(&heap_lock);
+        if (heap_region_count < HEAP_MAX_REGIONS) {
+            heap_add_region(region, (uint32_t)pages);
+            grown = 1;
+        }
+        spinlock_unlock(&heap_lock);
+        irq_restore(irq_flags);
+        if (!grown) {
+            free_contiguous_pages(region, (uint32_t)pages);
+        }
+    }
+    __atomic_sub_fetch(&heap_growing, 1u, __ATOMIC_ACQ_REL);
+    return grown;
+}
+
 void memory_init(void)
 {
     if (heap_initialized) {
@@ -417,37 +540,18 @@ void memory_init(void)
     spinlock_init(&heap_lock);
     spinlock_init(&page_lock);
 
-    heap_start = (memory_block_t *)alloc_contiguous_pages(heap_page_count, 1);
-    while (heap_start == NULL && heap_page_count > 32768U) {
-        /* No run that long: settle for half. */
-        heap_page_count /= 2u;
-        heap_start = (memory_block_t *)alloc_contiguous_pages(heap_page_count, 1);
+    uint32_t pages = heap_page_limit < HEAP_INITIAL_PAGES ? heap_page_limit
+                                                          : HEAP_INITIAL_PAGES;
+    void *region = alloc_contiguous_pages(pages, 1);
+    while (region == NULL && pages > HEAP_PAGE_COUNT_MIN) {
+        pages /= 2u;                /* no run that long: settle for half */
+        region = alloc_contiguous_pages(pages, 1);
     }
-    if (heap_start == NULL) {
-        if (heap_page_count > 16384U) {
-            heap_page_count = 16384U;
-            heap_start = (memory_block_t *)alloc_contiguous_pages(heap_page_count, 1);
-        }
-        if (heap_start == NULL && heap_page_count > 8192U) {
-            heap_page_count = 8192U;
-            heap_start = (memory_block_t *)alloc_contiguous_pages(heap_page_count, 1);
-        }
-        if (heap_start == NULL) {
-            heap_page_count = HEAP_PAGE_COUNT_MIN;
-            heap_start = (memory_block_t *)alloc_contiguous_pages(heap_page_count, 1);
-            if (heap_start == NULL) {
-                return;
-            }
-        }
+    if (region == NULL) {
+        return;
     }
- 
-    heap_start->magic       = HEAP_MAGIC_FREE;
-    heap_start->size        = ((uint64_t)heap_page_count * PAGE_SIZE) - sizeof(memory_block_t);
-    heap_start->is_free     = 1;
-    heap_start->is_sensitive = 0;
-    heap_start->prev        = NULL;
-    heap_start->next        = NULL;
-    heap_search_hint        = heap_start;
+    heap_add_region(region, pages);
+    heap_search_hint  = heap_start;
 
     heap_initialized  = 1;
     used_memory       = 0;
@@ -463,12 +567,22 @@ void *malloc(uint64_t size)
     if (!heap_initialized) return NULL;
     if (size == 0) return NULL;
     size = align_up(size, MIN_ALLOC_ALIGN);
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&heap_lock);
-    void *ptr = malloc_locked(size);
-    spinlock_unlock(&heap_lock);
-    irq_restore(irq_flags);
-    if (ptr != NULL) return ptr;
+    if (size > (uint64_t)heap_page_limit * PAGE_SIZE) {
+        ++g_oom_malloc;
+        return NULL;
+    }
+    if ((used_memory + size) * 2u > heap_total_bytes) {
+        (void)heap_grow(size, 0);
+    }
+    for (int tries = 0; tries < 2; ++tries) {
+        uint64_t irq_flags = irq_save_disable();
+        spinlock_lock(&heap_lock);
+        void *ptr = malloc_locked(size);
+        spinlock_unlock(&heap_lock);
+        irq_restore(irq_flags);
+        if (ptr != NULL) return ptr;
+        if (!heap_grow(size, 1)) break;
+    }
     ++g_oom_malloc;
     return NULL;
 }
@@ -477,10 +591,8 @@ void free(void *ptr)
 {
     if (ptr == NULL) return;
     if (!heap_initialized || heap_start == NULL) return;
-    uintptr_t addr           = (uintptr_t)ptr;
-    uintptr_t heap_start_addr = (uintptr_t)heap_start;
-    uintptr_t heap_end_addr   = heap_start_addr + ((uint64_t)heap_page_count * PAGE_SIZE);
-    if (addr < heap_start_addr + sizeof(memory_block_t) || addr >= heap_end_addr) return;
+    uintptr_t addr = (uintptr_t)ptr;
+    if (!heap_owns(addr)) return;
     memory_block_t *block = (memory_block_t *)(addr - sizeof(memory_block_t));
     if (block->magic != HEAP_MAGIC) return;
     if (block->is_free) return;

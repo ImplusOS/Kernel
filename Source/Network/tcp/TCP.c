@@ -230,7 +230,10 @@ static bool tcp_send_segment_opts(uint32_t src_ip, uint32_t dst_ip,
     if (cksum == 0u) cksum = 0xFFFFu;
     tcp_write_be16(segment + 16, cksum);
 
-    return ipv4_send(dst_ip, TCP_PROTOCOL_NUMBER, segment, total_len);
+    /* On loopback the address may be any of 127.0.0.0/8, so it is named. */
+    return ipv4_is_loopback(dst_ip)
+        ? ipv4_send_from(src_ip, dst_ip, TCP_PROTOCOL_NUMBER, segment, total_len)
+        : ipv4_send(dst_ip, TCP_PROTOCOL_NUMBER, segment, total_len);
 }
 
 static bool tcp_send_segment(uint32_t src_ip, uint32_t dst_ip,
@@ -728,8 +731,12 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
             uint16_t queued = 0u;
             for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
                 const tcp_connection_t *candidate = &g_tcp_connections[i];
+                /* Those still waiting for accept(). Counting the accepted
+                 * ones too made the backlog the number of clients a server
+                 * could ever have connected. */
                 if (candidate->in_use != 0u &&
                     candidate->parent_conn_id == listen_id &&
+                    candidate->accept_pending != 0u &&
                     candidate->state != TCP_STATE_CLOSED) {
                     ++queued;
                 }
@@ -1100,7 +1107,7 @@ int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_por
     }
 
     tcp_connection_t *conn = &g_tcp_connections[conn_id];
-    conn->local_ip    = ipv4_local_address();
+    conn->local_ip    = ipv4_source_for(remote_ip);
     conn->remote_ip   = remote_ip;
     conn->local_port  = local_port;
     conn->remote_port = remote_port;
@@ -1491,6 +1498,65 @@ int tcp_get_connection_info(int32_t conn_id, tcp_connection_info_t *info_out)
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
     return 0;
+}
+
+static uint32_t tcp_proc_swap32(uint32_t v)
+{
+    return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
+}
+
+/* Linux's numbering of the states in /proc/net/tcp (include/net/tcp_states.h). */
+static uint32_t tcp_proc_state(tcp_state_t state)
+{
+    switch (state) {
+    case TCP_STATE_ESTABLISHED:  return 0x01u;
+    case TCP_STATE_SYN_SENT:     return 0x02u;
+    case TCP_STATE_SYN_RECEIVED: return 0x03u;
+    case TCP_STATE_FIN_WAIT_1:   return 0x04u;
+    case TCP_STATE_FIN_WAIT_2:   return 0x05u;
+    case TCP_STATE_TIME_WAIT:    return 0x06u;
+    case TCP_STATE_CLOSE_WAIT:   return 0x08u;
+    case TCP_STATE_LAST_ACK:     return 0x09u;
+    case TCP_STATE_LISTEN:       return 0x0Au;
+    case TCP_STATE_CLOSING:      return 0x0Bu;
+    case TCP_STATE_CLOSED:
+    default:                     return 0x07u;
+    }
+}
+
+uint32_t tcp_format_proc_net(char *buf, uint32_t cap)
+{
+    if (buf == NULL || cap == 0u) {
+        return 0u;
+    }
+    uint32_t len = (uint32_t)snprintf(buf, cap,
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when "
+        "retrnsmt   uid  timeout inode\n");
+    uint32_t line = 0u;
+    for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS && len < cap; ++i) {
+        uint64_t irq_flags = irq_save_disable();
+        spinlock_lock(&g_tcp_lock);
+        const tcp_connection_t *c = &g_tcp_connections[i];
+        const bool used = c->in_use != 0u;
+        const uint32_t lip = c->local_ip, rip = c->remote_ip;
+        const uint16_t lport = c->local_port, rport = c->remote_port;
+        const tcp_state_t state = c->state;
+        const uint32_t tx = c->send_count, rx = c->recv_count;
+        const uint32_t retrans = c->retransmit_count;
+        spinlock_unlock(&g_tcp_lock);
+        irq_restore(irq_flags);
+        if (!used) continue;
+        /* Addresses as the raw network-order word, which is how Linux prints
+         * them (10.0.2.15 is 0F02000A); ports in host order. */
+        len += (uint32_t)snprintf(buf + len, cap - len,
+            "%4u: %08X:%04X %08X:%04X %02X %08X:%08X 00:00000000 %08X "
+            "%5u %8u %u\n",
+            line, tcp_proc_swap32(lip), (unsigned)lport, tcp_proc_swap32(rip),
+            (unsigned)rport, tcp_proc_state(state), tx, rx, retrans,
+            0u, 0u, 0u);
+        ++line;
+    }
+    return len < cap ? len : cap;
 }
 
 int32_t tcp_connection_error(int32_t conn_id)

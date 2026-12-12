@@ -152,6 +152,9 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t gpu_3d_ns;
     uint64_t gpu_copy_ns;
     uint64_t last_scheduled_ns;
+    /* When this slot -- and so this pid -- was last given back (find_free_slot
+     * sweep). reset_process_slot() leaves it alone. 0 = never used. */
+    uint64_t slot_freed_ns;
     uint64_t ready_since_ns;
     uint64_t blocked_since_ns;
     char     name[64];

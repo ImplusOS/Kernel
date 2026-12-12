@@ -553,21 +553,33 @@ static int64_t syscall_file_write_from_user(int32_t fd, const void *user_buffer,
         return (int64_t)OS_STATUS_FAULT;
     }
 
+    /* In bounce-buffer-sized pieces when one is free (syscall_io_bounce_get). */
     uint8_t chunk[4096];
+    uint64_t cap = sizeof(chunk);
+    uint8_t *bounce = len > sizeof(chunk) ? syscall_io_bounce_get(&cap) : NULL;
+    uint8_t *data = chunk;
+    if (bounce != NULL) {
+        data = bounce;
+    } else {
+        cap = sizeof(chunk);
+    }
     uint64_t total = 0;
+    int64_t error = 0;
 
     while (total < len) {
         uint64_t want = len - total;
-        if (want > sizeof(chunk)) {
-            want = sizeof(chunk);
+        if (want > cap) {
+            want = cap;
         }
-        if (copy_from_user_trusted(chunk, (const uint8_t *)user_buffer + total, want) != 0u) {
-            return (total != 0u) ? (int64_t)total : (int64_t)OS_STATUS_FAULT;
+        if (copy_from_user_trusted(data, (const uint8_t *)user_buffer + total, want) != 0u) {
+            error = (int64_t)OS_STATUS_FAULT;
+            break;
         }
 
-        int64_t n = syscall_file_write(fd, chunk, want);
+        int64_t n = syscall_file_write(fd, data, want);
         if (n < 0) {
-            return (total != 0u) ? (int64_t)total : n;
+            error = n;
+            break;
         }
         total += (uint64_t)n;
         if ((uint64_t)n < want) {
@@ -575,7 +587,8 @@ static int64_t syscall_file_write_from_user(int32_t fd, const void *user_buffer,
         }
     }
 
-    return (int64_t)total;
+    syscall_io_bounce_put(bounce);
+    return (total != 0u) ? (int64_t)total : error;
 }
 
 static void syscall_fail(uint64_t saved_rsp,
@@ -1888,6 +1901,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 stat.size = vf.size;
                 stat.is_dir = 0;
                 stat.exists = 1;
+                vfs_release_lookup(&vf);
             } else {
                 int32_t dir_handle = vfs_opendir(path);
                 if (dir_handle >= 0) {

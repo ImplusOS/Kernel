@@ -7,6 +7,7 @@
 
 #include "Syscall_File.h"
 #include "Poll_Wait.h"
+#include "FileLock.h"
 
 #include "kernel/status.h"
 #include "Core/vfs/VFS.h"
@@ -68,10 +69,18 @@ enum {
  *   MOZ_RELEASE_ASSERT(!NS_FAILED(rv))
  *
  * inside libxul's GTK init, so a full table turned into an assertion in a
- * foreign binary with no way to report it. Each slot costs PIPE_BUF_SIZE of
- * BSS, so 256 costs ~1 MiB -- the same trade OS_CONFIG_FILE_MAX_FD already
- * made when Chromium's descriptor count outgrew that table. */
-#define PIPE_MAX_COUNT       256
+ * foreign binary with no way to report it.
+ *
+ * 256 was then too few for Wine: every Wine thread has two pipes of its own
+ * (wineserver's reply to it and its wakeups), so the whole machine could run
+ * about 128 Wine threads. The Steam client has ~100 by itself, and once its
+ * web helper (Chromium) started its processes, each new thread and process
+ * died on "wine client error: pipe: Too many open files" -- the GPU process
+ * three times over, and the client shut down. A slot is ~100 bytes; the
+ * PIPE_BUF_SIZE buffer comes from the heap only while the pipe exists. The
+ * descriptor table (OS_CONFIG_FILE_MAX_FD) is the bound past this: two
+ * descriptors a pipe. */
+#define PIPE_MAX_COUNT       2048
 /* Linux's default pipe capacity. It was 4 KiB, and a blocking write larger
  * than the free space came back short -- legal for a pipe only past
  * PIPE_BUF, but Wine sends every wineserver request with one write() and
@@ -114,6 +123,7 @@ typedef struct {
     uint32_t offset;
     uint32_t refcount;
     uint8_t cache_valid;
+    uint32_t cache_generation; /* vfs_content_generation() when it was read */
     uint32_t cache_offset;
     uint32_t cache_size;
     /* Serialises offset, read cache and write-extension of one open file.
@@ -368,14 +378,24 @@ static void open_file_cache_invalidate(kernel_open_file_t *file)
     file->cache_size = 0;
 }
 
-/* An open file's size is a copy taken at open(); on tmpfs another descriptor
- * of the same file may have changed it since (tmpfs_file_size_now()). Bring
- * the copy up to date before it is used as the file's size. */
+/* An open file's size is a copy taken at open(); another descriptor of the
+ * same file may have changed it since. Bring the copy up to date before it is
+ * used as the file's size. (On FAT32 it stayed what it was at open(): a
+ * process that had a file open while another one extended it saw it end where
+ * it used to.) */
 static void open_file_sync_size(kernel_open_file_t *file)
 {
+    if (file == NULL || file->file.fs_driver == NULL) {
+        return;
+    }
     uint32_t now;
-    if (file != NULL && tmpfs_file_size_now(&file->file, &now) &&
-        now != file->file.size) {
+    if (file->file.fs_driver->media_kind == VFS_MEDIA_KIND_DISK &&
+        file->file.fs_driver->get_file_size != NULL) {
+        now = vfs_get_file_size(&file->file);
+    } else if (!tmpfs_file_size_now(&file->file, &now)) {
+        return;
+    }
+    if (now != file->file.size) {
         file->file.size = now;
         open_file_cache_invalidate(file);
     }
@@ -438,29 +458,18 @@ static void std_fd_mark_open(int32_t fd, int32_t pid)
     }
 }
 
-/* Lowest free descriptor at or above `minimum` that `pid` may be given. Only
- * that process's own closed standard descriptors are candidates below 3.
- * Caller holds g_file_table_lock. */
-/* fds UNIX_SOCK_FD_BASE..+UNIX_SOCK_LOW_MAX are AF_UNIX sockets, not files: the
- * table skips over them (see OS_CONFIG_FILE_MAX_FD in kernel/config.h).
- *
- * EVERY loop that hands out a slot of this table has to honour that, not just
- * allocate_fd_locked(): Linux close() routes an fd in this range to
- * unix_socket_close(). A memfd, pipe, timerfd or signalfd numbered 0xC2 was
- * therefore a second name for whatever socket held 0xC2, and closing it tore
- * the socket down. Chromium, past ~190 descriptors, closed its own X
- * connection and ProcessSingleton socket that way right after a click, and
- * exited on "X connection error". */
+/* Whether `pid` may hold number `fd` of this table. The socket ranges (inet
+ * 512.., AF_UNIX 768..1023) sit inside its numeric span and are never files:
+ * close() routes a number in there to the socket. (A memfd numbered like a
+ * socket was once a second name for it, and closing it tore Chromium's X
+ * connection down.) Past them only Linux-ABI processes: they see per-process
+ * numbers (Linux_FdTable.c), whereas native programs see these global ones
+ * and the POSIX layer indexes 1024-entry tables by them. */
 static int fd_in_unix_hole_for(int32_t pid, int32_t fd)
 {
-    /* The socket ranges (inet 512.., AF_UNIX 768..1023) sit inside this
-     * table's numeric span and are never files. */
     if (fd >= (int32_t)FILE_FD_HOLE_START && fd < (int32_t)FILE_FD_HOLE_END) {
         return 1;
     }
-    /* Past the hole only for Linux-ABI processes: they see per-process
-     * numbers (Linux_FdTable.c), whereas native programs see these global
-     * ones and the POSIX layer indexes 1024-entry tables by them. */
     if (fd >= (int32_t)FILE_FD_HOLE_END) {
         return !(pid == process_get_current_pid() &&
                  PROCESS_ABI_IS_LINUX(process_get_current_abi_mode()));
@@ -481,7 +490,7 @@ static kernel_open_file_t *fd_open_file(int32_t fd);
  * once, for its main owner), and the slots no process holds but a queued
  * AF_UNIX message still carries. Rate-limited -- a full table fails every
  * allocation until something closes. Caller holds g_file_table_lock. */
-static void report_table_full_locked(void)
+static void report_table_full_locked(int high_range)
 {
     static uint32_t failures;
     if (failures++ % 512u != 0u) {
@@ -514,23 +523,39 @@ static void report_table_full_locked(void)
             }
         }
     }
-    char line[200];
+    char line[220];
     snprintf(line, sizeof(line),
-             "[OS] [FILE] descriptor table full (%u failures): %u used, %u held only by "
+             "[OS] [FILE] descriptor table full for %s programs (%u failures): %u used, "
+             "%u held only by "
              "queued messages, %u in flight; top owners pid %d:%u pid %d:%u pid %d:%u\n",
-             failures, used, orphaned, inflight,
+             high_range ? "Linux" : "native", failures, used, orphaned, inflight,
              top[0], top[0] >= 0 ? per_owner[top[0]] : 0u,
              top[1], top[1] >= 0 ? per_owner[top[1]] : 0u,
              top[2], top[2] >= 0 ? per_owner[top[2]] : 0u);
     serial_write_string(line);
 }
 
+/* The one place that picks a free number of this table, at or above
+ * `minimum`, for the calling process `pid`. Returns -1 when there is none.
+ * Caller holds g_file_table_lock.
+ *
+ * A Linux-ABI process gets one past the socket ranges, always: it never sees
+ * the number, and the low ones are all that native programs can use. They
+ * used to share the low ones, lowest first, until those ran out. The Steam
+ * client alone holds about 1800 descriptors, and with it open no native
+ * program could open a file any more -- the desktop started nothing.
+ *
+ * A native process gets a low one. 0..2 only if it closed that standard
+ * descriptor itself (see g_std_closed); they are the console otherwise. */
 static int32_t allocate_fd_locked(int32_t minimum, int32_t pid)
 {
-    if (minimum < 0) {
-        minimum = 0;
+    const int high = FILE_MAX_FD > (int32_t)FILE_FD_HOLE_END &&
+                     !fd_in_unix_hole_for(pid, (int32_t)FILE_FD_HOLE_END);
+    int32_t fd = minimum < 0 ? 0 : minimum;
+    if (high && fd < (int32_t)FILE_FD_HOLE_END) {
+        fd = (int32_t)FILE_FD_HOLE_END;
     }
-    for (int32_t fd = minimum; fd < FILE_MAX_FD; ++fd) {
+    for (; fd < FILE_MAX_FD; ++fd) {
         if (g_files[fd].used != 0 || fd_in_unix_hole_for(pid, fd)) {
             continue;
         }
@@ -539,7 +564,7 @@ static int32_t allocate_fd_locked(int32_t minimum, int32_t pid)
         }
         return fd;
     }
-    report_table_full_locked();
+    report_table_full_locked(high);
     return -1;
 }
 
@@ -568,6 +593,45 @@ static int32_t allocate_open_file_locked(void)
     return -1;
 }
 
+/* One reference to an open file description less; the last one closes it. */
+static void put_open_file_locked(int32_t open_index)
+{
+    kernel_open_file_t *open_file = &g_open_files[open_index];
+    if (open_file->refcount > 0) {
+        --open_file->refcount;
+    }
+    if (open_file->refcount != 0) {
+        return;
+    }
+    file_lock_forget_description(open_index);
+    vfs_close_file(&open_file->file);
+    free(open_file->cache_data);
+    memset(open_file, 0, sizeof(*open_file));
+}
+
+/* POSIX: a process that closes any descriptor of a file loses its record
+ * locks on that file, whichever descriptor they were taken through. */
+static void drop_record_locks_locked(int32_t fd, int32_t pid)
+{
+    const kernel_open_file_t *open_file = fd_open_file(fd);
+    if (open_file != NULL && file_lock_any()) {
+        file_lock_forget_file(open_file->file.fs_driver,
+                              open_file->file.internal_id, pid);
+    }
+}
+
+void syscall_file_drop_record_locks(int32_t fd)
+{
+    if (!file_lock_any()) {
+        return;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    drop_record_locks_locked(fd, process_get_current_pid());
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+}
+
 /* Drop one owner's claim on `fd`. The backing object is released only when
  * nobody else holds the slot -- after fork both parent and child own it, and
  * either closing must not pull it out from under the other. */
@@ -576,6 +640,7 @@ static void release_fd_locked_for(int32_t fd, int32_t pid)
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used == 0) {
         return;
     }
+    drop_record_locks_locked(fd, pid);
     if (g_files[fd].owner_pid == pid) {
         if (fd_promote_owner_locked(&g_files[fd])) {
             return; /* another process still holds this descriptor */
@@ -603,16 +668,7 @@ static void release_fd_locked(int32_t fd)
         int32_t open_index = g_files[fd].open_index;
         if (open_index >= 0 && open_index < FILE_MAX_FD &&
             g_open_files[open_index].used != 0) {
-            if (g_open_files[open_index].refcount > 0) {
-                --g_open_files[open_index].refcount;
-            }
-            if (g_open_files[open_index].refcount == 0) {
-                vfs_close_file(&g_open_files[open_index].file);
-                if (g_open_files[open_index].cache_data != NULL) {
-                    free(g_open_files[open_index].cache_data);
-                }
-                memset(&g_open_files[open_index], 0, sizeof(g_open_files[open_index]));
-            }
+            put_open_file_locked(open_index);
         }
     } else if (g_files[fd].used == 2 || g_files[fd].used == 3) {
         int32_t pipe_index = g_files[fd].open_index;
@@ -1039,6 +1095,14 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
         *end_out = position + (uint32_t)done;
         return (int64_t)done;
     }
+    open_file_sync_size(file);
+    /* What an earlier read left in the cache, if nobody changed the file
+     * since: through this descriptor, another one or a mapping. */
+    const uint32_t generation = vfs_content_generation(&file->file);
+    if (generation == 0u || generation != file->cache_generation) {
+        open_file_cache_invalidate(file);
+        file->cache_generation = generation;
+    }
     if (position >= file->file.size) {
         return 0;
     }
@@ -1187,6 +1251,72 @@ int64_t syscall_file_pread(int32_t fd, uint8_t *buffer, uint64_t len,
     return rc;
 }
 
+/* Write data used to come in from user memory through a 512-byte (Linux
+ * write()) or 4 KiB stack chunk, one syscall_file_write() per chunk. On
+ * FAT32 a 512-byte write is a read-modify-write of a whole 4 KiB cluster,
+ * so every Linux program's file writes cost eight times the data written
+ * plus a read for each write (~5 MB/s; a Wine prefix took over ten
+ * minutes). A small pool of 64 KiB buffers lets each write go down in
+ * large pieces without allocating on every call. */
+#define IO_BOUNCE_SLOTS 16u
+#define IO_BOUNCE_BYTES (64u * 1024u)
+
+static uint8_t   *g_io_bounce[IO_BOUNCE_SLOTS];
+static uint32_t   g_io_bounce_busy;
+static spinlock_t g_io_bounce_lock;
+
+uint8_t *syscall_io_bounce_get(uint64_t *bytes_out)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_io_bounce_lock);
+    uint32_t slot = IO_BOUNCE_SLOTS;
+    for (uint32_t i = 0u; i < IO_BOUNCE_SLOTS; ++i) {
+        if ((g_io_bounce_busy & (1u << i)) == 0u) {
+            g_io_bounce_busy |= 1u << i;
+            slot = i;
+            break;
+        }
+    }
+    spinlock_unlock(&g_io_bounce_lock);
+    irq_restore(irq_flags);
+    if (slot == IO_BOUNCE_SLOTS) {
+        return NULL;
+    }
+    if (g_io_bounce[slot] == NULL) {
+        /* Only the slot's owner touches the pointer while it is busy. */
+        g_io_bounce[slot] = malloc(IO_BOUNCE_BYTES);
+        if (g_io_bounce[slot] == NULL) {
+            irq_flags = irq_save_disable();
+            spinlock_lock(&g_io_bounce_lock);
+            g_io_bounce_busy &= ~(1u << slot);
+            spinlock_unlock(&g_io_bounce_lock);
+            irq_restore(irq_flags);
+            return NULL;
+        }
+    }
+    if (bytes_out != NULL) {
+        *bytes_out = IO_BOUNCE_BYTES;
+    }
+    return g_io_bounce[slot];
+}
+
+void syscall_io_bounce_put(uint8_t *buffer)
+{
+    if (buffer == NULL) {
+        return;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_io_bounce_lock);
+    for (uint32_t i = 0u; i < IO_BOUNCE_SLOTS; ++i) {
+        if (g_io_bounce[i] == buffer) {
+            g_io_bounce_busy &= ~(1u << i);
+            break;
+        }
+    }
+    spinlock_unlock(&g_io_bounce_lock);
+    irq_restore(irq_flags);
+}
+
 static file_write_observer_t g_file_write_observer;
 
 void syscall_file_set_write_observer(file_write_observer_t observer)
@@ -1206,7 +1336,20 @@ uint64_t syscall_file_identity(int32_t fd)
     return (uint64_t)(uintptr_t)file->file.driver_data;
 }
 
-/* Regular-file write at `position`. Caller holds file->io_lock. */
+/* Why growing `file` by up to `bytes` failed: the filesystems only say that
+ * it did. An installer told EIO takes the disk for broken; ENOSPC it can
+ * explain (Discord's, with Steam on the same disk). */
+static os_status_t open_file_write_error(kernel_open_file_t *file, uint64_t bytes)
+{
+    uint64_t total = 0, available = 0;
+    if (vfs_file_get_space(&file->file, &total, &available) && available < bytes) {
+        return OS_STATUS_NO_SPACE;
+    }
+    return OS_STATUS_IO_ERROR;
+}
+
+/* Regular-file write at `position`. Caller holds file->io_lock. What went in
+ * before an error counts as written; the next call meets the error again. */
 static int64_t open_file_write_at_locked(kernel_open_file_t *file,
                                          uint32_t position,
                                          const uint8_t *buffer, uint64_t len)
@@ -1226,7 +1369,8 @@ static int64_t open_file_write_at_locked(kernel_open_file_t *file,
                             buffer + (size_t)write_total,
                             chunk)) {
             open_file_cache_invalidate(file);
-            return (int64_t)OS_STATUS_IO_ERROR;
+            return write_total != 0u ? (int64_t)write_total
+                                     : (int64_t)open_file_write_error(file, chunk);
         }
 
         write_total += (uint64_t)chunk;
@@ -1441,8 +1585,11 @@ int32_t syscall_file_pass_hold(int32_t fd)
     return rc;
 }
 
-/* The message carrying `fd` was received by `pid`: its hold becomes one of
- * pid's claims on the slot. */
+/* The message carrying `fd` was received by the calling process, `pid`: its
+ * hold becomes one of pid's claims on the slot. Returns the number pid knows
+ * the file by: the same slot, unless pid is a native program and cannot use
+ * it (a Linux client's wl_shm pool arriving at the window manager). Then it
+ * is a duplicate in the native range. */
 int32_t syscall_file_pass_adopt(int32_t fd, int32_t pid)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || pid < 0) {
@@ -1463,7 +1610,15 @@ int32_t syscall_file_pass_adopt(int32_t fd, int32_t pid)
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
-    return rc;
+    if (rc != 0) {
+        return rc;
+    }
+    if (!fd_in_unix_hole_for(pid, fd)) {
+        return fd;
+    }
+    const int32_t own = syscall_file_dup(fd);
+    (void)syscall_file_close(fd);
+    return own;
 }
 
 /* The message carrying `fd` is gone unreceived (its socket was destroyed, or
@@ -1716,6 +1871,7 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
     }
     uint32_t size = src.size;
     if (size > SYSCALL_LINK_MAX_BYTES) {
+        vfs_release_lookup(&src);
         return (int32_t)OS_STATUS_IO_ERROR; /* -EXDEV-ish: too big to fake */
     }
 
@@ -1723,10 +1879,12 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
     if (size > 0u) {
         buf = (uint8_t *)malloc(size);
         if (buf == NULL) {
+            vfs_release_lookup(&src);
             return (int32_t)OS_STATUS_LIMIT_REACHED;
         }
         if (!vfs_read_at(&src, 0u, buf, size)) {
             free(buf);
+            vfs_release_lookup(&src);
             return (int32_t)OS_STATUS_IO_ERROR;
         }
     }
@@ -1753,6 +1911,7 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
             (void)vfs_set_times(new_path, NULL, &times.atime, &times.mtime);
         }
     }
+    vfs_release_lookup(&src);
     return rc < 0 ? (int32_t)OS_STATUS_IO_ERROR : 0;
 }
 
@@ -1787,6 +1946,7 @@ void syscall_file_close_all_for_pid(int32_t pid, uint32_t *closed_fds_out, uint3
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
+    file_lock_forget_process(pid);
 
     irq_flags = irq_save_disable();
     spinlock_lock(&g_dir_table_lock);
@@ -1871,14 +2031,10 @@ int32_t syscall_file_pipe(int32_t fds_out[2])
             break;
         }
     }
-    for (int32_t fd = 3; pipe_idx >= 0 && fd < FILE_MAX_FD &&
-                         (read_fd < 0 || write_fd < 0); ++fd) {
-        if (g_files[fd].used == 0 && !fd_in_unix_hole(fd)) {
-            if (read_fd < 0) {
-                read_fd = fd;
-            } else {
-                write_fd = fd;
-            }
+    if (pipe_idx >= 0) {
+        read_fd = allocate_fd_locked(3, current_pid);
+        if (read_fd >= 0) {
+            write_fd = allocate_fd_locked(read_fd + 1, current_pid);
         }
     }
     if (pipe_idx < 0 || read_fd < 0 || write_fd < 0) {
@@ -2218,6 +2374,14 @@ int32_t syscall_file_mmap_reacquire(int32_t handle)
     return result;
 }
 
+const vfs_file_t *syscall_file_mmap_file(int32_t handle)
+{
+    if (handle < 0 || handle >= FILE_MAX_FD || g_open_files[handle].used == 0) {
+        return NULL;
+    }
+    return &g_open_files[handle].file;
+}
+
 int64_t syscall_file_mmap_read(int32_t handle, uint64_t offset,
                                uint8_t *kernel_buffer, uint32_t length)
 {
@@ -2231,10 +2395,15 @@ int64_t syscall_file_mmap_read(int32_t handle, uint64_t offset,
     if (open_file->used == 0) {
         return -1;
     }
-    if (offset >= (uint64_t)open_file->file.size) {
+    /* Its size now, on a disk: the copy is as old as the open(). */
+    const struct vfs_driver *fs = open_file->file.fs_driver;
+    const uint64_t size = fs != NULL && fs->media_kind == VFS_MEDIA_KIND_DISK &&
+                          fs->get_file_size != NULL ?
+        vfs_get_file_size(&open_file->file) : open_file->file.size;
+    if (offset >= size) {
         return 0; /* wholly past EOF: caller keeps the zero-filled page */
     }
-    uint64_t remaining = (uint64_t)open_file->file.size - offset;
+    uint64_t remaining = size - offset;
     if ((uint64_t)length > remaining) {
         length = (uint32_t)remaining;
     }
@@ -2267,6 +2436,29 @@ int syscall_file_mmap_identity(int32_t handle, uint64_t *mount_out,
     return 1;
 }
 
+int syscall_file_lock_target(int32_t fd, file_lock_target_t *out)
+{
+    int rc = -1;
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    if (fd >= 0 && fd < FILE_MAX_FD && g_files[fd].used != 0 &&
+        fd_is_owned_by_current_process(fd)) {
+        const kernel_open_file_t *open_file = fd_open_file(fd);
+        rc = 0;
+        if (open_file != NULL && open_file->file.internal_id != 0u) {
+            out->mount = open_file->file.fs_driver;
+            out->id = open_file->file.internal_id;
+            out->description = g_files[fd].open_index;
+            out->offset = open_file->offset;
+            out->size = open_file->file.size;
+            rc = 1;
+        }
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return rc;
+}
+
 void syscall_file_mmap_release(int32_t handle)
 {
     if (handle < 0 || handle >= FILE_MAX_FD) {
@@ -2275,13 +2467,7 @@ void syscall_file_mmap_release(int32_t handle)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     if (g_open_files[handle].used != 0) {
-        if (g_open_files[handle].refcount > 0) {
-            --g_open_files[handle].refcount;
-        }
-        if (g_open_files[handle].refcount == 0) {
-            vfs_close_file(&g_open_files[handle].file);
-            memset(&g_open_files[handle], 0, sizeof(g_open_files[handle]));
-        }
+        put_open_file_locked(handle);
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
@@ -2530,6 +2716,7 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
                sizeof(inherited_owners));
         inherited_primary = g_files[newfd].owner_pid;
         /* Drops the slot's claim on the old backing object for all of them. */
+        drop_record_locks_locked(newfd, self_pid);
         release_fd_locked(newfd);
     }
 
@@ -2721,7 +2908,9 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
         return (int32_t)OS_STATUS_ACCESS_DENIED;
     }
     if (!vfs_truncate(&file->file, (uint32_t)length)) {
-        return (int32_t)OS_STATUS_IO_ERROR;
+        return length > file->file.size
+                   ? (int32_t)open_file_write_error(file, length - file->file.size)
+                   : (int32_t)OS_STATUS_IO_ERROR;
     }
     file->file.size = (uint32_t)length;
     if (file->offset > file->file.size) file->offset = file->file.size;
@@ -3041,16 +3230,14 @@ int32_t syscall_file_register_dir(const char *path)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     int32_t result = (int32_t)OS_STATUS_LIMIT_REACHED;
-    for (int32_t fd = 3; fd < FILE_MAX_FD; ++fd) {
-        if (g_files[fd].used == 0 && !fd_in_unix_hole(fd)) {
-            g_files[fd].used = FILE_USED_DIR;
-            g_files[fd].owner_pid = current_pid;
-            g_files[fd].open_index = -1;
-            g_files[fd].status_flags = 0;
-            g_files[fd].descriptor_flags = 0;
-            result = fd;
-            break;
-        }
+    const int32_t fd = allocate_fd_locked(3, current_pid);
+    if (fd >= 0) {
+        g_files[fd].used = FILE_USED_DIR;
+        g_files[fd].owner_pid = current_pid;
+        g_files[fd].open_index = -1;
+        g_files[fd].status_flags = 0;
+        g_files[fd].descriptor_flags = 0;
+        result = fd;
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
@@ -3180,20 +3367,18 @@ int32_t syscall_file_create_timerfd(bool realtime)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     int32_t result = (int32_t)OS_STATUS_LIMIT_REACHED;
-    for (int32_t fd = 3; fd < FILE_MAX_FD; ++fd) {
-        if (g_files[fd].used == 0 && !fd_in_unix_hole(fd)) {
-            g_files[fd].used = FILE_USED_TIMERFD;
-            g_files[fd].owner_pid = current_pid;
-            g_files[fd].open_index = -1;
-            g_files[fd].status_flags = 0;
-            g_files[fd].descriptor_flags = 0;
-            memset(&g_timerfds[fd], 0, sizeof(g_timerfds[fd]));
-            g_timerfds[fd].used = 1;
-            g_timerfds[fd].owner_pid = current_pid;
-            g_timerfds[fd].realtime = realtime ? 1u : 0u;
-            result = fd;
-            break;
-        }
+    const int32_t fd = allocate_fd_locked(3, current_pid);
+    if (fd >= 0) {
+        g_files[fd].used = FILE_USED_TIMERFD;
+        g_files[fd].owner_pid = current_pid;
+        g_files[fd].open_index = -1;
+        g_files[fd].status_flags = 0;
+        g_files[fd].descriptor_flags = 0;
+        memset(&g_timerfds[fd], 0, sizeof(g_timerfds[fd]));
+        g_timerfds[fd].used = 1;
+        g_timerfds[fd].owner_pid = current_pid;
+        g_timerfds[fd].realtime = realtime ? 1u : 0u;
+        result = fd;
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
@@ -3312,17 +3497,15 @@ int32_t syscall_file_create_memfd(const char *name)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     int32_t result = (int32_t)OS_STATUS_LIMIT_REACHED;
-    for (int32_t fd = 3; fd < FILE_MAX_FD; ++fd) {
-        if (g_files[fd].used == 0 && !fd_in_unix_hole(fd)) {
-            g_files[fd].used = FILE_USED_MEMFD;
-            g_files[fd].owner_pid = current_pid;
-            g_files[fd].open_index = -1;
-            g_files[fd].status_flags = FILE_O_RDWR;
-            g_files[fd].descriptor_flags = 0;
-            g_memfds[fd] = obj;
-            result = fd;
-            break;
-        }
+    const int32_t fd = allocate_fd_locked(3, current_pid);
+    if (fd >= 0) {
+        g_files[fd].used = FILE_USED_MEMFD;
+        g_files[fd].owner_pid = current_pid;
+        g_files[fd].open_index = -1;
+        g_files[fd].status_flags = FILE_O_RDWR;
+        g_files[fd].descriptor_flags = 0;
+        g_memfds[fd] = obj;
+        result = fd;
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
@@ -3413,18 +3596,16 @@ int32_t syscall_memfd_install_shm(int32_t handle, uint32_t status_flags)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     int32_t result = (int32_t)OS_STATUS_LIMIT_REACHED;
-    for (int32_t fd = 3; fd < FILE_MAX_FD; ++fd) {
-        if (g_files[fd].used == 0 && !fd_in_unix_hole(fd)) {
-            g_files[fd].used = FILE_USED_MEMFD;
-            g_files[fd].owner_pid = current_pid;
-            g_files[fd].open_index = -1;
-            /* As given: O_RDONLY is 0 and must survive (see UnixSocket.c). */
-            g_files[fd].status_flags = status_flags;
-            g_files[fd].descriptor_flags = 0;
-            g_memfds[fd] = obj;
-            result = fd;
-            break;
-        }
+    const int32_t fd = allocate_fd_locked(3, current_pid);
+    if (fd >= 0) {
+        g_files[fd].used = FILE_USED_MEMFD;
+        g_files[fd].owner_pid = current_pid;
+        g_files[fd].open_index = -1;
+        /* As given: O_RDONLY is 0 and must survive (see UnixSocket.c). */
+        g_files[fd].status_flags = status_flags;
+        g_files[fd].descriptor_flags = 0;
+        g_memfds[fd] = obj;
+        result = fd;
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
@@ -3462,20 +3643,18 @@ int32_t syscall_file_create_signalfd(uint64_t mask)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     int32_t result = (int32_t)OS_STATUS_LIMIT_REACHED;
-    for (int32_t fd = 3; fd < FILE_MAX_FD; ++fd) {
-        if (g_files[fd].used == 0 && !fd_in_unix_hole(fd)) {
-            g_files[fd].used = FILE_USED_SIGNALFD;
-            g_files[fd].owner_pid = current_pid;
-            g_files[fd].open_index = -1;
-            g_files[fd].status_flags = 0;
-            g_files[fd].descriptor_flags = 0;
-            memset(&g_signalfds[fd], 0, sizeof(g_signalfds[fd]));
-            g_signalfds[fd].used = 1;
-            g_signalfds[fd].owner_pid = current_pid;
-            g_signalfds[fd].mask = mask;
-            result = fd;
-            break;
-        }
+    const int32_t fd = allocate_fd_locked(3, current_pid);
+    if (fd >= 0) {
+        g_files[fd].used = FILE_USED_SIGNALFD;
+        g_files[fd].owner_pid = current_pid;
+        g_files[fd].open_index = -1;
+        g_files[fd].status_flags = 0;
+        g_files[fd].descriptor_flags = 0;
+        memset(&g_signalfds[fd], 0, sizeof(g_signalfds[fd]));
+        g_signalfds[fd].used = 1;
+        g_signalfds[fd].owner_pid = current_pid;
+        g_signalfds[fd].mask = mask;
+        result = fd;
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);

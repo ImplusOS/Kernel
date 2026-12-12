@@ -59,13 +59,13 @@ static volatile uint32_t g_poll_again = 0u;
 /* timer_monotonic_ns() when the last poll started (network_stack_poll_due). */
 static volatile uint64_t g_poll_last_ns = 0u;
 
-void network_stack_poll(void)
+static void network_stack_receive(bool nic)
 {
     if (g_network_ready == 0) {
         return;
     }
 
-    for (;;) {
+    for (;; nic = true) {
         if (__atomic_exchange_n(&g_poll_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
             __atomic_store_n(&g_poll_again, 1u, __ATOMIC_SEQ_CST);
             /* The CPU inside may have finished between the two steps; if
@@ -76,14 +76,31 @@ void network_stack_poll(void)
             continue;
         }
         __atomic_store_n(&g_poll_again, 0u, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_poll_last_ns, timer_monotonic_ns(), __ATOMIC_RELAXED);
+        if (nic) {
+            __atomic_store_n(&g_poll_last_ns, timer_monotonic_ns(), __ATOMIC_RELAXED);
+        }
         tcp_rx_batch_begin();
-        ethernet_poll();
+        if (nic) {
+            ethernet_poll();
+        }
+        ipv4_loopback_deliver();
         tcp_rx_batch_end();
         __atomic_store_n(&g_poll_busy, 0u, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&g_poll_again, __ATOMIC_SEQ_CST) == 0u) {
             return;
         }
+    }
+}
+
+void network_stack_poll(void)
+{
+    network_stack_receive(true);
+}
+
+void network_stack_deliver_loopback(void)
+{
+    if (ipv4_loopback_pending()) {
+        network_stack_receive(false);
     }
 }
 
@@ -100,6 +117,9 @@ bool network_stack_poll_due(void)
 {
     if (g_network_ready == 0) {
         return false;
+    }
+    if (ipv4_loopback_pending()) {
+        return true;
     }
     const uint64_t last = __atomic_load_n(&g_poll_last_ns, __ATOMIC_RELAXED);
     return timer_monotonic_ns() - last >= NETWORK_SYSCALL_POLL_NS;

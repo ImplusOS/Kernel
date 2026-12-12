@@ -41,6 +41,9 @@ void free_contiguous_pages(void *addr, uint32_t page_count)
     g_pages_live -= page_count;
 }
 
+uint64_t get_total_memory_pages(void) { return 1u << 20; }
+uint64_t memory_free_pages(void) { return 1u << 19; }
+
 #define SHM_MAX 16
 static uint8_t *g_shm[SHM_MAX];
 static uint32_t g_shm_size[SHM_MAX];

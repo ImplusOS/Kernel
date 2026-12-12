@@ -175,13 +175,24 @@ static bool thunk_close_file(vfs_file_t *file)
     if (!open) {
         return false;
     }
-    if (open->state->ops && open->state->ops->release) {
+    if (open->state->ops && open->state->ops->release_id) {
+        /* file->internal_id is still the handle's: the VFS clears it after. */
+        if (open->state->ops->release_id(open->handle)) {
+            vfs_note_content_changed(file);
+        }
+    } else if (open->state->ops && open->state->ops->release) {
         open->state->ops->release(open->handle);
     }
     free(open->handle);
     free(open);
     file->driver_data = NULL;
     return true;
+}
+
+/* A lookup's handle is allocated like an open's, and goes the same way. */
+static void thunk_release_lookup(vfs_file_t *file)
+{
+    (void)thunk_close_file(file);
 }
 
 /* ---- per-filesystem hooks: need to know which filesystem ---- */
@@ -297,6 +308,22 @@ static bool bridge_set_mode(fs_bridge_state_t *state, const char *path,
     return fs_bridge_ensure(state) && state->ops->set_mode &&
            state->ops->set_mode(open != NULL ? NULL : path,
                                 open != NULL ? open->handle : NULL, mode);
+}
+
+static bool bridge_get_space(fs_bridge_state_t *state, const char *path,
+                             vfs_file_t *file, uint64_t *total_bytes,
+                             uint64_t *free_bytes)
+{
+    fs_open_t *open = fs_open_of(file);
+    if (open != NULL) {
+        state = open->state;
+    } else if (file != NULL) {
+        return false;
+    }
+    return fs_bridge_ensure(state) && state->ops->get_space &&
+           state->ops->get_space(open != NULL ? NULL : path,
+                                 open != NULL ? open->handle : NULL,
+                                 total_bytes, free_bytes);
 }
 
 static int32_t bridge_rename(fs_bridge_state_t *state, const char *old_path,
@@ -417,6 +444,9 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
     { return bridge_readlink(&g_fs_bridges[id], p, b, n); }                          \
     static bool    tag##_set_mode(const char *p, vfs_file_t *f, uint32_t m)         \
     { return bridge_set_mode(&g_fs_bridges[id], p, f, m); }                          \
+    static bool    tag##_get_space(const char *p, vfs_file_t *f, uint64_t *t,       \
+                                   uint64_t *a)                                     \
+    { return bridge_get_space(&g_fs_bridges[id], p, f, t, a); }                      \
     static int32_t tag##_rename(const char *o, const char *n)                       \
     { return bridge_rename(&g_fs_bridges[id], o, n); }                               \
     static int32_t tag##_creat_excl(const char *p, const uint8_t *d, uint32_t n)    \
@@ -443,6 +473,7 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.readdir        = tag##_readdir;                                      \
         s->vfs.closedir       = tag##_closedir;                                     \
         s->vfs.close_file     = thunk_close_file;                                   \
+        s->vfs.release_lookup = thunk_release_lookup;                               \
         s->vfs.unlink         = tag##_unlink;                                       \
         s->vfs.list_root      = tag##_list_root;                                    \
         s->vfs.set_case_sensitive = tag##_set_case_sensitive;                       \
@@ -459,6 +490,7 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.rename     = (o && o->rename)     ? tag##_rename        : NULL;      \
         s->vfs.creat_excl = (o && o->creat_excl) ? tag##_creat_excl    : NULL;      \
         s->vfs.sync       = (o && o->sync)       ? tag##_sync          : NULL;      \
+        s->vfs.get_space  = (o && o->get_space)  ? tag##_get_space     : NULL;      \
     }
 
 FS_BRIDGE_DEFINE_ENTRY(fs_slot0, 0)

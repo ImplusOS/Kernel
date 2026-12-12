@@ -1471,6 +1471,17 @@ static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
     return 0;
 }
 
+/* Files here are memory: all there is, and what is left of it. */
+static bool tmpfs_vfs_get_space(const char *path, vfs_file_t *file,
+                                uint64_t *total_bytes, uint64_t *free_bytes)
+{
+    (void)path;
+    (void)file;
+    *total_bytes = get_total_memory_pages() * 4096u;
+    *free_bytes = memory_free_pages() * 4096u;
+    return true;
+}
+
 static const vfs_driver_t g_tmpfs_vfs_driver = {
     .fs_type = "tmpfs",
     .media_kind = VFS_MEDIA_KIND_PSEUDO,
@@ -1493,6 +1504,7 @@ static const vfs_driver_t g_tmpfs_vfs_driver = {
     .list_root = tmpfs_vfs_list_root,
     .set_case_sensitive = tmpfs_vfs_set_case_sensitive,
     .get_case_sensitive = tmpfs_vfs_get_case_sensitive,
+    .get_space = tmpfs_vfs_get_space,
     .symlink = tmpfs_vfs_symlink,
     .readlink = tmpfs_vfs_readlink,
     .set_mode = tmpfs_vfs_set_mode,

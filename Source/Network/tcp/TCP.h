@@ -190,6 +190,11 @@ int32_t tcp_shutdown_write(int32_t conn_id);
 
 tcp_state_t tcp_get_state(int32_t conn_id);
 int tcp_get_connection_info(int32_t conn_id, tcp_connection_info_t *info_out);
+/* The connection table as Linux's /proc/net/tcp shows it (netstat, ss and
+ * Wine's iphlpapi read that), at most `cap` bytes into `buf`; returns the
+ * length. tx_queue is what is buffered to send (unacknowledged included),
+ * rx_queue what has arrived and was not read yet. */
+uint32_t tcp_format_proc_net(char *buf, uint32_t cap);
 uint32_t tcp_poll(int32_t conn_id, uint32_t events);
 /* tcp_connection_t.event_seq of a connection (0 for an unused slot). */
 uint32_t tcp_event_seq(int32_t conn_id);

@@ -328,8 +328,60 @@ static const vfs_content_watch_t *vfs_watch(void)
     return __atomic_load_n(&g_vfs_content_watch, __ATOMIC_ACQUIRE);
 }
 
+/* vfs_set_mapped_files(). */
+static const vfs_mapped_files_t *g_vfs_mapped_files;
+
+void vfs_set_mapped_files(const vfs_mapped_files_t *ops)
+{
+    __atomic_store_n(&g_vfs_mapped_files, ops, __ATOMIC_RELEASE);
+}
+
+/* The mapped-files hook when it holds anything of `drv`, else NULL. */
+static const vfs_mapped_files_t *vfs_mapped(const vfs_driver_t *drv)
+{
+    const vfs_mapped_files_t *m =
+        __atomic_load_n(&g_vfs_mapped_files, __ATOMIC_ACQUIRE);
+    return m != NULL && drv != NULL && m->any(drv) ? m : NULL;
+}
+
+/* The same for one file, entered: *m_out is to be ended with the handle. */
+static void *vfs_mapped_begin(const vfs_file_t *file,
+                              const vfs_mapped_files_t **m_out)
+{
+    const vfs_mapped_files_t *m =
+        file->internal_id != 0u ? vfs_mapped(file->fs_driver) : NULL;
+    *m_out = m;
+    return m != NULL ? m->begin(file->fs_driver, file->internal_id) : NULL;
+}
+
+/* vfs_content_generation(): how often a file's contents changed, counted in
+ * a table hashed by file -- two files may share a counter, which costs a
+ * cache a reread and nothing else. */
+#define VFS_GENERATIONS 1024u
+static uint32_t g_vfs_generation[VFS_GENERATIONS];
+
+static uint32_t *vfs_generation_of(const vfs_file_t *file)
+{
+    uint64_t h = ((uint64_t)(uintptr_t)file->fs_driver >> 4) ^ file->internal_id;
+    h = (h ^ (h >> 32)) * 0x9E3779B97F4A7C15ull;
+    return &g_vfs_generation[(h >> 40) % VFS_GENERATIONS];
+}
+
+uint32_t vfs_content_generation(const vfs_file_t *file)
+{
+    const vfs_mapped_files_t *m = vfs_mapped(file->fs_driver);
+    if (m != NULL && file->internal_id != 0u &&
+        m->is_mapped(file->fs_driver, file->internal_id)) {
+        return 0u;
+    }
+    return __atomic_load_n(vfs_generation_of(file), __ATOMIC_ACQUIRE) * 2u + 1u;
+}
+
 static void vfs_watch_changed(const vfs_file_t *file)
 {
+    if (file != NULL && file->fs_driver != NULL) {
+        __atomic_add_fetch(vfs_generation_of(file), 1u, __ATOMIC_ACQ_REL);
+    }
     const vfs_content_watch_t *w = vfs_watch();
     /* watching() first: tmpfs takes most writes (browser caches, logs of
      * every program) and nothing of it is ever watched. */
@@ -339,25 +391,36 @@ static void vfs_watch_changed(const vfs_file_t *file)
     }
 }
 
-/* The file `path` names now, for a change about to be made by path, when the
- * watch holds anything of the filesystem it is on. The caller passes it to
+void vfs_note_content_changed(const vfs_file_t *file)
+{
+    vfs_watch_changed(file);
+}
+
+/* Whether somebody outside the filesystem holds bytes of `drv`'s files. */
+static bool vfs_watching(const vfs_driver_t *drv)
+{
+    const vfs_content_watch_t *w = vfs_watch();
+    return (w != NULL && w->watching(drv)) || vfs_mapped(drv) != NULL;
+}
+
+/* The file `path` names now, for a change about to be made by path, when
+ * anybody holds bytes of the filesystem it is on. The caller passes it to
  * vfs_watch_done() once the change is made. */
 static bool vfs_watch_lookup(const char *path, vfs_file_t *out)
 {
-    const vfs_content_watch_t *w = vfs_watch();
-    if (w == NULL || path == NULL) {
+    if (path == NULL) {
         return false;
     }
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(path, candidates);
     bool any = false;
     for (int i = 0; i < n && !any; i++) {
-        any = w->watching(candidates[i]);
+        any = vfs_watching(candidates[i]);
     }
     if (!any || !vfs_find_file(path, out)) {
         return false;
     }
-    if (!w->watching(out->fs_driver)) {
+    if (!vfs_watching(out->fs_driver)) {
         (void)vfs_close_file(out);
         return false;
     }
@@ -389,17 +452,42 @@ bool vfs_find_file(const char *path, vfs_file_t *out_file) {
 
 bool vfs_read_file(vfs_file_t *file, uint8_t *buffer) {
     if (!file || !file->fs_driver) return false;
-    return file->fs_driver->read_file(file, buffer);
+    const vfs_mapped_files_t *m;
+    void *mapped = vfs_mapped_begin(file, &m);
+    bool ok = file->fs_driver->read_file(file, buffer);
+    if (mapped != NULL) {
+        if (ok) m->read(mapped, 0u, buffer, file->size);
+        m->end(mapped);
+    }
+    return ok;
 }
 
 bool vfs_write_file(vfs_file_t *file, const uint8_t *buffer) {
     if (!file || !file->fs_driver) return false;
+    const vfs_mapped_files_t *m;
+    void *mapped = vfs_mapped_begin(file, &m);
     bool ok = file->fs_driver->write_file(file, buffer);
+    if (mapped != NULL) {
+        if (ok) m->wrote(mapped, 0u, buffer, file->size);
+        m->end(mapped);
+    }
     vfs_watch_changed(file);
     return ok;
 }
 
 bool vfs_read_at(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size) {
+    if (!file || !file->fs_driver) return false;
+    const vfs_mapped_files_t *m;
+    void *mapped = vfs_mapped_begin(file, &m);
+    bool ok = vfs_read_at_direct(file, offset, buffer, size);
+    if (mapped != NULL) {
+        if (ok) m->read(mapped, offset, buffer, size);
+        m->end(mapped);
+    }
+    return ok;
+}
+
+bool vfs_read_at_direct(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size) {
     if (!file || !file->fs_driver) return false;
     bool (*read_at)(vfs_file_t *, uint32_t, uint8_t *, uint32_t) = file->fs_driver->read_at;
     if (!read_at) {
@@ -454,14 +542,33 @@ bool vfs_open_file(vfs_file_t *file, uint64_t flags) {
 
 bool vfs_write_at(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint32_t size) {
     if (!file || !file->fs_driver) return false;
+    const vfs_mapped_files_t *m;
+    void *mapped = vfs_mapped_begin(file, &m);
     bool ok = file->fs_driver->write_at(file, offset, buffer, size);
+    if (mapped != NULL) {
+        if (ok) m->wrote(mapped, offset, buffer, size);
+        m->end(mapped);
+    }
     vfs_watch_changed(file);    /* a failed write may still have written */
+    return ok;
+}
+
+bool vfs_write_at_direct(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint32_t size) {
+    if (!file || !file->fs_driver) return false;
+    bool ok = file->fs_driver->write_at(file, offset, buffer, size);
+    vfs_watch_changed(file);
     return ok;
 }
 
 bool vfs_truncate(vfs_file_t *file, uint32_t new_size) {
     if (!file || !file->fs_driver || !file->fs_driver->truncate) return false;
+    const vfs_mapped_files_t *m;
+    void *mapped = vfs_mapped_begin(file, &m);
     bool ok = file->fs_driver->truncate(file, new_size);
+    if (mapped != NULL) {
+        if (ok) m->truncated(mapped, new_size);
+        m->end(mapped);
+    }
     vfs_watch_changed(file);
     return ok;
 }
@@ -483,6 +590,15 @@ bool vfs_close_file(vfs_file_t *file) {
     return result;
 }
 
+void vfs_release_lookup(vfs_file_t *file) {
+    if (!file || !file->fs_driver) return;
+    if (file->fs_driver->release_lookup) file->fs_driver->release_lookup(file);
+    file->driver_data = NULL;
+    file->internal_id = 0;
+    file->size = 0;
+    file->fs_driver = NULL;
+}
+
 bool vfs_creat(const char *path) {
     char norm[VFS_PATH_MAX];
     path = vfs_normalize_path(path, norm, sizeof(norm));
@@ -495,6 +611,14 @@ bool vfs_creat(const char *path) {
     for (int i = 0; i < n && !ok; i++) {
         ok = candidates[i]->creat && candidates[i]->creat(path);
     }
+    if (watched && ok) {
+        const vfs_mapped_files_t *m;
+        void *mapped = vfs_mapped_begin(&existing, &m);
+        if (mapped != NULL) {
+            m->truncated(mapped, 0u);
+            m->end(mapped);
+        }
+    }
     if (watched) vfs_watch_done(&existing, ok);
     return ok;
 }
@@ -505,7 +629,10 @@ int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size) {
     /* Taken on any filesystem that answers for this path, not only on the
      * one that would create it. */
     vfs_file_t existing;
-    if (vfs_find_file(path, &existing)) return -17;
+    if (vfs_find_file(path, &existing)) {
+        vfs_release_lookup(&existing);
+        return -17;
+    }
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(path, candidates);
     for (int i = 0; i < n; i++) {
@@ -517,8 +644,13 @@ int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size) {
     if (!vfs_creat(path)) return -5;
     if (size != 0u) {
         vfs_file_t created;
-        if (!vfs_find_file(path, &created) ||
-            !vfs_write_at(&created, 0u, data, size)) {
+        if (!vfs_find_file(path, &created)) {
+            (void)vfs_unlink(path);
+            return -5;
+        }
+        bool wrote = vfs_write_at(&created, 0u, data, size);
+        vfs_release_lookup(&created);
+        if (!wrote) {
             (void)vfs_unlink(path);
             return -5;
         }
@@ -625,6 +757,38 @@ bool vfs_dir_is_writable(const char *path) {
          * driver's own handle, never registered in g_vfs_directory_handles. */
         if (candidates[i]->closedir) (void)candidates[i]->closedir(handle);
         return candidates[i]->creat != NULL;
+    }
+    return false;
+}
+
+bool vfs_file_get_space(vfs_file_t *file, uint64_t *total_bytes,
+                        uint64_t *free_bytes)
+{
+    return file != NULL && file->fs_driver != NULL &&
+           file->fs_driver->get_space != NULL &&
+           file->fs_driver->get_space(NULL, file, total_bytes, free_bytes);
+}
+
+bool vfs_get_space(const char *path, uint64_t *total_bytes,
+                   uint64_t *free_bytes)
+{
+    vfs_file_t file;
+    if (vfs_find_file(path, &file)) {
+        bool ok = vfs_file_get_space(&file, total_bytes, free_bytes);
+        vfs_release_lookup(&file);
+        return ok;
+    }
+    char norm[VFS_PATH_MAX];
+    path = vfs_normalize_path(path, norm, sizeof(norm));
+    const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+    int n = vfs_resolve_candidates(path, candidates);
+    for (int i = 0; i < n; i++) {
+        if (!candidates[i]->opendir) continue;
+        int32_t handle = candidates[i]->opendir(path);
+        if (handle < 0) continue;
+        if (candidates[i]->closedir) (void)candidates[i]->closedir(handle);
+        return candidates[i]->get_space != NULL &&
+               candidates[i]->get_space(path, NULL, total_bytes, free_bytes);
     }
     return false;
 }
@@ -883,8 +1047,15 @@ int32_t vfs_rename(const char *old_path, const char *new_path)
      * times with it instead of a copy. */
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(old_path, candidates);
+    /* Only the filesystem the new name belongs to can move a node there.
+     * The root filesystem is a candidate for every path (it is what lies
+     * under a prefix mount), so without this it would be asked to move
+     * /home/x to /tmp/x and make a /tmp directory on the boot disk. */
+    const vfs_driver_t *new_owner[VFS_MAX_CANDIDATES];
+    int new_n = vfs_resolve_candidates(new_path, new_owner);
     for (int i = 0; i < n; i++) {
         if (candidates[i]->rename == NULL) continue;
+        if (new_n <= 0 || new_owner[0] != candidates[i]) continue;
         /* Both names' files may change identity (or stop existing). */
         vfs_file_t moved, replaced;
         bool watched_old = vfs_watch_lookup(old_path, &moved);

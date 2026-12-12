@@ -13,7 +13,7 @@
 #include <string.h>
 
 #define SHARED_MEMORY_OBJECT_MAX 1024u
-#define SHARED_MEMORY_MAPPING_MAX 32u
+#define SHARED_MEMORY_MAPPING_FIRST 4u  /* array entries an object starts with */
 #define SHARED_MEMORY_MAX_BYTES (64u * 1024u * 1024u)
 #define SHARED_MEMORY_HANDLE_INDEX_BITS 10u
 #define SHARED_MEMORY_HANDLE_INDEX_MASK 0x3ffu
@@ -21,9 +21,15 @@
 typedef struct {
     int32_t pid;
     uint64_t address;
-    /* Byte length of the mapping (the object's page-rounded size). Stored so
-     * munmap(2) can match a range instead of only an exact start address. */
+    /* Byte length of the mapping (the object's page-rounded size, or less
+     * for a fixed one). Stored so munmap(2) can match a range instead of
+     * only an exact start address. */
     uint64_t size;
+    /* Where in the object `address` is, in bytes (page aligned). */
+    uint64_t offset;
+    /* The user allocation the mapping sits in and is freed with; NULL for
+     * one at an address the caller chose (shared_memory_map_fixed()), which
+     * can be released piecemeal. */
     void *allocation_base;
     /* How many times this address space has mapped the object. A second
      * mmap() of the same object aliases the first mapping rather than making
@@ -44,15 +50,29 @@ typedef struct {
     uint64_t **pages;
     uint32_t references;
     uint32_t mapping_count;
+    uint32_t mapping_capacity;
     /* Any address space may map it (backing store of a file that anyone can
      * open, e.g. under /dev/shm), not just the owner and its grantee. */
     uint8_t is_public;
-    shared_mapping_t mappings[SHARED_MEMORY_MAPPING_MAX];
+    /* shared_memory_create_sparse(): pages[] may have holes, and belongs to
+     * Core/memory/SharedFile.c, which serialises every use of it. */
+    uint8_t is_sparse;
+    /* Of a sparse object: a mapping of it went away and nobody has asked
+     * yet (shared_memory_take_unmapped()). */
+    uint8_t unmapped;
+    /* Grown as needed: a file every Wine process maps (wineserver's session
+     * data, a WinINet cache index) has as many mappings as there are
+     * processes, and with a fixed table of 32 the next one got a private
+     * copy instead. */
+    shared_mapping_t *mappings;
 } shared_object_t;
 
 static shared_object_t g_shared_objects[SHARED_MEMORY_OBJECT_MAX];
 static spinlock_t g_shared_memory_lock;
 static int g_shared_memory_initialized;
+/* Mappings at addresses their callers chose, in all objects: while there are
+ * none, a MAP_FIXED has nothing to look for (shared_memory_replace_range()). */
+static uint32_t g_shared_memory_fixed_mappings;
 
 static void shared_memory_init_once(void)
 {
@@ -91,9 +111,43 @@ static void shared_memory_destroy_locked(shared_object_t *object)
         if (object->pages[i]) free_page(object->pages[i]);
     }
     free(object->pages);
+    free(object->mappings);
     uint32_t generation = object->generation;
     memset(object, 0, sizeof(*object));
     object->generation = generation;
+}
+
+/* Record one more mapping of `object`. 0, or -1 when out of memory. */
+static int shared_memory_add_mapping_locked(shared_object_t *object,
+                                            const shared_mapping_t *mapping)
+{
+    if (object->mapping_count == object->mapping_capacity) {
+        uint32_t capacity = object->mapping_capacity != 0u ?
+            object->mapping_capacity * 2u : SHARED_MEMORY_MAPPING_FIRST;
+        shared_mapping_t *grown =
+            (shared_mapping_t *)malloc((size_t)capacity * sizeof(*grown));
+        if (grown == NULL) return -1;
+        if (object->mapping_count != 0u) {
+            memcpy(grown, object->mappings,
+                   (size_t)object->mapping_count * sizeof(*grown));
+        }
+        free(object->mappings);
+        object->mappings = grown;
+        object->mapping_capacity = capacity;
+    }
+    object->mappings[object->mapping_count++] = *mapping;
+    if (mapping->allocation_base == NULL) ++g_shared_memory_fixed_mappings;
+    return 0;
+}
+
+static void shared_memory_drop_mapping_locked(shared_object_t *object,
+                                              uint32_t index)
+{
+    if (object->mappings[index].allocation_base == NULL) {
+        --g_shared_memory_fixed_mappings;
+    }
+    if (object->is_sparse) object->unmapped = 1u;
+    object->mappings[index] = object->mappings[--object->mapping_count];
 }
 
 /* Shared memory belongs to an address space, not to a thread. Every thread
@@ -222,8 +276,7 @@ static void *shared_memory_map_ex(int32_t handle, int allow_alias)
     shared_object_t *object = shared_memory_find_locked(handle, NULL);
     if (!object ||
         (!object->is_public &&
-         object->owner_pid != caller && object->granted_pid != caller) ||
-        object->mapping_count >= SHARED_MEMORY_MAPPING_MAX) {
+         object->owner_pid != caller && object->granted_pid != caller)) {
         spinlock_unlock(&g_shared_memory_lock);
         return NULL;
     }
@@ -291,8 +344,16 @@ static void *shared_memory_map_ex(int32_t handle, int allow_alias)
 
     spinlock_lock(&g_shared_memory_lock);
     object = shared_memory_find_locked(handle, NULL);
+    const shared_mapping_t mapping = {
+        .pid = caller,
+        .address = address,
+        .size = allocation_size,
+        .offset = 0u,
+        .allocation_base = allocation_base,
+        .map_refs = 1u,
+    };
     if (!object || object->generation != generation ||
-        object->mapping_count >= SHARED_MEMORY_MAPPING_MAX) {
+        shared_memory_add_mapping_locked(object, &mapping) < 0) {
         spinlock_unlock(&g_shared_memory_lock);
         (void)process_user_free(allocation_base);
         spinlock_lock(&g_shared_memory_lock);
@@ -304,12 +365,6 @@ static void *shared_memory_map_ex(int32_t handle, int allow_alias)
         spinlock_unlock(&g_shared_memory_lock);
         return NULL;
     }
-    shared_mapping_t *mapping = &object->mappings[object->mapping_count++];
-    mapping->pid = caller;
-    mapping->address = address;
-    mapping->size = allocation_size;
-    mapping->allocation_base = allocation_base;
-    mapping->map_refs = 1u;
     spinlock_unlock(&g_shared_memory_lock);
     return (void *)(uintptr_t)address;
 }
@@ -331,7 +386,6 @@ void *shared_memory_map_fixed(int32_t handle, uint64_t address,
     if (!object ||
         (!object->is_public &&
          object->owner_pid != caller && object->granted_pid != caller) ||
-        object->mapping_count >= SHARED_MEMORY_MAPPING_MAX ||
         first + count > (uint64_t)object->page_count) {
         spinlock_unlock(&g_shared_memory_lock);
         return NULL;
@@ -344,7 +398,8 @@ void *shared_memory_map_fixed(int32_t handle, uint64_t address,
     uint64_t cr3 = process_get_current_cr3();
     uint64_t mapped = 0u;
     for (; mapped < count; ++mapped) {
-        if (paging_map_user_page(cr3, address + mapped * PAGE_SIZE,
+        if (pages[first + mapped] == NULL ||
+            paging_map_user_page(cr3, address + mapped * PAGE_SIZE,
                                  (uint64_t)(uintptr_t)pages[first + mapped],
                                  PAGE_RW | PAGE_USER | PAGE_EXTERNAL) < 0) {
             break;
@@ -352,8 +407,16 @@ void *shared_memory_map_fixed(int32_t handle, uint64_t address,
     }
     spinlock_lock(&g_shared_memory_lock);
     object = shared_memory_find_locked(handle, NULL);
+    const shared_mapping_t mapping = {
+        .pid = caller,
+        .address = address,
+        .size = count * PAGE_SIZE,
+        .offset = offset,
+        .allocation_base = NULL, /* the caller's range, not ours to free */
+        .map_refs = 1u,
+    };
     if (mapped != count || !object || object->generation != generation ||
-        object->mapping_count >= SHARED_MEMORY_MAPPING_MAX) {
+        shared_memory_add_mapping_locked(object, &mapping) < 0) {
         if (object && object->generation == generation) {
             --object->references;
             shared_memory_destroy_locked(object);
@@ -364,12 +427,6 @@ void *shared_memory_map_fixed(int32_t handle, uint64_t address,
         }
         return NULL;
     }
-    shared_mapping_t *mapping = &object->mappings[object->mapping_count++];
-    mapping->pid = caller;
-    mapping->address = address;
-    mapping->size = count * PAGE_SIZE;
-    mapping->allocation_base = NULL; /* the caller's range, not ours to free */
-    mapping->map_refs = 1u;
     spinlock_unlock(&g_shared_memory_lock);
     return (void *)(uintptr_t)address;
 }
@@ -404,7 +461,7 @@ int32_t shared_memory_unmap(int32_t handle, void *address)
     uint32_t generation = object->generation;
     for (uint32_t i = 0u; i < object->mapping_count; ++i) {
         shared_mapping_t *mapping = &object->mappings[i];
-        if (mapping->pid != caller ||
+        if (mapping->allocation_base == NULL || mapping->pid != caller ||
             mapping->address != (uint64_t)(uintptr_t)address) {
             continue;
         }
@@ -414,7 +471,7 @@ int32_t shared_memory_unmap(int32_t handle, void *address)
             --mapping->map_refs;
         } else {
             allocation_base = mapping->allocation_base;
-            object->mappings[i] = object->mappings[--object->mapping_count];
+            shared_memory_drop_mapping_locked(object, i);
         }
         break;
     }
@@ -435,17 +492,66 @@ int32_t shared_memory_unmap(int32_t handle, void *address)
     return 0;
 }
 
-int shared_memory_unmap_range(void *address, uint64_t length)
+/* Take [start, end) out of a fixed mapping (allocation_base NULL) of
+ * `object`: what the range leaves of it stays mapped. The piece taken out is
+ * in *cut_start / *cut_end -- all of the mapping when it would have split in
+ * two and there was no memory to record the second half. */
+static void shared_memory_cut_fixed_locked(shared_object_t *object,
+                                           uint32_t index, uint64_t start,
+                                           uint64_t end, uint64_t *cut_start,
+                                           uint64_t *cut_end)
+{
+    shared_mapping_t *m = &object->mappings[index];
+    const uint64_t m_start = m->address;
+    const uint64_t m_end = m->address + m->size;
+    uint64_t lo = start > m_start ? start : m_start;
+    uint64_t hi = end < m_end ? end : m_end;
+
+    if (lo > m_start && hi < m_end) {
+        const shared_mapping_t tail = {
+            .pid = m->pid,
+            .address = hi,
+            .size = m_end - hi,
+            .offset = m->offset + (hi - m_start),
+            .allocation_base = NULL,
+            .map_refs = 1u,
+        };
+        if (shared_memory_add_mapping_locked(object, &tail) == 0) {
+            ++object->references;
+            object->mappings[index].size = lo - m_start; /* array may have moved */
+            *cut_start = lo;
+            *cut_end = hi;
+            return;
+        }
+        lo = m_start;
+        hi = m_end;
+    }
+    if (lo > m_start) {
+        m->size = lo - m_start;
+    } else if (hi < m_end) {
+        m->offset += hi - m_start;
+        m->address = hi;
+        m->size = m_end - hi;
+    } else {
+        shared_memory_drop_mapping_locked(object, index);
+    }
+    *cut_start = lo;
+    *cut_end = hi;
+}
+
+/* Release the calling address space's mappings that meet [start, start +
+ * length) -- exactly the one at `start` when length is 0. `fixed_only` looks
+ * past the ones shared_memory_map() placed itself. */
+static int shared_memory_release_range(uint64_t start, uint64_t length,
+                                       int fixed_only)
 {
     int32_t caller = shm_current_asid();
-    if (caller < 0 || address == NULL) {
+    if (caller < 0 || start == 0u) {
         return 0;
     }
-
-    uint64_t start = (uint64_t)(uintptr_t)address;
     uint64_t end = 0u;
     if (length != 0u) {
-        end = start + length;
+        end = (start + length + PAGE_SIZE - 1u) & ~(uint64_t)(PAGE_SIZE - 1u);
         if (end <= start) {
             return 0;
         }
@@ -476,7 +582,8 @@ int shared_memory_unmap_range(void *address, uint64_t length)
             }
             for (uint32_t i = 0u; i < candidate->mapping_count; ++i) {
                 shared_mapping_t *m = &candidate->mappings[i];
-                if (m->pid != caller) {
+                if (m->pid != caller ||
+                    (fixed_only && m->allocation_base != NULL)) {
                     continue;
                 }
                 int match;
@@ -502,10 +609,10 @@ int shared_memory_unmap_range(void *address, uint64_t length)
             break;
         }
 
-        handled = 1;
         if (mapping->map_refs > 1u) {
             /* An aliased native SYS_SHM_MAP mapping is released one
              * reference at a time. */
+            handled |= SHARED_MEMORY_UNMAPPED_OWN;
             --mapping->map_refs;
             --object->references;
             shared_memory_destroy_locked(object);
@@ -514,20 +621,30 @@ int shared_memory_unmap_range(void *address, uint64_t length)
         }
 
         void *allocation_base = mapping->allocation_base;
-        uint64_t fixed_address = mapping->address;
-        uint64_t fixed_size = mapping->size;
-        object->mappings[mapping_index] =
-            object->mappings[--object->mapping_count];
-        spinlock_unlock(&g_shared_memory_lock);
-
         if (allocation_base != NULL) {
+            handled |= SHARED_MEMORY_UNMAPPED_OWN;
+            shared_memory_drop_mapping_locked(object, mapping_index);
+            spinlock_unlock(&g_shared_memory_lock);
             (void)process_user_free(allocation_base);
         } else {
             /* A MAP_FIXED mapping (shared_memory_map_fixed()): the range is
-             * the caller's, so only the page-table entries go. They must, or
-             * the object's pages stay reachable after it is freed. */
-            (void)paging_unmap_range(process_get_current_cr3(),
-                                     fixed_address, fixed_size);
+             * the caller's, so only the page-table entries go, and only
+             * those of the part being unmapped. They must, or the object's
+             * pages stay reachable after it is freed. A piece cut off one
+             * end leaves the mapping and its reference in place; take one
+             * for the time the entries are still there. */
+            handled |= SHARED_MEMORY_UNMAPPED_FIXED;
+            uint64_t cut_start = 0u, cut_end = 0u;
+            const uint32_t before = object->mapping_count;
+            shared_memory_cut_fixed_locked(
+                object, mapping_index, length == 0u ? mapping->address : start,
+                length == 0u ? mapping->address + mapping->size : end,
+                &cut_start, &cut_end);
+            const int gone = object->mapping_count < before;
+            if (!gone) ++object->references;
+            spinlock_unlock(&g_shared_memory_lock);
+            (void)paging_unmap_range(process_get_current_cr3(), cut_start,
+                                     cut_end - cut_start);
         }
 
         spinlock_lock(&g_shared_memory_lock);
@@ -546,6 +663,20 @@ int shared_memory_unmap_range(void *address, uint64_t length)
     }
 
     return handled;
+}
+
+int shared_memory_unmap_range(void *address, uint64_t length)
+{
+    return shared_memory_release_range((uint64_t)(uintptr_t)address, length, 0);
+}
+
+int shared_memory_replace_range(uint64_t address, uint64_t length)
+{
+    if (length == 0u ||
+        __atomic_load_n(&g_shared_memory_fixed_mappings, __ATOMIC_RELAXED) == 0u) {
+        return 0;
+    }
+    return shared_memory_release_range(address, length, 1);
 }
 
 int shared_memory_unmap_any(void *address)
@@ -569,7 +700,7 @@ int shared_memory_addr_is_mapped(uint64_t addr)
             const shared_mapping_t *mapping = &object->mappings[i];
             if (mapping->pid != caller) continue;
             if (addr >= mapping->address &&
-                addr < mapping->address + (uint64_t)object->size) {
+                addr < mapping->address + mapping->size) {
                 hit = 1;
                 break;
             }
@@ -596,12 +727,12 @@ uint64_t shared_memory_addr_key(uint64_t addr)
             const shared_mapping_t *mapping = &object->mappings[i];
             if (mapping->pid != caller) continue;
             if (addr >= mapping->address &&
-                addr < mapping->address + (uint64_t)object->size) {
+                addr < mapping->address + mapping->size) {
                 /* Object slot + generation + offset: the same for every
                  * process that maps the object, wherever it maps it. */
                 key = (1ull << 63) | ((uint64_t)o << 48) |
                       ((uint64_t)(object->generation & 0xFFFFu) << 32) |
-                      (addr - mapping->address);
+                      ((mapping->offset + (addr - mapping->address)) & 0xFFFFFFFFu);
                 break;
             }
         }
@@ -778,8 +909,7 @@ void shared_memory_cleanup_process(int32_t pid)
 
         for (uint32_t i = 0u; i < object->mapping_count;) {
             if (object->mappings[i].pid == pid) {
-                object->mappings[i] =
-                    object->mappings[--object->mapping_count];
+                shared_memory_drop_mapping_locked(object, i);
                 --object->references;
             } else {
                 ++i;
@@ -806,4 +936,111 @@ void shared_memory_cleanup_process(int32_t pid)
         shared_memory_destroy_locked(object);
     }
     spinlock_unlock(&g_shared_memory_lock);
+}
+
+/* ---- sparse objects: the shared pages of a mapped file (SharedFile.c) ---- */
+
+int32_t shared_memory_create_sparse(void)
+{
+    shared_memory_init_once();
+    spinlock_lock(&g_shared_memory_lock);
+    for (uint32_t index = 0u; index < SHARED_MEMORY_OBJECT_MAX; ++index) {
+        shared_object_t *object = &g_shared_objects[index];
+        if (object->used) continue;
+        uint32_t generation = object->generation + 1u;
+        if (generation == 0u || generation > 0x1fffffu) generation = 1u;
+        memset(object, 0, sizeof(*object));
+        object->used = 1u;
+        object->generation = generation;
+        object->owner_pid = -1;     /* nobody's: the creator holds the reference */
+        object->granted_pid = -1;
+        object->references = 1u;
+        object->is_public = 1u;
+        object->is_sparse = 1u;
+        int32_t handle = shared_memory_make_handle(index, generation);
+        spinlock_unlock(&g_shared_memory_lock);
+        return handle;
+    }
+    spinlock_unlock(&g_shared_memory_lock);
+    return (int32_t)OS_STATUS_LIMIT_REACHED;
+}
+
+int shared_memory_sparse_extend(int32_t handle, uint32_t page_count)
+{
+    spinlock_lock(&g_shared_memory_lock);
+    shared_object_t *object = shared_memory_find_locked(handle, NULL);
+    if (!object || !object->is_sparse) {
+        spinlock_unlock(&g_shared_memory_lock);
+        return -1;
+    }
+    if (page_count <= object->page_count) {
+        spinlock_unlock(&g_shared_memory_lock);
+        return 0;
+    }
+    uint64_t **grown = (uint64_t **)malloc((size_t)page_count * sizeof(*grown));
+    if (!grown) {
+        spinlock_unlock(&g_shared_memory_lock);
+        return -1;
+    }
+    memset(grown, 0, (size_t)page_count * sizeof(*grown));
+    if (object->page_count != 0u) {
+        memcpy(grown, object->pages, (size_t)object->page_count * sizeof(*grown));
+    }
+    free(object->pages);
+    object->pages = grown;
+    object->page_count = page_count;
+    object->size = page_count * (uint32_t)PAGE_SIZE;
+    spinlock_unlock(&g_shared_memory_lock);
+    return 0;
+}
+
+uint8_t *shared_memory_sparse_page(int32_t handle, uint32_t page)
+{
+    spinlock_lock(&g_shared_memory_lock);
+    const shared_object_t *object = shared_memory_find_locked(handle, NULL);
+    uint8_t *frame = object && page < object->page_count ?
+        (uint8_t *)object->pages[page] : NULL;
+    spinlock_unlock(&g_shared_memory_lock);
+    return frame;
+}
+
+void shared_memory_sparse_set_page(int32_t handle, uint32_t page, void *frame)
+{
+    spinlock_lock(&g_shared_memory_lock);
+    const shared_object_t *object = shared_memory_find_locked(handle, NULL);
+    if (object && object->is_sparse && page < object->page_count) {
+        object->pages[page] = (uint64_t *)frame;
+    }
+    spinlock_unlock(&g_shared_memory_lock);
+}
+
+int shared_memory_take_unmapped(int32_t handle)
+{
+    spinlock_lock(&g_shared_memory_lock);
+    shared_object_t *object = shared_memory_find_locked(handle, NULL);
+    int unmapped = object != NULL && object->unmapped != 0u;
+    if (unmapped) object->unmapped = 0u;
+    spinlock_unlock(&g_shared_memory_lock);
+    return unmapped;
+}
+
+int shared_memory_find_mapping(int32_t handle, uint64_t start, uint64_t length,
+                               uint64_t *address_out, uint64_t *offset_out)
+{
+    int32_t caller = shm_current_asid();
+    int found = 0;
+    spinlock_lock(&g_shared_memory_lock);
+    const shared_object_t *object = shared_memory_find_locked(handle, NULL);
+    for (uint32_t i = 0u; object && !found && i < object->mapping_count; ++i) {
+        const shared_mapping_t *m = &object->mappings[i];
+        if (m->pid != caller || m->address + m->size <= start ||
+            m->address >= start + length) {
+            continue;
+        }
+        found = 1;
+        if (address_out) *address_out = m->address;
+        if (offset_out) *offset_out = m->offset;
+    }
+    spinlock_unlock(&g_shared_memory_lock);
+    return found;
 }

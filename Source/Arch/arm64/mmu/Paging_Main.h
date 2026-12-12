@@ -55,9 +55,10 @@ uint64_t get_phys_base(void);
 uint64_t get_virt_base(void);
 uint64_t paging_virt_to_phys(uint64_t address_space, uint64_t virt_addr);
 
-/* Copy-on-write fork. The arm64 port does eager copies: the clone reports
- * failure so callers fall back to paging_copy_present_user_range(), and
- * there are never COW pages to break. */
+/* Copy-on-write fork, as on x86_64. paging_user_range_break_cow() gives
+ * every shared page of the range its own frame so the kernel may write to it:
+ * 0, or -1 when one could not be copied (out of memory) -- a write would then
+ * fault on the read-only page. */
 int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                                 uint64_t start, uint64_t end);
 int paging_handle_cow_fault(uint64_t address_space, uint64_t fault_addr);

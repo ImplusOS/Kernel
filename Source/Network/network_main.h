@@ -7,6 +7,11 @@ bool network_stack_init(void);
 bool network_stack_is_ready(void);
 
 void network_stack_poll(void);
+/* Deliver what this machine has sent to itself (ipv4_loopback_deliver()), if
+ * there is any. For the end of a socket call that may have sent something, so
+ * that the other program does not wait for the next poll. Not with a socket
+ * or TCP lock held. */
+void network_stack_deliver_loopback(void);
 void network_stack_schedule_poll(void);
 bool network_stack_check_poll(void);
 /* True when the last network_stack_poll() started long enough ago that a

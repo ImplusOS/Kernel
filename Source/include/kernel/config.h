@@ -84,9 +84,10 @@
 /* NOTE: this is a *global*, system-wide fd table (Syscall_File.c), shared
  * by every process, not a per-process limit. The socket ranges (inet
  * 512..767, AF_UNIX 768..1023) sit inside its numeric span and are skipped,
- * so files are 0..511 plus 1024..OS_CONFIG_FILE_MAX_FD-1; the upper part is
- * handed only to Linux-ABI processes, which see per-process numbers (native
- * programs and the POSIX layer index 1024-entry tables by the raw number).
+ * so files are 0..511 plus 1024..OS_CONFIG_FILE_MAX_FD-1. Linux-ABI processes,
+ * which see per-process numbers, get the upper part; native programs, which
+ * index 1024-entry tables by the raw number, get the lower one to themselves
+ * (allocate_fd_locked(), Syscall_File.c).
  *
  * The AF_UNIX range used to live inside this table (192..255, under the X
  * server's 256-client limit), so the table skipped it. Linux programs now see
@@ -99,8 +100,18 @@
  * 512 ran out the same way once Chromium was multi-process for real: a
  * YouTube tab plus the GPU, network and audio processes held ~490 -- every
  * child keeps its own descriptors for the resource packs and ICU data, on
- * top of its shared-memory regions -- and new renderers failed to start. */
-#define OS_CONFIG_FILE_MAX_FD 2048
+ * top of its shared-memory regions -- and new renderers failed to start.
+ * 2048 (1536 files) was then the next wall once a Linux process could raise
+ * RLIMIT_NOFILE past 1024 (Compat/Linux/Linux_FdTable.c): a Chromium
+ * network service reloading a page from cache holds ~1000 descriptors on
+ * its own (a /dev/shm data pipe and a disk-cache file per response). Each
+ * slot costs ~280 bytes of BSS across the file tables.
+ *
+ * 8192 for Wine: every Wine thread holds three pipe descriptors and
+ * wineserver two more for it, and the Steam client with its Chromium web
+ * helper runs several hundred threads across a dozen processes on top of
+ * their files and shared-memory sections (PIPE_MAX_COUNT, Syscall_File.c). */
+#define OS_CONFIG_FILE_MAX_FD 8192
 #endif
 #endif
 
@@ -131,7 +142,7 @@
 /* Must stay below Syscall_Epoll.c's epoll numbering (0x4000). Numbers from
  * 1024 up are given to Linux-ABI processes only (see above), so the POSIX
  * layer's 1024-entry tables never see them. */
-#define OS_CONFIG_FILE_MAX_FD_MAX         4096
+#define OS_CONFIG_FILE_MAX_FD_MAX         0x4000
 #define OS_CONFIG_FILE_MAX_DIR_HANDLE_MIN 4
 #define OS_CONFIG_FILE_MAX_DIR_HANDLE_MAX 256
 

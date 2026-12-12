@@ -844,6 +844,26 @@ void filemap_unregister_range(int32_t pid, uint64_t start, uint64_t length)
     irq_restore(irq);
 }
 
+int filemap_range_has_records(int32_t pid, uint64_t start, uint64_t end)
+{
+    if (pid < 0 || end <= start || g_filemap_ready == 0u) {
+        return 0;
+    }
+    int found = 0;
+    uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_filemap_lock);
+    for (uint32_t i = 0; i < FILEMAP_MAX && !found; ++i) {
+        const filemap_t *m = &g_filemaps[i];
+        if (g_filemap_owner1[i] == (uint32_t)pid + 1u &&
+            m->start < end && m->start + m->length > start) {
+            found = 1;
+        }
+    }
+    spinlock_unlock(&g_filemap_lock);
+    irq_restore(irq);
+    return found;
+}
+
 uint32_t filemap_debug_count(int32_t pid)
 {
     uint32_t n = 0;

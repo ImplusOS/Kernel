@@ -184,6 +184,56 @@ static void terminate_current_and_reschedule(int32_t signum)
     }
 }
 
+/* An abort that one of the paths below "services" and that comes straight
+ * back, again and again, at the same instruction and page is a livelock --
+ * the access is not one the page as mapped can satisfy, and every pass maps
+ * it (or finds it mapped) anew. Reported once per run on each CPU. */
+#define ABORT_REPEAT_REPORT 20000u
+static struct {
+    int32_t  tid;
+    uint32_t count;
+    uint64_t page;
+    uint64_t elr;
+} g_abort_repeat[OS_CONFIG_SMP_MAX_CPUS];
+
+static void abort_note_repeat(uint32_t cpu, int32_t pid, uint64_t far,
+                              const arm64_exception_frame_t *frame,
+                              uint64_t error_code)
+{
+    if (cpu >= (uint32_t)OS_CONFIG_SMP_MAX_CPUS) {
+        return;
+    }
+    const int32_t tid = process_get_current_tid();
+    const uint64_t page = far & ~0xFFFULL;
+    if (g_abort_repeat[cpu].tid != tid || g_abort_repeat[cpu].page != page ||
+        g_abort_repeat[cpu].elr != frame->elr_el1) {
+        g_abort_repeat[cpu].tid = tid;
+        g_abort_repeat[cpu].page = page;
+        g_abort_repeat[cpu].elr = frame->elr_el1;
+        g_abort_repeat[cpu].count = 0u;
+    }
+    if (++g_abort_repeat[cpu].count != ABORT_REPEAT_REPORT) {
+        return;
+    }
+    serial_write_string("[OS] [PF] the same abort keeps coming back: pid=");
+    serial_write_uint64((uint64_t)(uint32_t)pid);
+    serial_write_string(" tid=");
+    serial_write_uint64((uint64_t)(uint32_t)tid);
+    serial_write_string(" far=");
+    serial_write_uint64(far);
+    serial_write_string(" elr=");
+    serial_write_uint64(frame->elr_el1);
+    serial_write_string(" esr=");
+    serial_write_uint64(frame->esr_el1);
+    serial_write_string(" err=");
+    serial_write_uint64(error_code);
+    serial_write_string(" pte=");
+    serial_write_uint64(paging_debug_leaf_pte(process_get_current_cr3(), far));
+    serial_write_string(" filemap=");
+    serial_write_uint64((uint64_t)filemap_addr_is_file_backed(pid, far));
+    serial_write_string("\n");
+}
+
 /* Data and instruction aborts: the arm64 counterpart of the x86
  * page_fault_handler(). Returns only when the faulting access should be
  * retried. */
@@ -246,7 +296,21 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
             paging_handle_cow_fault(space, far) > 0) {
             serviced = 1;
         }
-        if (!serviced && filemap_handle_fault(pid, space, far) > 0) {
+        /* A permission fault on a page the process has mapped -- a write to
+         * a read-only page that is not copy-on-write, say -- belongs to the
+         * program: only a TLB entry older than the page's permissions is
+         * the kernel's to fix ("already permitted"). The file-mapping and
+         * demand-zero paths take any page they find mapped for one another
+         * CPU just filled in, so such a write was retried for ever. Wine
+         * writes to pages it has protected itself and lifts the protection
+         * in its SIGSEGV handler; Steam's client hung on that while Wine
+         * applied steamui.dll's relocations, holding the loader lock. In
+         * Wine's low windows a page the process has not mapped translates
+         * to a kernel-only frame and faults as present too: not its own
+         * page, so the file-mapping path still fills it. */
+        const int own_page = (error_code & PF_ERR_PRESENT) != 0 &&
+                             paging_is_user_range_mapped(space, far, 1u);
+        if (!serviced && !own_page && filemap_handle_fault(pid, space, far) > 0) {
             serviced = 1;
         }
         if (!serviced &&
@@ -254,7 +318,7 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
             paging_invalidate_page(far);
             serviced = 1;
         }
-        if (!serviced && paging_handle_swap_fault(space, far) > 0) {
+        if (!serviced && !own_page && paging_handle_swap_fault(space, far) > 0) {
             process_record_page_fault(pid, far, frame->elr_el1,
                                       (uint32_t)error_code, 0);
             serviced = 1;
@@ -265,6 +329,7 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         g_abort_depth[cpu]--;
     }
     if (serviced) {
+        abort_note_repeat(cpu, pid, far, frame, error_code);
         return;
     }
     if (reentrant) {

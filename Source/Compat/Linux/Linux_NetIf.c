@@ -9,6 +9,7 @@
 #include "IPC/UnixSocket.h"
 #include "Network/ethernet/Ethernet.h"
 #include "Network/ipv4.h"
+#include "Network/tcp/TCP.h"
 
 #define LX_EFAULT          (-14)
 #define LX_ENODEV          (-19)
@@ -116,6 +117,10 @@ bool linux_netif_procfs(const char *name, char *buf, uint32_t cap, uint32_t *siz
 {
     if (strcmp(name, "route") == 0) {
         *size_out = netif_proc_route(buf, cap);
+        return true;
+    }
+    if (strcmp(name, "tcp") == 0) {
+        *size_out = tcp_format_proc_net(buf, cap);
         return true;
     }
     return false;

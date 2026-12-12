@@ -25,7 +25,11 @@
  * user number referring to it in this process goes away.
  */
 
-#define LXFD_MAX 1024
+/* Hard ceiling of RLIMIT_NOFILE (Linux's fs.nr_open). A process starts at a
+ * soft limit of 1024 and its table grows only as far as it raises that.
+ * The descriptors themselves live in the global tables, so what bounds the
+ * whole system is still OS_CONFIG_FILE_MAX_FD (kernel/config.h). */
+#define LXFD_MAX 4096
 
 /* Called from process_fork() before the child can run: the child starts with
  * a copy of the parent's table. */
@@ -77,3 +81,11 @@ int32_t lxfd_next_open(int32_t pid, int32_t after);
 
 /* Global number behind a user fd of an arbitrary process, or -1. */
 int32_t lxfd_get_for(int32_t pid, int32_t ufd);
+
+/* RLIMIT_NOFILE of the process whose memory owner is `pid` (defaults when
+ * it has no table yet). Returns 0, or -1 if `pid` is not a process. */
+int lxfd_get_nofile(int32_t pid, uint32_t *cur_out, uint32_t *max_out);
+
+/* setrlimit(RLIMIT_NOFILE) for the calling process: 0, -22 (EINVAL: cur >
+ * max) or -1 (EPERM: max past LXFD_MAX). */
+int lxfd_set_nofile(uint32_t cur, uint32_t max);

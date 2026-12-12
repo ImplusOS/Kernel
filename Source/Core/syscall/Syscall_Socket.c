@@ -3,6 +3,7 @@
 #include "Core/process/ProcessManager.h"
 #include "Core/sync/Spinlock.h"
 #include "Network/ipv4.h"
+#include "Network/network_main.h"
 #include "Network/tcp/TCP.h"
 #include "Network/udp/UDP.h"
 #include "Core/timer/Timer.h"
@@ -52,11 +53,8 @@ typedef struct {
     /* Sent in an SCM_RIGHTS message on an AF_UNIX socket and not received
      * yet. Keeps the socket alive after the sender closes its descriptor. */
     uint16_t inflight;
-    /* bind() to port 0 on a stream socket: the port is chosen by connect()
-     * or listen() (connect picks under the TCP table's lock, see
-     * syscall_socket_connect()). Only makes a second bind() fail. */
-    uint8_t bound_any;
     int32_t connection_id;   /* TCP only; always -1 for SOCKET_TYPE_DGRAM. */
+    uint32_t bound_ip;       /* as given to bind(): for getsockname() only */
     uint16_t bound_port;
     uint16_t backlog;
     uint8_t reuse_address;
@@ -164,6 +162,8 @@ static void socket_retire_locked(kernel_socket_t *s, socket_remains_t *out)
 
 static void socket_remains_release(const socket_remains_t *r)
 {
+    /* No network_stack_deliver_loopback(): this also runs while a process is
+     * torn down. A FIN to ourselves goes with the next system call's poll. */
     if (r->connection_id >= 0) (void)tcp_close(r->connection_id);
     if (r->udp_port != 0u) (void)udp_user_unbind(r->udp_key, r->udp_port);
 }
@@ -269,13 +269,15 @@ static int32_t socket_udp_auto_bind_locked(kernel_socket_t *socket)
     return -1;
 }
 
-/* A free TCP port for listen() on a socket that was never given one. Caller
- * holds g_socket_lock (the same socket -> TCP lock order bind() uses). */
+/* A free TCP port for bind() to port 0, or for listen() on a socket that was
+ * never bound. Caller holds g_socket_lock (the same socket -> TCP lock order
+ * bind() uses). From below the range tcp_connect() takes the ports of unbound
+ * sockets from, which does not know of a port that is only bound so far. */
 static uint16_t socket_pick_tcp_port_locked(void)
 {
     uint32_t start = (uint32_t)(timer_ticks() % 16384u);
     for (uint32_t attempt = 0; attempt < 16384u; ++attempt) {
-        uint16_t candidate = (uint16_t)(49152u + ((start + attempt) % 16384u));
+        uint16_t candidate = (uint16_t)(32768u + ((start + attempt) % 16384u));
         if (tcp_local_port_in_use(candidate)) continue;
         int taken = 0;
         for (int32_t i = 0; i < SOCKET_TABLE_SIZE; ++i) {
@@ -354,6 +356,7 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
      * reserves a port under the TCP table lock, avoiding the TOCTOU race
      * where browser connection bursts all chose the same port. */
     int32_t connection_id = tcp_connect(ip, port, local_port);
+    network_stack_deliver_loopback();
     if (connection_id < 0) {
         spinlock_lock(&g_socket_lock);
         socket = socket_held_locked(fd);
@@ -403,17 +406,25 @@ int32_t syscall_socket_disconnect(int32_t fd)
 
 int32_t syscall_socket_bind(int32_t fd, uint16_t port)
 {
+    return syscall_socket_bind_addr(fd, 0u, port);
+}
+
+int32_t syscall_socket_bind_addr(int32_t fd, uint32_t ip, uint16_t port)
+{
     socket_ensure_initialized();
     spinlock_lock(&g_socket_lock);
     kernel_socket_t *socket = socket_held_locked(fd);
-    if (socket == NULL || socket->connection_id >= 0 || socket->bound_port != 0u ||
-        socket->bound_any != 0u) {
+    if (socket == NULL || socket->connection_id >= 0 || socket->bound_port != 0u) {
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     /* Port 0: "any free port", as on Linux. It used to be EINVAL, and
      * programs that bind before connecting -- PuTTY binds every outgoing
-     * connection to 0.0.0.0:0 -- could not connect at all. */
+     * connection to 0.0.0.0:0 -- could not connect at all. The port is
+     * chosen here and not by a later listen() or connect(), because
+     * getsockname() may ask for it in between: wineserver does, and remembers
+     * the answer. Steam asks Windows for a free port this way and was told 0,
+     * so its interface tried to reach the client at ws://127.0.0.1:0/. */
     if (port == 0u) {
         int32_t rc = 0;
         if (socket->type == SOCKET_TYPE_DGRAM) {
@@ -421,7 +432,13 @@ int32_t syscall_socket_bind(int32_t fd, uint16_t port)
                 rc = (int32_t)OS_STATUS_LIMIT_REACHED;
             }
         } else {
-            socket->bound_any = 1u;
+            socket->bound_port = socket_pick_tcp_port_locked();
+            if (socket->bound_port == 0u) {
+                rc = (int32_t)OS_STATUS_LIMIT_REACHED;
+            }
+        }
+        if (rc == 0) {
+            socket->bound_ip = ip;
         }
         spinlock_unlock(&g_socket_lock);
         return rc;
@@ -431,6 +448,7 @@ int32_t syscall_socket_bind(int32_t fd, uint16_t port)
             spinlock_unlock(&g_socket_lock);
             return (int32_t)OS_STATUS_ACCESS_DENIED;
         }
+        socket->bound_ip = ip;
         socket->bound_port = port;
         spinlock_unlock(&g_socket_lock);
         return 0;
@@ -450,6 +468,7 @@ int32_t syscall_socket_bind(int32_t fd, uint16_t port)
             return (int32_t)OS_STATUS_ACCESS_DENIED;
         }
     }
+    socket->bound_ip = ip;
     socket->bound_port = port;
     spinlock_unlock(&g_socket_lock);
     return 0;
@@ -474,8 +493,7 @@ int32_t syscall_socket_listen_with_backlog(int32_t fd, int32_t backlog)
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    /* Never bound, or bound to port 0: listen() picks the port, as Linux
-     * does. */
+    /* Never bound: listen() picks the port, as Linux does. */
     if (socket->bound_port == 0u) {
         uint16_t picked = socket_pick_tcp_port_locked();
         if (picked == 0u) {
@@ -629,6 +647,7 @@ static int32_t socket_sendto_common(int32_t fd, const void *data,
             ? udp_send(effective_ip, local_port, effective_port, data, length)
             : udp_syscall_send(effective_ip, local_port, effective_port,
                                data, length);
+        network_stack_deliver_loopback();
         return sent ? (int32_t)length : (int32_t)OS_STATUS_IO_ERROR;
     }
     if (socket->shutdown_write != 0u) {
@@ -639,6 +658,7 @@ static int32_t socket_sendto_common(int32_t fd, const void *data,
     int32_t connection_id = socket_connection_id(fd);
     if (connection_id < 0) return (int32_t)OS_STATUS_INVALID_ARG;
     int32_t result = tcp_send(connection_id, data, length);
+    network_stack_deliver_loopback();
     if (result < 0) {
         int32_t failure = socket_tcp_failure(connection_id);
         if (failure != 0) {
@@ -743,6 +763,7 @@ int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
     }
     int32_t result = peek ? tcp_peek(connection_id, data, length)
                           : tcp_recv(connection_id, data, length);
+    network_stack_deliver_loopback();   /* a window update */
     if (result < 0) {
         int32_t failure = socket_tcp_failure(connection_id);
         return failure != 0 ? failure : (int32_t)OS_STATUS_IO_ERROR;
@@ -877,6 +898,8 @@ int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out)
     }
     int32_t connection_id = socket->connection_id;
     memset(info_out, 0, sizeof(*info_out));
+    const uint32_t bound_ip = socket->bound_ip;
+    info_out->local_ip = bound_ip;
     info_out->local_port = socket->bound_port;
     info_out->error = socket->last_error;
     const int udp_connected = socket->type == SOCKET_TYPE_DGRAM &&
@@ -889,16 +912,16 @@ int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out)
 
     /* A connected UDP socket has the source address the route to its peer
      * would use: the one interface's, or loopback for a loopback peer. */
-    if (udp_connected) {
-        info_out->local_ip = (info_out->remote_ip >> 24) == 127u
-                                 ? info_out->remote_ip
-                                 : ipv4_local_address();
+    if (udp_connected && bound_ip == 0u) {
+        info_out->local_ip = ipv4_source_for(info_out->remote_ip);
     }
 
     if (connection_id >= 0) {
         tcp_connection_info_t tcp_info;
         if (tcp_get_connection_info(connection_id, &tcp_info) == 0) {
-            info_out->local_ip = tcp_info.local_ip;
+            /* 0 while listening: on the address it was bound to. */
+            info_out->local_ip = tcp_info.local_ip != 0u ? tcp_info.local_ip
+                                                         : bound_ip;
             info_out->remote_ip = tcp_info.remote_ip;
             info_out->local_port = tcp_info.local_port;
             info_out->remote_port = tcp_info.remote_port;
@@ -986,8 +1009,10 @@ int32_t syscall_socket_shutdown(int32_t fd, int32_t how)
         close_write = 1;
     }
     spinlock_unlock(&g_socket_lock);
-    if (close_write && tcp_shutdown_write(connection_id) < 0) {
-        return (int32_t)OS_STATUS_IO_ERROR;
+    if (close_write) {
+        int32_t rc = tcp_shutdown_write(connection_id);
+        network_stack_deliver_loopback();
+        if (rc < 0) return (int32_t)OS_STATUS_IO_ERROR;
     }
     return 0;
 }

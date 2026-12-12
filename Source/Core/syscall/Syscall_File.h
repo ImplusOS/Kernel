@@ -37,6 +37,15 @@ int64_t syscall_file_pread(int32_t fd, uint8_t *buffer, uint64_t len,
                            uint64_t position);
 int64_t syscall_file_pwrite(int32_t fd, const uint8_t *buffer, uint64_t len,
                             uint64_t position);
+
+/* A kernel buffer to copy a write's data into from user memory before any
+ * filesystem or block-layer lock is taken: a fault on the user buffer under
+ * those locks could come back into the filesystem through a file-backed
+ * mapping. Returns NULL (callers fall back to a small stack chunk) when all
+ * are in use; *bytes_out is its size. Every buffer taken goes back with
+ * syscall_io_bounce_put(). */
+uint8_t *syscall_io_bounce_get(uint64_t *bytes_out);
+void     syscall_io_bounce_put(uint8_t *buffer);
 int32_t syscall_file_close(int32_t fd);
 int32_t syscall_file_mkdir(const char *path);
 int32_t syscall_file_opendir(const char *path);
@@ -59,6 +68,20 @@ int32_t syscall_file_dup(int32_t oldfd);
  * same file -- or 0 when it cannot be told (not a regular file, no backing
  * object). Used to find a file's memory mappings from a write to it. */
 uint64_t syscall_file_identity(int32_t fd);
+
+/* What a lock on `fd` is on (FileLock.h). 1: filled in; 0: something that has
+ * no file behind it to lock (a pipe, a memfd, a directory); -1: not open. */
+typedef struct {
+    const void *mount;
+    uint64_t id;
+    int32_t description;    /* the open file description */
+    uint64_t offset;
+    uint64_t size;
+} file_lock_target_t;
+int syscall_file_lock_target(int32_t fd, file_lock_target_t *out);
+/* The caller closed one of several numbers it has for `fd` (which
+ * syscall_file_close() does not hear of): its record locks on the file go. */
+void syscall_file_drop_record_locks(int32_t fd);
 
 /* Called after every successful write to a regular file, with the offset the
  * write started at and the bytes written (`data` is whatever buffer the
@@ -165,6 +188,9 @@ int32_t syscall_file_mmap_acquire(int32_t fd);
 int syscall_file_is_shareable(int32_t fd);
 int32_t syscall_file_share_pages(int32_t fd, uint64_t length);
 int32_t syscall_file_mmap_reacquire(int32_t handle);
+/* The file behind a reference from syscall_file_mmap_acquire(), NULL if it is
+ * not one. Valid while the reference is held. */
+const vfs_file_t *syscall_file_mmap_file(int32_t handle);
 int64_t syscall_file_mmap_read(int32_t handle, uint64_t offset,
                                uint8_t *kernel_buffer, uint32_t length);
 void    syscall_file_mmap_release(int32_t handle);
@@ -187,7 +213,8 @@ int syscall_file_is_dir(int32_t fd);
 /* Give another process a claim on a file-table descriptor (SCM_RIGHTS). */
 int32_t syscall_file_grant(int32_t fd, int32_t pid);
 /* SCM_RIGHTS: a queued message's own reference on a file-table slot. hold at
- * send, then exactly one of adopt (received by pid) or drop (discarded). */
+ * send, then exactly one of adopt (received by the calling process, pid; the
+ * number it knows the file by is returned) or drop (discarded). */
 int32_t syscall_file_pass_hold(int32_t fd);
 int32_t syscall_file_pass_adopt(int32_t fd, int32_t pid);
 void syscall_file_pass_drop(int32_t fd);

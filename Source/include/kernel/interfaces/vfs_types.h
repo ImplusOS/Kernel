@@ -93,10 +93,10 @@ typedef struct vfs_driver {
 
     /* Optional symbolic links (both NULL for a filesystem without them, which
      * is how the read-only boot media and the generated pseudo-filesystems
-     * answer). Only tmpfs implements these today, which is enough for the
-     * writable trees (/tmp, /run, /var) real Linux programs put links in --
-     * Chromium's ProcessSingleton refuses to start a browser when it cannot
-     * create <user-data-dir>/SingletonLock.
+     * answer). tmpfs, ext2/3/4 and FAT32 (as "XSym" files) implement them,
+     * which covers the trees real Linux programs put links in (/tmp, /run,
+     * /var, /home) -- Chromium's ProcessSingleton refuses to start a browser
+     * when it cannot create <user-data-dir>/SingletonLock.
      *   symlink  : create `linkpath` pointing at `target`; false if it exists
      *              or the path is not ours.
      *   readlink : copy the target into `buf` (NOT NUL-terminated, same as
@@ -187,6 +187,24 @@ typedef struct vfs_driver {
      * reboot. A filesystem that writes through needs nothing here; the ext
      * driver marks its volumes clean. */
     void (*sync)(void);
+
+    /* Optional. Undo a find_file() that was only a lookup -- stat(2),
+     * access(2), an exists probe -- and never became an open(2): free what
+     * find_file() allocated for it, and nothing else. NULL for a filesystem
+     * whose lookups allocate nothing (close_file() is not a substitute: on
+     * devfs it releases the device a real open holds). vfs_release_lookup()
+     * calls it. The module bridge allocates a handle on every lookup, and on
+     * FAT32 that handle stays on the open-file list until it is released --
+     * an unlinked file's clusters are only freed once none is left -- so a
+     * probe that never gave its lookup back kept a deleted file's space
+     * allocated for good, besides leaking the heap. */
+    void (*release_lookup)(vfs_file_t *file);
+
+    /* Optional. Size and free space, in bytes, of the volume holding `path`,
+     * or `file` when that is not NULL. statfs(2) reports it, and a write
+     * that failed for want of space is told from a failing disk by it. */
+    bool (*get_space)(const char *path, vfs_file_t *file,
+                      uint64_t *total_bytes, uint64_t *free_bytes);
 } vfs_driver_t;
 
 #define VFS_RENAME_NOT_MINE (-18)

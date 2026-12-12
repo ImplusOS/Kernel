@@ -37,6 +37,10 @@ int32_t syscall_socket_create(int32_t type);
 int32_t syscall_socket_get_type(int32_t fd);
 int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port);
 int32_t syscall_socket_bind(int32_t fd, uint16_t port);
+/* bind() with the address the caller gave (host byte order, 0 for any). It is
+ * what getsockname() reports until the socket is connected; datagrams and
+ * connections are accepted on every address of the machine regardless. */
+int32_t syscall_socket_bind_addr(int32_t fd, uint32_t ip, uint16_t port);
 int32_t syscall_socket_listen(int32_t fd);
 int32_t syscall_socket_listen_with_backlog(int32_t fd, int32_t backlog);
 int32_t syscall_socket_accept(int32_t fd);

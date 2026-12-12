@@ -1175,7 +1175,9 @@ uint64_t paging_get_active_cr3(void)
  * EFAULT there is what made Xorg unable to read back the keymap xkbcomp had
  * just compiled for it).
  *
- * Returns the number of pages unshared.
+ * Returns 0, or -1 when a page could not be unshared (no memory for the copy):
+ * the caller must not write then -- nothing would stop the write from landing
+ * in the shared frame.
  */
 int paging_user_range_break_cow(uint64_t cr3, uint64_t start, uint64_t len)
 {
@@ -1191,7 +1193,6 @@ int paging_user_range_break_cow(uint64_t cr3, uint64_t start, uint64_t len)
         return 0;
     }
 
-    int broken = 0;
     uint64_t *pml4 = (uint64_t *)(uintptr_t)(cr3 & PAGE_FRAME_MASK);
     for (uint64_t page = first; ; page += PAGE_SIZE_BYTES) {
         uint64_t e = pml4[PML4_INDEX(page)];
@@ -1206,8 +1207,8 @@ int paging_user_range_break_cow(uint64_t cr3, uint64_t start, uint64_t len)
                     uint64_t pte = pt[PT_INDEX(page)];
                     if ((pte & PAGE_PRESENT) != 0 && (pte & PAGE_RW) == 0 &&
                         (pte & PAGE_COW) != 0) {
-                        if (paging_handle_cow_fault(cr3, page) > 0) {
-                            ++broken;
+                        if (paging_handle_cow_fault(cr3, page) <= 0) {
+                            return -1;
                         }
                     }
                 }
@@ -1217,7 +1218,7 @@ int paging_user_range_break_cow(uint64_t cr3, uint64_t start, uint64_t len)
             break;
         }
     }
-    return broken;
+    return 0;
 }
 
 int paging_user_range_is_writable(uint64_t cr3, uint64_t start, uint64_t len)

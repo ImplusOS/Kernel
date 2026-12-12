@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "Network/arp/ARP.h"
@@ -13,6 +14,13 @@
 #define IPV4_VERSION 4u
 #define IPV4_DEFAULT_TTL 64u
 #define IPV4_MAX_HANDLERS 16u
+#define IPV4_LOOPBACK_ADDR 0x7F000001u      /* 127.0.0.1 */
+/* Largest payload sent to ourselves, the same as on the Ethernet. */
+#define IPV4_LOOP_MAX_PAYLOAD (1500u - IPV4_HEADER_BYTES_MIN)
+/* Packets waiting for ipv4_loopback_deliver(). Far more than the windows of
+ * the connections in use fill, as a kick follows every send; past it they are
+ * dropped, as a NIC would drop them, and TCP sends them again. */
+#define IPV4_LOOP_MAX_QUEUED 2048u
 
 typedef struct {
     uint8_t protocol;
@@ -25,6 +33,20 @@ static uint32_t g_ipv4_subnet_mask = 0;
 static uint32_t g_ipv4_gateway = 0;
 static uint16_t g_ipv4_next_ident = 1u;
 static ipv4_handler_entry_t g_ipv4_handlers[IPV4_MAX_HANDLERS];
+
+typedef struct ipv4_loop_packet {
+    struct ipv4_loop_packet *next;
+    uint32_t src;
+    uint32_t dst;
+    uint16_t len;
+    uint8_t  protocol;
+    uint8_t  payload[];
+} ipv4_loop_packet_t;
+
+static spinlock_t g_loop_lock = {0};
+static ipv4_loop_packet_t *g_loop_head;
+static ipv4_loop_packet_t *g_loop_tail;
+static volatile uint32_t g_loop_count;
 
 static inline uint16_t read_be16(const uint8_t *p)
 {
@@ -85,6 +107,9 @@ static int ipv4_is_local_destination(uint32_t dst_ipv4_addr)
     return 0;
 }
 
+static void ipv4_dispatch(uint32_t src_ip, uint32_t dst_ip, uint8_t protocol,
+                          const uint8_t *l4_payload, uint16_t l4_len);
+
 static void ipv4_on_ethernet(const uint8_t src_mac[6],
                              const uint8_t dst_mac[6],
                              const uint8_t *payload,
@@ -122,14 +147,20 @@ static void ipv4_on_ethernet(const uint8_t src_mac[6],
     uint32_t src_ip = read_be32(payload + 12u);
     uint32_t dst_ip = read_be32(payload + 16u);
 
-    if (!ipv4_is_local_destination(dst_ip)) {
+    /* Loopback addresses never appear on a wire (RFC 1122 3.2.1.3): someone
+     * on the network would be posing as a program on this machine. */
+    if ((src_ip >> 24) == 127u || !ipv4_is_local_destination(dst_ip)) {
         return;
     }
 
-    uint8_t protocol = payload[9];
-    const uint8_t *l4_payload = payload + header_bytes;
-    uint16_t l4_len = (uint16_t)(total_len - header_bytes);
+    ipv4_dispatch(src_ip, dst_ip, payload[9], payload + header_bytes,
+                  (uint16_t)(total_len - header_bytes));
+}
 
+/* To the handler registered for `protocol`, if there is one. */
+static void ipv4_dispatch(uint32_t src_ip, uint32_t dst_ip, uint8_t protocol,
+                          const uint8_t *l4_payload, uint16_t l4_len)
+{
     ipv4_protocol_handler_t handler = NULL;
 
     uint64_t irq_flags = irq_save_disable();
@@ -220,6 +251,92 @@ uint32_t ipv4_local_address(void)
     return local;
 }
 
+bool ipv4_is_loopback(uint32_t dst_ipv4_addr)
+{
+    if ((dst_ipv4_addr >> 24) == 127u) {
+        return true;
+    }
+    return dst_ipv4_addr != 0u && dst_ipv4_addr == ipv4_local_address();
+}
+
+uint32_t ipv4_source_for(uint32_t dst_ipv4_addr)
+{
+    return (dst_ipv4_addr >> 24) == 127u ? IPV4_LOOPBACK_ADDR
+                                         : ipv4_local_address();
+}
+
+/* There was no loopback at all: a packet for 127.0.0.1 went to the gateway,
+ * and two programs on this machine could not talk over TCP. The Steam client
+ * is two such programs -- its interface, in steamwebhelper, reaches the
+ * client through ws://127.0.0.1:<port>/. */
+static bool ipv4_loopback_queue(uint32_t src_ip, uint32_t dst_ip,
+                                uint8_t protocol, const void *payload,
+                                uint16_t payload_len)
+{
+    if (payload_len > IPV4_LOOP_MAX_PAYLOAD ||
+        __atomic_load_n(&g_loop_count, __ATOMIC_RELAXED) >= IPV4_LOOP_MAX_QUEUED) {
+        return false;
+    }
+    /* malloc() takes only the heap's own, innermost lock: fine with the TCP
+     * table locked or in the timer interrupt (a retransmission). */
+    ipv4_loop_packet_t *p = malloc(sizeof(*p) + payload_len);
+    if (p == NULL) {
+        return false;
+    }
+    p->next = NULL;
+    p->src = src_ip;
+    p->dst = dst_ip;
+    p->len = payload_len;
+    p->protocol = protocol;
+    if (payload_len != 0u) {
+        memcpy(p->payload, payload, payload_len);
+    }
+
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_loop_lock);
+    if (g_loop_tail != NULL) {
+        g_loop_tail->next = p;
+    } else {
+        g_loop_head = p;
+    }
+    g_loop_tail = p;
+    __atomic_add_fetch(&g_loop_count, 1u, __ATOMIC_RELEASE);
+    spinlock_unlock(&g_loop_lock);
+    irq_restore(irq_flags);
+    return true;
+}
+
+bool ipv4_loopback_pending(void)
+{
+    return __atomic_load_n(&g_loop_count, __ATOMIC_ACQUIRE) != 0u;
+}
+
+void ipv4_loopback_deliver(void)
+{
+    /* Answers (ACKs) join the queue while it is worked off and are delivered
+     * by the same loop. Bounded so that programs that keep sending cannot
+     * hold one CPU here; what is left is for the next poll. */
+    for (uint32_t n = 0; n < IPV4_LOOP_MAX_QUEUED; ++n) {
+        uint64_t irq_flags = irq_save_disable();
+        spinlock_lock(&g_loop_lock);
+        ipv4_loop_packet_t *p = g_loop_head;
+        if (p != NULL) {
+            g_loop_head = p->next;
+            if (g_loop_head == NULL) {
+                g_loop_tail = NULL;
+            }
+            __atomic_sub_fetch(&g_loop_count, 1u, __ATOMIC_RELEASE);
+        }
+        spinlock_unlock(&g_loop_lock);
+        irq_restore(irq_flags);
+        if (p == NULL) {
+            return;
+        }
+        ipv4_dispatch(p->src, p->dst, p->protocol, p->payload, p->len);
+        free(p);
+    }
+}
+
 bool ipv4_register_protocol(uint8_t protocol, ipv4_protocol_handler_t handler)
 {
     if (handler == NULL) {
@@ -269,6 +386,14 @@ bool ipv4_send_from(uint64_t src_ipv4_addr,
 {
     if ((payload == NULL && payload_len != 0u) || dst_ipv4_addr == 0u) {
         return false;
+    }
+
+    if (ipv4_is_loopback(dst_ipv4_addr)) {
+        return ipv4_loopback_queue(src_ipv4_addr == IPV4_SRC_LOCAL
+                                       ? ipv4_source_for(dst_ipv4_addr)
+                                       : (uint32_t)src_ipv4_addr,
+                                   dst_ipv4_addr, protocol, payload,
+                                   payload_len);
     }
 
     uint8_t dst_mac[6];

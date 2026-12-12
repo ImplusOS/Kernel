@@ -164,6 +164,7 @@ static const fs_module_ops_t g_extfs_ops = {
     .rename         = extfs_op_rename,
     .creat_excl     = extfs_op_creat_excl,
     .sync           = extfs_op_sync,
+    .get_space      = extfs_op_get_space,
 };
 
 static void extfs_module_shutdown(void)

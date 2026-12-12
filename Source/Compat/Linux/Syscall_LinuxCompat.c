@@ -13,6 +13,7 @@
 #include "Core/process/ProcessManager.h"
 #include "Core/process/ProcessScheduler.h"
 #include "Core/syscall/Syscall_File.h"
+#include "Core/syscall/FileLock.h"
 #include "Core/syscall/Syscall_Socket.h"
 #include "Core/syscall/Syscall_Epoll.h"
 #include "Core/syscall/Syscall_Clock.h"
@@ -20,6 +21,7 @@
 #include "Core/syscall/Poll_Wait.h"
 #include "Core/syscall/Syscall_VM.h"
 #include "Core/syscall/Syscall_Main.h"
+#include "Core/memory/SharedFile.h"
 #include "Core/memory/SharedMemory.h"
 #include "Core/debug/FlightRec.h"
 #include "Core/memory/FileMap.h"
@@ -182,13 +184,6 @@ static int linux_sched_pid_is_self(uint64_t pid);
 int64_t syscall_prlimit64(uint64_t pid, uint64_t resource, uint64_t new_limit, uint64_t old_limit)
 {
     if (!linux_sched_pid_is_self(pid)) return LINUX_ESRCH;
-    if (new_limit != 0u) {
-        /* Limits are not enforced yet; accept the request (matching what a
-         * setrlimit() with sufficient privilege would do on Linux) instead
-         * of failing glibc/Chromium startup paths that lower RLIMIT_CORE,
-         * raise RLIMIT_NOFILE, etc. */
-        return 0;
-    }
 
     linux_rlimit64_t limit;
     switch (resource) {
@@ -197,14 +192,18 @@ int64_t syscall_prlimit64(uint64_t pid, uint64_t resource, uint64_t new_limit, u
             limit.current = 8ULL * 1024ULL * 1024ULL;
             limit.maximum = LINUX_RLIM_INFINITY;
             break;
-        case LINUX_RLIMIT_NOFILE:
-            /* Must exceed the highest fd any range can hand out (AF_UNIX up to
-             * ~320, inet sockets up to ~575) or Xtrans rejects sockets with
-             * "fd >= sysconf(_SC_OPEN_MAX)". Kept at FD_SETSIZE so select()-
-             * based code stays safe too. */
-            limit.current = 1024u;
-            limit.maximum = 1024u;
+        case LINUX_RLIMIT_NOFILE: {
+            /* Enforced: user fds are numbered per process below the soft
+             * limit (Linux_FdTable.c), so sysconf(_SC_OPEN_MAX) is always an
+             * upper bound -- Xtrans rejects a socket at or past it. Starts
+             * at 1024 like Linux (select()-safe) with a hard limit of
+             * LXFD_MAX that a program may raise the soft limit to. */
+            uint32_t cur = 0u, max = 0u;
+            (void)lxfd_get_nofile(process_get_current_pid(), &cur, &max);
+            limit.current = cur;
+            limit.maximum = max;
             break;
+        }
         case LINUX_RLIMIT_AS:
             /* No hard cap is enforced on the user address space today
              * (mmap/brk are only bounded by the fixed user VA layout),
@@ -229,12 +228,39 @@ int64_t syscall_prlimit64(uint64_t pid, uint64_t resource, uint64_t new_limit, u
             limit.maximum = 0;
             break;
         default:
+            if (new_limit != 0u && old_limit == 0u) {
+                return 0;   /* not enforced; accepted, see below */
+            }
             return LINUX_ENOTSUP;
     }
+    if (new_limit != 0u) {
+        linux_rlimit64_t want;
+        if (copy_from_user(&want, (const void *)(uintptr_t)new_limit,
+                           sizeof(want)) != 0u) {
+            return LINUX_EFAULT;
+        }
+        if (want.current > want.maximum) {
+            return LINUX_EINVAL;
+        }
+        if (resource == LINUX_RLIMIT_NOFILE) {
+            int rc = lxfd_set_nofile(want.current > LXFD_MAX ? LXFD_MAX + 1u : (uint32_t)want.current,
+                                     want.maximum > LXFD_MAX ? LXFD_MAX + 1u : (uint32_t)want.maximum);
+            if (rc != 0) {
+                return rc;  /* -1 EPERM (past fs.nr_open), -22 EINVAL */
+            }
+        }
+        /* The other limits are not enforced; accept the request (matching
+         * what setrlimit() with sufficient privilege does on Linux) instead
+         * of failing glibc/Chromium startup paths that lower RLIMIT_CORE
+         * and the like. */
+        if (old_limit == 0u) {
+            return 0;
+        }
+    }
     if (old_limit != 0u &&
-        !process_user_buffer_is_writable((void *)(uintptr_t)old_limit,
-                                         sizeof(limit)) ||
-        copy_to_user((void *)(uintptr_t)old_limit, &limit, sizeof(limit)) != 0u) {
+        (!process_user_buffer_is_writable((void *)(uintptr_t)old_limit,
+                                          sizeof(limit)) ||
+         copy_to_user((void *)(uintptr_t)old_limit, &limit, sizeof(limit)) != 0u)) {
         /* The writability test is not redundant: the kernel can write through
          * a read-only user mapping, and Chromium uses exactly this call to
          * prove that it cannot. base::internal::CheckMemoryReadOnly() passes a
@@ -415,17 +441,29 @@ static int64_t linux_writev_from(int32_t fd, uint64_t iov, int32_t iovcnt,
         return linux_inet_writev(fd, iov, iovcnt);
     }
 
-    for (int32_t index = 0; index < iovcnt; ++index) {
+    /* File writes go down in bounce-buffer-sized pieces (see write()). */
+    uint64_t cap = sizeof(chunk);
+    uint8_t *bounce = stdio_is_console ? NULL : syscall_io_bounce_get(&cap);
+    uint8_t *data = chunk;
+    if (bounce != NULL) {
+        data = bounce;
+    } else {
+        cap = sizeof(chunk);
+    }
+    int64_t error = 0;
+    for (int32_t index = 0; index < iovcnt && error == 0; ++index) {
         linux_iovec_t vector;
         if (copy_from_user(&vector,
                            (const linux_iovec_t *)(uintptr_t)iov + index,
                            sizeof(vector)) != 0u) {
-            return total != 0u ? (int64_t)total : LINUX_EFAULT;
+            error = LINUX_EFAULT;
+            break;
         }
         if (vector.length != 0u &&
             !process_user_buffer_is_valid((const void *)(uintptr_t)vector.base,
                                           vector.length)) {
-            return total != 0u ? (int64_t)total : LINUX_EFAULT;
+            error = LINUX_EFAULT;
+            break;
         }
         uint64_t offset = 0;
         if (skip != 0u) {
@@ -435,28 +473,36 @@ static int64_t linux_writev_from(int32_t fd, uint64_t iov, int32_t iovcnt,
         }
         while (offset < vector.length) {
             uint64_t want = vector.length - offset;
-            if (want > sizeof(chunk)) want = sizeof(chunk);
-            if (copy_from_user_trusted(chunk,
+            if (want > cap) want = cap;
+            if (copy_from_user_trusted(data,
                                        (const uint8_t *)(uintptr_t)vector.base + offset,
                                        want) != 0u) {
-                return total != 0u ? (int64_t)total : LINUX_EFAULT;
+                error = LINUX_EFAULT;
+                break;
             }
             int64_t count;
             if (stdio_is_console) {
                 for (uint64_t i = 0; i < want; ++i) {
-                    serial_write_char((char)chunk[i]);
+                    serial_write_char((char)data[i]);
                 }
                 count = (int64_t)want;
             } else {
-                count = syscall_file_write(fd, chunk, want);
+                count = syscall_file_write(fd, data, want);
             }
-            if (count < 0) return total != 0u ? (int64_t)total : count;
+            if (count < 0) {
+                error = count;
+                break;
+            }
             offset += (uint64_t)count;
             total += (uint64_t)count;
-            if ((uint64_t)count < want) return (int64_t)total;
+            if ((uint64_t)count < want) {
+                syscall_io_bounce_put(bounce);
+                return (int64_t)total;
+            }
         }
     }
-    return (int64_t)total;
+    syscall_io_bounce_put(bounce);
+    return total != 0u ? (int64_t)total : error;
 }
 
 int64_t syscall_ftruncate(int32_t fd, int64_t length)
@@ -843,6 +889,115 @@ int64_t syscall_ioctl_ex(int32_t fd, uint64_t request, uint64_t arg)
     return LINUX_ENOTSUP;
 }
 
+/* fcntl(F_SETLK, F_SETLKW, F_GETLK) and their F_OFD_ twins. */
+static int64_t linux_record_lock(int32_t fd, int32_t cmd, uint64_t arg)
+{
+    const int ofd = cmd >= LINUX_F_OFD_GETLK;
+    const int query = cmd == LINUX_F_GETLK || cmd == LINUX_F_OFD_GETLK;
+    linux_flock_t lk;
+    if (arg == 0u || copy_from_user(&lk, (const void *)(uintptr_t)arg,
+                                    sizeof(lk)) != 0u) {
+        return LINUX_EFAULT;
+    }
+    if ((lk.l_type != LINUX_F_RDLCK && lk.l_type != LINUX_F_WRLCK &&
+         (lk.l_type != LINUX_F_UNLCK || query)) ||
+        (ofd && lk.l_pid != 0)) {
+        return LINUX_EINVAL;
+    }
+
+    file_lock_target_t file;
+    const int known = syscall_file_lock_target(fd, &file);
+    if (known < 0) return LINUX_EBADF;
+    file_lock_t found;
+    int held = 0;
+    if (known > 0) {
+        int64_t start = lk.l_start;
+        int64_t base = 0;
+        if (lk.l_whence == 1) base = (int64_t)file.offset;
+        else if (lk.l_whence == 2) base = (int64_t)file.size;
+        else if (lk.l_whence != 0) return LINUX_EINVAL;
+        if (__builtin_add_overflow(start, base, &start)) return LINUX_EINVAL;
+        int64_t end = 0;
+        if (lk.l_len < 0) {
+            /* The bytes before l_start. */
+            end = start - 1;
+            if (__builtin_add_overflow(start, lk.l_len, &start)) {
+                return LINUX_EINVAL;
+            }
+        } else if (lk.l_len > 0 &&
+                   __builtin_add_overflow(start, lk.l_len - 1, &end)) {
+            return LINUX_EINVAL;
+        }
+        if (start < 0) return LINUX_EINVAL;
+
+        const int32_t pid = process_get_current_pid();
+        const file_lock_t lock = {
+            .mount = file.mount,
+            .id = file.id,
+            .kind = ofd ? FILE_LOCK_OFD : FILE_LOCK_POSIX,
+            .owner = ofd ? file.description : pid,
+            .pid = ofd ? -1 : pid,
+            .exclusive = lk.l_type == LINUX_F_WRLCK,
+            .start = (uint64_t)start,
+            .end = lk.l_len == 0 ? FILE_LOCK_END : (uint64_t)end,
+        };
+        if (!query) {
+            return lk.l_type == LINUX_F_UNLCK ? file_lock_release(&lock)
+                                              : file_lock_acquire(&lock);
+        }
+        held = file_lock_find_conflict(&lock, &found);
+    }
+    if (!query) return 0;
+
+    if (held) {
+        lk.l_type = found.exclusive ? LINUX_F_WRLCK : LINUX_F_RDLCK;
+        lk.l_whence = 0;
+        lk.l_start = (int64_t)found.start;
+        lk.l_len = found.end == FILE_LOCK_END
+                       ? 0 : (int64_t)(found.end - found.start + 1u);
+        lk.l_pid = found.pid;
+    } else {
+        /* All that changes when the range is free. */
+        lk.l_type = LINUX_F_UNLCK;
+    }
+    return copy_to_user_trusted((void *)(uintptr_t)arg, &lk, sizeof(lk)) != 0u
+               ? LINUX_EFAULT : 0;
+}
+
+#define LINUX_LOCK_SH 1u
+#define LINUX_LOCK_EX 2u
+#define LINUX_LOCK_NB 4u
+#define LINUX_LOCK_UN 8u
+
+/* flock(2). EAGAIN means somebody else has it, also without LOCK_NB. */
+static int64_t linux_flock(int32_t fd, uint32_t op)
+{
+    const uint32_t what = op & ~LINUX_LOCK_NB;
+    if (what != LINUX_LOCK_SH && what != LINUX_LOCK_EX && what != LINUX_LOCK_UN) {
+        return LINUX_EINVAL;
+    }
+    file_lock_target_t file;
+    const int known = syscall_file_lock_target(fd, &file);
+    if (known <= 0) return known < 0 ? LINUX_EBADF : 0;
+    const file_lock_t lock = {
+        .mount = file.mount,
+        .id = file.id,
+        .kind = FILE_LOCK_FLOCK,
+        .owner = file.description,
+        .pid = process_get_current_pid(),
+        .exclusive = what == LINUX_LOCK_EX,
+        .start = 0u,
+        .end = FILE_LOCK_END,
+    };
+    if (what == LINUX_LOCK_UN) return file_lock_release(&lock);
+    const int rc = file_lock_acquire(&lock);
+    /* A conversion lets go of the old lock before it waits for the new one:
+     * two holders of a shared lock that both want it alone would otherwise
+     * wait for each other. */
+    if (rc == FILE_LOCK_BUSY) (void)file_lock_release(&lock);
+    return rc;
+}
+
 int64_t syscall_fcntl_ex(int32_t fd, int32_t cmd, uint64_t arg)
 {
     switch (cmd) {
@@ -926,62 +1081,15 @@ int64_t syscall_fcntl_ex(int32_t fd, int32_t cmd, uint64_t arg)
             }
             return syscall_file_set_status_flags(fd, (uint32_t)arg);
 
-        /* Advisory record locks.
-         *
-         * Returning ENOTSUP here cost Chromium its whole profile. LevelDB
-         * takes a whole-file lock on <db>/LOCK before opening a database, via
-         * fcntl(F_SETLK); the failure made every one of the two dozen
-         * databases behind a Chrome profile fail to open --
-         *
-         *   Unable to open /tmp/chromium/Default: IO error:
-         *   /tmp/chromium/Default/LOCK
-         *
-         * -- and the browser came up with "Something went wrong when opening
-         * your profile. Some features may be unavailable."
-         *
-         * The locks are granted unconditionally, and that is a real
-         * simplification rather than an implementation: the kernel keeps no
-         * lock table, so two processes locking the same range both succeed and
-         * F_GETLK always answers "nobody holds it". What it does provide is
-         * the contract a *single* locker depends on, which is what every
-         * consumer in this runtime is -- LevelDB already refuses a second lock
-         * on the same file inside one process from its own bookkeeping. A
-         * second process opening the same database would not be stopped; when
-         * something in this runtime needs that, this is where the table goes.
-         * See Docs/Others/TODO_Chromium_LinuxABI.md section 10.-5. */
+        /* Advisory record locks (FileLock.h). F_SETLKW answers EAGAIN here
+         * as well; the dispatcher has the call made again after a while. */
         case LINUX_F_SETLK:
         case LINUX_F_SETLKW:
         case LINUX_F_OFD_SETLK:
-        case LINUX_F_OFD_SETLKW: {
-            linux_flock_t lk;
-            if (arg == 0u ||
-                copy_from_user(&lk, (const void *)(uintptr_t)arg,
-                               sizeof(lk)) != 0u) {
-                return LINUX_EFAULT;
-            }
-            if (lk.l_type != LINUX_F_RDLCK && lk.l_type != LINUX_F_WRLCK &&
-                lk.l_type != LINUX_F_UNLCK) {
-                return LINUX_EINVAL;
-            }
-            return 0;
-        }
+        case LINUX_F_OFD_SETLKW:
         case LINUX_F_GETLK:
-        case LINUX_F_OFD_GETLK: {
-            linux_flock_t lk;
-            if (arg == 0u ||
-                copy_from_user(&lk, (const void *)(uintptr_t)arg,
-                               sizeof(lk)) != 0u) {
-                return LINUX_EFAULT;
-            }
-            /* F_UNLCK in l_type is how "the range is free" is reported. */
-            lk.l_type = LINUX_F_UNLCK;
-            lk.l_pid = 0;
-            if (copy_to_user_trusted((void *)(uintptr_t)arg, &lk,
-                                     sizeof(lk)) != 0u) {
-                return LINUX_EFAULT;
-            }
-            return 0;
-        }
+        case LINUX_F_OFD_GETLK:
+            return linux_record_lock(fd, cmd, arg);
         default:
             return LINUX_ENOTSUP;
     }
@@ -1065,8 +1173,9 @@ int64_t syscall_access(const char *path, int32_t mode)
          * so X_OK on anything that exists succeeds (xkbcommon / ld.so probe
          * their data directories with access(dir, R_OK|X_OK) and treat
          * EACCES as "missing", which previously crashed libxkbcommon). */
-        if ((mode & 2) != 0 &&
-            (file.fs_driver == NULL || file.fs_driver->write_at == NULL)) {
+        bool read_only = file.fs_driver == NULL || file.fs_driver->write_at == NULL;
+        vfs_release_lookup(&file);
+        if ((mode & 2) != 0 && read_only) {
             return -13; /* W_OK on a read-only filesystem */
         }
         return 0;
@@ -1157,25 +1266,39 @@ int64_t write(int fd, const void *buf, uint64_t count)
         return (int64_t)count;
     }
 
+    /* The file table: in pieces as large as a bounce buffer, not `chunk`.
+     * 512-byte writes reached FAT32 as a read-modify-write of a 4 KiB
+     * cluster each (see syscall_io_bounce_get()). */
+    uint64_t cap = sizeof(chunk);
+    uint8_t *bounce = count > sizeof(chunk) ? syscall_io_bounce_get(&cap) : NULL;
+    uint8_t *data = chunk;
+    if (bounce != NULL) {
+        data = bounce;
+    } else {
+        cap = sizeof(chunk);
+    }
+    int64_t error = 0;
     while (total < count) {
         uint64_t n = count - total;
-        if (n > sizeof(chunk)) {
-            n = sizeof(chunk);
+        if (n > cap) {
+            n = cap;
         }
-        if (copy_from_user_trusted(chunk, (const uint8_t *)buf + total, n) != 0u) {
-            return total != 0u ? (int64_t)total : -1;
+        if (copy_from_user_trusted(data, (const uint8_t *)buf + total, n) != 0u) {
+            error = -1;
+            break;
         }
-        int64_t written = syscall_file_write(fd, chunk, n);
+        int64_t written = syscall_file_write(fd, data, n);
         if (written < 0) {
-            return total != 0u ? (int64_t)total : written;
+            error = written;
+            break;
         }
         total += (uint64_t)written;
         if ((uint64_t)written < n) {
             break;
         }
     }
-
-    return (int64_t)total;
+    syscall_io_bounce_put(bounce);
+    return total != 0u ? (int64_t)total : error;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1525,7 +1648,18 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 
 #define LINUX_UTSNAME_LEN 65u
 
+/* One call into the file layer, which holds the open file's io_lock for
+ * the whole of it. Not a limit on the Linux call: see LINUX_MAX_RW_COUNT. */
 #define LINUX_MAX_IO_BYTES (4ULL * 1024ULL * 1024ULL)
+/* Linux's MAX_RW_COUNT: the most one read/write moves. A regular file gives
+ * all it is asked for below that (to end of file), and programs rely on it:
+ * Wine maps a PE section whose file offset is not page-aligned with one
+ * pread() into anonymous memory and never looks at the result. With reads
+ * cut at 4 MiB, everything past 4 MiB of steamui.dll's 12 MiB .text and
+ * 4.6 MiB .rdata stayed zero; its TLS callback decoded as add %al,(%rax),
+ * a write to its own read-only callback array, and the Steam client died
+ * (before that, a fault livelock on the page held Wine's loader lock). */
+#define LINUX_MAX_RW_COUNT (0x7FFFF000ULL)
 
 void linux_frame_set_result(uint64_t saved_rsp, uint8_t abi, int64_t value)
 {
@@ -1686,15 +1820,16 @@ static int64_t linux_brk(uint64_t addr)
     return (int64_t)addr;
 }
 
-/* ---- file-backed MAP_SHARED write-back (TODO_Chromium_LinuxABI.md bucket B) ----
+/* ---- file-backed MAP_SHARED copies (TODO_Chromium_LinuxABI.md bucket B) ----
  *
- * The kernel VFS has no page cache, so a file MAP_SHARED cannot give live
- * cross-process coherency. What this does provide: a single writer's changes
- * to a MAP_SHARED file mapping are flushed back to the file on msync(2) and on
- * munmap(2)/exit - i.e. mmap()-as-file-write works. A dup of the fd is held so
- * the mapping outlives a user close(). memfd / /dev/shm shared memory (the
- * path Chromium actually relies on) is unaffected - it is tmpfs-backed and
- * already coherent.
+ * A writable MAP_SHARED mapping of a disk file has real shared pages
+ * (Core/memory/SharedFile.c), as memfds and tmpfs files have theirs. This is
+ * for what is left: read-only shared mappings too small for FileMap, and
+ * writable ones SharedFile could not take (its table full, no memory). Those
+ * are a copy made at mmap() time. A single writer's changes are flushed back
+ * to the file on msync(2), munmap(2) and when a MAP_FIXED mapping replaces
+ * it -- not on exit. A dup of the fd is held so the mapping outlives a user
+ * close().
  *
  * The other direction matters just as much: a file written with write() or
  * pwrite() while it is mapped. The mapping is a copy taken at mmap() time, so
@@ -1896,10 +2031,25 @@ static bool linux_range_in_shadow_window(uint64_t addr, uint64_t length)
     return true;
 }
 
+/* [addr, addr + length) is about to be mapped over (MAP_FIXED): let go of
+ * the shared mappings there, with their changes written back. Wine drops a
+ * view of a section inside its reserved address space this way, so for a
+ * Windows program it is the usual munmap(). */
+static void linux_mmap_replaces(uint64_t addr, uint64_t length)
+{
+    const int32_t self = process_get_current_pid();
+    if (self < 0 || addr == 0u || length == 0u || addr + length < addr) {
+        return;
+    }
+    linux_mshared_flush_range(self, addr, addr + length, 1);
+    if (shared_memory_replace_range(addr, length)) {
+        shared_file_unmapped();
+    }
+}
+
 static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
                           uint64_t flags, uint64_t fd, uint64_t offset)
 {
-    (void)prot;
     if (length == 0u) {
         return LINUX_EINVAL;
     }
@@ -1936,8 +2086,9 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
         return LINUX_ENOMEM;
     }
     /* The mmap arena: NOREPLACE below its cursor is refused (the range may
-     * be someone's untouched reservation), and any fixed mapping above it
-     * moves the cursor past itself. */
+     * be someone's untouched reservation), and so is one far above it (a
+     * random hint would take the cursor up with it); any fixed mapping
+     * above it moves the cursor past itself. */
     if ((flags & (LINUX_MAP_FIXED | LINUX_MAP_FIXED_NOREPLACE)) != 0u &&
         process_user_arena_fixed(addr, length,
                                  (flags & LINUX_MAP_FIXED_NOREPLACE) != 0u) < 0) {
@@ -1999,6 +2150,9 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
             }
         }
         flags |= LINUX_MAP_FIXED;
+    } else if ((flags & LINUX_MAP_FIXED) != 0u &&
+               (addr & (PAGE_SIZE - 1u)) == 0u) {
+        linux_mmap_replaces(addr, length);
     }
     if ((flags & LINUX_MAP_ANONYMOUS) != 0u) {
         if ((flags & LINUX_MAP_FIXED) != 0u) {
@@ -2097,7 +2251,6 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
             (void)shared_memory_set_public(fixed_handle);
             int32_t self = process_get_current_pid();
             if (self >= 0) {
-                linux_mshared_flush_range(self, addr, addr + length, 1);
                 filemap_unregister_range(self, addr, length);
             }
             (void)shared_memory_unmap_range((void *)(uintptr_t)addr, length);
@@ -2158,6 +2311,26 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
         if (share_handle > 0) {
             void *p = shared_memory_map_new(share_handle);
             if (p != NULL) {
+                return (int64_t)(uintptr_t)p;
+            }
+        }
+    }
+
+    /* MAP_SHARED of a file on a disk: its shared pages too (SharedFile.h).
+     * A read-only mapping uses them if a writable one made them already; on
+     * its own it is served below. */
+    if ((flags & LINUX_MAP_SHARED) != 0u && (flags & LINUX_MAP_32BIT) == 0u) {
+        const int fixed = (flags & LINUX_MAP_FIXED) != 0u;
+        if (!fixed || (addr != 0u && addr < LINUX_USER_MAP_LIMIT &&
+                       length <= LINUX_USER_MAP_LIMIT - addr)) {
+            int32_t self = process_get_current_pid();
+            void *p = shared_file_mmap((int32_t)fd, fixed ? addr : 0u, offset,
+                                       length, (prot & LINUX_PROT_WRITE) != 0u);
+            if (p != NULL) {
+                /* What a fixed one covers no longer faults in from a file. */
+                if (fixed && self >= 0) {
+                    filemap_unregister_range(self, addr, length);
+                }
                 return (int64_t)(uintptr_t)p;
             }
         }
@@ -2459,7 +2632,13 @@ static int64_t linux_epoll_wait(uint64_t epfd, uint64_t events,
 #define LINUX_POLLERR  0x0008
 #define LINUX_POLLHUP  0x0010
 #define LINUX_POLLNVAL 0x0020
-#define LINUX_POLL_MAX_FDS  256u
+/* The set is worked through LINUX_POLL_BATCH at a time, so its size is bounded
+ * only by what Linux bounds it with, the descriptors a process may have. It
+ * was 256, with EINVAL beyond: wineserver with Steam running polls over 900,
+ * does not expect poll() to fail, and called it 5 million times a second
+ * while every Windows program waited for an answer from it. */
+#define LINUX_POLL_MAX_FDS  ((uint64_t)LXFD_MAX)
+#define LINUX_POLL_BATCH    64u
 /* Park ceiling for poll/ppoll/select when there is no deadline to honour
  * (timeout < 0): the wait is cut short by poll_wait_notify() the instant any
  * fd becomes ready, so this only bounds how often an *idle* waiter rescans.
@@ -2523,42 +2702,56 @@ static int64_t linux_poll_common(uint64_t fds_ptr, uint64_t nfds,
         return LINUX_EFAULT;
     }
 
-    linux_pollfd_t pfds[LINUX_POLL_MAX_FDS];
-    if (copy_from_user(pfds, (const void *)(uintptr_t)fds_ptr, bytes) != 0u) {
-        return LINUX_EFAULT;
-    }
-
     int64_t ready_count = 0;
-    for (uint64_t i = 0; i < nfds; ++i) {
-        pfds[i].revents = 0;
-        if (pfds[i].fd < 0) {
-            continue;
+    uint64_t nearest_timerfd = 0u;      /* deadline, 0: no armed timerfd */
+    for (uint64_t base = 0; base < nfds;) {
+        linux_pollfd_t pfds[LINUX_POLL_BATCH];
+        const uint64_t count = nfds - base < LINUX_POLL_BATCH ? nfds - base
+                                                              : LINUX_POLL_BATCH;
+        const uint64_t at = fds_ptr + base * sizeof(linux_pollfd_t);
+        if (copy_from_user(pfds, (const void *)(uintptr_t)at,
+                           count * sizeof(linux_pollfd_t)) != 0u) {
+            return LINUX_EFAULT;
         }
-        uint32_t want = 0u;
-        if ((pfds[i].events & LINUX_POLLIN) != 0)  want |= 0x1u;
-        if ((pfds[i].events & LINUX_POLLOUT) != 0) want |= 0x4u;
-        /* The caller's own descriptor numbers (Linux_FdTable.c). */
-        int32_t global = lxfd_get(pfds[i].fd);
-        uint32_t r = (global < 0) ? 0x20u /* POLLNVAL */
-                                  : syscall_poll_one_fd(global,
-                                        want != 0u ? want : (0x1u | 0x4u));
-        uint16_t rev = 0;
-        if ((r & 0x1u) != 0u)  rev |= LINUX_POLLIN;
-        if ((r & 0x4u) != 0u)  rev |= LINUX_POLLOUT;
-        if ((r & 0x8u) != 0u)  rev |= LINUX_POLLERR;
-        if ((r & 0x10u) != 0u) rev |= LINUX_POLLHUP;
-        if ((r & 0x20u) != 0u) rev |= LINUX_POLLNVAL;
-        rev &= (uint16_t)(pfds[i].events |
-                          LINUX_POLLERR | LINUX_POLLHUP | LINUX_POLLNVAL);
-        if (rev != 0) {
-            pfds[i].revents = (int16_t)rev;
-            ++ready_count;
+        for (uint64_t i = 0; i < count; ++i) {
+            pfds[i].revents = 0;
+            if (pfds[i].fd < 0) {
+                continue;
+            }
+            uint32_t want = 0u;
+            if ((pfds[i].events & LINUX_POLLIN) != 0)  want |= 0x1u;
+            if ((pfds[i].events & LINUX_POLLOUT) != 0) want |= 0x4u;
+            /* The caller's own descriptor numbers (Linux_FdTable.c). */
+            int32_t global = lxfd_get(pfds[i].fd);
+            uint32_t r = (global < 0) ? 0x20u /* POLLNVAL */
+                                      : syscall_poll_one_fd(global,
+                                            want != 0u ? want : (0x1u | 0x4u));
+            uint16_t rev = 0;
+            if ((r & 0x1u) != 0u)  rev |= LINUX_POLLIN;
+            if ((r & 0x4u) != 0u)  rev |= LINUX_POLLOUT;
+            if ((r & 0x8u) != 0u)  rev |= LINUX_POLLERR;
+            if ((r & 0x10u) != 0u) rev |= LINUX_POLLHUP;
+            if ((r & 0x20u) != 0u) rev |= LINUX_POLLNVAL;
+            rev &= (uint16_t)(pfds[i].events |
+                              LINUX_POLLERR | LINUX_POLLHUP | LINUX_POLLNVAL);
+            if (rev != 0) {
+                pfds[i].revents = (int16_t)rev;
+                ++ready_count;
+            }
+            uint64_t deadline = 0u;
+            if (timeout_ms != 0 && global >= 0 &&
+                syscall_timerfd_deadline_ms(global, &deadline) &&
+                (nearest_timerfd == 0u || deadline < nearest_timerfd)) {
+                nearest_timerfd = deadline;
+            }
         }
-    }
-
-    /* Write revents back regardless (Linux updates the array on timeout too). */
-    if (copy_to_user((void *)(uintptr_t)fds_ptr, pfds, bytes) != 0u) {
-        return LINUX_EFAULT;
+        /* Write revents back regardless (Linux updates the array on timeout
+         * too). */
+        if (copy_to_user((void *)(uintptr_t)at, pfds,
+                         count * sizeof(linux_pollfd_t)) != 0u) {
+            return LINUX_EFAULT;
+        }
+        base += count;
     }
     if (ready_count > 0 || timeout_ms == 0) {
         if (ready_count > 0) {
@@ -2577,18 +2770,11 @@ static int64_t linux_poll_common(uint64_t fds_ptr, uint64_t nfds,
     if (timeout_ms > 0 && (uint32_t)timeout_ms < slice_ms) {
         slice_ms = (uint32_t)timeout_ms;
     }
-    for (uint64_t i = 0; i < nfds; ++i) {
-        if (pfds[i].fd < 0) {
-            continue;
-        }
-        uint64_t deadline = 0u;
-        int32_t global = lxfd_get(pfds[i].fd);
-        if (global >= 0 && syscall_timerfd_deadline_ms(global, &deadline)) {
-            uint64_t now_ms = timer_monotonic_ns() / 1000000ULL;
-            uint64_t wait_ms = deadline > now_ms ? deadline - now_ms : 1u;
-            if (wait_ms < (uint64_t)slice_ms) {
-                slice_ms = (uint32_t)wait_ms;
-            }
+    if (nearest_timerfd != 0u) {
+        uint64_t now_ms = timer_monotonic_ns() / 1000000ULL;
+        uint64_t wait_ms = nearest_timerfd > now_ms ? nearest_timerfd - now_ms : 1u;
+        if (wait_ms < (uint64_t)slice_ms) {
+            slice_ms = (uint32_t)wait_ms;
         }
     }
     if (poll_wait_park(generation, slice_ms) != 0 && should_switch_out != NULL) {
@@ -2995,8 +3181,8 @@ static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
     if (count == 0u) {
         return 0;
     }
-    if (count > LINUX_MAX_IO_BYTES) {
-        count = LINUX_MAX_IO_BYTES;
+    if (count > LINUX_MAX_RW_COUNT) {
+        count = LINUX_MAX_RW_COUNT;
     }
     /* read(2) writes into `buf`: a read-only destination is EFAULT, and
      * Chromium's protected-memory self-check depends on it being so. */
@@ -3020,8 +3206,9 @@ static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
     /* AF_UNIX stream read() (X's _XSERVTransRead). recvmsg is routed
      * elsewhere; plain read() previously fell through to the file table and
      * failed. */
+    const uint64_t piece = count < LINUX_MAX_IO_BYTES ? count : LINUX_MAX_IO_BYTES;
     if (unix_socket_fd_in_range((int32_t)fd)) {
-        return unix_socket_recv((int32_t)fd, (void *)(uintptr_t)buf, count);
+        return unix_socket_recv((int32_t)fd, (void *)(uintptr_t)buf, piece);
     }
     /* AF_INET read(): socket fds live outside the file table, so this used to
      * fail with EINVAL. Chromium reads DNS replies from connected UDP sockets
@@ -3029,10 +3216,30 @@ static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
      * that arrived was dropped and the page failed with
      * DNS_PROBE_FINISHED_NO_INTERNET while the answers sat in the queue. */
     if (syscall_socket_fd_in_range((int32_t)fd)) {
-        return linux_socket_recvfrom(fd, buf, count, 0u, 0u, 0u);
+        return linux_socket_recvfrom(fd, buf, piece, 0u, 0u, 0u);
     }
-    return (int64_t)syscall_file_read((int32_t)fd,
-                                      (uint8_t *)(uintptr_t)buf, count);
+    /* In pieces of LINUX_MAX_IO_BYTES. Only a file (or memfd) fills a whole
+     * piece; a pipe, terminal or device stops at what it had, as on Linux. */
+    const int32_t kfd = (int32_t)fd;
+    const int whole = !syscall_file_is_pipe(kfd) && !syscall_file_is_pty(kfd) &&
+                      !syscall_file_is_chardev(kfd);
+    uint64_t total = 0;
+    while (total < count) {
+        uint64_t want = count - total;
+        if (want > LINUX_MAX_IO_BYTES) {
+            want = LINUX_MAX_IO_BYTES;
+        }
+        const int64_t rc = syscall_file_read(kfd, (uint8_t *)(uintptr_t)(buf + total),
+                                             want);
+        if (rc < 0) {
+            return total != 0u ? (int64_t)total : rc;
+        }
+        total += (uint64_t)rc;
+        if ((uint64_t)rc < want || !whole) {
+            break;
+        }
+    }
+    return (int64_t)total;
 }
 
 /* Resolve `path` the way the *at() syscalls do: absolute paths are taken as
@@ -3079,7 +3286,8 @@ static int64_t linux_apply_root(char *path, uint64_t capacity)
 }
 
 /* Symbolic links. Only the writable tmpfs trees (/tmp, /run, /var,
- * /dev/shm) can hold them, and tmpfs keys its nodes by full path, so a path
+ * /dev/shm), the ext volumes under /mnt and the users' folders under /home
+ * hold them, and tmpfs keys its nodes by full path, so a path
  * that runs *through* a link names nothing there. Wine builds its drive
  * letters out of links -- $WINEPREFIX/dosdevices/c: -> ../drive_c and
  * z: -> / -- and reaches every file of the prefix through them
@@ -3095,8 +3303,11 @@ static int64_t linux_apply_root(char *path, uint64_t capacity)
 static int linux_path_may_hold_links(const char *p)
 {
     /* /mnt: the ext2/3/4 volumes (Drivers/FileSystem/ExtFS), which carry
-     * real symbolic links -- a Linux root filesystem is full of them. */
-    static const char *const roots[] = { "/tmp", "/run", "/var", "/dev/shm", "/mnt" };
+     * real symbolic links -- a Linux root filesystem is full of them.
+     * /home: the users' folders on the boot disk, whose FAT32 driver keeps
+     * links as "XSym" files (Drivers/FileSystem/FAT32) -- the browser
+     * profiles and the Wine prefix there are made of them. */
+    static const char *const roots[] = { "/tmp", "/run", "/var", "/dev/shm", "/mnt", "/home" };
     for (uint32_t i = 0u; i < sizeof(roots) / sizeof(roots[0]); ++i) {
         uint64_t n = strlen(roots[i]);
         if (strncmp(p, roots[i], n) == 0 && (p[n] == '/' || p[n] == '\0')) {
@@ -3526,6 +3737,22 @@ static int32_t linux_proc_task_dir_pid(const char *path)
     return pid;
 }
 
+/* The mode of a file whose filesystem keeps none: what Linux gives one on
+ * vfat and iso9660, where everything is executable. The users' folders are
+ * on FAT32, and Discord's launcher would not start the program it had just
+ * installed there ("Bootstrap installed no usable host") for want of an x
+ * bit; a chmod() cannot give it one. */
+static uint32_t linux_unstored_file_mode(const vfs_file_t *vf, bool writable)
+{
+    uint32_t mode = writable ? 0644u : 0444u;
+    if (vf->fs_driver != NULL &&
+        (vf->fs_driver->media_kind == VFS_MEDIA_KIND_DISK ||
+         vf->fs_driver->media_kind == VFS_MEDIA_KIND_OPTICAL)) {
+        mode |= 0111u;
+    }
+    return mode;
+}
+
 /* Everything but the timestamps, which it leaves in *times (pre-filled with
  * the boot time by linux_fill_stat_for_path()). */
 static int64_t linux_fill_stat_for_path_node(const char *path, linux_stat64_t *st,
@@ -3557,8 +3784,10 @@ static int64_t linux_fill_stat_for_path_node(const char *path, linux_stat64_t *s
         } else {
             int32_t stored = vfs_get_mode(path);
             st->st_mode = LINUX_S_IFREG |
-                          (uint32_t)(stored >= 0 ? stored : 0x1A4);
+                          (stored >= 0 ? (uint32_t)stored
+                                       : linux_unstored_file_mode(&vf, true));
         }
+        vfs_release_lookup(&vf);
         return 0;
     }
 
@@ -3699,17 +3928,15 @@ static int64_t linux_fill_stat_for_fd_node(int32_t fd, linux_stat64_t *st,
              * STATUS_CANNOT_DELETE when no write bit is set -- which is how
              * every DeleteFile() under Wine failed while fstat() answered
              * 0444 for a read-only descriptor. Only a filesystem that keeps
-             * no modes falls back to its writability: 0644, or 0444 for
-             * read-only media. */
+             * no modes falls back to its writability. */
             int32_t stored = vfs_get_file_mode(&vf);
             uint32_t perm;
             if (stored >= 0) {
                 perm = (uint32_t)stored;
-            } else if (writable != 0u ||
-                       (vf.fs_driver != NULL && vf.fs_driver->write_at != NULL)) {
-                perm = 0x1A4u; /* 0644 */
             } else {
-                perm = 0x124u; /* 0444 */
+                perm = linux_unstored_file_mode(
+                    &vf, writable != 0u || (vf.fs_driver != NULL &&
+                                            vf.fs_driver->write_at != NULL));
             }
             st->st_mode = LINUX_S_IFREG | perm;
         }
@@ -4143,6 +4370,7 @@ static int64_t linux_chdir(uint64_t path_ptr)
     }
     vfs_file_t vf;
     if (vfs_find_file(path, &vf)) {
+        vfs_release_lookup(&vf);
         return LINUX_ENOTDIR;
     }
     int32_t dir_handle = vfs_opendir(path);
@@ -4423,8 +4651,7 @@ static int64_t linux_socket_bind(uint64_t fd, uint64_t addr_ptr,
     if (rc < 0) {
         return rc;
     }
-    (void)ip;
-    return (int64_t)syscall_socket_bind((int32_t)fd, port);
+    return (int64_t)syscall_socket_bind_addr((int32_t)fd, ip, port);
 }
 
 static int64_t linux_socket_connect(uint64_t fd, uint64_t addr_ptr,
@@ -4444,7 +4671,9 @@ static int64_t linux_socket_connect(uint64_t fd, uint64_t addr_ptr,
         if (rc < 0) return rc;
         linux_absolutize_unix_path(path, sizeof(path));
         rc = unix_socket_connect((int32_t)fd, path);
-        return rc < 0 ? LINUX_ENOENT : rc;
+        if (rc == -111) return LINUX_ENOENT; /* nobody listens there */
+        if (rc == -14) return LINUX_EINVAL;  /* not an AF_UNIX socket */
+        return rc;
     }
     if (family == 0u /* AF_UNSPEC */ &&
         syscall_socket_get_type((int32_t)fd) == (int32_t)LINUX_SOCK_DGRAM) {
@@ -4525,9 +4754,12 @@ static int64_t linux_socket_accept4(uint64_t fd, uint64_t addr_ptr,
                                     uint64_t addr_len_ptr, uint64_t flags)
 {
     int64_t accepted = linux_socket_accept(fd, addr_ptr, addr_len_ptr);
-    if (accepted >= 0 && (flags & 0x800u) != 0u &&
-        syscall_socket_fd_in_range((int32_t)accepted)) {
-        (void)syscall_socket_set_nonblocking((int32_t)accepted, 1);
+    if (accepted >= 0 && (flags & 0x800u) != 0u) {
+        if (syscall_socket_fd_in_range((int32_t)accepted)) {
+            (void)syscall_socket_set_nonblocking((int32_t)accepted, 1);
+        } else if (unix_socket_fd_in_range((int32_t)accepted)) {
+            (void)unix_socket_set_nonblock((int32_t)accepted, 1);
+        }
     }
     return accepted;
 }
@@ -5137,6 +5369,7 @@ static bool linux_path_exists(const char *path)
 {
     vfs_file_t vf;
     if (vfs_find_file(path, &vf)) {
+        vfs_release_lookup(&vf);
         return true;
     }
     int32_t dir_handle = vfs_opendir(path);
@@ -5239,7 +5472,8 @@ static void linux_apply_create_mode(const char *path, uint64_t mode)
 }
 
 /* symlink(2) / symlinkat(2). Only filesystems with a symlink hook can hold
- * links -- the writable tmpfs trees and ext2/3/4 volumes under /mnt;
+ * links -- the writable tmpfs trees, ext2/3/4 volumes under /mnt and the
+ * FAT32 boot disk (links followed under /home only);
  * everywhere else this reports EPERM, which is what Linux returns for a
  * filesystem that does not support them. */
 static int64_t linux_symlink_at(uint64_t target_ptr, uint64_t dirfd,
@@ -5258,6 +5492,7 @@ static int64_t linux_symlink_at(uint64_t target_ptr, uint64_t dirfd,
 
     vfs_file_t vf;
     if (vfs_find_file(linkpath, &vf)) {
+        vfs_release_lookup(&vf);
         return LINUX_EEXIST;
     }
     if (!vfs_symlink(target, linkpath)) {
@@ -5587,7 +5822,7 @@ static int64_t linux_sysinfo(uint64_t info_ptr)
     memset(&info, 0, sizeof(info));
     info.uptime = (int64_t)(timer_ticks() / (timer_hz() != 0u ? timer_hz() : 60u));
     info.totalram = get_total_memory_pages() * PAGE_SIZE;
-    uint64_t free_bytes = get_free_memory();
+    uint64_t free_bytes = memory_free_pages() * PAGE_SIZE;
     info.freeram = free_bytes < info.totalram ? free_bytes : info.totalram;
     info.procs = (uint16_t)process_get_capacity();
     info.mem_unit = 1u;
@@ -5615,13 +5850,23 @@ typedef struct {
 #define LINUX_TMPFS_MAGIC 0x01021994L
 #define LINUX_ISO9660_MAGIC 0x9660L
 
-static void linux_statfs_fill(linux_statfs64_t *out)
+/* Sizes are the volume's. The type stays tmpfs's for every filesystem:
+ * programs treat FAT specially (Wine tells Windows programs the name, and
+ * some refuse to install on it), while ours has the links, the long names
+ * and the renames they would miss. Without a volume (an fd that is no file,
+ * a filesystem that does not say) it is memory, as it is for tmpfs. */
+static void linux_statfs_fill(linux_statfs64_t *out, int have_space,
+                              uint64_t total_bytes, uint64_t free_bytes)
 {
     memset(out, 0, sizeof(*out));
     out->f_type = LINUX_TMPFS_MAGIC;
     out->f_bsize = 4096;
-    uint64_t total_blocks = get_total_memory_pages() * (PAGE_SIZE / 4096u);
-    uint64_t free_blocks = get_free_memory() / 4096u;
+    if (!have_space) {
+        total_bytes = get_total_memory_pages() * PAGE_SIZE;
+        free_bytes = memory_free_pages() * PAGE_SIZE;
+    }
+    uint64_t total_blocks = total_bytes / 4096u;
+    uint64_t free_blocks = free_bytes / 4096u;
     out->f_blocks = total_blocks;
     out->f_bfree = free_blocks < total_blocks ? free_blocks : total_blocks;
     out->f_bavail = out->f_bfree;
@@ -5631,26 +5876,48 @@ static void linux_statfs_fill(linux_statfs64_t *out)
     out->f_frsize = 4096;
 }
 
-static int64_t linux_statfs(uint64_t path_ptr, uint64_t buf_ptr)
+static int64_t linux_statfs_put(uint64_t buf_ptr, int have_space,
+                                uint64_t total_bytes, uint64_t free_bytes)
 {
-    (void)path_ptr;
     if (buf_ptr == 0u ||
         !process_user_buffer_is_valid((void *)(uintptr_t)buf_ptr,
                                       sizeof(linux_statfs64_t))) {
         return LINUX_EFAULT;
     }
     linux_statfs64_t out;
-    linux_statfs_fill(&out);
+    linux_statfs_fill(&out, have_space, total_bytes, free_bytes);
     if (copy_to_user_trusted((void *)(uintptr_t)buf_ptr, &out, sizeof(out)) != 0u) {
         return LINUX_EFAULT;
     }
     return 0;
 }
 
+static int64_t linux_statfs(uint64_t path_ptr, uint64_t buf_ptr)
+{
+    char path[256];
+    int64_t rc = linux_copy_cstring(path, sizeof(path),
+                                    (const char *)(uintptr_t)path_ptr);
+    if (rc >= 0) rc = linux_resolve_path(path, sizeof(path));
+    if (rc >= 0) rc = linux_follow_links(path, sizeof(path), 1);
+    if (rc < 0) return rc;
+    uint64_t total = 0, available = 0;
+    int have = vfs_get_space(path, &total, &available);
+    if (!have && !linux_path_exists(path)) return LINUX_ENOENT;
+    return linux_statfs_put(buf_ptr, have, total, available);
+}
+
 static int64_t linux_fstatfs(uint64_t fd, uint64_t buf_ptr)
 {
-    (void)fd;
-    return linux_statfs(0u, buf_ptr);
+    uint64_t total = 0, available = 0;
+    int have = 0;
+    char path[256];
+    vfs_file_t file;
+    if (syscall_file_get_dir_path((int32_t)fd, path, sizeof(path)) == 0) {
+        have = vfs_get_space(path, &total, &available);
+    } else if (syscall_file_get_file_info((int32_t)fd, &file, NULL) >= 0) {
+        have = vfs_file_get_space(&file, &total, &available);
+    }
+    return linux_statfs_put(buf_ptr, have, total, available);
 }
 
 /* Does `pid`, as the sched_*affinity and sched_getparam family use it, name a
@@ -5976,21 +6243,37 @@ static int64_t linux_pread64(uint64_t fd, uint64_t buf, uint64_t count,
     if (count == 0u) {
         return 0;
     }
-    if (count > LINUX_MAX_IO_BYTES) {
-        count = LINUX_MAX_IO_BYTES;
+    if (count > LINUX_MAX_RW_COUNT) {
+        count = LINUX_MAX_RW_COUNT;
     }
     if (!process_user_buffer_is_valid((void *)(uintptr_t)buf, count)) {
         return LINUX_EFAULT;
     }
     /* A true positional read: emulating it as seek+read+seek let two threads
      * sharing the descriptor move each other's offset between the calls, and
-     * Chromium's parkable-image store then read back another image's bytes. */
-    int64_t rc = syscall_file_pread((int32_t)fd, (uint8_t *)(uintptr_t)buf,
-                                    count, offset);
-    if (rc == (int64_t)OS_STATUS_NOT_SUPPORTED) {
-        return LINUX_ESPIPE;
+     * Chromium's parkable-image store then read back another image's bytes.
+     * Only files and memfds get here: a short piece is the end of the file. */
+    uint64_t total = 0;
+    while (total < count) {
+        uint64_t want = count - total;
+        if (want > LINUX_MAX_IO_BYTES) {
+            want = LINUX_MAX_IO_BYTES;
+        }
+        const int64_t rc = syscall_file_pread((int32_t)fd,
+                                              (uint8_t *)(uintptr_t)(buf + total),
+                                              want, offset + total);
+        if (rc < 0) {
+            if (total != 0u) {
+                break;
+            }
+            return rc == (int64_t)OS_STATUS_NOT_SUPPORTED ? LINUX_ESPIPE : rc;
+        }
+        total += (uint64_t)rc;
+        if ((uint64_t)rc < want) {
+            break;
+        }
     }
-    return rc;
+    return (int64_t)total;
 }
 
 static int64_t linux_pwrite64(uint64_t fd, uint64_t buf, uint64_t count,
@@ -6002,25 +6285,33 @@ static int64_t linux_pwrite64(uint64_t fd, uint64_t buf, uint64_t count,
     if (count == 0u) {
         return 0;
     }
-    if (count > LINUX_MAX_IO_BYTES) {
-        count = LINUX_MAX_IO_BYTES;
+    if (count > LINUX_MAX_RW_COUNT) {
+        count = LINUX_MAX_RW_COUNT;
     }
     if (!process_user_buffer_is_valid((const void *)(uintptr_t)buf, count)) {
         return LINUX_EFAULT;
     }
     uint8_t chunk[4096];
+    uint64_t cap = sizeof(chunk);
+    uint8_t *bounce = count > sizeof(chunk) ? syscall_io_bounce_get(&cap) : NULL;
+    uint8_t *data = chunk;
+    if (bounce != NULL) {
+        data = bounce;
+    } else {
+        cap = sizeof(chunk);
+    }
     uint64_t total = 0;
     int64_t error = 0;
     while (total < count) {
         uint64_t want = count - total;
-        if (want > sizeof(chunk)) want = sizeof(chunk);
-        if (copy_from_user_trusted(chunk,
+        if (want > cap) want = cap;
+        if (copy_from_user_trusted(data,
                                    (const uint8_t *)(uintptr_t)buf + total,
                                    want) != 0u) {
             error = LINUX_EFAULT;
             break;
         }
-        int64_t put = syscall_file_pwrite((int32_t)fd, chunk, want,
+        int64_t put = syscall_file_pwrite((int32_t)fd, data, want,
                                           offset + total);
         if (put < 0) {
             error = (put == (int64_t)OS_STATUS_NOT_SUPPORTED) ? LINUX_ESPIPE
@@ -6030,6 +6321,7 @@ static int64_t linux_pwrite64(uint64_t fd, uint64_t buf, uint64_t count,
         total += (uint64_t)put;
         if ((uint64_t)put < want) break;
     }
+    syscall_io_bounce_put(bounce);
     return total != 0u ? (int64_t)total : error;
 }
 
@@ -6894,6 +7186,16 @@ static int64_t linux_close_global(int32_t g)
     return (int64_t)syscall_file_close(g);
 }
 
+/* A number the caller had for `g` is gone; `last` when it was the only one. */
+static void linux_number_closed(int32_t g, int last)
+{
+    if (last) {
+        (void)linux_close_global(g);
+    } else {
+        syscall_file_drop_record_locks(g);
+    }
+}
+
 static void linux_close_global_void(int32_t g)
 {
     (void)linux_close_global(g);
@@ -7031,8 +7333,8 @@ static int64_t lx_close_range(uint32_t first, uint32_t last, uint32_t flags)
         }
         int32_t g = -1;
         int last_ref = lxfd_remove(u, &g);
-        if (last_ref == 1) {
-            (void)linux_close_global(g);
+        if (last_ref >= 0) {
+            linux_number_closed(g, last_ref);
         }
     }
     return 0;
@@ -7113,9 +7415,7 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
             if (last < 0) {
                 *res = LINUX_EBADF;
             } else {
-                if (last == 1) {
-                    (void)linux_close_global(g);
-                }
+                linux_number_closed(g, last);
                 *res = 0;
             }
             return 1;
@@ -7140,8 +7440,8 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
             int32_t replaced = -1;
             int last = 0;
             int32_t rc = lxfd_set((int32_t)a[1], g, on, &replaced, &last);
-            if (rc >= 0 && last) {
-                (void)linux_close_global(replaced);
+            if (rc >= 0 && replaced >= 0) {
+                linux_number_closed(replaced, last);
             }
             *res = rc;
             return 1;
@@ -7434,6 +7734,7 @@ static void lx_fd_hooks_register(void)
     unix_socket_set_fd_hooks(lx_scm_resolve, lx_scm_install);
     drm_set_fd_hooks(lx_scm_resolve, lx_drm_fd_install);
     procfs_set_fd_hooks(lx_procfs_translate, lx_procfs_next);
+    procfs_set_nofile_hook(lxfd_get_nofile);
     procfs_set_net_hook(linux_netif_procfs);
 }
 
@@ -7680,12 +7981,21 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
              * address after the allocator has reused it. munmap names a
              * range: release every mapping the range intersects, since
              * allocators coalesce neighbouring regions before unmapping. */
-            if (shared_memory_unmap_range((void *)(uintptr_t)arg1, arg2)) {
+            const int unmapped =
+                shared_memory_unmap_range((void *)(uintptr_t)arg1, arg2);
+            if (unmapped != 0) {
+                shared_file_unmapped();
+            }
+            if ((unmapped & SHARED_MEMORY_UNMAPPED_OWN) != 0) {
                 result = 0;
                 break;
             }
             result = (int64_t)process_user_munmap((void *)(uintptr_t)arg1,
                                                   arg2);
+            if (self >= 0) {
+                process_user_arena_released(self, arg1,
+                                            (arg1 + arg2 + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u));
+            }
             break;
         }
 
@@ -7713,6 +8023,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 /* MS_INVALIDATE is a no-op here (no shared cache to drop);
                  * MS_SYNC/MS_ASYNC both just write the region back now. */
                 linux_mshared_flush_range(self, arg1, arg1 + arg2, 0);
+                shared_file_msync(arg1, arg2);
                 result = 0;
             }
             break;
@@ -7849,6 +8160,19 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
 
         case LINUX_SYS_MREMAP:
+            /* A shared file mapping moves with its pages; a copy of them
+             * would be nobody's file. */
+            if ((arg4 & 3u) == 1u /* MAYMOVE, not FIXED */ &&
+                (arg1 & (PAGE_SIZE - 1u)) == 0u &&
+                (arg2 + PAGE_SIZE - 1u) / PAGE_SIZE !=
+                    (arg3 + PAGE_SIZE - 1u) / PAGE_SIZE) {
+                void *moved = shared_file_mremap(arg1, arg2, arg3);
+                if (moved != NULL) {
+                    shared_file_unmapped();
+                    result = (int64_t)(uintptr_t)moved;
+                    break;
+                }
+            }
             result = syscall_vm_mremap5(arg1, arg2, arg3, arg4, arg5);
             break;
 
@@ -8032,6 +8356,26 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_FCNTL:
             result = syscall_fcntl_ex((int32_t)arg1, (int32_t)arg2, arg3);
+            if (result == FILE_LOCK_BUSY && (arg2 == LINUX_F_SETLKW ||
+                                             arg2 == LINUX_F_OFD_SETLKW)) {
+                /* Held by another: look again in a while, as wait4() does. */
+                if (process_sleep_current_ms(LINUX_WAIT_POLL_SLICE_MS) == 0) {
+                    request_switch = 1;
+                }
+                request_restart = 1;
+                result = 0;
+            }
+            break;
+
+        case LINUX_SYS_FLOCK:
+            result = linux_flock((int32_t)arg1, (uint32_t)arg2);
+            if (result == FILE_LOCK_BUSY && (arg2 & LINUX_LOCK_NB) == 0u) {
+                if (process_sleep_current_ms(LINUX_WAIT_POLL_SLICE_MS) == 0) {
+                    request_switch = 1;
+                }
+                request_restart = 1;
+                result = 0;
+            }
             break;
 
         case LINUX_SYS_FTRUNCATE:
@@ -8152,6 +8496,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             }
             vfs_file_t vf;
             if (vfs_find_file(path, &vf)) {
+                vfs_release_lookup(&vf);
                 result = LINUX_ENOTDIR;
                 break;
             }
@@ -8265,7 +8610,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
 
         case LINUX_SYS_SETRLIMIT:
-            result = 0;
+            result = syscall_prlimit64(0u, arg1, arg2, 0u);
             break;
 
         case LINUX_SYS_GETTID:
@@ -9015,7 +9360,6 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_FSYNC:
         case LINUX_SYS_FDATASYNC:
-        case LINUX_SYS_FLOCK:
         case LINUX_SYS_FADVISE64:
         case LINUX_SYS_MLOCK:
         case LINUX_SYS_MUNLOCK:

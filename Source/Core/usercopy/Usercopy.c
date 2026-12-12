@@ -38,7 +38,9 @@ uint64_t copy_to_user(void *user_dst, const void *kernel_src, uint64_t bytes)
      * below goes through a read-only mapping without trapping, so writing
      * into a page still shared with the process's fork parent would change
      * the parent's memory too. No-op when COW fork is off. */
-    process_user_break_cow(user_dst, bytes);
+    if (process_user_break_cow(user_dst, bytes) < 0) {
+        return bytes;
+    }
     memcpy(user_dst, kernel_src, (size_t)bytes);
     return 0;
 }
@@ -65,7 +67,9 @@ uint64_t copy_to_user_trusted(void *user_dst, const void *kernel_src, uint64_t b
         return bytes;
     }
 
-    process_user_break_cow(user_dst, bytes);
+    if (process_user_break_cow(user_dst, bytes) < 0) {
+        return bytes;
+    }
     memcpy(user_dst, kernel_src, (size_t)bytes);
     return 0;
 }
