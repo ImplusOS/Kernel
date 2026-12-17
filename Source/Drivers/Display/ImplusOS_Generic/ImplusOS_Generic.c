@@ -616,6 +616,42 @@ void fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color
     }
 }
 
+void fb_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+             const uint32_t *pixels, uint32_t src_stride) {
+    if (!g_ready || !g_double_buffer.buffer || pixels == NULL ||
+        w == 0u || h == 0u || src_stride < w) {
+        return;
+    }
+    if (x >= g_fb.width || y >= g_fb.height) {
+        return;
+    }
+    if (w > g_fb.width - x) {
+        w = g_fb.width - x;
+    }
+    if (h > g_fb.height - y) {
+        h = g_fb.height - y;
+    }
+    if (w == 0u || h == 0u) {
+        return;
+    }
+
+    uint64_t buffer_pixels = g_double_buffer.buffer_size / sizeof(uint32_t);
+    for (uint32_t row = 0u; row < h; ++row) {
+        uint64_t dst_off = (uint64_t)(y + row) * g_fb.pixels_per_scan_line + x;
+        if (dst_off >= buffer_pixels) {
+            break;
+        }
+        uint64_t copy_w = (uint64_t)w;
+        uint64_t remaining = buffer_pixels - dst_off;
+        if (copy_w > remaining) {
+            copy_w = remaining;
+        }
+        memcpy(&g_double_buffer.buffer[dst_off],
+               &pixels[(uint64_t)row * src_stride],
+               (size_t)copy_w * sizeof(uint32_t));
+    }
+}
+
 static void copy_row_to_framebuffer(uint64_t pixel_index,
                                     const uint8_t *src,
                                     uint64_t row_bytes)
@@ -858,6 +894,7 @@ static const driver_display_t g_generic_fb_driver = {
     .draw_pixel = fb_draw_pixel,
     .fill_rect = fb_fill_rect,
     .present = fb_present,
+    .blit = fb_blit,
     .present_rects = fb_present_rects,
     .set_framebuffer = generic_fb_set,
     .get_framebuffer = generic_fb_get_framebuffer,

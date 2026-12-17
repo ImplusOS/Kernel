@@ -4,6 +4,7 @@
 #include "mmu/Paging_Main.h"
 #include "Debug/serial/Serial.h"
 #include "Drivers/Module/DriverManager.h"
+#include "../../../../BootManager/Source/Bgrt.h"
 
 typedef struct {
     char     signature[8];
@@ -433,6 +434,13 @@ int acpi_init(const BOOT_INFO *boot_info)
     g_info.gicr_base = 0;
     g_info.gicr_length = 0;
     g_info.gic_version = 0;
+    g_info.has_bgrt = false;
+    g_info.bgrt_image_address = 0;
+    g_info.bgrt_image_offset_x = 0;
+    g_info.bgrt_image_offset_y = 0;
+    g_info.bgrt_version = 0;
+    g_info.bgrt_status = 0;
+    g_info.bgrt_image_type = 0;
  
     if (boot_info == NULL || boot_info->AcpiRsdpAddress == 0) {
         return -1;
@@ -488,6 +496,23 @@ int acpi_init(const BOOT_INFO *boot_info)
         (const hpet_table_t *)find_sdt_entry(root, use_xsdt, "HPET");
     if (hpet != NULL && hpet->base_address.address_space == 0u) {
         g_info.hpet_base = hpet->base_address.address;
+    }
+
+    const BGRT_TABLE *bgrt =
+        (const BGRT_TABLE *)find_sdt_entry(root, use_xsdt, "BGRT");
+    if (bgrt != NULL && bgrt_table_is_valid(bgrt)) {
+        const uint8_t *raw = (const uint8_t *)bgrt;
+        uint8_t  image_type = raw[39];
+        uint64_t image_addr = bgrt_table_image_address(bgrt);
+        if (image_type == BGRT_IMAGE_TYPE_BITMAP && image_addr != 0u) {
+            g_info.has_bgrt = true;
+            g_info.bgrt_image_address = image_addr;
+            g_info.bgrt_image_offset_x = bgrt_table_image_offset_x(bgrt);
+            g_info.bgrt_image_offset_y = bgrt_table_image_offset_y(bgrt);
+            g_info.bgrt_version = bgrt_le16(raw + 36);
+            g_info.bgrt_status = raw[38];
+            g_info.bgrt_image_type = image_type;
+        }
     }
 
     g_ready = 1;

@@ -9,7 +9,7 @@
 #include "kernel/interfaces/vfs_file.h"
 
 #define DRIVER_API_VERSION_MAJOR 2u
-#define DRIVER_API_VERSION_MINOR 7u
+#define DRIVER_API_VERSION_MINOR 8u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -916,6 +916,13 @@ typedef struct {
                             int32_t *out_patchlevel);
     /* API 2.6 (optional): see driver_gpu_render_info_t. */
     bool (*gpu_get_render_info)(driver_gpu_render_info_t *out_info);
+
+    /* API 2.8 (optional): copy an opaque block of `w` x `h` 0xFFRRGGBB
+     * pixels from `pixels` (rows `src_stride` pixels apart) to (x, y).
+     * Coordinates are non-negative and already clipped by the kernel; the
+     * driver clips defensively. NULL: the kernel falls back to draw_pixel. */
+    void (*blit)(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                 const uint32_t *pixels, uint32_t src_stride);
 } driver_display_t;
 
 /*

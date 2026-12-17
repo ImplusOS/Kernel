@@ -12,6 +12,8 @@ uint32_t display_height(void);
 void display_draw_pixel(uint32_t x, uint32_t y, uint32_t color);
 uint32_t display_get_pixel(uint32_t x, uint32_t y);
 void display_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
+void display_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                  const uint32_t *pixels, uint32_t src_stride);
 void display_present(void);
 void display_present_rects(const display_rect_t *rects, uint32_t count);
 void *display_get_framebuffer(void);

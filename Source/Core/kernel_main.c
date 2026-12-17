@@ -30,6 +30,7 @@
 #include "Core/hardening/StackProtector.h"
 #include "Boot/LoadBar.h"
 #include "Boot/BootAnim.h"
+#include "Boot/BgrtLogo.h"
 #include "Platform/acpi/ACPI.h"
 #include "Platform/interrupt/Interrupts.h"
 #include "Core/vfs/VFS.h"
@@ -427,6 +428,9 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     bool debug_display_ready = debugger_display_init();
     serial_set_screen_mirror(debug_putchar);
     boot_profile_end("display_init", phase_ns);
+    if (display_ready) {
+        (void)bgrt_logo_draw();
+    }
 
     {
         /* Windows that depend on where PCI devices decode, now that the

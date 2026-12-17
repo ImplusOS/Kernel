@@ -244,6 +244,52 @@ void display_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t 
     g_active_display_driver->fill_rect(x, y, w, h, color);
 }
 
+void display_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                  const uint32_t *pixels, uint32_t src_stride) {
+    if (!display_is_ready() || pixels == NULL) {
+        return;
+    }
+    if (!g_framebuffer || g_fb_width == 0 || g_fb_height == 0) {
+        return;
+    }
+    if (w == 0 || h == 0 || src_stride < w) {
+        return;
+    }
+    if (x >= g_fb_width || y >= g_fb_height) {
+        return;
+    }
+    if ((uint64_t)x + w > g_fb_width) {
+        w = g_fb_width - x;
+    }
+    if ((uint64_t)y + h > g_fb_height) {
+        h = g_fb_height - y;
+    }
+    if (w == 0 || h == 0) {
+        return;
+    }
+
+    for (uint32_t row = 0; row < h; row++) {
+        memcpy(&g_framebuffer[(uint64_t)(y + row) * g_fb_width + x],
+               &pixels[(uint64_t)row * src_stride],
+               (size_t)w * sizeof(uint32_t));
+    }
+
+    if (g_active_display_driver->blit != NULL) {
+        g_active_display_driver->blit(x, y, w, h, pixels, src_stride);
+        return;
+    }
+    if (g_active_display_driver->draw_pixel == NULL) {
+        return;
+    }
+    for (uint32_t row = 0; row < h; row++) {
+        for (uint32_t col = 0; col < w; col++) {
+            g_active_display_driver->draw_pixel(
+                x + col, y + row,
+                pixels[(uint64_t)row * src_stride + col]);
+        }
+    }
+}
+
 /* Bytes of pixels `rects` cover on the display (all of it for none). */
 static uint64_t display_present_bytes(const display_rect_t *rects,
                                       uint32_t count)

@@ -2542,6 +2542,35 @@ void virtio_gpu_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32
         for (; i < count; ++i)
             rp[i] = color;
     }
+
+    gpu_unlock(irq);
+}
+
+void virtio_gpu_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                     const uint32_t *pixels, uint32_t src_stride) {
+    if (!g_gpu_ready || !g_gpu_fb || pixels == NULL ||
+        w == 0 || h == 0 || src_stride < w) {
+        return;
+    }
+    if (x >= g_gpu_width || y >= g_gpu_height) {
+        return;
+    }
+
+    uint64_t irq = gpu_lock();
+    if (g_gpu_ready && g_gpu_fb) {
+        if (w > g_gpu_width - x) {
+            w = g_gpu_width - x;
+        }
+        if (h > g_gpu_height - y) {
+            h = g_gpu_height - y;
+        }
+        for (uint32_t row = 0; row < h; ++row) {
+            memcpy(&g_gpu_fb[(uint64_t)(y + row) * g_gpu_width + x],
+                   &pixels[(uint64_t)row * src_stride],
+                   (size_t)w * sizeof(uint32_t));
+        }
+    }
+    gpu_unlock(irq);
 }
 
 static void virtio_gpu_present_rects_locked(const display_rect_t *rects,
@@ -3215,6 +3244,7 @@ static const driver_display_t g_virtio_display_driver = {
     .draw_pixel = virtio_gpu_draw_pixel,
     .fill_rect = virtio_gpu_fill_rect,
     .present = virtio_gpu_present,
+    .blit = virtio_gpu_blit,
     .present_rects = virtio_gpu_present_rects,
     .get_framebuffer = virtio_gpu_get_framebuffer,
     .get_generation = virtio_gpu_generation,

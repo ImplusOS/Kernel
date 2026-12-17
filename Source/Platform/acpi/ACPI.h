@@ -35,6 +35,17 @@ typedef struct {
     uint32_t pm1a_cnt_blk;
     uint16_t slp_typ_s5;
     bool     has_s5;
+
+    /* ACPI BGRT (Boot Graphics Resource Table). The image address is the
+     * physical address of a BITMAPINFOHEADER-headed DIB; the kernel maps it
+     * when drawing the boot logo. */
+    bool     has_bgrt;
+    uint64_t bgrt_image_address;
+    uint32_t bgrt_image_offset_x;
+    uint32_t bgrt_image_offset_y;
+    uint16_t bgrt_version;
+    uint8_t  bgrt_status;
+    uint8_t  bgrt_image_type;
 } acpi_info_t;
 
 int  acpi_init(const BOOT_INFO *boot_info);

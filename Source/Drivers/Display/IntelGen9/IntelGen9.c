@@ -780,6 +780,28 @@ static void ig9_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     }
 }
 
+static void ig9_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                     const uint32_t *pixels, uint32_t src_stride)
+{
+    if (!g_ready || g_fb.back == NULL || pixels == NULL ||
+        w == 0u || h == 0u || src_stride < w ||
+        x >= g_fb.width || y >= g_fb.height) {
+        return;
+    }
+    if (w > g_fb.width - x) {
+        w = g_fb.width - x;
+    }
+    if (h > g_fb.height - y) {
+        h = g_fb.height - y;
+    }
+    for (uint32_t row = 0u; row < h; ++row) {
+        uint32_t *dst = g_fb.back +
+            (uint64_t)(y + row) * g_fb.stride_px + x;
+        ig9_memcpy(dst, &pixels[(uint64_t)row * src_stride],
+                   (size_t)w * sizeof(uint32_t));
+    }
+}
+
 static bool ig9_clip(const display_rect_t *in, ig9_blit_rect_t *out)
 {
     if (in->w == 0u || in->h == 0u) {
@@ -905,6 +927,7 @@ static const driver_display_t g_ig9_display = {
     .draw_pixel = ig9_draw_pixel,
     .fill_rect = ig9_fill_rect,
     .present = ig9_present,
+    .blit = ig9_blit,
     .present_rects = ig9_present_rects,
     .set_framebuffer = ig9_fb_set,
     .get_framebuffer = ig9_get_framebuffer,
