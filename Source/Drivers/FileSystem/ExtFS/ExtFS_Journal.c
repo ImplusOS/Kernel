@@ -1,24 +1,5 @@
 #include "ExtFS.h"
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define JR_SCAN     0
 #define JR_REVOKE   1
 #define JR_REPLAY   2
@@ -32,14 +13,14 @@ typedef struct {
 typedef struct {
     extfs_volume_t *v;
     extfs_node_t    jnode;
-    uint32_t        first;       
-    uint32_t        last;        
-    uint32_t        start;       
-    uint32_t        sequence;    
-    uint32_t        end;         
+    uint32_t        first;
+    uint32_t        last;
+    uint32_t        start;
+    uint32_t        sequence;
+    uint32_t        end;
     uint32_t        incompat;
     uint32_t        tag_bytes;
-    bool            csum_tail;   
+    bool            csum_tail;
     bool            is64;
     jr_revoke_t    *revokes;
     uint32_t        revoke_cap;
@@ -68,7 +49,6 @@ static inline void jr_put_be32(uint8_t *p, uint32_t value)
     memcpy(p, &x, 4u);
 }
 
- 
 static inline bool tid_gt(uint32_t a, uint32_t b)
 {
     return (int32_t)(a - b) > 0;
@@ -109,8 +89,6 @@ static inline uint32_t jr_wrap(const jr_t *j, uint32_t block)
 {
     return block >= j->last ? block - (j->last - j->first) : block;
 }
-
- 
 
 static uint32_t jr_hash(uint64_t block, uint32_t cap)
 {
@@ -179,8 +157,6 @@ static bool jr_is_revoked(jr_t *j, uint64_t block, uint32_t seq)
     return r != NULL && !tid_gt(seq, r->seq);
 }
 
- 
-
 static int jr_revoke_block(jr_t *j, const uint8_t *buf, uint32_t seq)
 {
     const uint32_t bs = j->v->block_size;
@@ -208,7 +184,6 @@ static int jr_pass(jr_t *j, int pass, uint8_t *buf, uint8_t *data)
     const uint32_t bs = v->block_size;
     uint32_t next_commit = j->sequence;
     uint32_t next_block = j->start;
-     
 
     uint64_t budget = (uint64_t)(j->last - j->first) * 4u + 16u;
 
@@ -291,7 +266,7 @@ static int jr_pass(jr_t *j, int pass, uint8_t *buf, uint8_t *data)
             }
             continue;
         }
-        break;    
+        break;
     }
     if (pass == JR_SCAN) {
         j->end = next_commit;
@@ -359,7 +334,7 @@ int extfs_journal_recover(extfs_volume_t *v)
         goto out;
     }
     if (j.start == 0u) {
-        rc = EXTFS_OK;    
+        rc = EXTFS_OK;
         goto out;
     }
     if (j.start < j.first || j.start >= j.last) {
@@ -395,7 +370,6 @@ int extfs_journal_recover(extfs_volume_t *v)
     extfs_logf("%s: journal replayed: transactions %u..%u, %u blocks written, %u revoked",
                v->name, j.sequence, j.end, j.replayed, j.revoked);
 
-     
     jsb->s_sequence = extfs_be32(j.end + 1u);
     jsb->s_start = 0;
     if (j.csum_tail) {

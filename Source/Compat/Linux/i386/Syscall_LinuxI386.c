@@ -1,26 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #include "Compat/Linux/Linux_FrontEnd.h"
 #include "Compat/compat_registry.h"
 #include "Debug/serial/Serial.h"
@@ -29,12 +6,10 @@
 #if defined(__x86_64__)
 #include "cpu/GDT_Main.h"
 
- 
 #define SX(v) ((uint64_t)(int64_t)(int32_t)(uint32_t)(v))
- 
+
 #define LOHI(lo, hi) (((uint64_t)(uint32_t)(hi) << 32) | (uint64_t)(uint32_t)(lo))
 
- 
 enum {
     I386_exit = 1, I386_waitpid = 7, I386_execve = 11, I386_time = 13,
     I386_lchown16 = 16, I386_lseek = 19, I386_umount = 22, I386_setuid16 = 23,
@@ -77,9 +52,6 @@ enum {
     I386_clone3 = 435,
     I386_NR_MAX = 448,
 };
-
- 
-
 
 typedef struct {
     uint16_t i386;
@@ -170,7 +142,7 @@ static const i386_direct_t g_i386_direct[] = {
     {376, X64_mlock2, 0},         {377, X64_copy_file_range, 0x05},
     {383, X64_statx, 0x01},       {395, X64_shmget, 0},
     {397, X64_shmat, 0},          {398, X64_shmdt, 0},
-     
+
     {403, X64_clock_gettime, 0x01}, {406, X64_clock_getres, 0x01},
     {407, X64_clock_nanosleep, 0x01}, {410, X64_timerfd_gettime, 0x01},
     {411, X64_timerfd_settime, 0x01}, {412, X64_utimensat, 0x01},
@@ -186,8 +158,6 @@ typedef struct {
 } i386_map_t;
 
 static i386_map_t g_i386_map[I386_NR_MAX];
-
- 
 
 typedef struct { int32_t tv_sec; int32_t tv_nsec; } ts32_t;
 typedef struct { int64_t tv_sec; int64_t tv_nsec; } ts64_t;
@@ -313,8 +283,6 @@ typedef struct {
     uint32_t flags, __pad1;
 } msghdr64_t;
 
- 
-
 typedef struct {
     uint64_t saved_rsp;
     linux_call_t call;
@@ -329,8 +297,6 @@ static int64_t x64(i386_ctx_t *c, uint64_t num, uint64_t a1, uint64_t a2,
                                 a1, a2, a3, a4, a5, a6);
     return c->call.result;
 }
-
- 
 
 #define DONE_OK(c, r) (!(c)->call.restarted && (r) >= 0)
 
@@ -359,7 +325,6 @@ static int putk(uint64_t uaddr, const void *src, uint64_t len)
     return copy_to_user((void *)(uintptr_t)uaddr, src, len) == 0u ? 0 : -1;
 }
 
- 
 static int ts32_in(i386_ctx_t *c, uint32_t uaddr, uint64_t *out)
 {
     *out = 0;
@@ -400,7 +365,6 @@ static int tv32_out(uint64_t kaddr, uint32_t uaddr)
     return put32(uaddr, &t, sizeof(t)) == 0 ? 0 : LX_EFAULT;
 }
 
- 
 static int pair32_in(i386_ctx_t *c, uint32_t uaddr, uint64_t *out)
 {
     *out = 0;
@@ -425,8 +389,6 @@ static uint64_t out_buf(i386_ctx_t *c, uint32_t uaddr, uint64_t size)
 {
     return uaddr != 0u ? scratch(c, size) : 0u;
 }
-
- 
 
 static int stat_fetch(uint64_t kaddr, lx_x64_stat_t *st)
 {
@@ -487,7 +449,6 @@ static int64_t stat32_out(uint64_t kaddr, uint32_t uaddr)
     return put32(uaddr, &o, sizeof(o)) == 0 ? 0 : LX_EFAULT;
 }
 
- 
 static int64_t do_stat(i386_ctx_t *c, int fd_form, uint64_t dirfd,
                        uint32_t path, uint32_t buf, uint64_t flags, int wide)
 {
@@ -501,8 +462,6 @@ static int64_t do_stat(i386_ctx_t *c, int fd_form, uint64_t dirfd,
 
 #define AT_FDCWD_64 ((uint64_t)(int64_t)-100)
 #define AT_SYMLINK_NOFOLLOW_ 0x100u
-
- 
 
 static int64_t do_statfs(i386_ctx_t *c, int fd_form, uint64_t target,
                          uint32_t buf, int wide, uint32_t size)
@@ -548,8 +507,6 @@ static int64_t do_statfs(i386_ctx_t *c, int fd_form, uint64_t target,
     return put32(buf, &o, sizeof(o)) == 0 ? 0 : LX_EFAULT;
 }
 
- 
-
 static int rusage_out(uint64_t kaddr, uint32_t uaddr)
 {
     if (kaddr == 0u || uaddr == 0u) return 0;
@@ -565,8 +522,6 @@ static int rusage_out(uint64_t kaddr, uint32_t uaddr)
     }
     return put32(uaddr, &o, sizeof(o)) == 0 ? 0 : LX_EFAULT;
 }
-
- 
 
 static int siginfo_out(uint64_t kaddr, uint32_t uaddr)
 {
@@ -584,17 +539,17 @@ static int siginfo_out(uint64_t kaddr, uint32_t uaddr)
         uint32_t a32 = (uint32_t)addr;
         memcpy(o + 12, &a32, sizeof(a32));
     } else {
-        memcpy(o + 12, in + 16, 8u);           
-        if (signo == 17) {                     
+        memcpy(o + 12, in + 16, 8u);
+        if (signo == 17) {
             int64_t ut, st;
-            memcpy(o + 20, in + 24, 4u);       
+            memcpy(o + 20, in + 24, 4u);
             memcpy(&ut, in + 32, sizeof(ut));
             memcpy(&st, in + 40, sizeof(st));
             int32_t ut32 = (int32_t)ut, st32 = (int32_t)st;
             memcpy(o + 24, &ut32, 4u);
             memcpy(o + 28, &st32, 4u);
         } else {
-            uint64_t val;                      
+            uint64_t val;
             memcpy(&val, in + 24, sizeof(val));
             uint32_t v32 = (uint32_t)val;
             memcpy(o + 20, &v32, 4u);
@@ -602,8 +557,6 @@ static int siginfo_out(uint64_t kaddr, uint32_t uaddr)
     }
     return put32(uaddr, o, sizeof(o)) == 0 ? 0 : LX_EFAULT;
 }
-
- 
 
 #define I386_IOV_MAX 1024u
 
@@ -627,7 +580,6 @@ static int iov_in(i386_ctx_t *c, uint32_t uiov, uint32_t cnt, uint64_t *out)
 #define CMSG32_ALIGN(n) (((n) + 3u) & ~3u)
 #define CMSG64_ALIGN(n) (((n) + 7u) & ~(uint64_t)7u)
 
- 
 static int cmsg_in(i386_ctx_t *c, uint32_t ctl, uint32_t len,
                    uint64_t *out, uint64_t *out_len)
 {
@@ -664,8 +616,6 @@ static int cmsg_in(i386_ctx_t *c, uint32_t ctl, uint32_t len,
     return 0;
 }
 
- 
-
 static int cmsg_out(uint64_t k, uint64_t klen, uint32_t ctl, uint32_t cap,
                     uint32_t *out_len, uint32_t *flags)
 {
@@ -683,7 +633,7 @@ static int cmsg_out(uint64_t k, uint64_t klen, uint32_t ctl, uint32_t cap,
         uint32_t data = (uint32_t)(len64 - 16u);
         uint32_t clen = 12u + data;
         if (used + clen > cap || used + CMSG32_ALIGN(clen) > sizeof(o)) {
-            *flags |= 0x08u;  
+            *flags |= 0x08u;
             break;
         }
         memset(o + used, 0, CMSG32_ALIGN(clen));
@@ -731,7 +681,6 @@ static int64_t do_recvmsg(i386_ctx_t *c, uint32_t fd, uint32_t umsg, uint32_t fl
     int rc = iov_in(c, m.iov, m.iovlen, &w.iov);
     if (rc < 0) return rc;
     if (m.control != 0u && m.controllen != 0u) {
-         
 
         uint64_t cap = (uint64_t)m.controllen * 2u + 16u;
         if (cap > 8192u) cap = 8192u;
@@ -756,7 +705,6 @@ static int64_t do_recvmsg(i386_ctx_t *c, uint32_t fd, uint32_t umsg, uint32_t fl
     return r;
 }
 
- 
 #define SOL_SOCKET_ 1u
 #define SO_RCVTIMEO_OLD 20u
 #define SO_SNDTIMEO_OLD 21u
@@ -803,8 +751,6 @@ static int64_t do_getsockopt(i386_ctx_t *c, uint32_t fd, uint32_t level,
     }
     return x64(c, X64_getsockopt, SX(fd), level, name, val, ulen, 0);
 }
-
- 
 
 static int64_t do_rt_sigaction(i386_ctx_t *c, uint32_t sig, uint32_t act,
                                uint32_t oact, uint32_t setsize)
@@ -853,7 +799,6 @@ static int64_t do_old_sigaction(i386_ctx_t *c, uint32_t sig, uint32_t act,
 static int64_t do_sigprocmask(i386_ctx_t *c, uint32_t how, uint32_t set,
                               uint32_t oset)
 {
-     
 
     uint64_t kcur = scratch(c, 8u);
     if (kcur == 0u) return LX_EFAULT;
@@ -896,20 +841,17 @@ static int64_t do_sigaltstack(i386_ctx_t *c, uint32_t ss, uint32_t oss)
     return put32(oss, s, sizeof(s)) == 0 ? r : LX_EFAULT;
 }
 
- 
-
 static int64_t do_fcntl(i386_ctx_t *c, uint32_t fd, uint32_t cmd, uint32_t arg)
 {
     int wide = 0;
     uint32_t xcmd = cmd;
     switch (cmd) {
-    case 12u: xcmd = 5u; wide = 1; break;       
-    case 13u: xcmd = 6u; wide = 1; break;       
-    case 14u: xcmd = 7u; wide = 1; break;       
-    case 36u: case 37u: case 38u: wide = 1; break;  
+    case 12u: xcmd = 5u; wide = 1; break;
+    case 13u: xcmd = 6u; wide = 1; break;
+    case 14u: xcmd = 7u; wide = 1; break;
+    case 36u: case 37u: case 38u: wide = 1; break;
     case 5u: case 6u: case 7u: break;
     default:
-         
 
         return x64(c, X64_fcntl, SX(fd), cmd, SX(arg), 0, 0, 0);
     }
@@ -941,8 +883,6 @@ static int64_t do_fcntl(i386_ctx_t *c, uint32_t fd, uint32_t cmd, uint32_t arg)
     return put32(arg, &l, sizeof(l)) == 0 ? r : LX_EFAULT;
 }
 
- 
-
 static int64_t do_getrlimit(i386_ctx_t *c, uint32_t res, uint32_t ulim)
 {
     uint64_t k = scratch(c, 16u);
@@ -967,13 +907,11 @@ static int64_t do_setrlimit(i386_ctx_t *c, uint32_t res, uint32_t ulim)
     return x64(c, X64_prlimit64, 0, res, k, 0, 0, 0);
 }
 
- 
-
 typedef struct {
     uint32_t entry_number;
     uint32_t base_addr;
     uint32_t limit;
-    uint32_t flags;  
+    uint32_t flags;
 
 } user_desc_t;
 
@@ -987,7 +925,7 @@ typedef struct {
 static int user_desc_is_empty(const user_desc_t *u)
 {
     if (u->base_addr == 0u && u->limit == 0u && (u->flags & 0x7Fu) == 0u) {
-        return 1;  
+        return 1;
     }
     return u->base_addr == 0u && u->limit == 0u && UD_CONTENTS(u->flags) == 0u &&
            UD_READ_EXEC_ONLY(u->flags) == 1u && UD_SEG_32BIT(u->flags) == 0u &&
@@ -995,7 +933,6 @@ static int user_desc_is_empty(const user_desc_t *u)
            UD_USEABLE(u->flags) == 0u;
 }
 
- 
 static uint64_t user_desc_encode(const user_desc_t *u)
 {
     uint64_t type = ((uint64_t)(UD_READ_EXEC_ONLY(u->flags) ^ 1u) << 1) |
@@ -1011,7 +948,6 @@ static uint64_t user_desc_encode(const user_desc_t *u)
            (((uint64_t)u->base_addr >> 24) << 56);
 }
 
- 
 static int64_t tls_apply(uint64_t tls[3], user_desc_t *u, int can_allocate)
 {
     if (u->entry_number == 0xFFFFFFFFu) {
@@ -1022,7 +958,7 @@ static int64_t tls_apply(uint64_t tls[3], user_desc_t *u, int can_allocate)
                 break;
             }
         }
-        if (u->entry_number == 0xFFFFFFFFu) return -3;  
+        if (u->entry_number == 0xFFFFFFFFu) return -3;
     }
     if (u->entry_number < GDT_TLS_ENTRY_MIN ||
         u->entry_number >= GDT_TLS_ENTRY_MIN + GDT_TLS_ENTRIES) {
@@ -1033,7 +969,7 @@ static int64_t tls_apply(uint64_t tls[3], user_desc_t *u, int can_allocate)
         tls[idx] = 0;
         return 0;
     }
-     
+
     if (!UD_SEG_32BIT(u->flags) || UD_CONTENTS(u->flags) > 1u) {
         return LX_EINVAL;
     }
@@ -1071,19 +1007,17 @@ static int64_t do_get_thread_area(uint32_t uinfo)
     u.base_addr = (uint32_t)(((d >> 16) & 0xFFFFFFu) | (((d >> 56) & 0xFFu) << 24));
     u.limit = (uint32_t)((d & 0xFFFFu) | (((d >> 48) & 0xFu) << 16));
     uint32_t type = (uint32_t)((d >> 40) & 0xFu);
-    u.flags = (uint32_t)((d >> 54) & 1u) |                        
-              (((type >> 2) & 3u) << 1) |                         
-              ((((type >> 1) & 1u) ^ 1u) << 3) |                  
-              ((uint32_t)((d >> 55) & 1u) << 4) |                 
-              (((uint32_t)((d >> 47) & 1u) ^ 1u) << 5) |          
-              ((uint32_t)((d >> 52) & 1u) << 6);                  
+    u.flags = (uint32_t)((d >> 54) & 1u) |
+              (((type >> 2) & 3u) << 1) |
+              ((((type >> 1) & 1u) ^ 1u) << 3) |
+              ((uint32_t)((d >> 55) & 1u) << 4) |
+              (((uint32_t)((d >> 47) & 1u) ^ 1u) << 5) |
+              ((uint32_t)((d >> 52) & 1u) << 6);
     if (d == 0u) {
-        u.flags = (1u << 3) | (1u << 5);  
+        u.flags = (1u << 3) | (1u << 5);
     }
     return put32(uinfo, &u, sizeof(u)) == 0 ? 0 : LX_EFAULT;
 }
-
- 
 
 static int64_t do_clone_thread(i386_ctx_t *c, uint64_t flags, uint64_t stack,
                                uint64_t ptid, uint64_t tls_ptr, uint64_t ctid)
@@ -1110,7 +1044,7 @@ static int ptr_array_in(i386_ctx_t *c, uint32_t uarr, uint64_t *out)
     uint32_t n = 0;
     for (;; ++n) {
         uint32_t p;
-        if (n >= 1024u) return -7;  
+        if (n >= 1024u) return -7;
         if (get32(uarr + n * 4u, &p, sizeof(p)) < 0) return LX_EFAULT;
         if (p == 0u) break;
     }
@@ -1126,8 +1060,6 @@ static int ptr_array_in(i386_ctx_t *c, uint32_t uarr, uint64_t *out)
     return 0;
 }
 
- 
-
 static int64_t do_getdents(i386_ctx_t *c, uint32_t fd, uint32_t ubuf, uint32_t count)
 {
     if (count > 65536u) count = 65536u;
@@ -1135,7 +1067,6 @@ static int64_t do_getdents(i386_ctx_t *c, uint32_t fd, uint32_t ubuf, uint32_t c
     if (k == 0u) return LX_EFAULT;
     int64_t r = x64(c, X64_getdents64, SX(fd), k, count, 0, 0, 0);
     if (!DONE_OK(c, r)) return r;
-     
 
     uint32_t out = 0;
     for (uint64_t pos = 0; pos + 19u < (uint64_t)r;) {
@@ -1172,11 +1103,8 @@ static int64_t do_getdents(i386_ctx_t *c, uint32_t fd, uint32_t ubuf, uint32_t c
     return out;
 }
 
- 
-
 static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6]);
 
- 
 static int64_t do_socketcall(i386_ctx_t *c, uint32_t call, uint32_t uargs)
 {
     static const uint8_t nargs[21] = { 0, 3, 3, 3, 2, 3, 3, 3, 4, 4, 4, 6, 6,
@@ -1206,12 +1134,9 @@ static int64_t do_socketcall(i386_ctx_t *c, uint32_t call, uint32_t uargs)
     case 16: return i386_call(c, I386_sendmsg, v);
     case 17: return i386_call(c, I386_recvmsg, v);
     case 18: return i386_call(c, I386_accept4, v);
-    default: return LX_ENOSYS;  
+    default: return LX_ENOSYS;
     }
 }
-
- 
-
 
 static int64_t do_shmctl(i386_ctx_t *c, uint32_t id, uint32_t cmd, uint32_t buf)
 {
@@ -1220,12 +1145,11 @@ static int64_t do_shmctl(i386_ctx_t *c, uint32_t id, uint32_t cmd, uint32_t buf)
     return x64(c, X64_shmctl, id, cmd, buf, 0, 0, 0);
 }
 
- 
 static int64_t do_ipc(i386_ctx_t *c, const uint32_t a[6])
 {
     uint32_t call = a[0] & 0xFFFFu;
     switch (call) {
-    case 21: {  
+    case 21: {
         int64_t r = x64(c, X64_shmat, a[1], a[4], a[2], 0, 0, 0);
         if (!DONE_OK(c, r)) return r;
         uint32_t addr = (uint32_t)r;
@@ -1256,7 +1180,7 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
     int64_t r;
 
     switch (num) {
-     
+
     case I386_exit:
         return x64(c, X64_exit, SX(a[0]), 0, 0, 0, 0, 0);
 
@@ -1268,7 +1192,7 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
     }
 
     case I386_clone:
-         
+
         if ((a[0] & LX_CLONE_THREAD) != 0u) {
             return do_clone_thread(c, a[0], a[1], a[2], a[3], a[4]);
         }
@@ -1315,7 +1239,6 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
     case I386_get_thread_area:
         return do_get_thread_area(a[0]);
 
-     
     case I386_sigreturn:
         return process_signal_sigreturn_compat32(c->saved_rsp, 0);
     case I386_rt_sigreturn:
@@ -1368,7 +1291,6 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
     case I386_signalfd:
         return x64(c, X64_signalfd4, SX(a[0]), a[1], a[2], 0, 0, 0);
 
-     
     case I386_lseek: {
         r = x64(c, X64_lseek, SX(a[0]), SX(a[1]), a[2], 0, 0, 0);
         if (DONE_OK(c, r) && r > 0x7FFFFFFFLL) return LX_EOVERFLOW;
@@ -1495,8 +1417,6 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         }
         return x64(c, X64_utimensat, AT_FDCWD_64, a[0], k, 0, 0, 0);
 
-     
-
     case I386_getuid16: case I386_getgid16:
     case I386_geteuid16: case I386_getegid16: {
         static const uint16_t map[] = { X64_getuid, X64_getgid, X64_geteuid,
@@ -1529,7 +1449,6 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
     case I386_umount:
         return x64(c, X64_umount2, a[0], 0, 0, 0, 0, 0);
 
-     
     case I386_mmap2:
         return do_mmap(c, a[0], a[1], a[2], a[3], a[4], (uint64_t)a[5] << 12);
     case I386_old_mmap: {
@@ -1539,7 +1458,6 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         return do_mmap(c, m[0], m[1], m[2], m[3], m[4], m[5]);
     }
 
-     
     case I386_time: {
         r = x64(c, X64_time, 0, 0, 0, 0, 0, 0);
         if (!DONE_OK(c, r)) return r;
@@ -1610,12 +1528,11 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         if (cmd == 0u || cmd == 6u || cmd == 9u || cmd == 11u || cmd == 13u) {
             if ((rc = ts32_in(c, a[3], &k)) < 0) return rc;
         } else {
-            k = a[3];  
+            k = a[3];
         }
         return x64(c, X64_futex, a[0], a[1], a[2], k, a[4], a[5]);
     }
 
-     
     case I386_select: {
         uint32_t s[5];
         if (get32(a[0], s, sizeof(s)) < 0) return LX_EFAULT;
@@ -1653,7 +1570,6 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         if (!c->call.restarted && k != 0u) (void)ts32_out(k, a[2]);
         return r;
 
-     
     case I386_getrlimit:
     case I386_ugetrlimit:
         return do_getrlimit(c, a[0], a[1]);
@@ -1672,7 +1588,7 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         uint8_t in[112];
         if (getk(k, in, sizeof(in)) < 0) return LX_EFAULT;
         uint64_t q[14];
-        memcpy(q, in, sizeof(q));         
+        memcpy(q, in, sizeof(q));
         uint16_t procs;
         uint32_t unit;
         uint64_t high[2];
@@ -1680,7 +1596,7 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         memcpy(high, in + 88, 16u);
         memcpy(&unit, in + 104, 4u);
         if (unit == 0u) unit = 1u;
-         
+
         uint64_t mem[8] = { q[4], q[5], q[6], q[7], q[8], q[9], high[0], high[1] };
         for (;;) {
             int fits = 1;
@@ -1705,7 +1621,6 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         return put32(a[0], o, sizeof(o)) == 0 ? 0 : LX_EFAULT;
     }
 
-     
     case I386_socketcall:
         return do_socketcall(c, a[0], a[1]);
     case I386_sendmsg:
@@ -1717,7 +1632,6 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
     case I386_getsockopt:
         return do_getsockopt(c, a[0], a[1], a[2], a[3], a[4]);
 
-     
     case I386_ipc:
         return do_ipc(c, a);
     case I386_shmctl:
@@ -1742,7 +1656,6 @@ static uint64_t linux_i386_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
                                             uint64_t a3, uint64_t a4,
                                             uint64_t a5, uint64_t a6)
 {
-     
 
     process_compat32_note_syscall_entry(a2);
 

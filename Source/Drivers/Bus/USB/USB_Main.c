@@ -17,14 +17,6 @@
 
 const driver_binary_t *g_api = NULL;
 
- 
-
-
-
-
-
-
-
 typedef struct { volatile uint32_t value; } sleeplock_t;
 
 uint8_t  g_mass_storage_addr      = 0;
@@ -88,31 +80,15 @@ typedef struct {
     uint8_t mouse_endpoint;
     uint16_t mouse_vendor_id;
     uint16_t mouse_device_id;
-     
+
     uint8_t enum_failures;
 } usb_root_port_state_t;
 
- 
-
-
 #define USB_ROOT_PORT_ENUM_RETRIES 3u
-
- 
-
-
-
-
-
-
-
-
-
 
 #define USB_ENUM_CTRL_TIMEOUT_MS   500u
 #define USB_ENUM_DESCRIPTOR_MS     400u
 #define USB_BOOT_ENUM_BUDGET_MS   2500u
-
- 
 
 static uint32_t usb_now_ms(void)
 {
@@ -131,9 +107,6 @@ static uint32_t usb_now_ms(void)
     }
     return 0u;
 }
-
- 
-
 
 static bool usb_deadline_passed(uint32_t start_ms, uint32_t budget_ms)
 {
@@ -195,11 +168,6 @@ static void usb_wait_ms(usb_hc_type_t hc, uint32_t ms)
     else                   xhci_delay_ms(ms);
 }
 
- 
-
-
-
-
 static uint32_t usb_settle_ms(usb_hc_type_t hc, uint32_t xhci_ms, uint32_t legacy_ms)
 {
     return hc == USB_HC_XHCI ? xhci_ms : legacy_ms;
@@ -226,7 +194,7 @@ bool usb_submit_control_timeout(uint8_t addr,
     req.wValue        = wValue;
     req.wIndex        = wIndex;
     req.wLength       = wLength;
-    
+
     usb_hc_type_t hc = (addr == 0) ? g_default_hc : g_dev_hc[addr];
     if (hc == USB_HC_NONE) hc = usb_get_hc_type();
     uint16_t mps = (addr == 0) ? ((hc == USB_HC_EHCI || hc == USB_HC_XHCI) ? 64 : 8) : g_dev_ep0_mps[addr];
@@ -319,7 +287,7 @@ static bool usb_hub_get_port_status(uint8_t addr, uint8_t port, uint16_t max_pac
                                       USB_ENUM_CTRL_TIMEOUT_MS)) {
         return false;
     }
-    
+
     *status = usb_le16(buffer);
     *change = usb_le16(buffer + 2);
     return true;
@@ -407,11 +375,6 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
             desc_ok = true;
             break;
         }
-         
-
-
-
-
 
         if (usb_deadline_passed(desc_start_ms, USB_ENUM_DESCRIPTOR_MS)) {
             break;
@@ -465,26 +428,6 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
     bool mouse_boot = true;
     uint8_t mouse_ep_in = 0;
     uint16_t mouse_ep_mps = 0;
-
-     
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     struct usb_vendor_iface {
         uint8_t  iface;
@@ -566,8 +509,6 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                         mouse_iface = current_iface;
                         mouse_boot = true;
                     } else if (mouse_iface == 0xFF) {
-                         
-
 
                         mouse_iface = current_iface;
                         mouse_boot = false;
@@ -576,7 +517,7 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                     bool known = false;
                     for (uint32_t v = 0u; v < vendor_iface_count; ++v) {
                         if (vendor_ifaces[v].iface == current_iface) {
-                            known = true;  
+                            known = true;
                             break;
                         }
                     }
@@ -623,10 +564,6 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                             continue;
                         }
                         if (ep_addr & 0x80u) {
-                             
-
-
-
 
                             if (vendor_ifaces[v].ep_in_data == 0u) {
                                 vendor_ifaces[v].ep_in_data = ep_addr & 0x7Fu;
@@ -635,9 +572,6 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                             vendor_ifaces[v].ep_in = ep_addr & 0x7Fu;
                             vendor_ifaces[v].ep_in_mps = mps;
                         } else {
-                             
-
-
 
                             if (vendor_ifaces[v].ep_out_data == 0u) {
                                 vendor_ifaces[v].ep_out_data = ep_addr & 0x7Fu;
@@ -693,7 +627,7 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
         for (uint32_t v = 0u; v < vendor_iface_count; ++v) {
             const struct usb_vendor_iface *vi = &vendor_ifaces[v];
             if (vi->ep_in == 0u || vi->ep_out == 0u) {
-                continue;  
+                continue;
             }
 
             usb_device_context_t usb_ctx;
@@ -721,12 +655,6 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
             bus_dev.protocol = vi->protocol;
             bus_dev.bus_context = &usb_ctx;
 
-             
-
-
-
-
-
             (void)g_api->bus.report_device(&bus_dev);
         }
     }
@@ -742,8 +670,6 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
             g_hid_kbd_vendor_id = desc.idVendor;
             g_hid_kbd_device_id = desc.idProduct;
         }
-
-         
 
         if (mouse_iface != 0xFF && mouse_ep_in != 0 &&
             (mouse_boot || g_hid_mouse_addr == 0u)) {
@@ -991,11 +917,6 @@ static bool usb_hc_port_connected(usb_hc_type_t hc, uint32_t port)
     return false;
 }
 
- 
-
-
-
-
 static bool usb_hc_port_connect_changed(usb_hc_type_t hc, uint32_t port)
 {
     if (hc == USB_HC_XHCI) {
@@ -1129,8 +1050,6 @@ static void usb_disconnect_root_device(usb_root_port_state_t *state)
     }
 
     if (state->addr != 0u) {
-         
-
 
         if (state->hc == USB_HC_XHCI) {
             xhci_disable_slot(state->addr);
@@ -1205,11 +1124,6 @@ static void usb_record_root_device(usb_root_port_state_t *state,
         state->mouse_device_id = g_hid_mouse_device_id;
     }
 }
-
- 
-
-
-
 
 static bool usb_wait_any_port_connected(uint32_t timeout_ms)
 {
@@ -1307,21 +1221,8 @@ extern bool xhci_is_ready(void);
 
 void usb_core_init(void)
 {
-     
-
-
-
 
     (void)usb_wait_any_port_connected(500u);
-
-     
-
-
-
-
-
-
-
 
     static bool core_state_ready = false;
     if (core_state_ready) {
@@ -1360,11 +1261,6 @@ void usb_core_init(void)
 
 rescan:;
     usb_hc_type_t hc_types[] = { USB_HC_XHCI, USB_HC_EHCI, USB_HC_OHCI, USB_HC_UHCI };
-
-     
-
-
-
 
     uint32_t sweep_start_ms = usb_now_ms();
     bool budget_stopped = false;
@@ -1436,7 +1332,6 @@ static bool usb_poll_hc_hotplug(usb_hc_type_t hc)
         }
 
         if (state->connected && usb_hc_port_connect_changed(hc, port)) {
-             
 
             usb_disconnect_root_device(state);
             state->enum_failures = 0u;
@@ -1533,7 +1428,6 @@ bool usb_submit_bulk_timeout(uint8_t addr, uint8_t endpoint,
     if (hc == USB_HC_XHCI)
         return xhci_submit_bulk_timeout(addr, endpoint, max_packet_size, pid,
                                         data, length, timeout_ms);
-     
 
     return usb_submit_bulk(addr, endpoint, max_packet_size, pid, data, length);
 }
@@ -1545,12 +1439,12 @@ bool usb_set_address(uint8_t old_addr, uint8_t new_addr) {
     req.wValue        = new_addr;
     req.wIndex        = 0;
     req.wLength       = 0;
-    
+
     usb_hc_type_t hc = (old_addr == 0) ? g_default_hc : g_dev_hc[old_addr];
     if (hc == USB_HC_NONE) hc = usb_get_hc_type();
     uint16_t mps = (old_addr == 0) ? ((hc == USB_HC_EHCI || hc == USB_HC_XHCI) ? 64 : 8) : g_dev_ep0_mps[old_addr];
     if (mps == 0) mps = 8;
-    
+
     return usb_control_transfer_timeout(old_addr, 0, mps, &req, NULL,
                                         USB_ENUM_CTRL_TIMEOUT_MS);
 }
@@ -1611,12 +1505,12 @@ bool usb_get_device_descriptor(uint8_t addr, usb_device_descriptor_t *desc) {
     req.wValue        = (USB_DESC_DEVICE << 8);
     req.wIndex        = 0;
     req.wLength       = sizeof(usb_device_descriptor_t);
-    
+
     usb_hc_type_t hc = (addr == 0) ? g_default_hc : g_dev_hc[addr];
     if (hc == USB_HC_NONE) hc = usb_get_hc_type();
     uint16_t mps = (addr == 0) ? ((hc == USB_HC_EHCI || hc == USB_HC_XHCI) ? 64 : 8) : g_dev_ep0_mps[addr];
     if (mps == 0) mps = 8;
-    
+
     return usb_control_transfer_timeout(addr, 0, mps, &req, desc,
                                         USB_ENUM_CTRL_TIMEOUT_MS);
 }
@@ -1668,11 +1562,6 @@ static bool usb_storage_init(void)
 
     for (uint32_t attempt = 0u; attempt < 2u; ++attempt) {
         if (attempt != 0u && bot_get_device_count() == 0u) {
-             
-
-
-
-
 
             usb_core_init();
             usb_wait_ms(g_hc_type, usb_settle_ms(g_hc_type, 50u, 250u));
@@ -1724,32 +1613,11 @@ static bool usb_storage_get_info(uint32_t device_index,
     return true;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 static sleeplock_t g_usb_storage_lock;
 
 static void usb_storage_lock(void)
 {
     while (__sync_lock_test_and_set(&g_usb_storage_lock.value, 1u)) {
-         
-
 
         uint32_t spins = 0u;
         while (g_usb_storage_lock.value != 0u && spins < 200000u) {

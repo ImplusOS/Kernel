@@ -1,7 +1,5 @@
 #pragma once
- 
 
 #define OS_CONFIG_PROCESS_MAX_COUNT 256
- 
 
 #define OS_CONFIG_FOREIGN_TRACE 1

@@ -1,52 +1,28 @@
- 
-
-
-
-
-
-
-
-
-
-
 #pragma once
 
 #include <stdint.h>
-
- 
-
 
 #define IG9_MASKED_ENABLE(bits)          ((uint32_t)(((bits) << 16) | (bits)))
 #define IG9_MASKED_DISABLE(bits)         ((uint32_t)((bits) << 16))
 #define IG9_MASKED_FIELD(mask, value)    ((uint32_t)(((mask) << 16) | (value)))
 
- 
-
-
 #define IG9_PCI_VENDOR_INTEL             0x8086u
 #define IG9_PCI_CLASS_DISPLAY            0x03u
 #define IG9_PCI_CLASS_BRIDGE             0x06u
 #define IG9_PCI_SUBCLASS_HOST            0x00u
-#define IG9_PCI_BAR_GTTMMADR             0u       
-#define IG9_PCI_BAR_GMADR                2u       
- 
+#define IG9_PCI_BAR_GTTMMADR             0u
+#define IG9_PCI_BAR_GMADR                2u
 
 #define IG9_PCI_GMCH_CTRL                0x50u
-#define IG9_GMCH_GGMS_SHIFT              6u       
+#define IG9_GMCH_GGMS_SHIFT              6u
 #define IG9_GMCH_GGMS_MASK               0x3u
 
- 
-
-
-#define IG9_FORCEWAKE_GT                 0xA188u    
-#define IG9_FORCEWAKE_ACK_GT             0x130044u  
-#define IG9_FORCEWAKE_RENDER             0xA278u    
-#define IG9_FORCEWAKE_ACK_RENDER         0x0D84u    
+#define IG9_FORCEWAKE_GT                 0xA188u
+#define IG9_FORCEWAKE_ACK_GT             0x130044u
+#define IG9_FORCEWAKE_RENDER             0xA278u
+#define IG9_FORCEWAKE_ACK_RENDER         0x0D84u
 #define IG9_FORCEWAKE_KERNEL             (1u << 0)
 #define IG9_FORCEWAKE_KERNEL_FALLBACK    (1u << 15)
-
- 
-
 
 #define IG9_GEN6_GDRST                   0x941Cu
 #define IG9_GDRST_FULL                   (1u << 0)
@@ -56,18 +32,13 @@
 #define IG9_RESET_CTL_REQUEST_RESET      (1u << 0)
 #define IG9_RESET_CTL_READY_TO_RESET     (1u << 1)
 
- 
 #define IG9_GFX_FLSH_CNTL_GEN6           0x101008u
 #define IG9_GFX_FLSH_CNTL_EN             (1u << 0)
 
- 
 #define IG9_FENCE_REG_GEN6_LO(i)         (0x100000u + (uint32_t)(i) * 8u)
 #define IG9_FENCE_REG_GEN6_HI(i)         (0x100004u + (uint32_t)(i) * 8u)
 #define IG9_FENCE_COUNT                  32u
 #define IG9_FENCE_VALID                  (1u << 0)
-
- 
-
 
 #define IG9_BCS_BASE                     0x22000u
 #define IG9_RING_TAIL(b)                 ((b) + 0x030u)
@@ -95,7 +66,7 @@
 #define IG9_RING_CONTEXT_CONTROL(b)      ((b) + 0x244u)
 #define IG9_RING_PDP_LDW(b, n)           ((b) + 0x270u + (uint32_t)(n) * 8u)
 #define IG9_RING_PDP_UDW(b, n)           ((b) + 0x274u + (uint32_t)(n) * 8u)
-#define IG9_RING_MODE(b)                 ((b) + 0x29Cu)    
+#define IG9_RING_MODE(b)                 ((b) + 0x29Cu)
 #define IG9_RING_CSB_BUF_LO(b, i)        ((b) + 0x370u + (uint32_t)(i) * 8u)
 #define IG9_RING_CSB_BUF_HI(b, i)        ((b) + 0x374u + (uint32_t)(i) * 8u)
 #define IG9_RING_CSB_PTR(b)              ((b) + 0x3A0u)
@@ -113,7 +84,6 @@
 #define IG9_GFX_REPLAY_MODE              (1u << 11)
 #define IG9_GFX_RUN_LIST_ENABLE          (1u << 15)
 
- 
 #define IG9_CSB_ENTRIES                  6u
 #define IG9_CSB_PTR_MASK                 0x7u
 #define IG9_CSB_WRITE_PTR(v)             ((v) & IG9_CSB_PTR_MASK)
@@ -125,7 +95,6 @@
 #define IG9_CSB_STATUS_COMPLETE          (1u << 4)
 #define IG9_CSB_STATUS_LITE_RESTORE      (1u << 15)
 
- 
 #define IG9_CTX_VALID                    (1ull << 0)
 #define IG9_CTX_FORCE_PD_RESTORE         (1ull << 1)
 #define IG9_CTX_FORCE_RESTORE            (1ull << 2)
@@ -134,13 +103,9 @@
 #define IG9_CTX_PRIVILEGE                (1ull << 8)
 #define IG9_CTX_ID_SHIFT                 32u
 
- 
 #define IG9_CTX_CTRL_RESTORE_INHIBIT     (1u << 0)
 #define IG9_CTX_CTRL_SAVE_INHIBIT        (1u << 2)
 #define IG9_CTX_CTRL_INHIBIT_SYN_SWITCH  (1u << 3)
-
- 
-
 
 #define IG9_CTX_LRI_HEADER_0             0x01u
 #define IG9_CTX_CONTEXT_CONTROL          0x02u
@@ -165,27 +130,17 @@
 #define IG9_CTX_PDP0_UDW                 0x30u
 #define IG9_CTX_PDP0_LDW                 0x32u
 #define IG9_CTX_END                      0x34u
- 
-
 
 #define IG9_CTX_STATE_PAGE               1u
 #define IG9_CTX_OBJECT_PAGES             5u
 
- 
 #define IG9_PPGTT_PRESENT                (1ull << 0)
 #define IG9_PPGTT_RW                     (1ull << 1)
 
- 
-
-
-
 #define IG9_GGTT_PTE_PRESENT             (1ull << 0)
-#define IG9_GGTT_PTE_ADDR_MASK           0x0000007FFFFFF000ull   
+#define IG9_GGTT_PTE_ADDR_MASK           0x0000007FFFFFF000ull
 #define IG9_GGTT_PTE_BYTES               8u
 #define IG9_PAGE_BYTES                   4096u
-
- 
-
 
 #define IG9_PIPE_COUNT                   3u
 #define IG9_PIPE_STRIDE                  0x1000u
@@ -195,7 +150,6 @@
 #define IG9_PIPE_FRMCOUNT(p)             (0x70040u + (uint32_t)(p) * IG9_PIPE_STRIDE)
 #define IG9_PIPESRC(p)                   (0x6001Cu + (uint32_t)(p) * IG9_PIPE_STRIDE)
 
- 
 #define IG9_PLANE_MAX                    4u
 #define IG9_PLANE_REG(p, n, off)         (0x70180u + (uint32_t)(p) * IG9_PIPE_STRIDE + \
                                           ((uint32_t)(n) - 1u) * 0x100u + (off))
@@ -213,7 +167,6 @@
 #define IG9_PLANE_CTL_TILED_X            (0x1u << 10)
 #define IG9_PLANE_SURF_ADDR_MASK         0xFFFFF000u
 
- 
 #define IG9_TRANS_DDI_FUNC_CTL(t)        (0x60400u + (uint32_t)(t) * 0x1000u)
 #define IG9_TRANS_DDI_FUNC_CTL_EDP       0x6F400u
 #define IG9_TRANS_DDI_ENABLE             (1u << 31)
@@ -228,26 +181,20 @@
 #define IG9_TRANS_DDI_EDP_INPUT_SHIFT    12u
 #define IG9_TRANS_DDI_EDP_INPUT_MASK     0x7u
 
- 
-
-
 #define IG9_MI_INSTR(op, flags)          (((uint32_t)(op) << 23) | (uint32_t)(flags))
 #define IG9_MI_NOOP                      IG9_MI_INSTR(0x00u, 0u)
 #define IG9_MI_USER_INTERRUPT            IG9_MI_INSTR(0x02u, 0u)
 #define IG9_MI_BATCH_BUFFER_END          IG9_MI_INSTR(0x0Au, 0u)
-#define IG9_MI_STORE_DWORD_IMM_GEN4      IG9_MI_INSTR(0x20u, 2u)    
+#define IG9_MI_STORE_DWORD_IMM_GEN4      IG9_MI_INSTR(0x20u, 2u)
 #define IG9_MI_USE_GGTT                  (1u << 22)
 #define IG9_MI_FLUSH_DW                  IG9_MI_INSTR(0x26u, 1u)
 #define IG9_MI_FLUSH_DW_OP_STOREDW       (1u << 14)
-#define IG9_MI_FLUSH_DW_USE_GTT          (1u << 2)                  
-#define IG9_MI_BATCH_BUFFER_START_GEN8   IG9_MI_INSTR(0x31u, 1u)    
-#define IG9_MI_BATCH_PPGTT               (1u << 8)                  
+#define IG9_MI_FLUSH_DW_USE_GTT          (1u << 2)
+#define IG9_MI_BATCH_BUFFER_START_GEN8   IG9_MI_INSTR(0x31u, 1u)
+#define IG9_MI_BATCH_PPGTT               (1u << 8)
 #define IG9_MI_LOAD_REGISTER_IMM(n)      IG9_MI_INSTR(0x22u, 2u * (n) - 1u)
 #define IG9_MI_LRI_FORCE_POSTED          (1u << 12)
 #define IG9_MI_OPCODE(dw)                (((dw) >> 23) & 0x3Fu)
-
- 
-
 
 #define IG9_BLT_CLIENT                   (2u << 29)
 #define IG9_XY_COLOR_BLT_CMD             (IG9_BLT_CLIENT | (0x50u << 22))

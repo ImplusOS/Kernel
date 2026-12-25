@@ -1,35 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #include "Drivers/FileSystem/FAT32/FAT32_Main.h"
 
 #include <stdio.h>
@@ -40,9 +8,9 @@ fat32_cache_t g_cluster_cache;
 
 static FILE    *g_disk;
 static uint64_t g_part_lba;
-static uint64_t g_fat_first, g_fat_end;   
-static uint64_t g_fat_reads;              
-static uint64_t g_disk_writes;            
+static uint64_t g_fat_first, g_fat_end;
+static uint64_t g_fat_reads;
+static uint64_t g_disk_writes;
 
 bool disk_read(uint64_t lba, uint8_t *buffer, uint32_t sectors)
 {
@@ -94,7 +62,6 @@ static uint8_t *slurp(const char *root, const char *rel, size_t *len_out)
     return buf;
 }
 
- 
 static int list_dir(const char *dir, char names[][FAT32_NAME_MAX], int max)
 {
     int32_t h = fat32_opendir(dir);
@@ -129,7 +96,6 @@ static uint32_t rnd(void)
 
 static void test_names(void)
 {
-     
 
     EXPECT(dir_has("/", "bin"), "root lists bin");
     EXPECT(dir_has("/", "etc"), "root lists etc");
@@ -153,8 +119,6 @@ static void test_names(void)
            "lookup usr/lib/libglx.so");
     EXPECT(fat32_find_file("/many/file-299.txt", &f), "lookup many/file-299.txt");
 }
-
- 
 
 static void check_read(const char *root, const char *rel, uint32_t chunk,
                        FAT32_FILE *handle)
@@ -202,9 +166,6 @@ static void test_reads(const char *root)
     check_read(root, "usr/lib/libglx.so", 1000u, NULL);
     check_read(root, "big.bin", 0u, NULL);
 
-     
-
-
     FAT32_FILE f;
     EXPECT(fat32_find_file("/big.bin", &f), "lookup big.bin");
     g_fat_reads = 0;
@@ -213,7 +174,7 @@ static void test_reads(const char *root)
            (unsigned long long)g_fat_reads);
     EXPECT(f.run_clusters == (f.size + 4095u) / 4096u,
            "big.bin known as one run (%u clusters)", f.run_clusters);
-     
+
     g_fat_reads = 0;
     check_read(root, "big.bin", 0u, &f);
     EXPECT(g_fat_reads == 0u, "random reads after the run is known took %llu",
@@ -250,7 +211,7 @@ static void test_created_names(void)
 
 static void test_fragmented(void)
 {
-     
+
     enum { CL = 4096, N = 24 };
     static uint8_t a[CL * N], b[CL * N];
     for (uint32_t i = 0; i < sizeof(a); ++i) {
@@ -278,15 +239,13 @@ static void test_fragmented(void)
     }
     EXPECT(r.run_clusters < N, "fragA is not one run (%u)", r.run_clusters);
 
-     
-
     FAT32_FILE w;
     EXPECT(fat32_find_file("/fragA.bin", &w), "lookup fragA (writer)");
     EXPECT(fat32_truncate(&w, CL + 100u), "truncate fragA");
     EXPECT(fat32_write_at(&fb, N * CL, b, CL), "grow fragB again");
     for (uint32_t i = 0; i < sizeof(a); ++i) a[i] = (uint8_t)(a[i] ^ 0x5Au);
     EXPECT(fat32_write_at(&w, 0u, a, sizeof(a)), "regrow fragA");
-    r.size = w.size;           
+    r.size = w.size;
     for (int i = 0; i < 2000; ++i) {
         uint32_t off = rnd() % sizeof(a);
         uint32_t n = rnd() % (CL * 3);
@@ -317,7 +276,6 @@ static void test_rename(void)
     EXPECT(fat32_mkdir("/home") && fat32_mkdir("/home/user"), "mkdir /home/user");
     EXPECT(write_file("/home/user/a.txt", one, 4u), "create a.txt");
 
-     
     FAT32_FILE h;
     EXPECT(fat32_find_file("/home/user/a.txt", &h), "open a.txt");
     h.registered = 0u;
@@ -330,18 +288,15 @@ static void test_rename(void)
     EXPECT(read_whole("/home/user/A long name.txt", got, sizeof(got), &n) && n == 16u &&
            memcmp(got, "one\nsecond file\n", 16u) == 0, "moved handle's write landed (%u)", n);
 
-     
     EXPECT(write_file("/home/user/b.txt", two, 12u), "create b.txt");
     EXPECT(fat32_rename("/home/user/A long name.txt", "/home/user/b.txt") == 0, "rename over b.txt");
     EXPECT(read_whole("/home/user/b.txt", got, sizeof(got), &n) && n == 16u, "b.txt replaced");
     EXPECT(!dir_has("/home/user", "A long name.txt"), "old name gone after replace");
 
-     
     EXPECT(fat32_rename("/home/user/b.txt", "/home/user/B.TXT") == 0, "case-only rename");
     EXPECT(dir_has("/home/user", "B.TXT") && !dir_has("/home/user", "b.txt"), "case changed");
     EXPECT(fat32_rename("/home/user/B.TXT", "/home/user/B.TXT") == 0, "rename to itself");
 
-     
     EXPECT(fat32_mkdir("/home/user/d1") && fat32_mkdir("/home/user/d1/sub") &&
            fat32_mkdir("/home/user/d2"), "mkdir d1/sub d2");
     EXPECT(write_file("/home/user/d1/sub/in.txt", one, 4u), "create d1/sub/in.txt");
@@ -354,7 +309,6 @@ static void test_rename(void)
            "no move into itself");
     EXPECT(fat32_rename("/home/user/d2", "/home/user/d2") == 0, "dir onto itself");
 
-     
     EXPECT(fat32_mkdir("/home/user/empty"), "mkdir empty");
     EXPECT(fat32_rename("/home/user/B.TXT", "/home/user/empty") == -21, "file onto dir");
     EXPECT(fat32_rename("/home/user/d1", "/home/user/B.TXT") == -20, "dir onto file");
@@ -364,7 +318,6 @@ static void test_rename(void)
     EXPECT(fat32_rename("/home/user/nothing", "/home/user/x") == -2, "ENOENT");
     EXPECT(fat32_rename("/home/user/B.TXT", "/home/user/nodir/x") == -2, "missing parent");
 
-     
     EXPECT(!fat32_unlink("/home/user/d2"), "populated dir stays");
     EXPECT(fat32_unlink("/home/user/empty"), "empty dir removed");
     EXPECT(!dir_has("/home/user", "empty"), "empty dir gone");
@@ -388,7 +341,6 @@ static void test_symlinks(void)
     EXPECT(fat32_readlink("/home/user/prefix", buf, sizeof(buf)) == -1, "dir is no link");
     EXPECT(fat32_readlink("/home/user/none", buf, sizeof(buf)) == -1, "missing is no link");
 
-     
     EXPECT(fat32_symlink("abc", "/home/user/abc-link"), "symlink abc");
     static uint8_t raw[2048];
     uint32_t len = 0;
@@ -398,18 +350,16 @@ static void test_symlinks(void)
            "link file contents");
     EXPECT(raw[47] == ' ' && raw[len - 1u] == ' ', "space padded");
 
-     
     memset(raw, 'x', FAT32_SYMLINK_FILE_SIZE);
     EXPECT(write_file("/home/user/notalink", raw, FAT32_SYMLINK_FILE_SIZE), "create 1067 B file");
     EXPECT(fat32_readlink("/home/user/notalink", buf, sizeof(buf)) == -1, "1067 B file is no link");
-     
+
     EXPECT(fat32_symlink("target", "/home/user/damaged"), "symlink damaged");
     FAT32_FILE f;
     EXPECT(fat32_find_file("/home/user/damaged", &f) &&
            fat32_write_at(&f, 10u, (const uint8_t *)"0", 1u), "damage md5");
     EXPECT(fat32_readlink("/home/user/damaged", buf, sizeof(buf)) == -1, "damaged is no link");
 
-     
     EXPECT(fat32_rename("/home/user/abc-link", "/home/user/prefix/abc") == 0, "rename link");
     n = fat32_readlink("/home/user/prefix/abc", buf, sizeof(buf));
     EXPECT(n == 3 && memcmp(buf, "abc", 3u) == 0, "renamed link reads (%d)", n);
@@ -437,11 +387,6 @@ static bool file_is(const char *path, const uint8_t *want, uint32_t len)
     return read_whole(path, got, sizeof(got), &n) && n == len && memcmp(got, want, len) == 0;
 }
 
- 
-
-
-
-
 static void test_open_files(void)
 {
     enum { CL = 4096 };
@@ -450,7 +395,6 @@ static void test_open_files(void)
     pattern(b, sizeof(b), 2u);
     pattern(c, sizeof(c), 3u);
 
-     
     EXPECT(fat32_mkdir("/open"), "mkdir /open");
     EXPECT(write_file("/open/gone.bin", a, sizeof(a)), "create gone.bin");
     FAT32_FILE h;
@@ -467,7 +411,6 @@ static void test_open_files(void)
     fat32_handle_release(&h);
     EXPECT(file_is("/open/new.bin", b, sizeof(b)), "new.bin intact after the last close");
 
-     
     EXPECT(write_file("/open/Preferences", a, CL * 2u + 10u), "create Preferences");
     FAT32_FILE old;
     EXPECT(open_handle("/open/Preferences", &old), "open Preferences");
@@ -483,7 +426,6 @@ static void test_open_files(void)
     fat32_handle_release(&old);
     EXPECT(file_is("/open/Preferences", b, CL * 3u), "Preferences intact after the close");
 
-     
     EXPECT(fat32_creat("/open/shared.bin"), "create shared.bin");
     FAT32_FILE s1, s2;
     EXPECT(open_handle("/open/shared.bin", &s1) && open_handle("/open/shared.bin", &s2),
@@ -499,7 +441,6 @@ static void test_open_files(void)
     memcpy(got + CL * 2u, b, CL);
     EXPECT(file_is("/open/shared.bin", got, CL * 3u), "shared.bin has both writes");
 
-     
     FAT32_FILE t;
     EXPECT(open_handle("/open/shared.bin", &t), "open shared.bin again");
     EXPECT(fat32_creat("/open/shared.bin"), "creat truncates shared.bin");
@@ -508,7 +449,6 @@ static void test_open_files(void)
     fat32_handle_release(&t);
     EXPECT(file_is("/open/shared.bin", b, CL), "shared.bin is the new write");
 
-     
     EXPECT(write_file("/open/cache.bin", a, sizeof(a)), "create cache.bin");
     FAT32_FILE x, y;
     EXPECT(open_handle("/open/cache.bin", &x) && open_handle("/open/cache.bin", &y),
@@ -520,9 +460,6 @@ static void test_open_files(void)
     EXPECT(file_is("/open/filler.bin", c, sizeof(c)), "filler.bin untouched by x");
     fat32_handle_release(&x);
     fat32_handle_release(&y);
-
-     
-
 
     EXPECT(write_file("/open/seed.bin", c, CL), "create seed.bin");
     EXPECT(write_file("/open/cache2.bin", a, CL), "create cache2.bin");
@@ -551,9 +488,6 @@ static uint64_t slot_of(const FAT32_FILE *f)
 {
     return ((uint64_t)f->dir_entry_sector << 32) | f->dir_entry_offset;
 }
-
- 
-
 
 static void test_identity(void)
 {
@@ -607,9 +541,6 @@ static bool all_zero(const uint8_t *p, uint32_t n)
     return true;
 }
 
- 
-
-
 static void test_growth(void)
 {
     enum { CL = 4096, CHUNK = 64 * 1024, TOTAL = 4 * 1024 * 1024 };
@@ -630,10 +561,8 @@ static void test_growth(void)
     EXPECT(read_whole("/grow/big.bin", got, sizeof(got), &n) && n == TOTAL &&
            memcmp(got, data, TOTAL) == 0, "big.bin reads back (%u)", n);
 
-     
     EXPECT(fat32_unlink("/grow/big.bin"), "unlink big.bin");
 
-     
     static const uint8_t tail[] = "tail";
     EXPECT(fat32_creat("/grow/sparse.bin") && fat32_find_file("/grow/sparse.bin", &f),
            "create sparse.bin");
@@ -641,8 +570,6 @@ static void test_growth(void)
     EXPECT(read_whole("/grow/sparse.bin", got, sizeof(got), &n) && n == 3u * CL + 104u &&
            all_zero(got, 3u * CL + 100u) && memcmp(got + 3u * CL + 100u, tail, 4u) == 0,
            "sparse.bin's gap is zeros (%u)", n);
-
-     
 
     EXPECT(fat32_creat("/grow/part.bin") && fat32_find_file("/grow/part.bin", &f),
            "create part.bin");
@@ -652,7 +579,6 @@ static void test_growth(void)
            memcmp(got, data, CL + 1000u) == 0 && all_zero(got + CL + 1000u, 4u * CL - 1000u),
            "part.bin past the write is zeros (%u)", n);
 
-     
     EXPECT(fat32_write_at(&f, 7u * CL + 123u, data, 3u * CL), "unaligned write past the end");
     EXPECT(read_whole("/grow/part.bin", got, sizeof(got), &n) && n == 10u * CL + 123u &&
            all_zero(got + 5u * CL, 2u * CL + 123u) &&
@@ -664,12 +590,9 @@ static void test_growth(void)
            "part.bin's new tail is zeros");
 }
 
- 
-
-
 static void test_large_file_costs(void)
 {
-    enum { CL = 4096, CHUNK = 64 * 1024, N = 320 };  
+    enum { CL = 4096, CHUNK = 64 * 1024, N = 320 };
     static uint8_t data[CHUNK], got[CHUNK];
     pattern(data, sizeof(data), 21u);
     FAT32_FILE f, g;
@@ -682,7 +605,6 @@ static void test_large_file_costs(void)
     uint64_t per = (g_fat_reads - r0) / N;
     EXPECT(per <= 10u, "an append read the FAT %llu times", (unsigned long long)per);
 
-     
     EXPECT(fat32_creat("/inter.bin") && fat32_find_file("/inter.bin", &g), "create inter.bin");
     EXPECT(fat32_creat("/inter2.bin"), "create inter2.bin");
     FAT32_FILE g2;
@@ -697,7 +619,6 @@ static void test_large_file_costs(void)
     EXPECT(per <= 10u, "an append to a split file read the FAT %llu times",
            (unsigned long long)per);
 
-     
     FAT32_FILE h;
     EXPECT(fat32_find_file("/large.bin", &h), "lookup large.bin");
     EXPECT(fat32_write_at(&h, (N - 1u) * CHUNK + 5u, data, 1u), "write near the end");
@@ -726,7 +647,6 @@ static void test_large_file_costs(void)
     EXPECT(fat32_unlink("/inter.bin") && fat32_unlink("/inter2.bin"), "unlink the split files");
 }
 
- 
 static uint32_t free_on_disk(uint32_t clusters)
 {
     uint32_t n = 0;
@@ -740,8 +660,6 @@ static uint32_t free_on_disk(uint32_t clusters)
     }
     return n;
 }
-
- 
 
 static void test_space(void)
 {

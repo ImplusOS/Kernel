@@ -6,10 +6,8 @@
 #include "smp/SMP_Main.h"
 #include "kernel/config.h"
 
- 
-
 #define FR_PHYS   0xA000ULL
-#define FR_MAGIC  0x52464D49u    
+#define FR_MAGIC  0x52464D49u
 #define FR_SLOTS  100u
 
 typedef struct {
@@ -21,7 +19,7 @@ typedef struct {
 
 typedef struct {
     uint32_t   magic;
-    uint32_t   head;       
+    uint32_t   head;
     uint32_t   wrapped;
     uint32_t   pad;
     fr_entry_t e[FR_SLOTS];
@@ -95,4 +93,4 @@ void flight_rec(uint32_t tag, uint64_t a, uint64_t b)
     r->e[slot].b = b;
 }
 
-#endif  
+#endif

@@ -25,19 +25,13 @@ typedef struct {
     uint32_t gicr_length;
     uint8_t  gic_version;
 
-     
-
-
     uint64_t cpu_mpidr[ACPI_MAX_CPUS];
     uint8_t  psci_compliant;
     uint8_t  psci_use_hvc;
-    
+
     uint32_t pm1a_cnt_blk;
     uint16_t slp_typ_s5;
     bool     has_s5;
-
-     
-
 
     bool     has_bgrt;
     uint64_t bgrt_image_address;

@@ -18,10 +18,6 @@
 
 #include <stdint.h>
 
- 
-
-
-
 #define MAX_IRQS 256
 #define PANIC_STACK_DUMP_QWORDS 8
 
@@ -42,12 +38,6 @@ extern void load_idt(IDT_Ptr *idt_ptr);
 extern void syscall_enter_user_from_frame(uint64_t next_saved_rsp,
                                           uint64_t next_user_rsp);
 
- 
-
-
-
-
-
 static int panic_addr_readable(uint64_t addr)
 {
     if (addr == 0 || (addr & 0x7ULL) != 0) {
@@ -57,7 +47,7 @@ static int panic_addr_readable(uint64_t addr)
     if (paging_virt_to_phys(cr3, addr) == 0) {
         return 0;
     }
-     
+
     if (((addr + 7u) & ~0xFFFULL) != (addr & ~0xFFFULL) &&
         paging_virt_to_phys(cr3, addr + 7u) == 0) {
         return 0;
@@ -181,14 +171,13 @@ static void panic_exception(const char *name,
     uint64_t user_rsp = 0;
     uint64_t cs = 0;
     if (error_code == 0 || error_code <= 0x12) {
-         
-         
+
         cs = *(uint64_t *)(uintptr_t)(rsp + 16);
         if ((cs & 3) == 3) {
             user_rsp = *(uint64_t *)(uintptr_t)(rsp + 32);
         }
     } else if (vector == 14) {
-         
+
     }
     serial_write_string("[OS] [PANIC] User RSP: ");
     serial_write_uint64(user_rsp);
@@ -326,52 +315,17 @@ void general_protection_fault_handler(const uint64_t *gpregs,
                                       uint64_t rbp)
 {
     flight_rec(FR_TAG_GP, rip, error_code);
-     
-
-
-
-
-
-
-
-
-
-
-
 
     int from_user = (frame != NULL) && ((frame[2] & 0x3ULL) == 0x3ULL);
     int32_t pid = process_get_current_pid();
-     
-
-
-
-
-
-
-
-
-
-
 
     int32_t tid = process_get_current_tid();
-
-     
-
-
-
-
-
-
-
 
     if (from_user && pid >= 0 &&
         process_signal_deliver_trap_now(pid, 11  ,
                                         0x80  , 0, 13u,
                                         (uint64_t *)(uintptr_t)gpregs,
                                         (uint64_t *)(uintptr_t)frame)) {
-         
-
-
 
         return;
     }
@@ -391,10 +345,6 @@ void general_protection_fault_handler(const uint64_t *gpregs,
         serial_write_uint64(rip);
         serial_write_string(" err=");
         serial_write_uint64(error_code);
-         
-
-
-
 
         serial_write_string(" cs=");
         serial_write_uint64(frame[2]);
@@ -405,9 +355,6 @@ void general_protection_fault_handler(const uint64_t *gpregs,
         serial_write_string(" user_ss=");
         serial_write_uint64(frame[5]);
         serial_write_string("\n");
-         
-
-
 
         if (gpregs != NULL) {
             static const char *const gp_name[] = {
@@ -424,9 +371,6 @@ void general_protection_fault_handler(const uint64_t *gpregs,
             }
             serial_write_string("\n");
         }
-         
-
-
 
         if (rip >= 0x1000u &&
             process_user_buffer_is_valid((const void *)(uintptr_t)rip, 16u)) {
@@ -439,9 +383,6 @@ void general_protection_fault_handler(const uint64_t *gpregs,
             serial_write_string("\n");
         }
         {
-             
-
-
 
             uint64_t urs = frame[4];
             if (urs >= 0x1000u && (urs & 7u) == 0u &&
@@ -502,23 +443,19 @@ static const char *cpu_exception_name(uint64_t vector)
     }
 }
 
- 
 static int32_t simd_fpe_code(void)
 {
     uint32_t mxcsr = 0;
     __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
     uint32_t pending = mxcsr & ~(mxcsr >> 7) & 0x3Fu;
-    if (pending & 0x01u) return 7;  
-    if (pending & 0x04u) return 3;  
-    if (pending & 0x08u) return 4;  
-    if (pending & 0x10u) return 5;  
-    if (pending & 0x20u) return 6;  
-    if (pending & 0x02u) return 7;  
+    if (pending & 0x01u) return 7;
+    if (pending & 0x04u) return 3;
+    if (pending & 0x08u) return 4;
+    if (pending & 0x10u) return 5;
+    if (pending & 0x20u) return 6;
+    if (pending & 0x02u) return 7;
     return 0;
 }
-
- 
-
 
 void cpu_exception_handler(uint64_t *gpregs, uint64_t vector, uint64_t *frame)
 {
@@ -528,23 +465,22 @@ void cpu_exception_handler(uint64_t *gpregs, uint64_t vector, uint64_t *frame)
                         (uint64_t)(uintptr_t)frame, gpregs[8], 0);
     }
 
-     
     int32_t signum;
     int32_t si_code;
     uint64_t si_addr = frame[1];
     switch (vector) {
-    case 0:  signum = 8;  si_code = 1;    break;  
-    case 1:  signum = 5;  si_code = 2;    break;  
-    case 3:  signum = 5;  si_code = 0x80; si_addr = 0; break;  
-    case 6:  signum = 4;  si_code = 2;    break;  
-    case 16: signum = 8;  si_code = 0;    break;  
+    case 0:  signum = 8;  si_code = 1;    break;
+    case 1:  signum = 5;  si_code = 2;    break;
+    case 3:  signum = 5;  si_code = 0x80; si_addr = 0; break;
+    case 6:  signum = 4;  si_code = 2;    break;
+    case 16: signum = 8;  si_code = 0;    break;
     case 19: signum = 8;  si_code = simd_fpe_code(); break;
-    case 17: signum = 7;  si_code = 1;    break;  
-    case 12: signum = 7;  si_code = 0x80; si_addr = 0; break;  
-    default: signum = 11; si_code = 0x80; si_addr = 0; break;  
+    case 17: signum = 7;  si_code = 1;    break;
+    case 12: signum = 7;  si_code = 0x80; si_addr = 0; break;
+    default: signum = 11; si_code = 0x80; si_addr = 0; break;
     }
     if (vector == 1) {
-        frame[3] &= ~0x100ULL;  
+        frame[3] &= ~0x100ULL;
     }
 
     int32_t pid = process_get_current_pid();
@@ -587,7 +523,7 @@ void cpu_exception_handler(uint64_t *gpregs, uint64_t vector, uint64_t *frame)
 void resched_ipi_handler(void)
 {
     lapic_eoi();
-     
+
     process_scheduler_request_reschedule();
 }
 
@@ -660,7 +596,6 @@ void init_idt(void)
         set_interrupt_handler(0, isr_exc_0);
         set_interrupt_handler(1, isr_exc_1);
         set_interrupt_handler(3, isr_exc_3);
-         
 
         idt[3].type_attr = 0xEE;
         set_interrupt_handler(4, isr_exc_4);
@@ -677,7 +612,6 @@ void init_idt(void)
     set_interrupt_handler(14, isr_page_fault);
     set_interrupt_handler(18, isr_machine_check);
     {
-         
 
         extern void isr_int80(void);
         set_interrupt_handler(0x80, isr_int80);
@@ -727,10 +661,6 @@ int32_t page_fault_handler(uint64_t error_code,
 
     int32_t pid = process_get_current_pid();
 
-     
-
-
-
     static volatile uint8_t g_pf_depth[OS_CONFIG_SMP_MAX_CPUS];
     uint32_t pf_cpu = smp_get_current_cpu_id();
     int pf_reentrant = 0;
@@ -738,14 +668,6 @@ int32_t page_fault_handler(uint64_t error_code,
         pf_reentrant = (g_pf_depth[pf_cpu] != 0);
         g_pf_depth[pf_cpu] = (uint8_t)(g_pf_depth[pf_cpu] + 1u);
     }
-
-     
-
-
-
-
-
-
 
     int pf_serviced = 0;
     if (pid >= 0 && !pf_reentrant) {
@@ -758,9 +680,6 @@ int32_t page_fault_handler(uint64_t error_code,
             }
         }
 #endif
-         
-
-
 
         if (!pf_serviced) {
             extern int filemap_handle_fault(int32_t pid, uint64_t cr3,
@@ -769,10 +688,6 @@ int32_t page_fault_handler(uint64_t error_code,
                 pf_serviced = 1;
             }
         }
-         
-
-
-
 
         if (!pf_serviced &&
             paging_access_is_now_permitted(cr3, cr2, error_code)) {
@@ -786,11 +701,6 @@ int32_t page_fault_handler(uint64_t error_code,
             process_record_page_fault(pid, cr2, rip, (uint32_t)error_code, 0);
             pf_serviced = 1;
         }
-         
-
-
-
-
 
         if (!pf_serviced &&
             paging_access_is_now_permitted(cr3, cr2, error_code)) {
@@ -798,11 +708,6 @@ int32_t page_fault_handler(uint64_t error_code,
             pf_serviced = 1;
         }
     }
-
-     
-
-
-
 
     if (pf_cpu < (uint32_t)OS_CONFIG_SMP_MAX_CPUS && g_pf_depth[pf_cpu] != 0) {
         g_pf_depth[pf_cpu]--;
@@ -814,10 +719,6 @@ int32_t page_fault_handler(uint64_t error_code,
     serial_write_string("[OS] [PF] Page fault pid=");
     serial_write_uint64((uint64_t)(uint32_t)pid);
     serial_write_string("\n");
-     
-
-
-
 
     serial_write_string("[OS] [PF] cr3=");
     serial_write_uint64(paging_get_active_cr3());
@@ -829,9 +730,6 @@ int32_t page_fault_handler(uint64_t error_code,
     serial_write_string("\n");
     serial_write_string("[OS] [PF] RIP: ");
     serial_write_uint64(rip);
-     
-
-
 
     serial_write_string(" ref(serial_write_string)=");
     serial_write_uint64((uint64_t)(uintptr_t)&serial_write_string);
@@ -859,10 +757,6 @@ int32_t page_fault_handler(uint64_t error_code,
     serial_write_string((error_code & PF_INSTR) ? "yes" : "no");
     serial_write_string("\n");
 
-     
-
-
-
     {
         extern uint64_t paging_debug_leaf_pte(uint64_t cr3, uint64_t virt);
         uint64_t leaf = paging_debug_leaf_pte(process_get_current_cr3(), cr2);
@@ -881,9 +775,6 @@ int32_t page_fault_handler(uint64_t error_code,
         serial_write_string("\n");
     }
 
-     
-
-
     if ((error_code & PF_USER)) {
         if (process_is_guard_page_fault(cr2)) {
             serial_write_string("[OS][PF] Guard page hit (stack/heap overflow) pid=");
@@ -895,10 +786,6 @@ int32_t page_fault_handler(uint64_t error_code,
             serial_write_string(" (mode=user)\n");
         }
 
-         
-
-
-
         if (user_rsp >= 0x1000u && (user_rsp & 7u) == 0u &&
             process_user_buffer_is_valid((const void *)(uintptr_t)user_rsp,
                                          8u * PANIC_STACK_DUMP_QWORDS)) {
@@ -909,13 +796,6 @@ int32_t page_fault_handler(uint64_t error_code,
                 serial_write_uint64(ustack[i]);
             }
             serial_write_string("\n");
-
-             
-
-
-
-
-
 
             if (cr2 < 0x1000u &&
                 ((error_code & PF_INSTR) != 0u ||
@@ -958,15 +838,6 @@ int32_t page_fault_handler(uint64_t error_code,
                                       process_is_guard_page_fault(cr2));
         }
 
-         
-
-
-
-
-
-
-
-
         {
             extern int process_signal_deliver_fault_now(
                 int32_t pid, int32_t signum, uint64_t fault_addr,
@@ -977,7 +848,7 @@ int32_t page_fault_handler(uint64_t error_code,
             if (pid >= 0 &&
                 process_signal_deliver_fault_now(pid, sigsegv, cr2,
                                                  kernel_regs, cpu_frame)) {
-                return 0;  
+                return 0;
             }
         }
 
@@ -985,8 +856,6 @@ int32_t page_fault_handler(uint64_t error_code,
         if (pid >= 0) {
             process_debug_dump_pid(pid);
         }
-
-         
 
         extern void process_exit_current_signaled(int32_t signum);
         if (pid >= 0 || process_get_current_tid() >= 0) {
@@ -1005,11 +874,6 @@ int32_t page_fault_handler(uint64_t error_code,
 
         return -1;
     } else {
-         
-
-
-
-
 
         {
             extern uint64_t paging_debug_leaf_pte(uint64_t cr3, uint64_t virt);
@@ -1034,12 +898,6 @@ int32_t page_fault_handler(uint64_t error_code,
             serial_write_uint64((uint64_t)(uint32_t)tid);
             serial_write_string("\n");
         }
-
-         
-
-
-
-
 
         if (paging_addr_is_user(cr2) &&
             (pid >= 0 || process_get_current_tid() >= 0)) {

@@ -1,9 +1,3 @@
- 
-
-
-
-
-
 #include "ExtFS.h"
 #include "ExtFS_Ops.h"
 
@@ -11,8 +5,6 @@
 #include "kernel/interfaces/fs_module_ops.h"
 
 static const driver_binary_t *g_api;
-
- 
 
 void *memcpy(void *dst, const void *src, size_t n)
 {
@@ -54,8 +46,6 @@ int memcmp(const void *a, const void *b, size_t n)
     }
     return 0;
 }
-
- 
 
 uint32_t extfs_plat_disk_count(bool scan_all)
 {
@@ -111,8 +101,6 @@ void extfs_plat_log(const char *line)
     g_api->dbg.write_string("\n");
 }
 
- 
-
 static volatile int g_lock;
 
 void extfs_plat_lock(void)
@@ -128,8 +116,6 @@ void extfs_plat_unlock(void)
 {
     __atomic_store_n(&g_lock, 0, __ATOMIC_RELEASE);
 }
-
- 
 
 static const fs_module_ops_t g_extfs_ops = {
     .fs_type        = "ext4",
@@ -150,7 +136,6 @@ static const fs_module_ops_t g_extfs_ops = {
     .opendir        = extfs_op_opendir,
     .readdir        = extfs_op_readdir,
     .closedir       = extfs_op_closedir,
-     
 
     .probe_media    = NULL,
     .get_times      = extfs_op_get_times,

@@ -1,5 +1,3 @@
- 
-
 #include "GpuStats.h"
 
 #include "Core/process/ProcessManager.h"
@@ -11,12 +9,7 @@
 #include <stddef.h>
 #include <string.h>
 
- 
-
-
 #define GPU_FENCE_LOG 256u
-
- 
 
 #define GPU_RETIRE_BATCH 64u
 
@@ -29,7 +22,7 @@ typedef struct {
 static spinlock_t g_gpu_stats_lock;
 
 static gpu_fence_rec_t g_fences[GPU_FENCE_LOG];
-static uint32_t g_fence_head;            
+static uint32_t g_fence_head;
 static uint32_t g_fence_count;
 static uint64_t g_last_retire_ns;
 static uint64_t g_fences_submitted;
@@ -37,7 +30,7 @@ static uint64_t g_fences_retired;
 
 static uint64_t g_present_count;
 static uint64_t g_present_bytes;
-static uint64_t g_present_busy_ns;       
+static uint64_t g_present_busy_ns;
 static uint64_t g_present_busy_until;
 
 static int64_t  g_gpu_memory_bytes;
@@ -52,7 +45,7 @@ void gpu_stats_note_present(int32_t pid, uint64_t start_ns, uint64_t end_ns,
     spinlock_lock(&g_gpu_stats_lock);
     g_present_count++;
     g_present_bytes += bytes;
-     
+
     if (start_ns >= g_present_busy_until) {
         g_present_busy_ns += end_ns - start_ns;
         g_present_busy_until = end_ns;
@@ -103,7 +96,6 @@ void gpu_stats_note_retired(uint64_t done_fence)
     uint64_t flags = irq_save_disable();
     spinlock_lock(&g_gpu_stats_lock);
     if (g_fence_count != 0u && g_fences[g_fence_head].fence <= done_fence) {
-         
 
         uint64_t start = g_fences[g_fence_head].submit_ns;
         if (g_last_retire_ns > start) {
@@ -126,7 +118,6 @@ void gpu_stats_note_retired(uint64_t done_fence)
     if (n == 0u || span == 0u) {
         return;
     }
-     
 
     uint64_t share = span / n;
     for (uint32_t i = 0u; i < n; ++i) {
@@ -155,9 +146,6 @@ os_status_t sysinfo_get_gpu_usage(system_gpu_usage_t *out_usage)
     }
     memset(out_usage, 0, sizeof(*out_usage));
     out_usage->engine_count = 2u;
-
-     
-
 
     const driver_display_t *render = display_get_3d_driver();
     const driver_display_t *scanout = display_get_active_driver();
@@ -200,7 +188,7 @@ os_status_t sysinfo_get_gpu_usage(system_gpu_usage_t *out_usage)
 
     int64_t mem = __atomic_load_n(&g_gpu_memory_bytes, __ATOMIC_RELAXED);
     out_usage->shared_memory_bytes = mem > 0 ? (uint64_t)mem : 0u;
-     
+
     out_usage->timestamp_ns = timer_monotonic_ns();
     return OS_STATUS_OK;
 }

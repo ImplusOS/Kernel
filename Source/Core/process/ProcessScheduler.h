@@ -4,19 +4,7 @@
 #include "kernel/config.h"
 #include "ProcessManager.h"
 
- 
-
-
-
-
-
-
-
-
 #define PROCESS_KERNEL_STACK_SIZE (128 * 1024)
-
- 
-
 
 #define PROCESS_KSTACK_CANARY 0x9E3779B97F4A7C15ULL
 #define PROCESS_USER_ALLOC_MAX 4096
@@ -41,7 +29,7 @@
 typedef struct {
     uint8_t used;
     uint64_t addr;
-    uint64_t size;    
+    uint64_t size;
 } user_alloc_t;
 
 typedef struct __attribute__((aligned(16))) {
@@ -61,26 +49,14 @@ typedef struct __attribute__((aligned(16))) {
 
     uint64_t fs_base;
     uint64_t gs_base;
-     
-
-
-
 
     uint8_t  full_restore;
     uint64_t full_rcx;
     uint64_t full_r11;
-     
-
-
-
-
 
     uint64_t compat_tls[3];
     uint16_t compat_fs_sel;
     uint16_t compat_gs_sel;
-     
-
-
 
     uint64_t *compat_vm_map;
 
@@ -94,10 +70,6 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t user_heap_limit;
     uint64_t user_heap_alloc_limit;
     uint64_t user_heap_guard_page;
-     
-
-
-
 
     uint64_t user_brk_base;
     uint64_t user_brk_cursor;
@@ -105,21 +77,13 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t user_stack_base;
     uint64_t user_stack_top;
     uint64_t user_stack_guard_page;
-     
-
 
     uint64_t user_mmap_cursor;
     uint32_t timeslice;
     uint8_t  priority;
-     
 
-
-
-
-    uint8_t  rt_policy;      
+    uint8_t  rt_policy;
     uint8_t  rt_priority;
-     
-
 
     uint8_t  wake_boost;
     uint64_t total_ticks;
@@ -135,125 +99,67 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t block_count;
     uint64_t wake_count;
     uint64_t blocked_ns;
-     
-
-
-
-
 
     uint32_t wake_pending;
     uint64_t display_present_calls;
     uint64_t display_rects;
     uint64_t display_bytes;
-     
 
     uint64_t disk_read_bytes;
     uint64_t disk_write_bytes;
     uint64_t gpu_3d_ns;
     uint64_t gpu_copy_ns;
     uint64_t last_scheduled_ns;
-     
 
     uint64_t slot_freed_ns;
     uint64_t ready_since_ns;
     uint64_t blocked_since_ns;
     char     name[64];
     char     cwd[256];
-     
-
-
-
-
 
     char     root_path[256];
-     
-
-
-
-
 
     int32_t  fs_share_pid;
-     
-
-
-
-
 
     int32_t  pidns_init;
-     
-
-
-
-
-
-
 
     int32_t  fork_hold_tid;
-     
-
-
-
-
 
     uint32_t uid;
     uint32_t gid;
-     
-
-
 
     uint32_t suid;
     uint32_t sgid;
-     
-
 
     uint8_t  userns;
-     
-
 
     char     exe_path[256];
     char     launch_argument[512];
     int32_t parent_pid;
-     
-
 
     int32_t pgid;
     int32_t sid;
-     
 
     uint8_t teardown_pending;
     int32_t memory_owner_pid;
     int32_t exit_status;
-     
-
-
 
     uint8_t  exit_by_signal;
     uint8_t  exit_term_signal;
-     
 
     uint8_t  pdeath_signal;
     uint64_t thread_stack_region_base;
     uint64_t thread_stack_region_size;
-     
-
-
-
-
 
     user_alloc_t *user_allocs;
     uint64_t signal_handlers[PROCESS_SIGNAL_MAX];
-     
-
-
-
-
 
     uint64_t signal_flags[PROCESS_SIGNAL_MAX];
     uint64_t signal_sa_mask[PROCESS_SIGNAL_MAX];
     uint64_t signal_restorer[PROCESS_SIGNAL_MAX];
     uint64_t altstack_sp;
     uint64_t altstack_size;
-    uint32_t altstack_flags;  
+    uint32_t altstack_flags;
     uint64_t signal_mask;
     uint32_t pending_signals;
     uint64_t clear_child_tid;
@@ -261,15 +167,12 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t robust_list_length;
     uint64_t rseq_area;
     uint32_t rseq_sig;
-     
-
-
 
     uint64_t lx_write_key;
     uint64_t lx_write_done;
 
     uint64_t page_fault_count;
-    uint64_t dbg_sys[4];  
+    uint64_t dbg_sys[4];
     uint64_t last_pf_addr;
     uint64_t last_pf_rip;
     uint32_t last_pf_error;
@@ -291,18 +194,13 @@ void process_scheduler_on_tick(process_t *processes, int32_t capacity);
 void process_scheduler_request_reschedule(void);
 int process_scheduler_consume_reschedule(void);
 void process_scheduler_prepare_run(process_t *proc);
- 
 
 void process_scheduler_tick_cpu(void);
- 
-void process_scheduler_idle_wait(void);
- 
- 
 
+void process_scheduler_idle_wait(void);
 
 extern int32_t g_process_slot_limit;
 void process_scheduler_kick_idle_cpu(void);
- 
 
 void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity);
 void process_scheduler_add_idle_ns(uint64_t ns);

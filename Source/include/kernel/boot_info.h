@@ -9,12 +9,6 @@ typedef uint32_t UINT32;
 
 typedef uint64_t EFI_PHYSICAL_ADDRESS;
 
- 
-
-
-
-
-
 #define MAX_LOADED_FILES 32
 #define LOADED_FILE_NAME_MAX 64
 
@@ -97,12 +91,6 @@ typedef struct {
     uint64_t KernelSlide;
     uint64_t KernelVirtBase;
     uint64_t KernelPhysBase;
-
-     
-
-
-
-
 
     uint64_t BootWallClock;
 } BOOT_INFO;

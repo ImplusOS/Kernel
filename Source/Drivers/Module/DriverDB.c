@@ -4,24 +4,6 @@
 #include <stddef.h>
 #include <string.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define DRIVER_DB_MAX_FILE_BYTES 4096u
 
 static bool parse_hex16(const char *s, uint32_t len, uint16_t *out)
@@ -72,9 +54,7 @@ static bool parse_line(const char *line, uint32_t line_len,
     memset(out_key, 0, sizeof(*out_key));
     memcpy(out_key->bus, line, pos);
     out_key->bus[pos] = '\0';
-    ++pos;  
-
-     
+    ++pos;
 
     uint32_t name_eq = line_len;
     bool found_eq = false;
@@ -173,7 +153,7 @@ bool driver_db_lookup(const bus_device_t *dev, char *out_name, uint32_t out_name
     vfs_file_t file;
     memset(&file, 0, sizeof(file));
     if (!vfs_find_file(DRIVER_DB_PATH, &file)) {
-        return false;  
+        return false;
     }
 
     uint32_t size = vfs_get_file_size(&file);

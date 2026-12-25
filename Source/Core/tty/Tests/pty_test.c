@@ -1,25 +1,9 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
 
 #include "Pty.h"
-
- 
 
 static int32_t g_current_pid = 10;
 static int32_t g_parent_of[64];
@@ -52,8 +36,6 @@ int process_is_alive(int32_t pid) { (void)pid; return 1; }
 int process_sleep_current_ms(uint64_t ms)
 {
     (void)ms;
-     
-
 
     if (++g_sleep_calls > 4) {
         fprintf(stderr, "FATAL: pty blocked in a single-threaded harness\n");
@@ -65,12 +47,9 @@ int process_sleep_current_ms(uint64_t ms)
 int32_t syscall_file_open(const char *path, uint64_t flags)
 {
     (void)flags;
-     
 
     return (strncmp(path, "/dev/pts/", 9) == 0) ? 42 : -2;
 }
-
- 
 
 typedef struct {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
@@ -93,8 +72,6 @@ typedef struct { uint16_t row, col, xpixel, ypixel; } winsize_t;
 
 #define ICANON 0x0002u
 #define ECHO   0x0008u
-
- 
 
 static int g_failures;
 static const char *g_case;
@@ -129,7 +106,6 @@ static void check_bytes(const uint8_t *got, int got_len,
     }
 }
 
- 
 static int32_t open_pair(void)
 {
     int32_t index = pty_allocate();
@@ -151,14 +127,12 @@ static int64_t slave_write(int32_t index, const char *s)
 }
 static int64_t slave_read(int32_t index, uint8_t *buf, uint64_t len)
 {
-    return pty_read(index, 0, buf, len, 1u);  
+    return pty_read(index, 0, buf, len, 1u);
 }
 static int64_t master_read(int32_t index, uint8_t *buf, uint64_t len)
 {
     return pty_read(index, 1, buf, len, 1u);
 }
-
- 
 
 static void case_canonical_line(void)
 {
@@ -166,16 +140,12 @@ static void case_canonical_line(void)
     int32_t p = open_pair();
     uint8_t buf[64];
 
-     
-
     check(master_write(p, "ls -l") == 5, "master write partial");
     check(slave_read(p, buf, sizeof(buf)) == -11, "partial line is EAGAIN");
 
     check(master_write(p, "\n") == 1, "master write newline");
     int64_t n = slave_read(p, buf, sizeof(buf));
     check_bytes(buf, (int)(n < 0 ? 0 : n), "ls -l\n", "slave sees the line");
-
-     
 
     n = master_read(p, buf, sizeof(buf));
     check_bytes(buf, (int)(n < 0 ? 0 : n), "ls -l\r\n", "echo reaches master");
@@ -218,7 +188,6 @@ static void case_interrupt(void)
     check(g_last_signal == 2, "signal is SIGINT");
     check(g_last_signal_pid == 77, "signal went to the foreground group");
 
-     
     check(slave_read(p, buf, sizeof(buf)) == -11, "input flushed by ^C");
 
     int64_t n = master_read(p, buf, sizeof(buf));
@@ -234,12 +203,10 @@ static void case_eof(void)
     int32_t p = open_pair();
     uint8_t buf[64];
 
-     
     check(master_write(p, "xy\x04") == 3, "type xy^D");
     int64_t n = slave_read(p, buf, sizeof(buf));
     check_bytes(buf, (int)(n < 0 ? 0 : n), "xy", "^D flushes the partial line");
 
-     
     check(master_write(p, "\x04") == 1, "type ^D alone");
     check(slave_read(p, buf, sizeof(buf)) == 0, "bare ^D reads as EOF");
 
@@ -274,8 +241,6 @@ static void case_raw_mode(void)
 
     t.c_lflag &= ~(ICANON | ECHO);
     check(pty_ioctl(p, 0, TCSETS, (uint64_t)(uintptr_t)&t) == 0, "tcsetattr raw");
-
-     
 
     check(master_write(p, "k") == 1, "type one key");
     int64_t n = slave_read(p, buf, sizeof(buf));
@@ -317,8 +282,6 @@ static void case_ptmx_protocol(void)
     int32_t index = pty_allocate();
     check(index >= 0, "allocate");
 
-     
-
     check(pty_slave_is_openable(index) == 0, "slave starts locked");
     check(pty_slave_acquire(index) < 0, "locked slave refuses to open");
 
@@ -333,7 +296,6 @@ static void case_ptmx_protocol(void)
     check(pty_slave_is_openable(index) == 1, "unlocked");
     check(pty_ioctl(index, 1, TIOCGPTPEER, 2u) == 42, "TIOCGPTPEER opens /dev/pts/N");
 
-     
     check(pty_slave_acquire(index) == 0, "slave open");
     check(pty_ioctl(index, 0, TIOCGPTN, (uint64_t)(uintptr_t)&number) == -25,
           "TIOCGPTN on the slave is ENOTTY");
@@ -347,8 +309,6 @@ static void case_hangup(void)
     g_case = "hangup";
     uint8_t buf[64];
 
-     
-
     int32_t p = open_pair();
     check(master_read(p, buf, sizeof(buf)) == -11, "no output yet: EAGAIN");
     check(slave_write(p, "bye\n") == 4, "final output");
@@ -358,7 +318,6 @@ static void case_hangup(void)
     check(master_read(p, buf, sizeof(buf)) == -5, "drained + no slave = EIO");
     pty_master_release(p);
 
-     
     p = open_pair();
     g_signal_count = 0;
     int32_t pgrp = 99;
@@ -399,18 +358,16 @@ static void case_ctty_inheritance(void)
     g_case = "controlling terminal";
     int32_t p = open_pair();
 
-    g_current_pid = 20;                  
+    g_current_pid = 20;
     g_parent_of[20] = 10;
     check(pty_ctty_index_for_current() == -1, "no controlling terminal yet");
     check(pty_ioctl(p, 0, TIOCSCTTY, 0u) == 0, "TIOCSCTTY");
     check(pty_ctty_index_for_current() == p, "the shell has one now");
 
-     
     g_current_pid = 21;
     g_parent_of[21] = 20;
     check(pty_ctty_index_for_current() == p, "child inherits it");
 
-     
     pty_forget_process(20);
     check(pty_ctty_index_for_current() == -1, "cleared when the shell exits");
 

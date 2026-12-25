@@ -13,10 +13,6 @@
 #define PSCI_SYSTEM_RESET     0x84000009u
 #define PSCI_CPU_ON_64        0xC4000003u
 
- 
-
-
-
 void arm64_psci_set_conduit_hvc(int use_hvc);
 int64_t arm64_psci_cpu_on(uint64_t mpidr, uint64_t entry, uint64_t context);
 void arm64_psci_system_off(void);

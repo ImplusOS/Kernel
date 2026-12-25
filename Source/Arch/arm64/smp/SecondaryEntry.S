@@ -1,16 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
     .section .text
     .align 12
     .global arm64_secondary_entry
@@ -19,29 +6,26 @@ arm64_secondary_entry:
     msr     daifset, #0xf
     mov     x19, x0
 
-     
-
-
     mrs     x1, CurrentEL
     lsr     x1, x1, #2
     cmp     x1, #2
     b.ne    1f
     mrs     x2, hcr_el2
-    orr     x2, x2, #(1 << 31)           
+    orr     x2, x2, #(1 << 31)
     msr     hcr_el2, x2
     mrs     x2, cptr_el2
-    bic     x2, x2, #(1 << 10)           
+    bic     x2, x2, #(1 << 10)
     msr     cptr_el2, x2
     mrs     x2, cnthctl_el2
-    orr     x2, x2, #3                   
+    orr     x2, x2, #3
     msr     cnthctl_el2, x2
     msr     cntvoff_el2, xzr
     mov     x2, #0x0830
-    movk    x2, #0x30C5, lsl #16         
+    movk    x2, #0x30C5, lsl #16
     msr     sctlr_el1, x2
     adr     x2, 1f
     msr     elr_el2, x2
-    mov     x2, #0x3C5                   
+    mov     x2, #0x3C5
     msr     spsr_el2, x2
     isb
     eret

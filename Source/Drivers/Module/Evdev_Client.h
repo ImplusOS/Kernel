@@ -16,8 +16,6 @@
 #define REL_WHEEL 8
 #define ABS_X 0
 #define ABS_Y 1
- 
-
 
 #define EVDEV_ABS_MAX 65535
 #define BTN_LEFT 0x110
@@ -34,16 +32,14 @@ typedef struct {
 
 void evdev_init(void);
 int64_t evdev_open(const char *path);
- 
 
 int64_t evdev_read(int32_t fd, void *buf, uint64_t len);
- 
+
 int evdev_has_events(int32_t fd);
 int64_t evdev_ioctl(int32_t fd, uint64_t request, uint64_t arg);
 int64_t evdev_close(int32_t fd);
 void evdev_push_key_event(uint16_t code, int32_t value);
 void evdev_push_rel_event(uint16_t code, int32_t value);
 void evdev_push_abs_event(uint16_t code, int32_t value);
- 
 
 int64_t evdev_inject(uint32_t device, uint16_t type, uint16_t code, int32_t value);

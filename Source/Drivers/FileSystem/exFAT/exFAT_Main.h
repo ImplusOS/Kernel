@@ -4,13 +4,6 @@
 
 #include "kernel/interfaces/fs_module_ops.h"
 
- 
-
-
-
-
-
-
 #define EXFAT_SECTOR_BUFFER_SIZE   4096u
 #define EXFAT_PATH_MAX             512u
 #define EXFAT_NAME_MAX             260u
@@ -19,10 +12,10 @@
 typedef struct {
     uint32_t first_cluster;
     uint64_t size;
-    bool     no_fat_chain;       
+    bool     no_fat_chain;
     bool     is_directory;
-    uint32_t dir_cluster;        
-    uint32_t dir_entry_offset;   
+    uint32_t dir_cluster;
+    uint32_t dir_entry_offset;
     uint8_t  secondary_count;
     char     name[EXFAT_NAME_MAX];
 } exFAT_FILE;
@@ -47,7 +40,3 @@ int32_t  exfat_readdir(int32_t handle, exFAT_DIRENT *out);
 int32_t  exfat_closedir(int32_t handle);
 
 void     exfat_list_root_files(void);
-
- 
-
-

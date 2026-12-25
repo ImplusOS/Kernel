@@ -18,8 +18,6 @@ void hal_io_delay(void);
 uint64_t hal_cpu_read_msr(uint32_t msr);
 void hal_cpu_write_msr(uint32_t msr, uint64_t value);
 void hal_cpu_get_id(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);
- 
-
 
 bool hal_cpu_random_u64(uint64_t *value_out);
 void hal_cpu_get_gdt_ptr(void *ptr);

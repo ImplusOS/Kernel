@@ -43,7 +43,6 @@ bool uhci_port_valid(uint32_t port);
 bool uhci_submit_control(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                          struct usb_device_request *req, void *data);
 
- 
 bool uhci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
                                  uint16_t max_packet_size,
                                  struct usb_device_request *req, void *data,

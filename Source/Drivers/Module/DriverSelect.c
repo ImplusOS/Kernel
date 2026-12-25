@@ -37,11 +37,6 @@ const driver_display_t *driver_select_pick_display_driver(void) {
         if (drv->set_framebuffer) {
             drv->set_framebuffer(&g_boot_framebuffer);
         }
-         
-
-
-
-
 
         if (drv->is_ready != NULL && drv->is_ready()) {
             return drv;

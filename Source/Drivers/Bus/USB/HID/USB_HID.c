@@ -29,9 +29,6 @@ static inline void irq_restore(uint64_t flags) { hal_cpu_restore_interrupts(flag
 #include "kernel/input_utils.h"
 
 #define USB_HID_QUEUE_SIZE 64
- 
-
-
 
 #define USB_HID_CTRL_TIMEOUT_MS 500u
 #define USB_HID_ENABLE_IDLE_PENDING_RECOVER 0u
@@ -71,9 +68,6 @@ static const uint16_t hid_to_ps2_set1[256] = {
     [0x65] = KEY_COMPOSE,
     [0x87] = KEY_RO, [0x88] = KEY_KATAKANAHIRAGANA, [0x89] = KEY_YEN,
     [0x8A] = KEY_HENKAN, [0x8B] = KEY_MUHENKAN,
-     
-
-
 
     [0xE0] = KEY_LEFTCTRL,  [0xE1] = KEY_LEFTSHIFT,
     [0xE2] = KEY_LEFTALT,   [0xE3] = KEY_LEFTMETA,
@@ -207,17 +201,12 @@ static void hid_mark_mouse_pending(void)
     g_usd_mouse.recover_armed = true;
 }
 
-
- 
-
-
-
 typedef struct {
-    bool     absolute;       
-    uint8_t  report_id;      
-    uint16_t report_bytes;   
-    uint16_t btn_bit[3];     
-    uint16_t x_bit, x_size;  
+    bool     absolute;
+    uint8_t  report_id;
+    uint16_t report_bytes;
+    uint16_t btn_bit[3];
+    uint16_t x_bit, x_size;
     uint16_t y_bit, y_size;
     uint16_t wheel_bit, wheel_size;
     int32_t  x_min, x_max, y_min, y_max;
@@ -259,9 +248,6 @@ static int32_t hid_item_sdata(const uint8_t *p, uint32_t size)
     return (int32_t)v;
 }
 
- 
-
-
 static bool hid_parse_pointer_layout(const uint8_t *d, uint32_t len,
                                      hid_pointer_layout_t *out)
 {
@@ -285,7 +271,7 @@ static bool hid_parse_pointer_layout(const uint8_t *d, uint32_t len,
 
     for (uint32_t pos = 0u; pos < len;) {
         uint8_t prefix = d[pos];
-        if (prefix == 0xFEu) {                    
+        if (prefix == 0xFEu) {
             if (pos + 2u >= len) break;
             pos += 3u + d[pos + 1u];
             continue;
@@ -298,7 +284,7 @@ static bool hid_parse_pointer_layout(const uint8_t *d, uint32_t len,
         const uint8_t *data = &d[pos + 1u];
         pos += 1u + size;
 
-        if (type == 1u) {                         
+        if (type == 1u) {
             switch (tag) {
             case 0x0: usage_page = hid_item_udata(data, size); break;
             case 0x1: logical_min = hid_item_sdata(data, size); break;
@@ -308,7 +294,7 @@ static bool hid_parse_pointer_layout(const uint8_t *d, uint32_t len,
             case 0x9: report_count = hid_item_udata(data, size); break;
             default: break;
             }
-        } else if (type == 2u) {                  
+        } else if (type == 2u) {
             uint32_t u = hid_item_udata(data, size);
             if (size < 4u) u |= usage_page << 16;
             if (tag == 0x0) {
@@ -318,8 +304,8 @@ static bool hid_parse_pointer_layout(const uint8_t *d, uint32_t len,
             } else if (tag == 0x2) {
                 usage_max = u; have_usage_range = true;
             }
-        } else if (type == 0u) {                  
-            if (tag == 0x8) {                     
+        } else if (type == 0u) {
+            if (tag == 0x8) {
                 uint32_t flags = hid_item_udata(data, size);
                 uint32_t slot = 0u;
                 while (slot < id_count && ids[slot] != report_id) ++slot;
@@ -370,7 +356,7 @@ static bool hid_parse_pointer_layout(const uint8_t *d, uint32_t len,
                 }
                 if (slot < id_count) bits[slot] += report_size * report_count;
             }
-             
+
             usage_count = 0u;
             have_usage_range = false;
             usage_min = usage_max = 0u;
@@ -412,7 +398,6 @@ static int32_t hid_get_signed(const uint8_t *r, uint32_t bit, uint32_t size)
     return (int32_t)v;
 }
 
- 
 static uint16_t hid_scale_abs(int32_t v, int32_t lo, int32_t hi)
 {
     if (hi <= lo) return 0u;
@@ -437,7 +422,7 @@ void usb_hid_init(void)
     g_usd_mouse.pending_started_ns = 0u;
     g_usd_mouse.recover_armed = false;
     hid_reset_mouse_recover_interval();
-    
+
     spinlock_init(&g_kbd_lock);
     spinlock_init(&g_mouse_lock);
 }
@@ -491,11 +476,10 @@ void usb_hid_add_mouse(uint8_t dev_addr, uint8_t interface,
     hid_pointer_layout_t layout;
     hid_layout_set_boot(&layout);
     if (boot_protocol) {
-         
+
         usb_submit_control_timeout(dev_addr, 0x21, 0x0B, 0, interface, 0, NULL,
                                    USB_HID_CTRL_TIMEOUT_MS);
     } else {
-         
 
         uint8_t rdesc[512];
         hid_zero(rdesc, (uint32_t)sizeof(rdesc));
@@ -589,7 +573,7 @@ static void push_kbd_event(uint16_t hid_keycode, uint8_t pressed, uint8_t modifi
 {
     uint64_t flags = irq_save_disable();
     spinlock_lock(&g_kbd_lock);
-    
+
     if (g_kbd_count >= USB_HID_QUEUE_SIZE) {
         spinlock_unlock(&g_kbd_lock);
         irq_restore(flags);
@@ -616,7 +600,7 @@ static void push_kbd_event(uint16_t hid_keycode, uint8_t pressed, uint8_t modifi
     g_kbd_queue[g_kbd_head] = evt;
     g_kbd_head = (g_kbd_head + 1) % USB_HID_QUEUE_SIZE;
     g_kbd_count++;
-    
+
     spinlock_unlock(&g_kbd_lock);
     irq_restore(flags);
 }
@@ -637,10 +621,6 @@ static void process_kbd_report(uint8_t *report)
     if (mods & 0x10) ps2_mods |= DRIVER_KBD_MOD_CTRL;
     if (mods & 0x04) ps2_mods |= DRIVER_KBD_MOD_ALT;
     if (mods & 0x40) ps2_mods |= DRIVER_KBD_MOD_ALT;
-
-     
-
-
 
     uint8_t mod_changes = (uint8_t)(mods ^ g_last_kbd_report[0]);
     for (uint8_t bit = 0u; bit < 8u; ++bit) {
@@ -685,7 +665,7 @@ static void poll_keyboard(void)
         }
 
         int event_code = usb_check_interrupt_event(g_usd_kbd.dev_addr, g_usd_kbd.ep_in);
-        
+
         if (event_code != 0) {
             if (event_code > 0) {
                 process_kbd_report((uint8_t *)g_usd_kbd.dma_buf);
@@ -721,7 +701,7 @@ static void process_mouse_report(uint8_t *report)
         }
         ++report;
     } else if (!l->absolute && (report[0] & 0xC0u) != 0u) {
-        return;    
+        return;
     }
 
     for (uint32_t i = 0u; i < 3u; ++i) {
@@ -850,15 +830,10 @@ void usb_hid_poll(void)
 
 int32_t usb_hid_read_keyboard(driver_keyboard_event_t *out_event)
 {
-     
-
-
-
-
 
     uint64_t flags = irq_save_disable();
     spinlock_lock(&g_kbd_lock);
-    
+
     if (g_kbd_count == 0) {
         spinlock_unlock(&g_kbd_lock);
         irq_restore(flags);
@@ -867,7 +842,7 @@ int32_t usb_hid_read_keyboard(driver_keyboard_event_t *out_event)
     *out_event = g_kbd_queue[g_kbd_tail];
     g_kbd_tail = (g_kbd_tail + 1) % USB_HID_QUEUE_SIZE;
     g_kbd_count--;
-    
+
     spinlock_unlock(&g_kbd_lock);
     irq_restore(flags);
     return 1;
@@ -875,21 +850,20 @@ int32_t usb_hid_read_keyboard(driver_keyboard_event_t *out_event)
 
 int32_t usb_hid_read_mouse(driver_mouse_event_t *out_event)
 {
-     
 
     uint64_t flags = irq_save_disable();
     spinlock_lock(&g_mouse_lock);
-    
+
     if (g_mouse_count == 0) {
         spinlock_unlock(&g_mouse_lock);
         irq_restore(flags);
         return 0;
     }
-    
+
     *out_event = g_mouse_queue[g_mouse_tail];
     g_mouse_tail = (g_mouse_tail + 1) % USB_HID_QUEUE_SIZE;
     g_mouse_count--;
-    
+
     spinlock_unlock(&g_mouse_lock);
     irq_restore(flags);
     return 1;
@@ -900,21 +874,21 @@ void usb_hid_drain_keyboard(driver_keyboard_event_t *tmp,
 {
     uint64_t flags = irq_save_disable();
     spinlock_lock(&g_kbd_lock);
-    
+
     while (g_kbd_count > 0) {
         *tmp = g_kbd_queue[g_kbd_tail];
         g_kbd_tail = (g_kbd_tail + 1) % USB_HID_QUEUE_SIZE;
         g_kbd_count--;
-        
+
         spinlock_unlock(&g_kbd_lock);
         irq_restore(flags);
-        
+
         if (forward) forward(tmp);
-        
+
         flags = irq_save_disable();
         spinlock_lock(&g_kbd_lock);
     }
-    
+
     spinlock_unlock(&g_kbd_lock);
     irq_restore(flags);
 }
@@ -924,21 +898,21 @@ void usb_hid_drain_mouse(driver_mouse_event_t *tmp,
 {
     uint64_t flags = irq_save_disable();
     spinlock_lock(&g_mouse_lock);
-    
+
     while (g_mouse_count > 0) {
         *tmp = g_mouse_queue[g_mouse_tail];
         g_mouse_tail = (g_mouse_tail + 1) % USB_HID_QUEUE_SIZE;
         g_mouse_count--;
-        
+
         spinlock_unlock(&g_mouse_lock);
         irq_restore(flags);
-        
+
         if (forward) forward(tmp);
-        
+
         flags = irq_save_disable();
         spinlock_lock(&g_mouse_lock);
     }
-    
+
     spinlock_unlock(&g_mouse_lock);
     irq_restore(flags);
 }

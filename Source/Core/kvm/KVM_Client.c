@@ -28,7 +28,7 @@ void kvm_client_init(void) {
 
 int64_t kvm_client_open(void) {
     if (!g_kvm_init_done) kvm_client_init();
-    
+
     spinlock_lock(&g_kvm_lock);
     for (int i = 0; i < KVM_MAX_VMS; i++) {
         if (!g_vms[i].used) {
@@ -40,7 +40,7 @@ int64_t kvm_client_open(void) {
         }
     }
     spinlock_unlock(&g_kvm_lock);
-    return -12;  
+    return -12;
 }
 
 static kvm_vm_t *get_vm_by_fd(int32_t fd) {
@@ -57,10 +57,10 @@ int64_t kvm_client_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
     kvm_vm_t *vm = get_vm_by_fd(fd);
     if (!vm) {
         spinlock_unlock(&g_kvm_lock);
-        return -9;  
+        return -9;
     }
 
-    int64_t ret = -22;  
+    int64_t ret = -22;
 
     switch (request) {
         case KVM_CREATE_VM: {
@@ -130,7 +130,7 @@ int64_t kvm_client_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
             if (vcpu_id < KVM_MAX_VCPUS && vm->vcpus[vcpu_id].active) {
                 spinlock_unlock(&g_kvm_lock);
                 ret = vmx_vcpu_run(&vm->vcpus[vcpu_id]);
-                return ret; 
+                return ret;
             }
             break;
         }
@@ -162,7 +162,7 @@ void *kvm_client_mmap(int32_t fd, uint64_t offset, uint64_t size) {
     spinlock_lock(&g_kvm_lock);
     kvm_vm_t *vm = get_vm_by_fd(fd);
     void *ret = NULL;
-    
+
     uint32_t vcpu_id = (uint32_t)offset;
     if (vm && vcpu_id < KVM_MAX_VCPUS && vm->vcpus[vcpu_id].active) {
         void *run_page = vm->vcpus[vcpu_id].run;
@@ -174,7 +174,7 @@ void *kvm_client_mmap(int32_t fd, uint64_t offset, uint64_t size) {
             ret = run_page;
         }
     }
-    
+
     spinlock_unlock(&g_kvm_lock);
     return ret;
 }

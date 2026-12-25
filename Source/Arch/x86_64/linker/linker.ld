@@ -6,7 +6,7 @@ SECTIONS
     . = 0x01800000;
 
     _kernel_start = .;
-    
+
     .text :
     {
         *(.text .text.*)

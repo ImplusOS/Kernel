@@ -223,7 +223,7 @@ bool debugger_display_init(void)
 
     g_debugger.cursor_x = 0;
     g_debugger.cursor_y = 0;
-    g_debugger.framebuffer_base = 0; 
+    g_debugger.framebuffer_base = 0;
     g_debugger.initialized = true;
     serial_set_screen_mirror(debug_putchar);
 

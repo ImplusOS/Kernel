@@ -6,7 +6,6 @@
 
 #define UART0_BASE 0x09000000UL
 
- 
 #define UART_REG(off) ((volatile void *)(uintptr_t)(UART0_BASE + (off)))
 #define UART_DR   0x00u
 #define UART_FR   0x18u

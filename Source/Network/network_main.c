@@ -14,11 +14,6 @@
 static int g_network_ready = 0;
 static uint32_t g_timer_ticks_for_aging = 0u;
 
- 
-
-
-
-
 static bool g_link_was_up = false;
 static volatile uint32_t g_link_generation = 0u;
 
@@ -27,10 +22,6 @@ bool network_stack_init(void)
     if (g_network_ready != 0) {
         return true;
     }
-
-     
-
-
 
     if (!network_builtin_drivers_init_all()) {
         return false;
@@ -46,17 +37,9 @@ bool network_stack_is_ready(void)
     return g_network_ready != 0;
 }
 
- 
-
-
-
-
-
-
-
 static volatile uint32_t g_poll_busy = 0u;
 static volatile uint32_t g_poll_again = 0u;
- 
+
 static volatile uint64_t g_poll_last_ns = 0u;
 
 static void network_stack_receive(bool nic)
@@ -68,7 +51,6 @@ static void network_stack_receive(bool nic)
     for (;; nic = true) {
         if (__atomic_exchange_n(&g_poll_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
             __atomic_store_n(&g_poll_again, 1u, __ATOMIC_SEQ_CST);
-             
 
             if (__atomic_load_n(&g_poll_busy, __ATOMIC_SEQ_CST) != 0u) {
                 return;
@@ -104,14 +86,7 @@ void network_stack_deliver_loopback(void)
     }
 }
 
- 
-
-
-
-
-
-
-#define NETWORK_SYSCALL_POLL_NS 100000ULL  
+#define NETWORK_SYSCALL_POLL_NS 100000ULL
 
 bool network_stack_poll_due(void)
 {

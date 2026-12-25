@@ -1,38 +1,20 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifdef IMPLUS_DRIVER_MODULE
 
 #include "IG9_Private.h"
 
- 
 #define IG9_GGTT_PRIVATE_ENTRIES 16384u
 #define IG9_GGTT_MAX_MAPPINGS    64u
 
 typedef struct {
     bool used;
-    uint32_t slot_first;     
-    uint32_t slot_count;     
-    uint32_t first_entry;    
+    uint32_t slot_first;
+    uint32_t slot_count;
+    uint32_t first_entry;
     uint32_t pages;
 } ig9_ggtt_mapping_t;
 
 static uint32_t s_entries = 0u;
-static uint32_t s_ggtt_offset = 0u;             
+static uint32_t s_ggtt_offset = 0u;
 static uint32_t s_private_first = 0u;
 static uint64_t s_empty_pte = 0u;
 static bool s_ready = false;
@@ -62,8 +44,6 @@ static void ig9_ggtt_write_pte(uint32_t index, uint64_t pte)
         return;
     }
     uint32_t off = s_ggtt_offset + index * IG9_GGTT_PTE_BYTES;
-     
-
 
     ig9_write32(off + 4u, (uint32_t)(pte >> 32));
     ig9_write32(off, (uint32_t)pte);
@@ -88,7 +68,6 @@ static uint32_t ig9_read_ggms(void)
         return ggms;
     }
 
-     
     const driver_binary_t *api = g_ig9_api;
     if (api->pci.get_device_count == NULL || api->pci.get_device == NULL ||
         api->pci.read_config == NULL) {
@@ -127,7 +106,7 @@ bool ig9_ggtt_init(void)
     uint64_t table_bytes = (uint64_t)(1u << ggms) * 1024u * 1024u;
     uint64_t window = g_ig9_bars.mmio_size / 2u;
     if (table_bytes > window) {
-         
+
         table_bytes = window;
     }
     uint32_t entries = (uint32_t)(table_bytes / IG9_GGTT_PTE_BYTES);
@@ -138,8 +117,6 @@ bool ig9_ggtt_init(void)
     s_ggtt_offset = (uint32_t)window;
     s_entries = entries;
     s_private_first = entries - IG9_GGTT_PRIVATE_ENTRIES;
-
-     
 
     uint64_t last = ig9_ggtt_read_pte(entries - 1u);
     s_empty_pte = 0u;
@@ -276,7 +253,6 @@ bool ig9_ggtt_map(const void *virt, uint64_t phys, uint64_t bytes,
     uint32_t pages = (uint32_t)((bytes + IG9_PAGE_BYTES - 1u) / IG9_PAGE_BYTES);
     uint32_t needed = pages + 2u;
 
-     
     for (uint32_t i = 0; i < pages; ++i) {
         uint64_t p = ig9_page_phys(virt, phys, i);
         if (p == 0u || (p & (IG9_PAGE_BYTES - 1u)) != 0u ||
@@ -333,7 +309,7 @@ bool ig9_ggtt_map(const void *virt, uint64_t phys, uint64_t bytes,
             ig9_ggtt_write_pte(first_entry + i, s_empty_pte);
         }
         ig9_ggtt_invalidate();
-         
+
         ig9_slots_set(slot_first, needed, true);
         ig9_spin_unlock(&s_lock);
         return false;
@@ -384,4 +360,4 @@ bool ig9_ggtt_unmap(uint32_t ggtt)
     return false;
 }
 
-#endif  
+#endif

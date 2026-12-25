@@ -12,10 +12,6 @@
 #define ETHERNET_MAX_HANDLERS 8u
 #define ETHERNET_MAX_FRAME_BYTES 1600u
 #define ETHERNET_RX_QUEUE_SIZE 64u
- 
-
-
-
 
 #define ETHERNET_POLL_MAX_BATCHES 16u
 
@@ -37,7 +33,6 @@ static ethernet_rx_frame_t g_rx_queue[ETHERNET_RX_QUEUE_SIZE];
 static uint32_t g_rx_head = 0;
 static uint32_t g_rx_tail = 0;
 static uint32_t g_rx_count = 0;
- 
 
 static uint32_t g_rx_delivered = 0;
 

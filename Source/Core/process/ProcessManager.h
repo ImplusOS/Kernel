@@ -4,17 +4,6 @@
 #include <stdint.h>
 #include "kernel/config.h"
 
- 
-
-
-
-
-
-
-
-
-
-
 #define USER_FOREIGN_BASE 0x0000000000001000ULL
 
 #define USER_CODE_BASE    0x0000004000000000ULL
@@ -25,14 +14,6 @@
 #define USER_STACK_BASE   (USER_STACK_TOP - USER_STACK_SIZE)
 #define USER_HEAP_LIMIT   USER_STACK_BASE
 
- 
-
-
-
-
-
-
-
 #define USER_DISPLAY_FB_BASE  USER_STACK_TOP
 #if defined(PLATFORM_ARM64)
 #define USER_DISPLAY_FB_LIMIT 0x0000008000000000ULL
@@ -40,35 +21,10 @@
 #define USER_DISPLAY_FB_LIMIT (USER_STACK_TOP + 0x40000000ULL)
 #endif
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
- 
-
-
-
-
 #define USER_BRK_WINDOW_SIZE (8ULL * 1024ULL * 1024ULL * 1024ULL)
 
 #define USER_MMAP_BASE    0x0000010000000000ULL
 #define USER_MMAP_LIMIT   0x0000100000000000ULL
- 
-
-
-
-
-
-
 
 #if defined(PLATFORM_ARM64)
 #define USER_MMAP_FIXED_LIMIT 0x0000800000000000ULL
@@ -92,17 +48,6 @@
 #error "Invalid user mmap range"
 #endif
 
- 
-
-
-
-
-
-
-
-
-
-
 #ifndef PROCESS_ABI_IMPLUS
 #define PROCESS_ABI_IMPLUS      0
 #endif
@@ -117,21 +62,6 @@ static inline int process_abi_is_linux(uint8_t mode)
 }
 #define PROCESS_ABI_IS_LINUX(m) process_abi_is_linux((uint8_t)(m))
 #define PROCESS_ABI_IS_COMPAT32(m) ((m) == PROCESS_ABI_LINUX_I386)
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #define USER32_WINDOW_BASE   OS_CONFIG_LINUX_I386_WINDOW_BASE
 #define USER32_WINDOW_SIZE   OS_CONFIG_LINUX_I386_WINDOW_SIZE
@@ -155,15 +85,10 @@ static inline int process_abi_is_linux(uint8_t mode)
     ((OS_CONFIG_LINUX_I386_WINDOW_SIZE & 0x1FFFFFULL) != 0) || \
     ((OS_CONFIG_LINUX_I386_WINDOW_BASE & 0x1FFFFFULL) != 0) || \
     (OS_CONFIG_LINUX_I386_WINDOW_BASE + OS_CONFIG_LINUX_I386_WINDOW_SIZE > 0x80000000ULL)
- 
 
 #error "OS_CONFIG_LINUX_I386_WINDOW_*: 2 MiB aligned, >= 64 MiB, below 2 GiB"
 #endif
 #endif
-
- 
-
-
 
 #define USER_ARM64_SIGPAGE   USER_CODE_LIMIT
 
@@ -213,17 +138,15 @@ typedef struct {
     uint64_t display_bytes;
     uint64_t memory_usage;
     uint64_t page_fault_count;
-     
-
 
     int32_t  owner_pid;
     uint8_t  is_thread;
-    uint8_t  priority;            
-    uint8_t  abi_mode;            
+    uint8_t  priority;
+    uint8_t  abi_mode;
     uint8_t  reserved2;
-    uint64_t disk_read_bytes;     
+    uint64_t disk_read_bytes;
     uint64_t disk_write_bytes;
-    uint64_t gpu_3d_ns;           
+    uint64_t gpu_3d_ns;
     uint64_t gpu_copy_ns;
 } process_perf_info_t;
 
@@ -243,17 +166,6 @@ int32_t process_create_thread(uint64_t entry,
                               uint64_t arg2,
                               uint64_t arg3,
                               uint64_t arg4);
- 
-
-
-
-
-
-
-
-
-
-
 
 int32_t process_create_thread_ex(uint64_t entry,
                                  uint64_t arg1,
@@ -266,33 +178,25 @@ int32_t process_create_thread_ex(uint64_t entry,
 int32_t process_spawn_user_elf(const char *path);
 int32_t process_spawn_user_elf_with_arg(const char *path,
                                         const char *launch_argument);
- 
-
-
-
 
 int32_t process_spawn_user_elf_with_env(const char *path,
                                         const char *launch_argument,
                                         const char *const *user_envp);
- 
-
 
 typedef void (*process_lifecycle_hook_t)(int32_t pid, int32_t other);
 void process_register_lifecycle_hooks(process_lifecycle_hook_t on_fork,
                                       process_lifecycle_hook_t on_exit);
 int32_t process_fork(void);
 int32_t process_fork_with_stack(uint64_t child_user_rsp);
-#define PROCESS_FORK_NEWPID   0x1u   
-#define PROCESS_FORK_SHARE_FS 0x2u   
-#define PROCESS_FORK_NEWUSER  0x4u   
+#define PROCESS_FORK_NEWPID   0x1u
+#define PROCESS_FORK_SHARE_FS 0x2u
+#define PROCESS_FORK_NEWUSER  0x4u
 int32_t process_fork_ex(uint64_t child_user_rsp, uint32_t opts);
- 
-
 
 int32_t process_fork_ex_tid(uint64_t child_user_rsp, uint32_t opts,
                             uint64_t child_settid, uint64_t child_cleartid);
 void process_retire_current_thread(void);
- 
+
 int process_fork_hold_acquire(void);
 void process_fork_hold_release(void);
 int32_t process_execve(const char *path, const char *const *argv,
@@ -301,7 +205,6 @@ int32_t process_copy_launch_argument(char *out, uint32_t capacity);
 int32_t process_copy_exe_path(char *out, uint32_t capacity);
 int32_t process_copy_launch_argument_of(int32_t pid, char *out, uint32_t capacity);
 int32_t process_copy_exe_path_of(int32_t pid, char *out, uint32_t capacity);
- 
 
 int32_t process_debug_name_state_of(int32_t pid, char *out, uint32_t capacity);
 void process_exit_current_with_status(int32_t exit_status);
@@ -326,8 +229,6 @@ int process_set_robust_list(uint64_t head, uint64_t length);
 int process_rseq_register(uint64_t area, uint32_t sig);
 int process_rseq_unregister(void);
 uint64_t process_get_current_rseq_area(void);
- 
-
 
 uint64_t process_take_current_write_progress(uint64_t key);
 void process_set_current_write_progress(uint64_t key, uint64_t done);
@@ -346,18 +247,12 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
 uint64_t process_schedule_after_exit(uint64_t *next_user_rsp_out);
 int process_user_buffer_is_valid(const void *ptr, uint64_t len);
 
- 
-
-
 int process_user_buffer_is_writable(const void *ptr, uint64_t len);
- 
-
 
 int process_user_break_cow(const void *ptr, uint64_t len);
 int process_user_cstring_length(const char *str, uint64_t max_len, uint64_t *len_out);
 void *process_user_alloc(uint64_t size);
 uint64_t process_get_heap_cursor(void);
- 
 
 uint64_t process_get_brk(void);
 int process_set_brk(uint64_t addr);
@@ -366,16 +261,9 @@ void process_set_thread_user_rsp(int32_t tid, uint64_t user_rsp);
 int process_user_free(void *ptr);
 void *process_user_mmap(uint64_t length, uint64_t flags);
 
- 
-
-
-
 void *process_user_reserve(uint64_t length);
- 
-
 
 int process_user_arena_fixed(uint64_t addr, uint64_t length, int noreplace);
- 
 
 void process_user_arena_released(int32_t pid, uint64_t start, uint64_t end);
 int   process_user_addr_in_mmap_arena(uint64_t addr, uint64_t length);
@@ -393,19 +281,14 @@ int process_sigaltstack(uint64_t new_sp, uint64_t new_size, uint32_t new_flags,
                         int has_new, uint64_t *old_sp_out,
                         uint64_t *old_size_out, uint32_t *old_flags_out);
 int64_t process_signal_rt_sigreturn(uint64_t saved_rsp);
- 
-
-
 
 int64_t process_signal_sigreturn_compat32(uint64_t saved_rsp, int rt);
 int64_t process_signal_rt_sigreturn_arm64(uint64_t saved_rsp);
 
- 
-
 int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
                                     int has_tls, uint64_t tls_value,
                                     const uint64_t *compat_tls);
- 
+
 void process_compat32_note_syscall_entry(uint64_t ecx);
 int  process_compat32_get_tls(uint64_t out[3]);
 int  process_compat32_set_tls(const uint64_t desc[3]);
@@ -416,17 +299,12 @@ int process_signal_deliver_fault_now(int32_t pid, int32_t signum,
                                      uint64_t fault_addr,
                                      uint64_t *kernel_regs,
                                      uint64_t *cpu_frame);
- 
-
-
 
 int process_signal_deliver_trap_now(int32_t pid, int32_t signum,
                                     int32_t si_code, uint64_t si_addr,
                                     uint64_t trapno,
                                     uint64_t *kernel_regs,
                                     uint64_t *cpu_frame);
- 
-
 
 void process_preempt_from_user_irq(uint64_t *isr_regs);
 #endif
@@ -434,7 +312,7 @@ uint64_t process_signal_get_mask(void);
 int process_signal_set_mask(uint64_t mask);
 int process_signal_deliver(int32_t pid, int32_t signum);
 int process_signal_deliver_group(int32_t pid, int32_t signum);
- 
+
 int process_set_pdeath_signal(int32_t signum);
 int32_t process_get_pdeath_signal(void);
 int process_signal_deliver_pgrp(int32_t pid, int32_t signum);
@@ -453,34 +331,27 @@ int process_set_current_name(const char *name, uint32_t max_len);
 int process_get_current_name(char *out, uint32_t capacity);
 int process_set_current_cwd(const char *cwd);
 int process_get_current_cwd(char *out, uint32_t capacity);
- 
 
 int process_set_current_root(const char *root);
 int process_get_current_root(char *out, uint32_t capacity);
- 
+
 int process_set_fs_share(int32_t child_pid, int32_t partner_pid);
- 
 
 void process_mark_pidns_init(int32_t pid);
- 
+
 int process_get_credentials(int32_t pid, uint32_t *uid, uint32_t *gid);
 int process_set_current_credentials(uint32_t uid, uint32_t gid);
 int process_get_saved_credentials(int32_t pid, uint32_t *suid, uint32_t *sgid);
 int process_linux_set_ids(bool is_uid, uint32_t r, uint32_t e, uint32_t s, bool is_setuid);
- 
+
 void process_enter_userns(void);
 int32_t process_pid_as_seen_by_current(int32_t real);
- 
 
 int process_set_rt_policy(int32_t tid, uint8_t policy, uint8_t priority);
 int process_get_rt_policy(int32_t tid, uint8_t *policy, uint8_t *priority);
 int32_t process_pid_from_current_view(int32_t seen);
 int process_current_is_pidns_init(void);
 int32_t process_waitpid(int32_t pid, int32_t *status_out, int32_t options);
- 
-
-
-
 
 int32_t process_waitpid_ex(int32_t pid, int32_t *status_out, int32_t options,
                            int32_t *term_signal_out);
@@ -501,9 +372,6 @@ void process_debug_dump_current(void);
 void process_debug_dump_pid(int32_t pid);
 int32_t current_pid_get(void);
 int process_is_alive(int32_t pid);
- 
-
-
 
 int process_sleep_current_ms(uint64_t ms);
 int process_block_current(void);
@@ -513,28 +381,21 @@ int32_t process_terminate(int32_t pid);
 int32_t process_get_full_info(int32_t pid, void *info_out);
 int32_t process_get_perf_info(int32_t pid, process_perf_info_t *info_out);
 
- 
-
-
-
-
-
 void process_debug_memory_report(const char *why, int force);
 int32_t process_get_capacity(void);
 int32_t process_count_threads(int32_t owner_pid);
- 
 
 int32_t process_next_thread_of(int32_t owner_pid, int32_t after);
 int32_t process_next_live_pid(int32_t after);
 void process_perf_note_syscall(int32_t pid);
-void process_debug_note_syscall(int32_t pid, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3);  
-void process_debug_task_report(void);  
+void process_debug_note_syscall(int32_t pid, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3);
+void process_debug_task_report(void);
 void process_perf_note_ipc_send(int32_t pid);
 void process_perf_note_ipc_recv(int32_t pid);
 void process_perf_note_display(int32_t pid, uint32_t rect_count, uint64_t bytes);
- 
+
 void process_perf_note_disk(int32_t pid, bool write, uint64_t bytes);
- 
+
 #define PROCESS_GPU_ENGINE_3D   0u
 #define PROCESS_GPU_ENGINE_COPY 1u
 void process_perf_note_gpu(int32_t pid, uint32_t engine, uint64_t busy_ns);

@@ -20,19 +20,15 @@ import zlib
 ALIGN = 1 << 20
 LINUX_FS = uuid.UUID("0FC63DAF-8483-4772-8E79-3D69D8477DE4")
 
-
 def round_up(x, a):
     return (x + a - 1) // a * a
-
 
 def write_at(f, offset, data):
     f.seek(offset)
     f.write(data)
 
-
 def mbr_entry(ptype, lba, count):
     return struct.pack("<B3sB3sII", 0, b"\0\0\0", ptype, b"\0\0\0", lba, count)
-
 
 def build_gpt(out, ss, images):
     entries_bytes = 128 * 128
@@ -77,7 +73,6 @@ def build_gpt(out, ss, images):
         write_at(f, 0, mbr)
     return [(off, os.path.getsize(img)) for off, _, img in parts]
 
-
 def build_mbr(out, ss, images, logical):
     parts = []
     pos = ALIGN
@@ -89,7 +84,7 @@ def build_mbr(out, ss, images, logical):
         pos = round_up(pos + size, ALIGN)
     ext_start = pos
     for img in logicals:
-        pos += ALIGN    # room for the EBR in front of each logical partition
+        pos += ALIGN
         size = round_up(os.path.getsize(img), ss)
         parts.append(("l", pos, size, img))
         pos = round_up(pos + size, ALIGN)
@@ -122,7 +117,6 @@ def build_mbr(out, ss, images, logical):
         write_at(f, 0, mbr)
     return [(off, os.path.getsize(img)) for _, off, _, img in parts]
 
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
@@ -137,7 +131,6 @@ def main():
         parts = build_mbr(a.out, a.sector, a.images, a.logical)
     for off, size in parts:
         print(off, size)
-
 
 if __name__ == "__main__":
     main()

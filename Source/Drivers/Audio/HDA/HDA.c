@@ -5,16 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
- 
-
-
-
-
-
 #define HDA_ENTRY_BYTES  2048u
 #define HDA_RING_ENTRIES 16u
 #define HDA_RING_BYTES   (HDA_ENTRY_BYTES * HDA_RING_ENTRIES)
- 
+
 #define HDA_RING_GUARD   HDA_ENTRY_BYTES
 #define HDA_PERIOD_BYTES HDA_ENTRY_BYTES
 #define HDA_PERIOD_COUNT HDA_RING_ENTRIES
@@ -39,16 +33,11 @@ static uint64_t g_buffer_phys;
 static bool g_ready;
 static bool g_open;
 
- 
-
-
-
 static uint16_t rd16(uint32_t off) { return mmio_read16(g_regs + off); }
 static uint32_t rd32(uint32_t off) { return mmio_read32(g_regs + off); }
 static void wr16(uint32_t off, uint16_t v) { mmio_write16(g_regs + off, v); }
 static void wr32(uint32_t off, uint32_t v) { mmio_write32(g_regs + off, v); }
 
- 
 static uint8_t sd_rd8(uint32_t off) { return mmio_read8(g_stream + off); }
 static uint32_t sd_rd32(uint32_t off) { return mmio_read32(g_stream + off); }
 static void sd_wr8(uint32_t off, uint8_t v) { mmio_write8(g_stream + off, v); }
@@ -136,10 +125,6 @@ static bool hda_verb(uint8_t node, uint16_t verb, uint16_t payload,
     return true;
 }
 
- 
-
-
-
 static bool hda_find(void)
 {
     uint32_t count = g_api->pci.get_device_count();
@@ -223,11 +208,10 @@ static bool hda_info(driver_audio_info_t *info)
     return true;
 }
 
- 
 static bool     g_running;
-static uint64_t g_written;     
-static uint64_t g_played;      
-static uint32_t g_last_lpib;   
+static uint64_t g_written;
+static uint64_t g_played;
+static uint32_t g_last_lpib;
 
 static uint32_t hda_lpib(void)
 {
@@ -246,9 +230,6 @@ static void hda_ring_zero(uint64_t from_abs, uint64_t to_abs)
     }
 }
 
- 
-
-
 static void hda_update(void)
 {
     if (!g_running) return;
@@ -260,7 +241,6 @@ static void hda_update(void)
     g_played += delta;
     hda_ring_zero(before, g_played);
     if (g_played > g_written) {
-         
 
         g_written = g_played;
     }
@@ -282,16 +262,16 @@ static bool hda_program_stream(void)
         g_bdl[i].address_low = (uint32_t)address;
         g_bdl[i].address_high = (uint32_t)(address >> 32u);
         g_bdl[i].length = HDA_ENTRY_BYTES;
-        g_bdl[i].flags = 0u;  
+        g_bdl[i].flags = 0u;
     }
     g_api->mem.memset(g_buffer, 0, HDA_RING_BYTES);
     __sync_synchronize();
-    sd_wr32(0x18u, (uint32_t)g_bdl_phys);                    
-    sd_wr32(0x1Cu, (uint32_t)(g_bdl_phys >> 32u));           
-    sd_wr32(0x08u, HDA_RING_BYTES);                          
-    sd_wr16(0x0Cu, (uint16_t)(HDA_RING_ENTRIES - 1u));       
-    sd_wr16(0x12u, 0x0011u);  
-    sd_wr8(0x03u, 0x1Cu);     
+    sd_wr32(0x18u, (uint32_t)g_bdl_phys);
+    sd_wr32(0x1Cu, (uint32_t)(g_bdl_phys >> 32u));
+    sd_wr32(0x08u, HDA_RING_BYTES);
+    sd_wr16(0x0Cu, (uint16_t)(HDA_RING_ENTRIES - 1u));
+    sd_wr16(0x12u, 0x0011u);
+    sd_wr8(0x03u, 0x1Cu);
     hda_run(false);
     g_running = false;
     g_written = 0u;
@@ -304,8 +284,8 @@ static bool hda_open(void)
 {
     if (!g_ready || g_open) return false;
     if (!hda_program_stream()) return false;
-    (void)hda_verb(2u, 0x706u, 0x10u, NULL);   
-    (void)hda_verb(2u, 0x200u, 0x11u, NULL);   
+    (void)hda_verb(2u, 0x706u, 0x10u, NULL);
+    (void)hda_verb(2u, 0x200u, 0x11u, NULL);
     g_open = true;
     return true;
 }
@@ -361,11 +341,9 @@ static void hda_stream_stop(void)
     if (!g_open) return;
     hda_run(false);
     g_running = false;
-     
+
     (void)hda_program_stream();
 }
-
- 
 
 static int64_t hda_write(const void *pcm, uint64_t bytes)
 {

@@ -13,12 +13,6 @@
 #include "Core/usercopy/Usercopy.h"
 #include "Drivers/Module/Evdev_Client.h"
 
- 
-
-
-
-
-
 typedef enum {
     DEVFS_KIND_NULL = 0,
     DEVFS_KIND_ZERO,
@@ -26,36 +20,25 @@ typedef enum {
     DEVFS_KIND_URANDOM,
     DEVFS_KIND_RANDOM,
     DEVFS_KIND_TTY,
-     
 
-    DEVFS_KIND_DRM_CARD,       
-    DEVFS_KIND_DRM_RENDER,     
-    DEVFS_KIND_INPUT_EVENT0,   
-    DEVFS_KIND_INPUT_EVENT1,   
-     
+    DEVFS_KIND_DRM_CARD,
+    DEVFS_KIND_DRM_RENDER,
+    DEVFS_KIND_INPUT_EVENT0,
+    DEVFS_KIND_INPUT_EVENT1,
 
+    DEVFS_KIND_PTMX,
+    DEVFS_KIND_PTS,
 
-    DEVFS_KIND_PTMX,           
-    DEVFS_KIND_PTS,            
-     
-
-    DEVFS_KIND_KMSG,           
-    DEVFS_KIND_APPLOG,         
-    DEVFS_KIND_SND_CTL,        
-    DEVFS_KIND_SND_PCM,        
-     
-
-
+    DEVFS_KIND_KMSG,
+    DEVFS_KIND_APPLOG,
+    DEVFS_KIND_SND_CTL,
+    DEVFS_KIND_SND_PCM,
 
     DEVFS_KIND_DRM_PRIME,
-     
 
     DEVFS_KIND_DRM_SYNC,
     DEVFS_KIND_COUNT
 } devfs_kind_t;
-
- 
-
 
 #define DEVFS_KIND_MASK   0xFFu
 #define DEVFS_INDEX_SHIFT 8u
@@ -95,7 +78,7 @@ static void devfs_set_pty_index(vfs_file_t *file, devfs_kind_t kind,
 }
 
 typedef struct {
-    const char *name;  
+    const char *name;
     devfs_kind_t kind;
     uint32_t size;
     uint8_t is_char_device;
@@ -103,7 +86,6 @@ typedef struct {
 
 #define DEVFS_STREAM_SIZE (64u * 1024u * 1024u)
 
- 
 #define DEVFS_O_NOCTTY 0x0100u
 
 static const devfs_entry_t g_devfs_entries[] = {
@@ -144,17 +126,12 @@ static void devfs_fill_random(uint8_t *buffer, uint32_t length)
     kernel_random_bytes(buffer, length);
 }
 
- 
-
-
 static const devfs_entry_t g_devfs_pts_entry = {
     "/dev/pts", DEVFS_KIND_PTS, 0u, 1u
 };
 
 static bool devfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
-     
-
 
     int32_t pty_index = pty_index_from_path(path);
     if (pty_index >= 0) {
@@ -173,9 +150,6 @@ static bool devfs_vfs_find_file(const char *path, vfs_file_t *out_file)
         return false;
     }
 
-     
-
-
     if (entry->kind == DEVFS_KIND_TTY) {
         int32_t ctty = pty_ctty_index_for_current();
         if (ctty >= 0) {
@@ -193,39 +167,13 @@ static bool devfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     return true;
 }
 
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define DEVFS_KMSG_MAX_READERS 8u
 #define DEVFS_KMSG_POLL_MS     20u
 #define DEVFS_KMSG_BACKLOG_BYTES 4096u
 
 typedef struct {
     uint8_t  used;
-    uint8_t  applog;    
+    uint8_t  applog;
     uint64_t cursor;
 } devfs_kmsg_reader_t;
 
@@ -237,12 +185,6 @@ static int32_t devfs_kmsg_open(uint8_t applog)
         if (!g_kmsg_readers[i].used) {
             g_kmsg_readers[i].used = 1u;
             g_kmsg_readers[i].applog = applog;
-             
-
-
-
-
-
 
             uint64_t total = applog ? serial_applog_total() : serial_log_total();
             g_kmsg_readers[i].cursor =
@@ -273,7 +215,7 @@ static int64_t devfs_kmsg_read(int32_t index, uint8_t *user_buffer,
 {
     if (index < 0 || (uint32_t)index >= DEVFS_KMSG_MAX_READERS ||
         !g_kmsg_readers[index].used) {
-        return -9;  
+        return -9;
     }
     if (length == 0u) {
         return 0;
@@ -288,15 +230,15 @@ static int64_t devfs_kmsg_read(int32_t index, uint8_t *user_buffer,
             : serial_read_log(&g_kmsg_readers[index].cursor, staged, want);
         if (got > 0u) {
             if (copy_to_user(user_buffer, staged, got) != 0u) {
-                return -14;  
+                return -14;
             }
             return (int64_t)got;
         }
         if (nonblock != 0u) {
-            return -11;  
+            return -11;
         }
         if (devfs_kmsg_signal_is_pending()) {
-            return -4;  
+            return -4;
         }
         (void)process_sleep_current_ms(DEVFS_KMSG_POLL_MS);
     }
@@ -306,19 +248,16 @@ static uint32_t devfs_kmsg_poll(int32_t index, uint32_t events)
 {
     if (index < 0 || (uint32_t)index >= DEVFS_KMSG_MAX_READERS ||
         !g_kmsg_readers[index].used) {
-        return 0x20u;  
+        return 0x20u;
     }
     uint64_t total = g_kmsg_readers[index].applog ? serial_applog_total()
                                                   : serial_log_total();
     uint32_t revents = 0u;
     if (g_kmsg_readers[index].cursor < total) {
-        revents |= (events & 0x1u);  
+        revents |= (events & 0x1u);
     }
     return revents;
 }
-
- 
-
 
 static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
 {
@@ -336,9 +275,6 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             if (index < 0 || pty_slave_acquire(index) < 0) {
                 return false;
             }
-             
-
-
 
             if ((flags & DEVFS_O_NOCTTY) == 0u &&
                 pty_ctty_index_for_current() < 0) {
@@ -351,13 +287,11 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             devfs_kind_t k = devfs_kind_of(file);
             int32_t index = devfs_kmsg_open(k == DEVFS_KIND_APPLOG ? 1u : 0u);
             if (index < 0) {
-                return false;  
+                return false;
             }
             devfs_set_pty_index(file, k, index);
             return true;
         }
-         
-
 
         case DEVFS_KIND_SND_CTL:
             return alsa_ctl_open() == 0;
@@ -370,8 +304,6 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             return true;
         }
         case DEVFS_KIND_DRM_RENDER: {
-             
-
 
             int32_t slot = drm_render_open();
             if (slot < 0) {
@@ -381,8 +313,6 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             return true;
         }
         case DEVFS_KIND_DRM_CARD: {
-             
-
 
             int32_t slot = drm_render_open();
             devfs_set_pty_index(file, DEVFS_KIND_DRM_CARD, slot);
@@ -403,7 +333,7 @@ static bool devfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
     devfs_kind_t kind = devfs_kind_of(file);
     switch (kind) {
         case DEVFS_KIND_NULL:
-            return true;  
+            return true;
         case DEVFS_KIND_ZERO:
         case DEVFS_KIND_FULL:
             memset(buffer, 0, size);
@@ -413,7 +343,7 @@ static bool devfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
             devfs_fill_random(buffer, size);
             return true;
         case DEVFS_KIND_TTY:
-            return true;  
+            return true;
         default:
             return false;
     }
@@ -431,7 +361,7 @@ static int64_t devfs_vfs_dev_write(vfs_file_t *file, const uint8_t *buffer,
         return pty_write(devfs_pty_index_of(file), kind == DEVFS_KIND_PTMX,
                          buffer, length, nonblock);
     }
-     
+
     return devfs_vfs_write_at(file, 0u, buffer, (uint32_t)length) ?
         (int64_t)length : -5;
 }
@@ -449,15 +379,11 @@ static bool devfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
         case DEVFS_KIND_ZERO:
         case DEVFS_KIND_URANDOM:
         case DEVFS_KIND_RANDOM:
-            return true;  
+            return true;
         case DEVFS_KIND_FULL:
-            return false;  
+            return false;
         case DEVFS_KIND_INPUT_EVENT0:
         case DEVFS_KIND_INPUT_EVENT1:
-             
-
-
-
 
             return true;
         case DEVFS_KIND_TTY:
@@ -492,7 +418,6 @@ static bool devfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
 static uint32_t devfs_vfs_get_file_size(vfs_file_t *file)
 {
     if (file == NULL) return 0u;
-     
 
     if (devfs_kind_of(file) == DEVFS_KIND_DRM_PRIME) {
         return drm_prime_size(devfs_pty_index_of(file));
@@ -503,7 +428,7 @@ static uint32_t devfs_vfs_get_file_size(vfs_file_t *file)
 static bool devfs_vfs_creat(const char *path)
 {
     (void)path;
-    return false;  
+    return false;
 }
 
 static bool devfs_vfs_mkdir(const char *path)
@@ -514,8 +439,6 @@ static bool devfs_vfs_mkdir(const char *path)
 
 typedef struct {
     uint8_t in_use;
-     
-
 
     uint8_t nested;
     char dir[32];
@@ -524,16 +447,6 @@ typedef struct {
 
 #define DEVFS_DIR_HANDLE_MAX 8
 static devfs_dir_handle_t g_devfs_dir_handles[DEVFS_DIR_HANDLE_MAX];
-
- 
-
-
-
-
-
-
-
-
 
 static bool devfs_dir_prefix(const char *path, char *out, uint32_t cap)
 {
@@ -553,7 +466,7 @@ static bool devfs_dir_prefix(const char *path, char *out, uint32_t cap)
     for (uint32_t i = 0; i < DEVFS_ENTRY_COUNT; ++i) {
         const char *name = g_devfs_entries[i].name;
         uint32_t nlen = (uint32_t)strlen(name);
-         
+
         if (nlen > len && strncmp(name, path, len) == 0 && name[len] == '/') {
             memcpy(out, path, len);
             out[len] = '\0';
@@ -604,14 +517,11 @@ static int32_t devfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
             }
             base_name = name + dir_len + 1u;
             if (strchr(base_name, '/') != NULL) {
-                continue;  
+                continue;
             }
         } else {
-             
 
-
-
-            const char *relative = entry->name + 5;  
+            const char *relative = entry->name + 5;
             const char *slash = strchr(relative, '/');
             if (slash != NULL) {
                 uint32_t component_len = (uint32_t)(slash - relative);
@@ -676,8 +586,6 @@ static bool devfs_vfs_close_file(vfs_file_t *file)
         } else if (kind == DEVFS_KIND_SND_PCM) {
             alsa_pcm_close(devfs_pty_index_of(file));
         } else if (kind == DEVFS_KIND_DRM_PRIME) {
-             
-
 
             drm_prime_close(devfs_pty_index_of(file));
         } else if (kind == DEVFS_KIND_DRM_SYNC) {
@@ -686,8 +594,6 @@ static bool devfs_vfs_close_file(vfs_file_t *file)
     }
     return true;
 }
-
- 
 
 static int32_t devfs_evdev_fd(devfs_kind_t kind)
 {
@@ -717,12 +623,12 @@ static int64_t devfs_vfs_dev_ioctl(vfs_file_t *file, uint64_t request, uint64_t 
         case DEVFS_KIND_SND_PCM:
             return alsa_pcm_ioctl(devfs_pty_index_of(file), request, arg);
         case DEVFS_KIND_DRM_PRIME:
-             
+
             return drm_prime_ioctl(devfs_pty_index_of(file), request, arg);
         case DEVFS_KIND_DRM_SYNC:
             return drm_sync_file_ioctl(devfs_pty_index_of(file), request, arg);
         default:
-            return -25;  
+            return -25;
     }
 }
 
@@ -738,7 +644,6 @@ static int64_t devfs_vfs_dev_read(vfs_file_t *file, uint8_t *buffer,
             return drm_render_read(buffer, length, nonblock);
         case DEVFS_KIND_INPUT_EVENT0:
         case DEVFS_KIND_INPUT_EVENT1: {
-             
 
             uint8_t tmp[24 * 32];
             uint64_t want = length < sizeof(tmp) ? length : sizeof(tmp);
@@ -762,12 +667,6 @@ static int64_t devfs_vfs_dev_read(vfs_file_t *file, uint8_t *buffer,
         case DEVFS_KIND_FULL:
         case DEVFS_KIND_URANDOM:
         case DEVFS_KIND_RANDOM: {
-             
-
-
-
-
-
 
             uint8_t tmp[256];
             uint64_t done = 0u;
@@ -787,7 +686,6 @@ static int64_t devfs_vfs_dev_read(vfs_file_t *file, uint8_t *buffer,
         }
         case DEVFS_KIND_DRM_PRIME:
         case DEVFS_KIND_DRM_SYNC:
-             
 
             return -22;
         default:
@@ -805,16 +703,12 @@ static uint32_t devfs_vfs_dev_poll(vfs_file_t *file, uint32_t events)
         case DEVFS_KIND_DRM_RENDER:
             return drm_render_poll(events);
         case DEVFS_KIND_DRM_PRIME:
-             
+
             return drm_prime_poll(devfs_pty_index_of(file), events);
         case DEVFS_KIND_DRM_SYNC:
             return drm_sync_file_poll(devfs_pty_index_of(file), events);
         case DEVFS_KIND_INPUT_EVENT0:
         case DEVFS_KIND_INPUT_EVENT1:
-             
-
-
-
 
             return (evdev_has_events(devfs_evdev_fd(kind)) != 0)
                        ? (events & 0x1u) : 0u;
@@ -909,10 +803,6 @@ void devfs_init(void)
 
 bool devfs_file_is_pty(const vfs_file_t *file)
 {
-     
-
-
-
 
     if (file == NULL || file->fs_driver == NULL ||
         file->fs_driver->dev_ioctl != devfs_vfs_dev_ioctl) {
@@ -927,31 +817,12 @@ const vfs_driver_t *devfs_vfs_get_driver(void)
     return &g_devfs_vfs_driver;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 int32_t devfs_prime_fd(int32_t slot, uint32_t size)
 {
     if (slot < 0) return -22;
 
     vfs_file_t file;
     memset(&file, 0, sizeof(file));
-     
 
     file.internal_id = 0xE0000000ull | (uint64_t)(uint32_t)slot;
     file.size = size;
@@ -980,7 +851,6 @@ int32_t devfs_sync_slot(const vfs_file_t *file)
     return devfs_pty_index_of(file);
 }
 
- 
 int32_t devfs_prime_slot(const vfs_file_t *file)
 {
     if (file == NULL || devfs_kind_of(file) != DEVFS_KIND_DRM_PRIME) {
@@ -994,15 +864,8 @@ bool devfs_path_is_device(const char *path)
     return devfs_lookup(path) != NULL || pty_index_from_path(path) >= 0;
 }
 
- 
-
-
-
 static uint64_t devfs_linux_makedev(uint32_t major_num, uint32_t minor_num)
 {
-     
-
-
 
     return (uint64_t)(minor_num & 0xFFu) |
            ((uint64_t)(major_num & 0xFFFu) << 8) |
@@ -1024,7 +887,7 @@ static uint64_t devfs_kind_rdev(devfs_kind_t kind)
     if (kind == DEVFS_KIND_INPUT_EVENT1) {
         return devfs_linux_makedev(DEVFS_INPUT_MAJOR, DEVFS_INPUT_EVENT1_MINOR);
     }
-    return 0x0105u;  
+    return 0x0105u;
 }
 
 uint64_t devfs_path_rdev(const char *path)
@@ -1035,7 +898,6 @@ uint64_t devfs_path_rdev(const char *path)
 
 uint64_t devfs_file_rdev(const vfs_file_t *file)
 {
-     
 
     return devfs_kind_rdev(devfs_kind_of(file));
 }

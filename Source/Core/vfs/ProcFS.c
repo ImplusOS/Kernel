@@ -18,12 +18,8 @@
 #include "Core/vfs/VFS.h"
 
 #define PROCFS_BUFFER_CAP 4096u
- 
+
 #define PROCFS_NET_BUFFER_CAP (160u * 1024u)
-
- 
-
-
 
 static int32_t (*g_procfs_fd_translate)(int32_t pid, int32_t fd);
 static int32_t (*g_procfs_fd_next)(int32_t pid, int32_t after);
@@ -51,7 +47,6 @@ void procfs_set_net_hook(bool (*gen)(const char *name, char *buf, uint32_t cap,
     g_procfs_net_gen = gen;
 }
 
- 
 static int32_t procfs_global_fd(int32_t pid, int32_t fd)
 {
     if (g_procfs_fd_translate != NULL) {
@@ -67,15 +62,6 @@ typedef struct {
     uint8_t *data;
     uint32_t size;
 } procfs_open_t;
-
- 
-
-
-
-
-
-
-
 
 static int32_t procfs_resolve_pid(const char *path, const char **suffix_out)
 {
@@ -95,8 +81,6 @@ static int32_t procfs_resolve_pid(const char *path, const char **suffix_out)
         *suffix_out = rest + 4;
         return current;
     }
-     
-
 
     if (strncmp(rest, "thread-self/", 12) == 0) {
         *suffix_out = rest + 12;
@@ -118,10 +102,6 @@ static int32_t procfs_resolve_pid(const char *path, const char **suffix_out)
     if (!had_digit || (*cursor != '/' && *cursor != '\0')) {
         return -1;
     }
-     
-
-
-
 
     int32_t real = process_pid_from_current_view(pid);
     if (real != current && !process_is_alive(real)) {
@@ -130,9 +110,6 @@ static int32_t procfs_resolve_pid(const char *path, const char **suffix_out)
     *suffix_out = (*cursor == '/') ? cursor + 1 : cursor;
     return real;
 }
-
- 
-
 
 static void procfs_pid_name(int32_t pid, char *out, uint32_t capacity)
 {
@@ -178,13 +155,6 @@ static uint32_t procfs_build_maps(int32_t pid, char *buf, uint32_t cap)
     return (uint32_t)n;
 }
 
- 
-
-
-
-
-
-
 static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
 {
     char name[64];
@@ -205,7 +175,6 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
     (void)process_get_credentials(pid, &uid, &gid);
     int32_t seen = process_pid_as_seen_by_current(pid);
     int32_t seen_ppid = ppid > 0 ? process_pid_as_seen_by_current(ppid) : 0;
-     
 
     char nspid[32];
     if (seen != pid) {
@@ -286,9 +255,6 @@ static uint32_t procfs_build_stat(int32_t pid, char *buf, uint32_t cap)
     int32_t ppid = process_get_parent_pid(pid);
     uint64_t ticks = timer_ticks();
 
-     
-
-
     process_perf_info_t perf;
     char state = 'S';
     unsigned long long minflt = 0;
@@ -335,13 +301,9 @@ static uint32_t procfs_build_cmdline(int32_t pid, char *buf, uint32_t cap)
         len = cap - 1u;
     }
     memcpy(buf, arg, len);
-    buf[len] = '\0';  
+    buf[len] = '\0';
     return len + 1u;
 }
-
- 
-
-
 
 static uint32_t procfs_build_id_map(char *buf, uint32_t cap)
 {
@@ -360,8 +322,6 @@ static uint32_t procfs_build_comm(int32_t pid, char *buf, uint32_t cap)
     return (uint32_t)snprintf(buf, cap, "%s\n", name);
 }
 
- 
-
 static uint32_t procfs_build_statm(int32_t pid, char *buf, uint32_t cap)
 {
     uint64_t bytes = 0u;
@@ -378,9 +338,6 @@ static uint32_t procfs_build_statm(int32_t pid, char *buf, uint32_t cap)
                               (unsigned long long)pages);
 }
 
- 
-
-
 static uint32_t procfs_build_mounts(char *buf, uint32_t cap)
 {
     return (uint32_t)snprintf(buf, cap,
@@ -395,19 +352,12 @@ static uint32_t procfs_build_mounts(char *buf, uint32_t cap)
 
 static uint32_t procfs_build_meminfo(char *buf, uint32_t cap)
 {
-     
-
-
-
-
 
     uint64_t total_kb = get_total_memory_pages() * (PAGE_SIZE / 1024u);
     uint64_t free_kb = memory_free_pages() * (PAGE_SIZE / 1024u);
     if (free_kb > total_kb) {
         free_kb = total_kb;
     }
-     
-
 
     return (uint32_t)snprintf(buf, cap,
         "MemTotal:       %llu kB\n"
@@ -461,7 +411,6 @@ static uint32_t procfs_build_boot_id(char *buf, uint32_t cap)
     spinlock_lock(&boot_id_lock);
     if (boot_id_ready == 0u) {
         kernel_random_bytes(boot_id, sizeof(boot_id));
-         
 
         boot_id[6] = (uint8_t)((boot_id[6] & 0x0fu) | 0x40u);
         boot_id[8] = (uint8_t)((boot_id[8] & 0x3fu) | 0x80u);
@@ -483,11 +432,6 @@ static uint32_t procfs_build_overcommit_memory(char *buf, uint32_t cap)
 {
     return (uint32_t)snprintf(buf, cap, "0\n");
 }
-
- 
-
-
-
 
 static uint32_t procfs_build_uptime(char *buf, uint32_t cap)
 {
@@ -512,8 +456,6 @@ static uint32_t procfs_build_loadavg(char *buf, uint32_t cap)
 
 static uint32_t procfs_build_filesystems(char *buf, uint32_t cap)
 {
-     
-
 
     uint32_t written = 0;
     int count = vfs_driver_count_get();
@@ -522,10 +464,6 @@ static uint32_t procfs_build_filesystems(char *buf, uint32_t cap)
         if (drv == NULL || drv->fs_type == NULL) {
             continue;
         }
-         
-
-
-
 
         const char *nodev_prefix =
             (drv->media_kind == VFS_MEDIA_KIND_OPTICAL ||
@@ -593,18 +531,12 @@ static const procfs_static_scalar_t g_procfs_static_scalars[] = {
     { "/proc/sys/fs/nr_open",                "1048576\n" },
 };
 
- 
-
-
-
-
-
 static bool procfs_generate(const char *path, char *buf, uint32_t cap,
                             uint32_t *size_out)
 {
     const char *suffix = NULL;
     int32_t pid = procfs_resolve_pid(path, &suffix);
-     
+
     if (g_procfs_net_gen != NULL) {
         if (strncmp(path, "/proc/net/", 10) == 0) {
             return g_procfs_net_gen(path + 10, buf, cap, size_out);
@@ -665,12 +597,6 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             return true;
         }
         if (strncmp(suffix, "ns/", 3) == 0) {
-             
-
-
-
-
-
 
             const char *type = suffix + 3;
             if (strcmp(type, "user") == 0 || strcmp(type, "pid") == 0 ||
@@ -686,16 +612,12 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
         if (strncmp(suffix, "fdinfo/", 7) == 0 && suffix[7] >= '0' &&
             suffix[7] <= '9' &&
             strspn(suffix + 7, "0123456789") == strlen(suffix + 7)) {
-             
-
-             
-
 
             *size_out = (uint32_t)snprintf(buf, cap,
                                            "pos:\t0\nflags:\t02\nmnt_id:\t1\n");
             return true;
         }
-        return false;  
+        return false;
     }
 
     if (strcmp(path, "/proc/uptime") == 0) {
@@ -728,14 +650,13 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
         *size_out = procfs_build_meminfo(buf, cap);
         return true;
     }
-     
 
     if (strcmp(path, "/proc/memdebug") == 0) {
         process_debug_memory_report("/proc/memdebug", 1);
         *size_out = (uint32_t)snprintf(buf, cap, "see the serial log\n");
         return true;
     }
-    if (strcmp(path, "/proc/taskdebug") == 0) {  
+    if (strcmp(path, "/proc/taskdebug") == 0) {
         process_debug_task_report();
         *size_out = (uint32_t)snprintf(buf, cap, "see the serial log\n");
         return true;
@@ -763,24 +684,6 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
     return false;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define PROCFS_DIR_HANDLE_MAX 16u
 
 enum {
@@ -789,7 +692,6 @@ enum {
     PROCFS_DIR_TASK,
 };
 
- 
 enum {
     PROCFS_FD_STAGE_FILE = 0,
     PROCFS_FD_STAGE_UNIX,
@@ -800,16 +702,13 @@ enum {
 typedef struct {
     uint8_t used;
     uint8_t kind;
-    uint8_t stage;     
-    uint8_t dots;      
+    uint8_t stage;
+    uint8_t dots;
     int32_t pid;
-    int32_t cursor;    
+    int32_t cursor;
 } procfs_dir_t;
 
 static procfs_dir_t g_procfs_dirs[PROCFS_DIR_HANDLE_MAX];
-
- 
-
 
 static uint8_t procfs_dir_kind(const char *path, int32_t *pid_out)
 {
@@ -845,9 +744,6 @@ static uint8_t procfs_dir_kind(const char *path, int32_t *pid_out)
     }
     return 0u;
 }
-
- 
-
 
 static int32_t procfs_dir_next_fd(procfs_dir_t *dir)
 {
@@ -933,12 +829,8 @@ static bool procfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
     (void)offset;
     (void)buffer;
     (void)size;
-    return true;  
+    return true;
 }
-
- 
-
-
 
 static bool procfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
 {
@@ -1044,8 +936,6 @@ static int32_t procfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
                 return -1;
             }
             snprintf(out_entry->name, sizeof(out_entry->name), "%d", (int)fd);
-             
-
 
             out_entry->is_directory =
                 syscall_file_is_dir(procfs_global_fd(dir->pid, fd)) > 0;
@@ -1085,7 +975,6 @@ static bool procfs_vfs_close_file(vfs_file_t *file)
     return true;
 }
 
- 
 static void procfs_vfs_release_lookup(vfs_file_t *file)
 {
     (void)procfs_vfs_close_file(file);
@@ -1144,8 +1033,6 @@ const vfs_driver_t *procfs_vfs_get_driver(void)
     return &g_procfs_vfs_driver;
 }
 
- 
-
 static int32_t procfs_fd_suffix_to_fd(const char *suffix)
 {
     if (suffix == NULL || strncmp(suffix, "fd/", 3) != 0) {
@@ -1175,8 +1062,6 @@ int32_t procfs_parse_fd_path(const char *path)
     if (pid < 0 || suffix == NULL) {
         return -1;
     }
-     
-
 
     if (pid != process_get_current_pid()) {
         return -1;
@@ -1185,7 +1070,6 @@ int32_t procfs_parse_fd_path(const char *path)
     if (fd < 0) {
         return -1;
     }
-     
 
     return procfs_global_fd(pid, fd);
 }
@@ -1198,7 +1082,6 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
         return -1;
     }
     if (strcmp(suffix, "cwd") == 0 || strcmp(suffix, "root") == 0) {
-         
 
         if (strcmp(suffix, "cwd") == 0 && pid == process_get_current_pid() &&
             process_get_current_cwd(out, capacity) == 0 && out[0] != '\0') {
@@ -1209,10 +1092,6 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
         return 0;
     }
     if (strcmp(suffix, "exe") == 0) {
-         
-
-
-
 
         char arg[256];
         if (process_copy_exe_path_of(pid, arg, sizeof(arg)) <= 0 || arg[0] == '\0') {
@@ -1236,7 +1115,6 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
             return -1;
         }
         {
-             
 
             extern int unix_socket_fd_in_range(int32_t fd);
             if (unix_socket_fd_in_range(global)) {
@@ -1247,9 +1125,6 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
         fd = global;
         vfs_file_t vf;
         if (syscall_file_get_file_info(fd, &vf, NULL) == 0) {
-             
-
-
 
             snprintf(out, capacity, "anon_inode:[implusos-fd%d]", (int)fd);
             return 0;

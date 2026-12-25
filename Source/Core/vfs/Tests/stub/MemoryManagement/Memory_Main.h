@@ -1,5 +1,4 @@
 #pragma once
- 
 
 #include <stdint.h>
 void *alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages);

@@ -10,15 +10,11 @@
 #include "Core/syscall/Syscall_File.h"
 #include "Core/usercopy/Usercopy.h"
 
- 
-
 #define PTY_MAX_COUNT    8u
 #define PTY_INPUT_SIZE   4096u
 #define PTY_OUTPUT_SIZE  8192u
 #define PTY_LINE_MAX     1024u
-#define PTY_NCCS         19u    
-
- 
+#define PTY_NCCS         19u
 
 #define TTY_ISTRIP  0x0020u
 #define TTY_INLCR   0x0040u
@@ -47,7 +43,6 @@
 #define TTY_ECHOKE  0x0800u
 #define TTY_IEXTEN  0x8000u
 
- 
 #define VINTR     0u
 #define VQUIT     1u
 #define VERASE    2u
@@ -64,8 +59,6 @@
 #define VLNEXT   15u
 #define VEOL2    16u
 
- 
-
 #define TTY_TCGETS      0x5401u
 #define TTY_TCSETS      0x5402u
 #define TTY_TCSETSW     0x5403u
@@ -79,7 +72,7 @@
 #define TTY_TIOCOUTQ    0x5411u
 #define TTY_TIOCGWINSZ  0x5413u
 #define TTY_TIOCSWINSZ  0x5414u
-#define TTY_FIONREAD    0x541Bu    
+#define TTY_FIONREAD    0x541Bu
 #define TTY_TIOCPKT     0x5420u
 #define TTY_TIOCNOTTY   0x5422u
 #define TTY_TIOCGSID    0x5429u
@@ -88,14 +81,12 @@
 #define TTY_TIOCGPTPEER 0x5441u
 #define TTY_FIONBIO     0x5421u
 
- 
 #define TTY_SIGHUP    1
 #define TTY_SIGINT    2
 #define TTY_SIGQUIT   3
 #define TTY_SIGTSTP  20
 #define TTY_SIGWINCH 28
 
- 
 #define TTY_O_NOCTTY 0x0100u
 
 typedef struct {
@@ -116,13 +107,13 @@ typedef struct {
 
 typedef struct {
     uint8_t  used;
-    uint8_t  locked;             
+    uint8_t  locked;
     uint8_t  master_open;
     uint8_t  slave_ever_opened;
-    uint8_t  eof_pending;        
+    uint8_t  eof_pending;
     uint8_t  packet_mode;
-    uint8_t  output_stopped;     
-    uint16_t slave_open;         
+    uint8_t  output_stopped;
+    uint16_t slave_open;
 
     uint8_t  in_buf[PTY_INPUT_SIZE];
     uint32_t in_head;
@@ -151,14 +142,7 @@ typedef struct {
 static pty_t g_ptys[PTY_MAX_COUNT];
 static spinlock_t g_pty_table_lock;
 
- 
-
-
-
-
 static int8_t g_ctty[OS_CONFIG_PROCESS_MAX_COUNT];
-
- 
 
 static pty_t *pty_at(int32_t index)
 {
@@ -173,7 +157,7 @@ static void pty_ring_push(uint8_t *buf, uint32_t capacity, uint32_t head,
                           uint32_t *count, uint8_t value)
 {
     if (*count >= capacity) {
-        return;  
+        return;
     }
     buf[(head + *count) % capacity] = value;
     *count += 1u;
@@ -182,13 +166,12 @@ static void pty_ring_push(uint8_t *buf, uint32_t capacity, uint32_t head,
 static void pty_input_push(pty_t *pty, uint8_t value)
 {
     if (pty->in_count >= PTY_INPUT_SIZE) {
-        return;  
+        return;
     }
     pty_ring_push(pty->in_buf, PTY_INPUT_SIZE, pty->in_head,
                   &pty->in_count, value);
 }
 
- 
 static void pty_output_push_raw(pty_t *pty, uint8_t value)
 {
     if (pty->out_count >= PTY_OUTPUT_SIZE) {
@@ -197,9 +180,6 @@ static void pty_output_push_raw(pty_t *pty, uint8_t value)
     pty_ring_push(pty->out_buf, PTY_OUTPUT_SIZE, pty->out_head,
                   &pty->out_count, value);
 }
-
- 
-
 
 static void pty_output_push_cooked(pty_t *pty, uint8_t value)
 {
@@ -212,8 +192,6 @@ static void pty_output_push_cooked(pty_t *pty, uint8_t value)
     }
     pty_output_push_raw(pty, value);
 }
-
- 
 
 static void pty_echo(pty_t *pty, uint8_t value)
 {
@@ -263,20 +241,20 @@ static void pty_set_default_termios(pty_t *pty)
                    TTY_ECHOCTL | TTY_ECHOKE | TTY_IEXTEN;
     pty->c_line = 0u;
     memset(pty->c_cc, 0, sizeof(pty->c_cc));
-    pty->c_cc[VINTR]    = 3u;     
-    pty->c_cc[VQUIT]    = 28u;    
-    pty->c_cc[VERASE]   = 127u;   
-    pty->c_cc[VKILL]    = 21u;    
-    pty->c_cc[VEOF]     = 4u;     
+    pty->c_cc[VINTR]    = 3u;
+    pty->c_cc[VQUIT]    = 28u;
+    pty->c_cc[VERASE]   = 127u;
+    pty->c_cc[VKILL]    = 21u;
+    pty->c_cc[VEOF]     = 4u;
     pty->c_cc[VTIME]    = 0u;
     pty->c_cc[VMIN]     = 1u;
-    pty->c_cc[VSTART]   = 17u;    
-    pty->c_cc[VSTOP]    = 19u;    
-    pty->c_cc[VSUSP]    = 26u;    
+    pty->c_cc[VSTART]   = 17u;
+    pty->c_cc[VSTOP]    = 19u;
+    pty->c_cc[VSUSP]    = 26u;
     pty->c_cc[VEOL]     = 0u;
-    pty->c_cc[VREPRINT] = 18u;    
-    pty->c_cc[VWERASE]  = 23u;    
-    pty->c_cc[VLNEXT]   = 22u;    
+    pty->c_cc[VREPRINT] = 18u;
+    pty->c_cc[VWERASE]  = 23u;
+    pty->c_cc[VLNEXT]   = 22u;
     pty->c_cc[VEOL2]    = 0u;
 }
 
@@ -289,8 +267,6 @@ void pty_init(void)
     }
 }
 
- 
-
 int32_t pty_allocate(void)
 {
     uint64_t irq_flags = irq_save_disable();
@@ -300,8 +276,6 @@ int32_t pty_allocate(void)
             pty_t *pty = &g_ptys[i];
             memset(pty, 0, sizeof(*pty));
             pty->used = 1u;
-             
-
 
             pty->locked = 1u;
             pty->master_open = 1u;
@@ -334,7 +308,6 @@ void pty_master_release(int32_t index)
     pty_t *pty = pty_at(index);
     if (pty != NULL) {
         pty->master_open = 0u;
-         
 
         int32_t target = pty->foreground_pgid;
         pty_free_if_idle(pty);
@@ -425,8 +398,6 @@ int32_t pty_index_from_path(const char *path)
     return (int32_t)value;
 }
 
- 
-
 static int ctty_pid_is_valid(int32_t pid)
 {
     return pid >= 0 && pid < OS_CONFIG_PROCESS_MAX_COUNT;
@@ -458,8 +429,6 @@ void pty_ctty_bind_current(int32_t index)
 int32_t pty_ctty_index_for_current(void)
 {
     int32_t pid = process_get_current_pid();
-     
-
 
     for (uint32_t depth = 0; depth < 16u; ++depth) {
         if (!ctty_pid_is_valid(pid)) {
@@ -502,11 +471,6 @@ void pty_forget_process(int32_t pid)
     spinlock_unlock(&g_pty_table_lock);
     irq_restore(irq_flags);
 }
-
- 
-
- 
-
 
 static int pty_input_byte(pty_t *pty, uint8_t value)
 {
@@ -561,10 +525,6 @@ static int pty_input_byte(pty_t *pty, uint8_t value)
         return pending_signal;
     }
 
-     
-
-
-
     if (value == pty->c_cc[VERASE] || value == 8u) {
         if (pty->line_len > 0u) {
             pty->line_len -= 1u;
@@ -592,7 +552,6 @@ static int pty_input_byte(pty_t *pty, uint8_t value)
         return 0;
     }
     if (value == pty->c_cc[VEOF] && pty->c_cc[VEOF] != 0u) {
-         
 
         pty_commit_line(pty);
         pty->eof_pending = 1u;
@@ -616,10 +575,6 @@ static int pty_input_byte(pty_t *pty, uint8_t value)
     return pending_signal;
 }
 
- 
-
- 
-
 static uint32_t pty_slave_readable_locked(const pty_t *pty)
 {
     if (pty->in_count == 0u) {
@@ -636,16 +591,12 @@ static uint32_t pty_slave_readable_locked(const pty_t *pty)
     return pty->eof_pending != 0u ? pty->in_count : 0u;
 }
 
- 
-
 static int pty_signal_is_pending(void)
 {
     uint64_t pending = process_get_current_pending_signals();
     uint64_t masked = process_signal_get_mask();
     return (pending & ~masked) != 0u ? 1 : 0;
 }
-
- 
 
 int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
                  uint64_t length, uint32_t nonblock)
@@ -659,7 +610,6 @@ int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
 
     uint32_t idle_iterations = 0u;
     for (;;) {
-         
 
         uint64_t generation = poll_wait_generation();
         uint8_t staged[256];
@@ -690,8 +640,6 @@ int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
                 staged_count = take;
                 done = 1;
             } else if (pty->slave_ever_opened != 0u && pty->slave_open == 0u) {
-                 
-
 
                 immediate = PTY_ERR_IO;
                 done = 1;
@@ -712,11 +660,11 @@ int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
                 immediate = 0;
                 done = 1;
             } else if (pty->master_open == 0u) {
-                immediate = 0;  
+                immediate = 0;
                 done = 1;
             } else if ((pty->c_lflag & TTY_ICANON) == 0u &&
                        pty->c_cc[VMIN] == 0u) {
-                immediate = 0;  
+                immediate = 0;
                 done = 1;
             }
         }
@@ -730,7 +678,7 @@ int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
             if (copy_to_user(user_buffer, staged, staged_count) != 0u) {
                 return PTY_ERR_FAULT;
             }
-             
+
             poll_wait_notify();
             return (int64_t)staged_count;
         }
@@ -741,20 +689,6 @@ int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
         if (pty_signal_is_pending()) {
             return PTY_ERR_INTR;
         }
-         
-
-
-
-
-         
-
-
-
-
-
-
-
-
 
         if (PROCESS_ABI_IS_LINUX(process_get_current_abi_mode())) {
             (void)poll_wait_park(generation, 20u);
@@ -766,8 +700,6 @@ int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
         }
     }
 }
-
- 
 
 int64_t pty_write(int32_t index, int is_master, const uint8_t *kernel_buffer,
                   uint64_t length, uint32_t nonblock)
@@ -798,7 +730,7 @@ int64_t pty_write(int32_t index, int is_master, const uint8_t *kernel_buffer,
         }
 
         if (is_master) {
-             
+
             while (written < length && pty->in_count < PTY_INPUT_SIZE &&
                    pending_signal == 0) {
                 pending_signal = pty_input_byte(pty, kernel_buffer[written]);
@@ -813,7 +745,6 @@ int64_t pty_write(int32_t index, int is_master, const uint8_t *kernel_buffer,
                 failure = written != 0u ? (int64_t)written : PTY_ERR_IO;
                 done = 1;
             } else if (pty->output_stopped == 0u) {
-                 
 
                 while (written < length &&
                        pty->out_count + 2u <= PTY_OUTPUT_SIZE) {
@@ -829,7 +760,7 @@ int64_t pty_write(int32_t index, int is_master, const uint8_t *kernel_buffer,
         irq_restore(irq_flags);
 
         if (written > 0u) {
-             
+
             poll_wait_notify();
         }
         if (pending_signal != 0 && signal_target > 0) {
@@ -873,10 +804,6 @@ uint32_t pty_poll(int32_t index, int is_master, uint32_t events)
             ready |= POLL_IN;
         }
         if (pty->slave_ever_opened != 0u && pty->slave_open == 0u) {
-             
-
-
-
 
             ready |= POLL_IN | POLL_HUP;
         }
@@ -899,8 +826,6 @@ uint32_t pty_poll(int32_t index, int is_master, uint32_t events)
 
     return ready & (events | POLL_HUP);
 }
-
- 
 
 static int64_t pty_ioctl_termios_get(pty_t *pty, uint64_t arg)
 {
@@ -934,7 +859,6 @@ static int64_t pty_ioctl_termios_set(pty_t *pty, uint64_t arg, int flush_input)
     if (flush_input) {
         pty_flush_input(pty);
     }
-     
 
     pty->line_len = 0u;
     return 0;
@@ -942,7 +866,7 @@ static int64_t pty_ioctl_termios_set(pty_t *pty, uint64_t arg, int flush_input)
 
 int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
 {
-     
+
     if (is_master && (uint32_t)request == TTY_TIOCGPTPEER) {
         char path[32];
         char digits[8];
@@ -985,7 +909,7 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
             result = pty_ioctl_termios_set(pty, arg, 1);
             break;
         case TTY_TCFLSH:
-             
+
             if (arg == 0u || arg == 2u) {
                 pty_flush_input(pty);
             }
@@ -1013,7 +937,6 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
             int changed = (win.ws_row != pty->win.ws_row ||
                            win.ws_col != pty->win.ws_col);
             pty->win = win;
-             
 
             if (changed && pty->foreground_pgid > 0) {
                 int32_t target = pty->foreground_pgid;
@@ -1117,8 +1040,6 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
             break;
         }
         default:
-             
-
 
             result = PTY_ERR_NOTTY;
             break;

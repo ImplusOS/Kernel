@@ -11,11 +11,10 @@ typedef struct lock_node {
     file_lock_t lock;
 } lock_node_t;
 
- 
 #define FILE_LOCK_BUCKETS 64u
 static lock_node_t *g_buckets[FILE_LOCK_BUCKETS];
 static uint32_t g_lock_count;
- 
+
 static spinlock_t g_lock;
 
 static lock_node_t **bucket_of(const void *mount, uint64_t id)
@@ -40,7 +39,6 @@ static bool same_owner(const file_lock_t *a, const file_lock_t *b)
     return a->kind == b->kind && a->owner == b->owner;
 }
 
- 
 static bool conflicts(const file_lock_t *held, const file_lock_t *wanted)
 {
     return same_file(held, wanted) &&
@@ -48,8 +46,6 @@ static bool conflicts(const file_lock_t *held, const file_lock_t *wanted)
            !same_owner(held, wanted) && (held->exclusive || wanted->exclusive) &&
            overlaps(held, wanted);
 }
-
- 
 
 static void cut_out_locked(const file_lock_t *lock, lock_node_t **spare)
 {
@@ -64,7 +60,7 @@ static void cut_out_locked(const file_lock_t *lock, lock_node_t **spare)
         const bool head = n->lock.start < lock->start;
         const bool tail = n->lock.end > lock->end;
         if (head && tail) {
-             
+
             lock_node_t *rest = *spare;
             *spare = NULL;
             rest->lock = n->lock;
@@ -150,8 +146,6 @@ int file_lock_find_conflict(const file_lock_t *lock, file_lock_t *found)
     irq_restore(irq);
     return n != NULL;
 }
-
- 
 
 static void drop_matching_locked(lock_node_t **bucket, const file_lock_t *lock,
                                  bool any_file)

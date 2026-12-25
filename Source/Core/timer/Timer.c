@@ -52,12 +52,10 @@ static void timer_run_async_polls(void)
 static void timer_core_handler(void) {
     uint32_t cpu_id = smp_get_current_cpu_id();
     if (cpu_id != 0u) {
-         
-
 
         if (__atomic_load_n(&g_timer_services_started, __ATOMIC_ACQUIRE) != 0u) {
             process_scheduler_tick_cpu();
-             
+
             alsa_timer_tick_backup();
         }
         return;
@@ -96,19 +94,8 @@ static void timer_core_handler(void) {
 }
 
 #if defined(PLATFORM_X86_64)
- 
 
-
-
-
-
-
-
-
-
-
-
-#define TIMER_TSC_CAL_WINDOW_NS 50000000ULL  
+#define TIMER_TSC_CAL_WINDOW_NS 50000000ULL
 
 static uint64_t g_tsc_base;
 static uint64_t g_tsc_base_ns;
@@ -136,7 +123,7 @@ static void timer_tsc_calibrate(void) {
     if (tsc1 <= tsc0) {
         return;
     }
-     
+
     uint64_t per_tick = ((ns1 - ns0) << 32) / (tsc1 - tsc0);
     if (per_tick == 0u) {
         return;

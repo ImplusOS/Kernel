@@ -1,32 +1,18 @@
 #include "ExtFS.h"
 #include "ExtFS_Ops.h"
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-#define EXTFS_ID_TAG      0xEFull    
+#define EXTFS_ID_TAG      0xEFull
 
 typedef struct {
     uint32_t ino;
     uint16_t count;
     uint8_t  vol;
-    uint8_t  orphan;     
+    uint8_t  orphan;
 } extfs_open_t;
 
 typedef struct {
     bool             used;
-    bool             is_mnt;     
+    bool             is_mnt;
     uint8_t          vol;
     uint32_t         ino;
     uint32_t         gen;
@@ -41,13 +27,10 @@ static bool           g_scanned;
 static int            g_last_error;
 static uint32_t       g_next_gen;
 
- 
 typedef struct {
-    extfs_volume_t *v;       
+    extfs_volume_t *v;
     extfs_node_t    node;
 } extfs_loc_t;
-
- 
 
 static void str_add(char *out, size_t cap, size_t *pos, const char *s)
 {
@@ -82,8 +65,6 @@ static uint64_t rd64(const uint8_t *p)
     return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32;
 }
 
- 
-
 static uint16_t node_links(const extfs_node_t *node)
 {
     return EXTFS_I(node)->i_links_count;
@@ -93,8 +74,6 @@ static void node_set_links(extfs_node_t *node, uint32_t n)
 {
     EXTFS_I(node)->i_links_count = (uint16_t)n;
 }
-
- 
 
 static int dir_link_inc(extfs_volume_t *v, extfs_node_t *dir)
 {
@@ -136,8 +115,6 @@ static extfs_open_t *open_find(uint8_t vol, uint32_t ino)
     return NULL;
 }
 
- 
-
 static int inode_delete(extfs_volume_t *v, extfs_node_t *node)
 {
     bool dir = extfs_node_is_dir(node);
@@ -163,7 +140,6 @@ static int inode_delete(extfs_volume_t *v, extfs_node_t *node)
     return rc != EXTFS_OK ? rc : wrc;
 }
 
- 
 static void orphan_add(extfs_volume_t *v, extfs_node_t *node)
 {
     EXTFS_I(node)->i_dtime = v->sb.s_last_orphan;
@@ -194,8 +170,6 @@ static int orphan_remove(extfs_volume_t *v, uint32_t ino, uint32_t next)
     extfs_logf("%s: inode %u is not on the orphan list", v->name, ino);
     return EXTFS_OK;
 }
-
- 
 
 static void volume_orphans(extfs_volume_t *v)
 {
@@ -228,8 +202,6 @@ static void volume_orphans(extfs_volume_t *v)
     (void)extfs_sb_flush(v);
     extfs_logf("%s: %u orphan inode(s) cleaned up", v->name, done);
 }
-
- 
 
 static bool volume_name_taken(const char *name)
 {
@@ -323,7 +295,7 @@ static void scan_mbr_logical(uint32_t disk, uint8_t *buf, uint64_t base, uint32_
         uint64_t next = base + rd32(e1 + 8);
         if (e0[4] != 0u && count != 0u && (start + count) * scale <= sectors) {
             volume_try(disk, start * scale, count * scale, writable, part);
-             
+
         }
         ++part;
         if (!(next_type == 0x05u || next_type == 0x0Fu || next_type == 0x85u) ||
@@ -355,7 +327,7 @@ static bool scan_gpt(uint32_t disk, uint8_t *buf, uint32_t scale, uint64_t secto
         uint64_t byte = (uint64_t)i * esize;
         uint64_t lba = entries_lba * scale + byte / 512u;
         uint32_t off = (uint32_t)(byte % 512u);
-         
+
         bool ok = true;
         for (uint32_t got = 0; got < esize && ok;) {
             ok = extfs_plat_disk_read(disk, lba, buf, 1u);
@@ -456,10 +428,6 @@ static void ensure_scanned(void)
                EXTFS_MOUNT_PREFIX);
 }
 
- 
-
- 
-
 static int path_split_prefix(const char *path, const char **rest)
 {
     static const char prefix[] = EXTFS_MOUNT_PREFIX;
@@ -521,7 +489,6 @@ static int walk(extfs_volume_t *v, const char *p, extfs_node_t *node)
     return rc;
 }
 
- 
 static int lookup(const char *path, extfs_loc_t *loc)
 {
     const char *rest;
@@ -549,7 +516,6 @@ static int lookup(const char *path, extfs_loc_t *loc)
     return EXTFS_EXDEV;
 }
 
- 
 static int lookup_parent(const char *path, extfs_loc_t *parent, char *name,
                          uint32_t *name_len)
 {
@@ -586,7 +552,7 @@ static int lookup_parent(const char *path, extfs_loc_t *parent, char *name,
     *name_len = (uint32_t)nlen;
     int rc = lookup(dir, parent);
     if (rc == EXTFS_OK && parent->v == NULL) {
-        return EXTFS_EXDEV;    
+        return EXTFS_EXDEV;
     }
     if (rc == EXTFS_OK && !extfs_node_is_dir(&parent->node)) {
         return EXTFS_ENOTDIR;
@@ -594,7 +560,6 @@ static int lookup_parent(const char *path, extfs_loc_t *parent, char *name,
     return rc;
 }
 
- 
 static int handle_node(void *handle, extfs_volume_t **vout, extfs_node_t *node)
 {
     extfs_handle_t *h = (extfs_handle_t *)handle;
@@ -614,8 +579,6 @@ static int handle_node(void *handle, extfs_volume_t **vout, extfs_node_t *node)
     *vout = v;
     return EXTFS_OK;
 }
-
- 
 
 static int file_read(extfs_volume_t *v, extfs_node_t *node, uint64_t off, uint8_t *buf,
                      uint64_t len)
@@ -668,8 +631,6 @@ static int file_read(extfs_volume_t *v, extfs_node_t *node, uint64_t off, uint8_
     extfs_plat_free(tmp);
     return rc;
 }
-
- 
 
 static int zero_tail(extfs_volume_t *v, extfs_node_t *node, uint64_t from, uint64_t to)
 {
@@ -759,7 +720,7 @@ static int file_write(extfs_volume_t *v, extfs_node_t *node, uint64_t off,
         }
     }
     extfs_plat_free(tmp);
-     
+
     if (pos > size) {
         extfs_node_set_size(v, node, pos);
     }
@@ -796,8 +757,6 @@ static int file_truncate(extfs_volume_t *v, extfs_node_t *node, uint64_t new_siz
     return rc != EXTFS_OK ? rc : (wrc != EXTFS_OK ? wrc : frc);
 }
 
- 
-
 static uint32_t new_generation(void)
 {
     if (g_next_gen == 0u) {
@@ -807,8 +766,6 @@ static uint32_t new_generation(void)
     g_next_gen = g_next_gen * 1664525u + 1013904223u;
     return g_next_gen;
 }
-
- 
 
 static int node_create(const char *path, uint16_t mode, const char *target,
                        extfs_volume_t **vout, extfs_node_t *out)
@@ -916,7 +873,7 @@ static int node_create(const char *path, uint16_t mode, const char *target,
         rc = dir_link_inc(v, dir);
     }
     if (rc != EXTFS_OK) {
-         
+
         if (extfs_inode_write_new(v, node) == EXTFS_OK) {
             (void)inode_delete(v, node);
         }
@@ -930,10 +887,6 @@ static int node_create(const char *path, uint16_t mode, const char *target,
     *vout = v;
     return rc != EXTFS_OK ? rc : frc;
 }
-
- 
-
- 
 
 static int drop_link(extfs_volume_t *v, extfs_node_t *node)
 {
@@ -1014,7 +967,6 @@ static int do_unlink(const char *path)
     return rc != EXTFS_OK ? rc : frc;
 }
 
- 
 static int dir_is_under(extfs_volume_t *v, const extfs_node_t *dir, uint32_t ancestor,
                         bool *under)
 {
@@ -1073,7 +1025,7 @@ static int do_rename(const char *old_path, const char *new_path)
     if (np.v != v) {
         return EXTFS_EXDEV;
     }
-     
+
     extfs_node_t *odir = &op.node;
     extfs_node_t *ndir = np.node.ino == op.node.ino ? &op.node : &np.node;
     extfs_node_t child;
@@ -1103,7 +1055,7 @@ static int do_rename(const char *old_path, const char *new_path)
     rc = extfs_dir_lookup(v, ndir, nname, nlen, &vino, &vtype);
     if (rc == EXTFS_OK) {
         if (vino == ino) {
-            return EXTFS_OK;    
+            return EXTFS_OK;
         }
         rc = extfs_inode_read(v, vino, &victim);
         if (rc != EXTFS_OK) {
@@ -1180,8 +1132,6 @@ static int do_rename(const char *old_path, const char *new_path)
     return rc;
 }
 
- 
-
 static bool op_done(int rc)
 {
     g_last_error = rc;
@@ -1198,7 +1148,7 @@ int extfs_op_last_error(void)
 
 bool extfs_op_init(void)
 {
-    return true;    
+    return true;
 }
 
 static void handle_fill(extfs_handle_t *h, const extfs_volume_t *v, const extfs_node_t *node)
@@ -1226,7 +1176,6 @@ bool extfs_op_find_file(const char *path, void *handle, uint64_t *out_id,
     }
     if (rc == EXTFS_OK) {
         handle_fill((extfs_handle_t *)handle, loc.v, &loc.node);
-         
 
         *out_id = (EXTFS_ID_TAG << 56) | ((uint64_t)loc.v->id << 48) |
                   ((uint64_t)(EXTFS_I(&loc.node)->i_generation & 0xFFFFu) << 32) |
@@ -1391,7 +1340,7 @@ bool extfs_op_creat(const char *path)
     extfs_loc_t loc;
     int rc = lookup(path, &loc);
     if (rc == EXTFS_OK) {
-         
+
         if (loc.v == NULL || !extfs_node_is_reg(&loc.node)) {
             rc = EXTFS_EISDIR;
         } else if (extfs_node_size(loc.v, &loc.node) != 0u) {
@@ -1550,7 +1499,7 @@ bool extfs_op_get_times(const char *path, void *handle, vfs_times_t *out)
         rc = lookup(path, &loc);
     }
     if (rc == EXTFS_OK && loc.v == NULL) {
-        rc = EXTFS_EINVAL;    
+        rc = EXTFS_EINVAL;
     }
     if (rc == EXTFS_OK) {
         extfs_volume_t *v = loc.v;
@@ -1598,8 +1547,6 @@ bool extfs_op_set_times(const char *path, void *handle, const vfs_timespec_t *at
     extfs_plat_unlock();
     return op_done(rc);
 }
-
- 
 
 int32_t extfs_op_opendir(const char *path)
 {
@@ -1726,7 +1673,7 @@ bool extfs_op_get_space(const char *path, void *handle,
     int rc = handle != NULL ? handle_node(handle, &loc.v, &loc.node)
                             : lookup(path, &loc);
     if (rc == EXTFS_OK && loc.v == NULL) {
-        rc = EXTFS_EROFS;        
+        rc = EXTFS_EROFS;
     }
     if (rc == EXTFS_OK) {
         *total_bytes = loc.v->blocks_count * loc.v->block_size;

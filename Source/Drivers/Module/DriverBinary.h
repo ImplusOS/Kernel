@@ -28,11 +28,9 @@ typedef struct __attribute__((packed)) {
     uint16_t y;
     uint8_t buttons;
     int8_t wheel;
-    uint8_t flags;           
+    uint8_t flags;
     uint8_t reserved;
 } driver_mouse_event_t;
-
- 
 
 #define DRIVER_MOUSE_FLAG_ABSOLUTE 0x01u
 #define DRIVER_MOUSE_ABS_MAX       32767u
@@ -42,8 +40,6 @@ typedef struct {
     uint32_t (*hz)(void);
     uint64_t (*ticks)(void);
     uint64_t (*monotonic_ns)(void);
-     
-
 
     int64_t (*realtime_ns)(void);
 } driver_api_timer_t;
@@ -77,21 +73,9 @@ typedef struct {
     void (*pci_write_config)(uint8_t bus, uint8_t device, uint8_t func, uint8_t offset, uint32_t value);
     void *(*map_mmio_virt)(uint64_t phys_addr);
     void *(*map_mmio_range)(uint64_t phys_addr, size_t size);
-     
+
     void *(*map_mmio_wc_range)(uint64_t phys_addr, size_t size);
 } driver_api_hw_t;
-
- 
-
-
-
-
-
-
-
-
-
-
 
 typedef struct {
     bool (*find_file)(const char *path, vfs_file_t *out_file);
@@ -99,16 +83,6 @@ typedef struct {
     uint32_t (*get_file_size)(vfs_file_t *file);
     bool (*close_file)(vfs_file_t *file);
 } driver_api_fs_t;
-
- 
-
-
-
-
-
-
-
-
 
 typedef struct {
     device_type_t bus_type;
@@ -198,24 +172,6 @@ typedef struct {
     uint32_t (*current_cpu)(void);
 } driver_api_system_t;
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 typedef struct {
     bool (*report_device)(const bus_device_t *dev);
     void (*report_device_removed)(const bus_device_t *dev);
@@ -262,18 +218,6 @@ typedef struct {
     uint32_t (*io_in32)(uint16_t port);
     void (*io_outsw)(uint16_t port, const void *addr, uint32_t count);
 } driver_api_hal_t;
-
- 
-
-
-
-
-
-
-
-
-
-
 
 #define DRIVER_DISK_FLAG_BOOT     0x1u
 #define DRIVER_DISK_FLAG_WRITABLE 0x2u
@@ -329,21 +273,8 @@ typedef struct {
     void (*serial_write_uint32)(uint32_t val);
     void (*pnp_notify)(const pnp_event_t *event);
 
-     
     driver_api_disk_t disk;
 } driver_binary_t;
-
- 
-
-
-
-
-
-
-
-
-
-
 
 static inline bool driver_pci_find_class(const driver_binary_t *api,
                                          uint8_t class_code,
@@ -437,10 +368,6 @@ typedef struct {
                          uint32_t block_count);
     bool (*flush)(uint32_t device_index);
 
-     
-
-
-
     driver_block_transport_t transport;
 } driver_storage_t;
 
@@ -465,19 +392,6 @@ typedef struct {
     bool (*drain)(uint32_t timeout_ms);
     void (*close)(void);
 
-     
-
-
-
-
-
-
-
-
-
-
-
-
     uint64_t (*stream_write)(const void *pcm, uint64_t bytes);
     uint64_t (*stream_queued)(void);
     uint64_t (*stream_space)(void);
@@ -497,17 +411,6 @@ typedef struct {
     bool (*poll_hotplug)(void);
 } driver_usb_t;
 
- 
-
-
-
-
-
-
-
-
-
-
 typedef struct {
     uint8_t  addr;
     uint8_t  interface;
@@ -515,16 +418,6 @@ typedef struct {
     uint8_t  ep_out;
     uint16_t ep_in_mps;
     uint16_t ep_out_mps;
-     
-
-
-
-
-
-
-
-
-
 
     uint8_t  ep_in_data;
     uint16_t ep_in_data_mps;
@@ -532,34 +425,11 @@ typedef struct {
     uint16_t ep_out_data_mps;
     bool (*submit_bulk)(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                         uint8_t pid, void *data, uint32_t length);
-     
-
-
-
-
 
     bool (*submit_bulk_timeout)(uint8_t addr, uint8_t endpoint,
                                 uint16_t max_packet_size, uint8_t pid,
                                 void *data, uint32_t length,
                                 uint32_t timeout_ms);
-     
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     bool (*submit_interrupt_in_async)(uint8_t addr, uint8_t ep_num,
                                       uint16_t max_packet_size,
@@ -664,18 +534,6 @@ typedef struct __attribute__((packed)) {
     uint32_t h;
 } display_rect_t;
 
- 
-
-
-
-
-
-
-
-
-
-
-
 #define DRIVER_GPU_ENGINE_3D    0u
 #define DRIVER_GPU_ENGINE_COPY  1u
 #define DRIVER_GPU_ENGINE_COUNT 2u
@@ -683,16 +541,9 @@ typedef struct __attribute__((packed)) {
 typedef struct {
     uint64_t busy_ns[DRIVER_GPU_ENGINE_COUNT];
     uint64_t commands[DRIVER_GPU_ENGINE_COUNT];
-    uint64_t command_bytes;             
-    uint64_t dedicated_memory_bytes;    
+    uint64_t command_bytes;
+    uint64_t dedicated_memory_bytes;
 } driver_gpu_stats_t;
-
- 
-
-
-
-
-
 
 #define DRIVER_GPU_RENDER_API_MAX 16u
 
@@ -702,23 +553,7 @@ typedef struct {
     uint32_t capset_version;
 } driver_gpu_render_info_t;
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-#define DRIVER_DRM_WOULD_BLOCK (-513)   
-
+#define DRIVER_DRM_WOULD_BLOCK (-513)
 
 typedef struct driver_drm_file driver_drm_file_t;
 
@@ -726,7 +561,7 @@ typedef struct {
     uint32_t target, format, bind, width, height, depth;
     uint32_t array_size, last_level, nr_samples, flags;
     uint32_t stride;
-    uint32_t size;         
+    uint32_t size;
 } driver_drm_resource_desc_t;
 
 typedef struct {
@@ -734,27 +569,18 @@ typedef struct {
 } driver_drm_box_t;
 
 typedef struct {
-     
+
     uint64_t (*copy_from_user)(void *dst, const void *user_src, uint64_t len);
     uint64_t (*copy_to_user)(void *user_dst, const void *src, uint64_t len);
-     
+
     int64_t (*copy_user_string)(char *dst, uint64_t cap, const char *user_src);
     void *(*malloc)(uint64_t size);
     void (*free)(void *ptr);
-
-     
-
-
 
     bool (*context_exists)(driver_drm_file_t *file);
     int64_t (*context_init)(driver_drm_file_t *file, uint32_t capset_id,
                             const char *debug_name);
     int64_t (*context_ensure)(driver_drm_file_t *file);
-
-     
-
-
-
 
     int64_t (*bo_create)(driver_drm_file_t *file,
                          const driver_drm_resource_desc_t *desc,
@@ -764,12 +590,8 @@ typedef struct {
     int64_t (*bo_query)(driver_drm_file_t *file, uint32_t handle,
                         uint32_t *out_resource, uint64_t *out_size,
                         uint64_t *out_map_offset);
-     
 
     int64_t (*bo_wait)(driver_drm_file_t *file, uint32_t handle, bool nowait);
-
-     
-
 
     int64_t (*submit)(driver_drm_file_t *file, const void *commands,
                       uint32_t command_bytes, const uint32_t *handles,
@@ -778,8 +600,6 @@ typedef struct {
                         bool to_host, const driver_drm_box_t *box,
                         uint64_t offset, uint32_t level, uint32_t stride,
                         uint32_t layer_stride, uint64_t *out_fence);
-
-     
 
     int32_t (*sync_file_create)(uint64_t fence);
     int64_t (*sync_file_fence)(int32_t fd, uint64_t *out_fence);
@@ -809,14 +629,9 @@ typedef struct {
                           display_mode_info_t *out_info);
     bool (*set_mode)(uint32_t monitor_index, uint32_t mode_index);
 
-     
-
-
     bool (*gpu_has_3d)(void);
     bool (*gpu_has_context_init)(void);
     uint32_t (*gpu_resource_id_alloc)(void);
-     
-
 
     bool (*gpu_get_capset_info)(uint32_t index, uint32_t *out_id,
                                 uint32_t *out_version, uint32_t *out_size);
@@ -847,12 +662,6 @@ typedef struct {
                             uint64_t offset, uint32_t level,
                             uint32_t stride, uint32_t layer_stride);
 
-     
-
-
-
-
-
     uint64_t (*gpu_submit_3d_async)(uint32_t context_id, const void *commands,
                                     uint32_t command_bytes);
     uint64_t (*gpu_transfer_3d_async)(uint32_t context_id,
@@ -863,79 +672,37 @@ typedef struct {
                                       uint32_t level, uint32_t stride,
                                       uint32_t layer_stride);
     uint64_t (*gpu_fence_completed)(void);
-     
 
     void (*gpu_set_fence_callback)(void (*callback)(void));
-
-     
-
-
-
-
-
-
-
 
     bool (*gpu_scanout_set)(uint32_t resource_id, uint32_t width,
                             uint32_t height);
     bool (*gpu_scanout_flush)(uint32_t resource_id, int32_t x, int32_t y,
                               uint32_t width, uint32_t height);
 
-     
-
-
-
     bool (*gpu_get_stats)(driver_gpu_stats_t *out_stats);
-
-     
-
-
-
-
-
-
-
 
     const char *gpu_drm_name;
     const char *gpu_drm_desc;
     bool (*gpu_get_pci_location)(uint8_t *out_bus, uint8_t *out_device,
                                  uint8_t *out_function);
 
-     
-
-
-
-
-
-
-
     int64_t (*gpu_drm_ioctl)(const driver_drm_services_t *drm,
                              driver_drm_file_t *file, uint32_t nr,
                              uint32_t arg_size, void *user_arg);
     void (*gpu_drm_version)(int32_t *out_major, int32_t *out_minor,
                             int32_t *out_patchlevel);
-     
+
     bool (*gpu_get_render_info)(driver_gpu_render_info_t *out_info);
-
-     
-
-
 
     void (*blit)(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                  const uint32_t *pixels, uint32_t src_stride);
 } driver_display_t;
 
- 
-
-
-
-
-
-
 typedef struct {
-    uint16_t year;      
-    uint8_t  month;     
-    uint8_t  day;       
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  day;
     uint8_t  hour;
     uint8_t  minute;
     uint8_t  second;
@@ -954,49 +721,29 @@ typedef struct {
 
 typedef void (*driver_nic_rx_callback_t)(const uint8_t *frame, uint16_t frame_len);
 
- 
-
-
-
-
-
-
-
-
-
-
 typedef enum {
     DRIVER_WIFI_SECURITY_UNKNOWN = 0,
     DRIVER_WIFI_SECURITY_OPEN,
-    DRIVER_WIFI_SECURITY_WPA_PSK,    
+    DRIVER_WIFI_SECURITY_WPA_PSK,
 } driver_wifi_security_t;
 
 #define DRIVER_WIFI_SSID_MAX 32u
- 
-
 
 #define DRIVER_WIFI_DETAIL_MAX 63u
-
- 
-
-
-
-
-
 
 typedef struct __attribute__((packed)) {
     char ssid[DRIVER_WIFI_SSID_MAX + 1u];
     uint8_t bssid[6];
     int8_t  rssi_dbm;
-    uint32_t security;  
+    uint32_t security;
 } driver_wifi_scan_result_t;
 
 typedef enum {
     DRIVER_WIFI_STATE_NO_ADAPTER = 0,
-    DRIVER_WIFI_STATE_ADAPTER_ATTACHED,    
+    DRIVER_WIFI_STATE_ADAPTER_ATTACHED,
     DRIVER_WIFI_STATE_FIRMWARE_LOADING,
-    DRIVER_WIFI_STATE_FIRMWARE_FAILED,     
-    DRIVER_WIFI_STATE_READY,               
+    DRIVER_WIFI_STATE_FIRMWARE_FAILED,
+    DRIVER_WIFI_STATE_READY,
     DRIVER_WIFI_STATE_SCANNING,
     DRIVER_WIFI_STATE_CONNECTING,
     DRIVER_WIFI_STATE_ASSOCIATED,
@@ -1004,12 +751,9 @@ typedef enum {
 } driver_wifi_state_t;
 
 typedef struct __attribute__((packed)) {
-    uint32_t state;  
-    char ssid[DRIVER_WIFI_SSID_MAX + 1u];  
+    uint32_t state;
+    char ssid[DRIVER_WIFI_SSID_MAX + 1u];
     uint8_t mac[6];
-     
-
-
 
     char detail[DRIVER_WIFI_DETAIL_MAX + 1u];
 } driver_wifi_status_t;
@@ -1023,21 +767,12 @@ typedef struct {
     void (*poll)(void);
     void (*set_rx_callback)(driver_nic_rx_callback_t cb);
 
-     
     bool (*wifi_scan_start)(void);
     uint32_t (*wifi_get_scan_results)(driver_wifi_scan_result_t *out, uint32_t max_count);
     bool (*wifi_connect)(const char *ssid, const char *psk);
     void (*wifi_disconnect)(void);
     void (*wifi_get_status)(driver_wifi_status_t *out_status);
 } driver_nic_t;
-
- 
-
-
-
-
-
-
 
 #define DRIVER_BUS_MATCH_VENDOR   (1u << 0)
 #define DRIVER_BUS_MATCH_DEVICE   (1u << 1)
@@ -1046,13 +781,13 @@ typedef struct {
 #define DRIVER_BUS_MATCH_PROTOCOL (1u << 4)
 
 typedef struct {
-    device_type_t bus_type;     
+    device_type_t bus_type;
     uint16_t vendor_id;
-    uint16_t device_id;         
-    uint8_t  class_code;        
+    uint16_t device_id;
+    uint8_t  class_code;
     uint8_t  subclass;
     uint8_t  protocol;
-    uint8_t  match_flags;       
+    uint8_t  match_flags;
 } driver_bus_match_t;
 
 typedef struct {
@@ -1064,9 +799,6 @@ typedef struct {
     const char *deps[DRIVER_MAX_DEPS];
     const void *driver_api;
     void (*shutdown)(void);
-
-     
-
 
     const driver_bus_match_t *bus_matches;
     uint32_t bus_match_count;

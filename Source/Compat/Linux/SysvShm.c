@@ -8,7 +8,6 @@
 #include "Core/sync/Spinlock.h"
 #include "Core/usercopy/Usercopy.h"
 
- 
 #define SHM_EINVAL   (-22)
 #define SHM_EACCES   (-13)
 #define SHM_EEXIST   (-17)
@@ -18,7 +17,6 @@
 #define SHM_EIDRM    (-43)
 #define SHM_EFAULT   (-14)
 
- 
 #define SHM_IPC_PRIVATE 0u
 #define SHM_IPC_CREAT   0x200u
 #define SHM_IPC_EXCL    0x400u
@@ -35,7 +33,7 @@ typedef struct {
     uint8_t used;
     uint32_t generation;
     int32_t key;
-    int32_t handle;       
+    int32_t handle;
     uint32_t size;
     uint32_t mode;
     uint32_t uid;
@@ -45,19 +43,9 @@ typedef struct {
     int32_t cpid;
     int32_t lpid;
     uint32_t nattch;
-     
-
-
-
-
-
 
     uint8_t rmid;
 } sysv_shm_seg_t;
-
- 
-
-
 
 typedef struct {
     uint8_t used;
@@ -82,7 +70,6 @@ static void sysv_shm_init_once(void)
     g_shm_initialized = 1;
 }
 
- 
 static sysv_shm_attach_t *find_attach_locked(int32_t pid, uint64_t address,
                                              uint32_t *index_out)
 {
@@ -98,7 +85,6 @@ static sysv_shm_attach_t *find_attach_locked(int32_t pid, uint64_t address,
     return NULL;
 }
 
- 
 static bool add_attach_locked(int32_t pid, int32_t shmid, uint64_t address)
 {
     for (uint32_t i = 0u; i < SYSV_SHM_ATTACH_MAX; ++i) {
@@ -114,8 +100,6 @@ static bool add_attach_locked(int32_t pid, int32_t shmid, uint64_t address)
     return false;
 }
 
- 
-
 static void reap_segment_locked(sysv_shm_seg_t *seg)
 {
     if (!seg->used || !seg->rmid || seg->nattch != 0u) {
@@ -130,7 +114,6 @@ static int32_t make_shmid(uint32_t index, uint32_t generation)
     return (int32_t)((generation << 8) | (index + 1u));
 }
 
- 
 static sysv_shm_seg_t *find_shmid_locked(uint64_t shmid, uint32_t *index_out)
 {
     uint32_t raw = (uint32_t)shmid;
@@ -162,8 +145,6 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
     sysv_shm_init_once();
     spinlock_lock(&g_shm_lock);
 
-     
-
     if (key != SHM_IPC_PRIVATE) {
         for (uint32_t i = 0u; i < SYSV_SHM_MAX; ++i) {
             sysv_shm_seg_t *seg = &g_segs[i];
@@ -188,8 +169,6 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
             return SHM_ENOENT;
         }
     }
-
-     
 
     spinlock_unlock(&g_shm_lock);
 
@@ -238,7 +217,7 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
 
 int64_t linux_sysv_shmat(uint64_t shmid, uint64_t shmaddr, uint64_t shmflg)
 {
-    (void)shmaddr;  
+    (void)shmaddr;
 
     (void)shmflg;
 
@@ -257,9 +236,6 @@ int64_t linux_sysv_shmat(uint64_t shmid, uint64_t shmaddr, uint64_t shmflg)
     if (p == NULL) {
         return SHM_ENOMEM;
     }
-
-     
-
 
     spinlock_lock(&g_shm_lock);
     seg = find_shmid_locked(shmid, NULL);
@@ -296,7 +272,6 @@ int64_t linux_sysv_shmdt(uint64_t shmaddr)
     att->used = 0u;
     spinlock_unlock(&g_shm_lock);
 
-     
     if (!shared_memory_unmap_any((void *)(uintptr_t)shmaddr)) {
         return SHM_EINVAL;
     }
@@ -312,10 +287,6 @@ int64_t linux_sysv_shmdt(uint64_t shmaddr)
     spinlock_unlock(&g_shm_lock);
     return 0;
 }
-
- 
-
-
 
 #define SHM_DS_SIZE 112u
 
@@ -390,10 +361,6 @@ int64_t linux_sysv_shmctl(uint64_t shmid, uint64_t cmd, uint64_t buf)
         }
 
         case SHM_IPC_RMID:
-             
-
-
-
 
             if (!seg->rmid) {
                 seg->rmid = 1u;
@@ -422,10 +389,6 @@ void linux_sysv_shm_cleanup_process(int32_t pid)
     sysv_shm_init_once();
     spinlock_lock(&g_shm_lock);
 
-     
-
-
-
     for (uint32_t i = 0u; i < SYSV_SHM_ATTACH_MAX; ++i) {
         sysv_shm_attach_t *att = &g_atts[i];
         if (!att->used || att->pid != pid) {
@@ -444,12 +407,6 @@ void linux_sysv_shm_cleanup_process(int32_t pid)
         if (!seg->used) {
             continue;
         }
-         
-
-
-
-
-
 
         if (seg->cpid == pid) {
             seg->cpid = -1;

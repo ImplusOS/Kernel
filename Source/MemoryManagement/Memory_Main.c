@@ -13,12 +13,10 @@
 
 static uint8_t  *g_page_bitmap     = NULL;
 static uint64_t  g_max_pages       = 0;
- 
+
 static uint64_t  g_usable_pages    = 0;
 static uint32_t  g_alloc_page_recursion_depth[OS_CONFIG_SMP_MAX_CPUS] = {0};
 int paging_swap_reclaim_one_page(void);
-
- 
 
 static uint8_t  *g_page_refcount   = NULL;
 static uint64_t  g_page_refcount_pages = 0;
@@ -30,9 +28,6 @@ extern char _kernel_end[];
 #define PAGE_BITMAP_STATIC_SIZE 1048576U
 #define PAGE_BITMAP_CAPACITY_PAGES ((uint64_t)PAGE_BITMAP_STATIC_SIZE * 8ULL)
 static uint8_t g_page_bitmap_static[PAGE_BITMAP_STATIC_SIZE] __attribute__((aligned(8)));
-
- 
-
 
 #ifndef PMM_DOUBLE_FREE_CHECK
 #define PMM_DOUBLE_FREE_CHECK 0
@@ -48,7 +43,7 @@ enum {
 
 #define HEAP_MAGIC      0x1BADB002
 #define HEAP_MAGIC_FREE 0x2BADB002
-#define HEAP_MAGIC_FENCE 0x3BADB002      
+#define HEAP_MAGIC_FENCE 0x3BADB002
 
 typedef struct __attribute__((aligned(16))) memory_block {
     uint32_t magic;
@@ -68,22 +63,10 @@ static memory_block_t *heap_search_hint = NULL;
 static uint32_t        heap_initialized = 0;
 static uint64_t        used_memory      = 0;
 
- 
-
-
-
-
-
-
-
-
-
-
-
-#define HEAP_PAGE_COUNT_MIN   4096U      
-#define HEAP_PAGE_COUNT_MAX   262144U    
-#define HEAP_INITIAL_PAGES    16384U     
-#define HEAP_GROW_PAGES       8192U      
+#define HEAP_PAGE_COUNT_MIN   4096U
+#define HEAP_PAGE_COUNT_MAX   262144U
+#define HEAP_INITIAL_PAGES    16384U
+#define HEAP_GROW_PAGES       8192U
 #define HEAP_MAX_REGIONS      64U
 
 typedef struct {
@@ -92,7 +75,7 @@ typedef struct {
 } heap_region_t;
 
 static heap_region_t     heap_regions[HEAP_MAX_REGIONS];
- 
+
 static volatile uint32_t heap_region_count = 0;
 static volatile uint32_t heap_growing      = 0;
 static uint64_t          heap_total_bytes  = 0;
@@ -104,7 +87,7 @@ static uint32_t   page_alloc_hint = 0;
 static uint32_t   g_oom_malloc    = 0;
 static uint32_t   g_oom_pages     = 0;
 
-#define MIN_ALLOC_ALIGN    16u 
+#define MIN_ALLOC_ALIGN    16u
 #define MIN_SPLIT_REMAINDER 64u
 
 static inline uint64_t align_up(uint64_t value, uint64_t align)
@@ -136,10 +119,6 @@ static inline void page_bitmap_set(uint64_t page_index, uint8_t used)
         g_page_bitmap[byte_index] &= (uint8_t)~bit_mask;
     }
 }
-
- 
-
-
 
 int pmm_page_is_allocated(uint64_t phys)
 {
@@ -176,7 +155,6 @@ int pmm_reserve_free_page(uint64_t phys)
     return 0;
 }
 
- 
 uint64_t memory_free_pages(void)
 {
     if (g_page_bitmap == NULL || g_max_pages == 0) return 0;
@@ -185,7 +163,6 @@ uint64_t memory_free_pages(void)
     uint64_t free_pages = 0;
     uint64_t words = (g_max_pages + 63ULL) >> 6;
     for (uint64_t w = 0; w < words; ++w) {
-         
 
         uint64_t v = ~((const uint64_t *)g_page_bitmap)[w];
         v = v - ((v >> 1) & 0x5555555555555555ULL);
@@ -215,8 +192,6 @@ static memory_block_t *split_block_if_needed(memory_block_t *block, uint64_t siz
 
         block->size = size;
         block->next = new_block;
-
-         
 
         memory_block_t *after = new_block->next;
         if (after != NULL && after->is_free) {
@@ -352,15 +327,6 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
 
     memset(g_page_bitmap, 0xFF, PAGE_BITMAP_STATIC_SIZE);
 
-     
-
-
-
-
-
-
-
-
     g_usable_pages = 0;
     if (memory_map != NULL && desc_size != 0) {
         uint8_t *map = (uint8_t *)memory_map;
@@ -389,7 +355,7 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
     for (uint64_t i = 0; i < g_max_pages; i++) {
         if (page_bitmap_get(i) == 0u) free_pages++;
     }
-    
+
     if (g_max_pages > 0) {
         page_bitmap_set(0, 1u);
     }
@@ -440,10 +406,6 @@ void physical_memory_reserve_region(uint64_t base, uint64_t size)
     mark_pages(start_page, end_page - start_page, 1);
 }
 
- 
-
-
-
 static void heap_add_region(void *base, uint32_t pages)
 {
     const uint64_t bytes = (uint64_t)pages * PAGE_SIZE;
@@ -460,8 +422,6 @@ static void heap_add_region(void *base, uint32_t pages)
     block->is_free      = 1;
     block->is_sensitive = 0;
     block->prev         = fence;
-
-     
 
     fence->prev = NULL;
     block->next = heap_start;
@@ -488,10 +448,6 @@ static int heap_owns(uintptr_t addr)
     }
     return 0;
 }
-
- 
-
-
 
 static int heap_grow(uint64_t size, int must)
 {
@@ -544,7 +500,7 @@ void memory_init(void)
                                                           : HEAP_INITIAL_PAGES;
     void *region = alloc_contiguous_pages(pages, 1);
     while (region == NULL && pages > HEAP_PAGE_COUNT_MIN) {
-        pages /= 2u;                 
+        pages /= 2u;
         region = alloc_contiguous_pages(pages, 1);
     }
     if (region == NULL) {
@@ -666,12 +622,6 @@ void *realloc(void *ptr, uint64_t new_size) {
     uint64_t old_size    = block->size;
     uint8_t  was_sensitive = block->is_sensitive;
     if (new_size <= old_size) {
-         
-
-
-
-
-
 
         uint64_t before = block->size;
         split_block_if_needed(block, new_size);
@@ -683,15 +633,6 @@ void *realloc(void *ptr, uint64_t new_size) {
         return ptr;
     }
     if (block->next != NULL && block->next->is_free && block->size + sizeof(memory_block_t) + block->next->size >= new_size) {
-         
-
-
-
-
-
-
-
-
 
         memory_block_t *absorbed = block->next;
         uint64_t added = sizeof(memory_block_t) + absorbed->size;
@@ -700,15 +641,12 @@ void *realloc(void *ptr, uint64_t new_size) {
         if (block->next != NULL) {
             block->next->prev = block;
         }
-         
 
         if (heap_search_hint == absorbed) {
             heap_search_hint = block;
         }
         used_memory += added;
         {
-             
-
 
             uint64_t before = block->size;
             split_block_if_needed(block, new_size);
@@ -732,11 +670,6 @@ void *realloc(void *ptr, uint64_t new_size) {
     free(ptr);
     return new_ptr;
 }
-
- 
-
-
-
 
 uint64_t get_total_memory_pages(void)
 {
@@ -861,7 +794,7 @@ void memory_init_page_refcounts(void)
         return;
     }
     spinlock_init(&g_page_refcount_lock);
-    uint64_t bytes = g_max_pages;  
+    uint64_t bytes = g_max_pages;
     uint64_t need_pages = (bytes + PAGE_SIZE - 1ULL) / PAGE_SIZE;
     if (need_pages == 0 || need_pages > 0xFFFFFFFFULL) {
         return;
@@ -884,7 +817,7 @@ void pmm_page_ref_inc(uint64_t phys_addr)
     spinlock_lock(&g_page_refcount_lock);
     uint8_t v = g_page_refcount[idx];
     if (v < 2u) {
-        g_page_refcount[idx] = 2u;  
+        g_page_refcount[idx] = 2u;
     } else if (v < 255u) {
         g_page_refcount[idx] = (uint8_t)(v + 1u);
     }
@@ -902,14 +835,14 @@ uint32_t pmm_page_ref_dec(uint64_t phys_addr)
     uint8_t v = g_page_refcount[idx];
     uint32_t out;
     if (v <= 1u) {
-        out = 0u;                      
+        out = 0u;
     } else if (v == 255u) {
-        out = 255u;                    
+        out = 255u;
     } else {
         v = (uint8_t)(v - 1u);
         g_page_refcount[idx] = v;
         if (v == 1u) {
-            g_page_refcount[idx] = 0u;  
+            g_page_refcount[idx] = 0u;
         }
         out = v;
     }
@@ -929,7 +862,6 @@ uint32_t pmm_page_ref_get(uint64_t phys_addr)
 void free_page(void *addr) {
     if (addr == NULL || g_page_bitmap == NULL) return;
     uint64_t page_num = (uint64_t)(uintptr_t)addr / PAGE_SIZE;
-     
 
     if (g_page_refcount != NULL && page_num < g_page_refcount_pages) {
         uint64_t rf = irq_save_disable();
@@ -938,7 +870,7 @@ void free_page(void *addr) {
         int keep = 0;
         if (v >= 2u) {
             if (v == 255u) {
-                keep = 1;                  
+                keep = 1;
             } else {
                 v = (uint8_t)(v - 1u);
                 g_page_refcount[page_num] = (v == 1u) ? 0u : v;
@@ -955,11 +887,6 @@ void free_page(void *addr) {
     spinlock_lock(&page_lock);
     if (page_num < g_max_pages) {
 #if PMM_DOUBLE_FREE_CHECK
-         
-
-
-
-
 
         if (page_bitmap_get(page_num) == 0u) {
             serial_write_string("[pmm] double-free page=0x");

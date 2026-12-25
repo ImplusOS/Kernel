@@ -10,27 +10,14 @@
 #include "Core/syscall/Syscall_File.h"
 #include "Debug/serial/Serial.h"
 
- 
-
 #define LXFD_EMPTY (-1)
-
- 
-
-
-
-
-
-
-
-
-
 
 #define LXFD_NOFILE_DEFAULT 1024u
 
 typedef struct {
-    int32_t cap;             
-    uint32_t nofile_cur;     
-    uint32_t nofile_max;     
+    int32_t cap;
+    uint32_t nofile_cur;
+    uint32_t nofile_max;
     int32_t *global;
     uint8_t *cloexec;
 } lxfd_table_t;
@@ -74,7 +61,6 @@ static void lxfd_free_table(lxfd_table_t *t)
     }
 }
 
- 
 static lxfd_table_t *lxfd_alloc_table(int32_t cap)
 {
     lxfd_table_t *t = (lxfd_table_t *)malloc(sizeof(lxfd_table_t));
@@ -97,8 +83,6 @@ static lxfd_table_t *lxfd_alloc_table(int32_t cap)
     return t;
 }
 
- 
-
 static lxfd_table_t *lxfd_new_table(void)
 {
     lxfd_table_t *t = lxfd_alloc_table((int32_t)LXFD_NOFILE_DEFAULT);
@@ -110,9 +94,6 @@ static lxfd_table_t *lxfd_new_table(void)
     t->global[2] = 2;
     return t;
 }
-
- 
-
 
 static int lxfd_grow_locked(lxfd_table_t *t, int32_t ufd)
 {
@@ -150,9 +131,6 @@ static int lxfd_grow_locked(lxfd_table_t *t, int32_t ufd)
     return 0;
 }
 
- 
-
-
 static lxfd_table_t *lxfd_current_locked(void)
 {
     int32_t owner = lxfd_owner_of(process_get_current_pid());
@@ -180,7 +158,6 @@ static void lxfd_cloexec_put(lxfd_table_t *t, int32_t ufd, int on)
     }
 }
 
- 
 static int32_t lxfd_refs_locked(const lxfd_table_t *t, int32_t global)
 {
     int32_t n = 0;
@@ -199,7 +176,7 @@ void lxfd_fork(int32_t parent_pid, int32_t child_pid)
         child_pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) {
         return;
     }
-     
+
     uint64_t flags = lxfd_lock();
     lxfd_table_t *stale = g_lxfd[child_pid];
     g_lxfd[child_pid] = NULL;
@@ -215,7 +192,6 @@ void lxfd_fork(int32_t parent_pid, int32_t child_pid)
         }
     }
     lxfd_unlock(flags);
-     
 
     lxfd_free_table(stale);
 }
@@ -238,7 +214,7 @@ void lxfd_release_process(int32_t pid, void (*on_ref)(int32_t global))
             if (g == LXFD_EMPTY) {
                 continue;
             }
-             
+
             for (int32_t j = i + 1; j < t->cap; ++j) {
                 if (t->global[j] == g) {
                     t->global[j] = LXFD_EMPTY;
@@ -278,10 +254,6 @@ int32_t lxfd_get_for(int32_t pid, int32_t ufd)
     return g;
 }
 
- 
-
-
-
 static int32_t g_lxfd_report_copy[LXFD_MAX];
 static volatile uint32_t g_lxfd_report_busy;
 
@@ -306,14 +278,13 @@ static void lxfd_report_full(int32_t pid)
         __atomic_store_n(&g_lxfd_report_busy, 0u, __ATOMIC_RELEASE);
         return;
     }
-     
 
     uint32_t n[15];
     memset(n, 0, sizeof(n));
-     
+
     const char *mnt[4] = {NULL, NULL, NULL, NULL};
     uint32_t mnt_n[5] = {0u, 0u, 0u, 0u, 0u};
-    uint32_t sz_n[4] = {0u, 0u, 0u, 0u};      
+    uint32_t sz_n[4] = {0u, 0u, 0u, 0u};
     for (int32_t i = 0; i < count; ++i) {
         const int32_t g = g_lxfd_report_copy[i];
         if (g == LXFD_EMPTY) continue;
@@ -372,7 +343,7 @@ int32_t lxfd_install(int32_t global, int cloexec, int32_t min_ufd)
     }
     uint64_t flags = lxfd_lock();
     lxfd_table_t *t = lxfd_current_locked();
-    int32_t result = -24;  
+    int32_t result = -24;
     int full = 0;
     if (t != NULL && (uint32_t)min_ufd < t->nofile_cur) {
         const int32_t limit = (int32_t)t->nofile_cur;
@@ -418,15 +389,15 @@ int32_t lxfd_set(int32_t ufd, int32_t global, int cloexec,
     *replaced = -1;
     *replaced_last = 0;
     if (ufd < 0 || ufd >= (int32_t)LXFD_MAX) {
-        return -9;  
+        return -9;
     }
     uint64_t flags = lxfd_lock();
     lxfd_table_t *t = lxfd_current_locked();
     if (t == NULL) {
         lxfd_unlock(flags);
-        return -12;  
+        return -12;
     }
-     
+
     if ((uint32_t)ufd >= t->nofile_cur) {
         lxfd_unlock(flags);
         return -9;
@@ -507,7 +478,6 @@ int lxfd_table_exists(int32_t owner_pid)
 
 void lxfd_exec_close_cloexec(void (*closer)(int32_t global))
 {
-     
 
     int32_t doomed[64];
     for (;;) {
@@ -584,16 +554,15 @@ int lxfd_get_nofile(int32_t pid, uint32_t *cur_out, uint32_t *max_out)
 int lxfd_set_nofile(uint32_t cur, uint32_t max)
 {
     if (cur > max) {
-        return -22;  
+        return -22;
     }
     if (max > LXFD_MAX) {
-        return -1;   
+        return -1;
     }
     uint64_t flags = lxfd_lock();
     lxfd_table_t *t = lxfd_current_locked();
     int rc = -12;
     if (t != NULL) {
-         
 
         t->nofile_cur = cur;
         t->nofile_max = max;

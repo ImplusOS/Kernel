@@ -40,26 +40,8 @@ static void pit_set_frequency(uint32_t hz) {
     g_timer_hz = clamped_hz;
 }
 
- 
-
-
-
-
-
-
- 
-
-
-
-
-
-
-
-
-
-
-#define LAPIC_HIRES_MIN_NS   20000ull    
-#define LAPIC_TICK_SLACK_NS  50000ull    
+#define LAPIC_HIRES_MIN_NS   20000ull
+#define LAPIC_TICK_SLACK_NS  50000ull
 
 static volatile uint8_t  g_bsp_oneshot;
 static uint64_t          g_lapic_counts_per_sec;
@@ -85,8 +67,8 @@ static void lapic_hires_request(uint64_t due_ns)
 {
     if (!g_bsp_oneshot) return;
     uint64_t armed = __atomic_load_n(&g_bsp_armed_ns, __ATOMIC_ACQUIRE);
-    if (due_ns + LAPIC_HIRES_MIN_NS >= armed) return;  
-     
+    if (due_ns + LAPIC_HIRES_MIN_NS >= armed) return;
+
     if (!__atomic_compare_exchange_n(&g_bsp_armed_ns, &armed, due_ns, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
         return;
@@ -96,7 +78,6 @@ static void lapic_hires_request(uint64_t due_ns)
 
 static void lapic_timer_handler(void) {
     if (smp_get_current_cpu_id() != 0u) {
-         
 
         if (g_timer_callback) {
             g_timer_callback();
@@ -110,12 +91,11 @@ static void lapic_timer_handler(void) {
             tick = 1;
             g_next_tick_ns += g_tick_period_ns;
             if (g_next_tick_ns <= now) {
-                 
+
                 g_next_tick_ns = now + g_tick_period_ns;
             }
         }
         timer_hires_service(now);
-         
 
         lapic_bsp_arm(timer_monotonic_ns());
         if (!tick) {
@@ -131,7 +111,7 @@ static void lapic_timer_handler(void) {
 static void lapic_timer_hal_init(uint32_t hz) {
     g_timer_hz = hz;
     register_interrupt_handler(VECTOR_TIMER, lapic_timer_handler);
-    
+
     pit_set_frequency(hz);
 
     if (!platform_interrupts_using_lapic()) {
@@ -152,13 +132,6 @@ static void lapic_msleep(uint32_t ms) {
 
     uint64_t wait_ticks = ((uint64_t)ms * g_timer_hz + 999) / 1000;
     uint64_t end = g_ticks + wait_ticks;
-
-     
-
-
-
-
-
 
     uint64_t rflags;
     __asm__ volatile("pushfq; popq %0" : "=r"(rflags) :: "memory");
@@ -187,37 +160,8 @@ static void lapic_disable_irq(void) {
     }
 }
 
- 
-
-#define LAPIC_CAL_WINDOW_NS   50000000ull    
+#define LAPIC_CAL_WINDOW_NS   50000000ull
 #define LAPIC_CAL_MIN_TICKS   1000u
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 static void lapic_switch_to_local(void) {
     if (!platform_interrupts_using_lapic() || !lapic_is_present()) {
@@ -231,8 +175,6 @@ static void lapic_switch_to_local(void) {
     uint64_t rate = 0u;
 
     if (hpet_is_available()) {
-         
-
 
         if (lapic_timer_start(VECTOR_TIMER, 0xFFFFFFFFu, 0, 16u) != 0) {
             return;
@@ -247,7 +189,7 @@ static void lapic_switch_to_local(void) {
         lapic_timer_stop();
 
         if (end_count >= start_count || end_ns <= start_ns) {
-            return;  
+            return;
         }
         uint64_t counted = (uint64_t)(start_count - end_count);
         uint64_t span_ns = end_ns - start_ns;
@@ -265,8 +207,6 @@ static void lapic_switch_to_local(void) {
         if (lapic_timer_start(VECTOR_TIMER, 0xFFFFFFFFu, 0, 16u) != 0) {
             return;
         }
-         
-
 
         uint64_t start_tick = g_ticks;
         uint64_t target = start_tick + 10u;
@@ -284,7 +224,6 @@ static void lapic_switch_to_local(void) {
     g_lapic_timer_initial = initial;
     platform_interrupts_mask_pit();
     if (rate != 0u && smp_get_current_cpu_id() == 0u) {
-         
 
         g_lapic_counts_per_sec = rate;
         g_tick_period_ns = 1000000000ull / (uint64_t)g_timer_hz;

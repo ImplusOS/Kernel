@@ -1,10 +1,5 @@
 #pragma once
 
- 
-
-
-
-
 #include <stdint.h>
 #include <stddef.h>
 
@@ -25,8 +20,6 @@
 #define LX_EINVAL     (-22)
 #define LX_ENOSYS     (-38)
 #define LX_EOVERFLOW  (-75)
-
- 
 
 enum {
     X64_read = 0, X64_write = 1, X64_open = 2, X64_close = 3, X64_stat = 4,
@@ -109,12 +102,6 @@ enum {
 #define LX_CLONE_CHILD_SETTID   0x01000000u
 #define LX_CLONE_THREAD         0x00010000u
 
- 
-
-
-
-
-
 typedef struct {
     uint64_t cursor;
     uint64_t floor;
@@ -128,9 +115,6 @@ static inline void lx_scratch_init(lx_scratch_t *s, uint64_t user_sp,
     s->cursor = user_sp > LX_SCRATCH_GAP ? (user_sp - LX_SCRATCH_GAP) & ~0xFULL : 0u;
     s->floor = floor;
 }
-
- 
-
 
 static inline int lx_user_prepare(uint64_t addr, uint64_t len)
 {
@@ -163,8 +147,6 @@ static inline uint64_t lx_scratch_alloc(lx_scratch_t *s, uint64_t size)
     return addr;
 }
 
- 
-
 static inline int64_t lx_thread_clone_finish(int32_t tid, uint64_t flags,
                                              uint64_t ptid, uint64_t ctid)
 {
@@ -183,8 +165,6 @@ static inline int64_t lx_thread_clone_finish(int32_t tid, uint64_t flags,
     }
     return (int64_t)process_pid_as_seen_by_current(tid);
 }
-
- 
 
 typedef struct {
     uint64_t st_dev;

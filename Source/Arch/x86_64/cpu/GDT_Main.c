@@ -13,11 +13,8 @@ typedef struct {
     struct GDTEntry  user_compat_code;
     struct GDTEntry  user_data;
     struct GDTEntry  user_code;
-    struct GDTEntry64 tss;             
-    struct GDTEntry  unused[4];        
-     
-
-
+    struct GDTEntry64 tss;
+    struct GDTEntry  unused[4];
 
     struct GDTEntry  tls[GDT_TLS_ENTRIES];
 } __attribute__((packed)) GDT_Table;
@@ -62,8 +59,6 @@ void init_gdt(void) {
     gdt->kernel_data = make_gdt_entry(0xFFFFF, 0x92, 0x80);
 
     gdt->user_compat_code = make_gdt_entry(0xFFFFF, 0xFA, 0xC0);
-     
-
 
     gdt->user_data = make_gdt_entry(0xFFFFF, 0xF2, 0xC0);
     gdt->user_code = make_gdt_entry(0xFFFFF, 0xFA, 0xA0);
@@ -101,7 +96,7 @@ void init_gdt(void) {
     gdt_set_ist(1, (uint64_t)(uintptr_t)(df_ist_stack[cpu_id] + sizeof(df_ist_stack[cpu_id])));
     gdt_set_ist(2, (uint64_t)(uintptr_t)(nmi_ist_stack[cpu_id] + sizeof(nmi_ist_stack[cpu_id])));
     irq_restore(ist_flags);
-    
+
     tss->io_map_base = sizeof(struct TSS);
 
     g_gdtr[cpu_id].limit = sizeof(GDT_Table) - 1;

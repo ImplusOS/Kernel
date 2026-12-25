@@ -8,11 +8,11 @@
 #define WIFI_MAX_SCAN_RESULTS 32u
 
 typedef enum {
-    WIFI_LINK_DOWN = 0,        
+    WIFI_LINK_DOWN = 0,
     WIFI_LINK_SCANNING,
     WIFI_LINK_AUTHENTICATING,
     WIFI_LINK_ASSOCIATING,
-    WIFI_LINK_ASSOCIATED,      
+    WIFI_LINK_ASSOCIATED,
     WIFI_LINK_DISCONNECTING,
 } wifi_link_state_t;
 
@@ -36,13 +36,6 @@ typedef struct {
 
 typedef void (*wifi_rx_callback_t)(const uint8_t *frame, uint16_t frame_len);
 
- 
-
-
-
-
-
-
 bool wifi_init(void);
 bool wifi_is_ready(void);
 uint16_t wifi_mtu(void);
@@ -50,14 +43,6 @@ void wifi_get_mac(uint8_t mac_out[6]);
 bool wifi_send(const uint8_t *frame, uint16_t frame_len);
 void wifi_poll(void);
 void wifi_set_rx_callback(wifi_rx_callback_t cb);
-
- 
-
-
-
-
-
-
 
 bool wifi_scan_start(void);
 bool wifi_scan_is_active(void);

@@ -1,15 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
 #include "Drivers/Module/DriverBinary.h"
 
 #include <stdbool.h>
@@ -71,9 +59,6 @@ static void *ata_module_memcpy(void *dst, const void *src, size_t bytes)
 #undef pci_write_config
 #undef memcpy
 
- 
-
-
 bool ata_find_ide_controller(uint8_t *bus, uint8_t *dev, uint8_t *func)
 {
     if (g_module_api->pci.get_device_count == NULL ||
@@ -99,7 +84,7 @@ bool ata_find_ide_controller(uint8_t *bus, uint8_t *dev, uint8_t *func)
 static bool module_init(void)
 {
 #if defined(PLATFORM_ARM64)
-    return false;  
+    return false;
 #else
     return ata_init(0u);
 #endif
@@ -147,7 +132,7 @@ static bool module_write(uint32_t index, uint64_t lba, const void *buffer,
 static bool module_flush(uint32_t index)
 {
     (void)index;
-    return true;  
+    return true;
 }
 
 static const driver_storage_t g_storage = {

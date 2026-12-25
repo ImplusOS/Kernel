@@ -8,18 +8,11 @@
 #include "MemoryManagement/Memory_Main.h"
 #include "Core/timer/Timer.h"
 
- 
-
-
 #define BOOT_ANIM_DURATION_MS   OS_CONFIG_BOOT_FADE_MS
 #define BOOT_ANIM_FRAME_MS      16u
-#define BOOT_ANIM_SCALE_END_Q16 98304u    
+#define BOOT_ANIM_SCALE_END_Q16 98304u
 #define BOOT_ANIM_PAGE_SIZE     4096u
 #define Q16_ONE                 65536u
-
- 
-
-
 
 static uint32_t boot_anim_ease_in_out(uint32_t t_q16)
 {
@@ -38,11 +31,6 @@ static uint32_t boot_anim_ease_in_out(uint32_t t_q16)
     }
     return (uint32_t)(Q16_ONE - cube);
 }
-
- 
-
-
-
 
 static void boot_anim_build_alpha_lut(uint8_t lut[256], uint32_t alpha)
 {
@@ -63,11 +51,6 @@ static void boot_anim_fill_black(uint32_t *fb,
         }
     }
 }
-
- 
-
-
-
 
 static void boot_anim_draw_frame(uint32_t *fb,
                                  uint32_t stride,
@@ -150,18 +133,6 @@ bool boot_anim_play_handoff(const BOOT_INFO *boot_info)
 
     uint32_t *fb = (uint32_t *)(uintptr_t)boot_info->FrameBufferBase;
 
-     
-
-
-
-
-
-
-
-
-
-
-
     uint64_t snapshot_bytes = (uint64_t)width * height * sizeof(uint32_t);
     uint64_t x_map_bytes = (uint64_t)width * sizeof(int32_t);
     uint64_t total_bytes = snapshot_bytes + x_map_bytes;
@@ -177,7 +148,6 @@ bool boot_anim_play_handoff(const BOOT_INFO *boot_info)
         return false;
     }
 
-     
     int32_t *x_map = (int32_t *)(void *)((uint8_t *)snapshot + snapshot_bytes);
 
     for (uint32_t y = 0; y < height; ++y) {
@@ -218,8 +188,6 @@ bool boot_anim_play_handoff(const BOOT_INFO *boot_info)
             timer_apic_sleep_ms((uint32_t)((budget_ns - spent_ns) / 1000000ull));
         }
     }
-
-     
 
     boot_anim_fill_black(fb, stride, width, height);
 

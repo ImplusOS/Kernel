@@ -13,20 +13,9 @@
 
 #define UDP_PROTOCOL_NUMBER 17u
 #define UDP_HEADER_BYTES 8u
- 
+
 #define UDP_MAX_BINDINGS 320u
 #define UDP_MAX_PAYLOAD 1472u
-
- 
-
-
-
-
-
-
-
-
-
 
 #define UDP_USER_MAX_BINDINGS 256u
 #define UDP_USER_QUEUE_DEPTH  128u
@@ -44,8 +33,8 @@ typedef struct {
     uint16_t port;
     uint32_t head;
     uint32_t count;
-    udp_user_pkt_t *queue;  
-    uint32_t arrivals;      
+    udp_user_pkt_t *queue;
+    uint32_t arrivals;
 } udp_user_binding_t;
 
 static spinlock_t g_udp_user_lock = {0};
@@ -179,8 +168,6 @@ static void udp_on_ipv4(uint32_t src_ipv4_addr,
     if (handler != NULL) {
         handler(src_ipv4_addr, src_port, dst_ipv4_addr, dst_port, udp_payload, udp_payload_len);
     }
-
-     
 
     poll_wait_notify();
 }
@@ -387,8 +374,6 @@ int32_t udp_user_bind(int32_t owner_pid, uint16_t port)
         return -1;
     }
 
-     
-
     udp_user_pkt_t *fresh = (udp_user_pkt_t *)malloc(
         sizeof(udp_user_pkt_t) * UDP_USER_QUEUE_DEPTH);
 
@@ -541,7 +526,7 @@ int32_t udp_user_recv_ex(int32_t owner_pid,
     if ((uint32_t)copy_len > max_payload) {
         copy_len = (uint16_t)max_payload;
     }
-    
+
     out_buf[0] = (uint8_t)((src_ip >> 0) & 0xFFu);
     out_buf[1] = (uint8_t)((src_ip >> 8) & 0xFFu);
     out_buf[2] = (uint8_t)((src_ip >> 16) & 0xFFu);
@@ -583,7 +568,6 @@ uint32_t udp_user_rx_seq(int32_t owner_pid, uint16_t port)
 
 void udp_user_release_all(int32_t owner_pid)
 {
-     
 
     for (;;) {
         udp_user_pkt_t *queue = NULL;

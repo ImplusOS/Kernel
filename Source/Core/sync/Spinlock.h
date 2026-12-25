@@ -30,20 +30,6 @@ static inline void memory_barrier_full(void)
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
 void smp_tlb_poll(void);
 
 static inline void spinlock_lock(spinlock_t *lock)
@@ -55,9 +41,6 @@ static inline void spinlock_lock(spinlock_t *lock)
     uint32_t spins = 0u;
     while (__atomic_exchange_n(&lock->value, 1u, __ATOMIC_ACQUIRE) != 0u) {
         while (__atomic_load_n(&lock->value, __ATOMIC_RELAXED) != 0u) {
-             
-
-
 
             if ((++spins & 0x3Fu) == 0u) {
                 smp_tlb_poll();

@@ -79,12 +79,6 @@ static bool display_sync_geometry(void)
     return display_ensure_shadow_buffer();
 }
 
- 
-
-
-
-
-
 static volatile uint32_t g_display_picking;
 
 static void display_init_wait_and_lock(void)
@@ -105,11 +99,6 @@ static bool display_refresh_driver(void)
             return display_sync_geometry();
         }
     }
-
-     
-
-
-
 
     if (__atomic_exchange_n(&g_display_picking, 1u, __ATOMIC_ACQUIRE) != 0u) {
         return false;
@@ -290,7 +279,6 @@ void display_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     }
 }
 
- 
 static uint64_t display_present_bytes(const display_rect_t *rects,
                                       uint32_t count)
 {
@@ -312,9 +300,6 @@ static uint64_t display_present_bytes(const display_rect_t *rects,
     }
     return bytes;
 }
-
- 
-
 
 void display_present(void) {
     if (!display_is_ready() || g_active_display_driver->present == NULL) {
@@ -529,7 +514,7 @@ static bool display_driver_has_3d_api(const driver_display_t *candidate)
            candidate->gpu_context_attach_resource != NULL &&
            candidate->gpu_context_detach_resource != NULL &&
            candidate->gpu_transfer_3d != NULL &&
-            
+
            candidate->gpu_drm_ioctl != NULL;
 }
 
@@ -546,19 +531,6 @@ bool display_init_3d_backend(void)
             !display_driver_has_3d_api(candidate)) {
             continue;
         }
-
-         
-
-
-
-
-
-
-
-
-
-
-
 
         if (candidate->is_ready != NULL && !candidate->is_ready()) {
             if (candidate->probe != NULL && !candidate->probe()) continue;

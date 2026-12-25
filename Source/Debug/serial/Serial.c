@@ -10,9 +10,6 @@
 #include "smp/SMP_Main.h"
 #include "kernel/config.h"
 
- 
-
-
 #define LOG_BUF_SIZE 65536
 
 static const uart_hal_t *g_uart = NULL;
@@ -24,55 +21,23 @@ static char g_log_buf[LOG_BUF_SIZE];
 static uint32_t g_log_buf_pos = 0;
 static bool g_log_buf_wrapped = false;
 static bool g_log_buf_active = true;
- 
 
 static uint64_t g_log_total = 0;
-
- 
 
 #define APPLOG_BUF_SIZE 4096
 static char     g_app_buf[APPLOG_BUF_SIZE];
 static uint32_t g_app_pos;
 static uint64_t g_app_total;
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
 #define LOG_FILE_CHUNK 4096u
 #define LOG_FILE_PATH_MAX 64u
 static vfs_file_t g_log_file;
 static bool g_log_file_open = false;
 static uint32_t g_log_file_offset = 0;
-static uint64_t g_log_file_flushed = 0;      
+static uint64_t g_log_file_flushed = 0;
 static volatile uint8_t g_log_file_writing = 0;
 static char g_log_file_path[LOG_FILE_PATH_MAX];
 static char g_log_file_chunk[LOG_FILE_CHUNK];
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 static spinlock_t g_serial_lock;
 static volatile int32_t g_serial_lock_owner = -1;
@@ -87,7 +52,7 @@ static int serial_lock_acquire(uint64_t *irq_flags_out)
     }
     int32_t cpu = (int32_t)smp_get_current_cpu_id();
     if (g_serial_lock_owner == cpu) {
-        return 0;  
+        return 0;
     }
     spinlock_lock(&g_serial_lock);
     g_serial_lock_owner = cpu;
@@ -175,10 +140,6 @@ static void serial_write_string_to_uart(const char *str)
     }
 }
 
- 
-
-
-
 static void serial_ring_char(char c)
 {
     if (!g_log_buf_active) {
@@ -223,10 +184,6 @@ static void serial_log_file_write(const char *data, uint32_t length)
     g_log_file_offset += length;
 }
 
- 
-
-
-
 static void serial_log_file_pump(bool line_end)
 {
     if (!g_log_file_open) {
@@ -238,12 +195,11 @@ static void serial_log_file_pump(bool line_end)
         return;
     }
     if (g_serial_lock_owner == (int32_t)smp_get_current_cpu_id()) {
-        return;      
+        return;
     }
     if (__atomic_exchange_n(&g_log_file_writing, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        return;      
+        return;
     }
-     
 
     for (uint32_t round = 0; round < 64u && g_log_file_open; ++round) {
         uint64_t irq_flags;
@@ -251,7 +207,7 @@ static void serial_log_file_pump(bool line_end)
         const uint64_t total = g_log_total;
         uint64_t from = g_log_file_flushed;
         uint64_t lost = 0;
-        if (total - from > LOG_BUF_SIZE) {       
+        if (total - from > LOG_BUF_SIZE) {
             lost = total - LOG_BUF_SIZE - from;
             from = total - LOG_BUF_SIZE;
         }
@@ -291,12 +247,6 @@ void serial_write_char(char c)
 
     serial_log_file_pump(c == '\n');
 }
-
- 
-
-
-
-
 
 void serial_write_buffer(const char *data, uint32_t length)
 {
@@ -356,10 +306,6 @@ void serial_enable_file_logging(const char *path)
         return;
     }
 
-     
-
-
-
     if (g_log_file_open || strlen(path) >= LOG_FILE_PATH_MAX) {
         return;
     }
@@ -371,7 +317,6 @@ void serial_enable_file_logging(const char *path)
     }
     memcpy(g_log_file_path, path, strlen(path) + 1u);
 
-     
     g_log_file_offset = 0u;
     g_log_file_flushed = g_log_total > LOG_BUF_SIZE ? g_log_total - LOG_BUF_SIZE : 0u;
     g_log_file_open = true;
@@ -400,7 +345,6 @@ uint64_t serial_applog_total(void)
     return g_app_total;
 }
 
- 
 static uint32_t serial_ring_read(const char *ring, uint32_t ring_size,
                                  uint64_t total, uint64_t *cursor,
                                  char *buffer, uint32_t max)
@@ -411,7 +355,7 @@ static uint32_t serial_ring_read(const char *ring, uint32_t ring_size,
     uint64_t oldest = (total > (uint64_t)ring_size)
                           ? (total - (uint64_t)ring_size) : 0u;
     if (*cursor < oldest) {
-        *cursor = oldest;  
+        *cursor = oldest;
     }
 
     uint64_t behind = total - *cursor;

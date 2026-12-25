@@ -2,19 +2,6 @@
 
 #include <stdint.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
 #define FR_TAG_SYSCALL   1u
 #define FR_TAG_PF        2u
 #define FR_TAG_GP        3u
@@ -28,7 +15,7 @@
 #endif
 
 #if FLIGHT_REC
- 
+
 void flight_rec_init(void);
 void flight_rec(uint32_t tag, uint64_t a, uint64_t b);
 #else

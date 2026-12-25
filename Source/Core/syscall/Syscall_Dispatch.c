@@ -32,12 +32,11 @@ typedef struct __attribute__((packed)) {
     uint8_t exists;
 } syscall_file_stat_t;
 
- 
 typedef struct {
     int64_t  atime_sec, mtime_sec, ctime_sec, btime_sec;
     uint32_t atime_nsec, mtime_nsec, ctime_nsec, btime_nsec;
-    uint32_t mode;           
-    uint32_t flags;          
+    uint32_t mode;
+    uint32_t flags;
     char     link_target[256];
 } syscall_file_info_t;
 _Static_assert(sizeof(syscall_file_info_t) == 312u,
@@ -78,15 +77,6 @@ _Static_assert(sizeof(syscall_file_info_t) == 312u,
 
 static int32_t g_audio_owner_pid = -1;
 
- 
-
-
-
-
-
-
-
-
 typedef struct {
     uint8_t used;
     uint8_t busy;
@@ -102,21 +92,7 @@ static syscall_display_fb_map_t
     g_display_fb_maps[OS_CONFIG_PROCESS_MAX_COUNT];
 static spinlock_t g_display_fb_map_lock;
 
- 
-
 #define DISPLAY_FB_GUARD_BYTES 0x200000ULL
-
- 
-
-
-
-
-
-
-
-
-
-
 
 static uint64_t syscall_display_fb_next_va_locked(uint64_t cr3)
 {
@@ -127,7 +103,6 @@ static uint64_t syscall_display_fb_next_va_locked(uint64_t cr3)
             s->user_base + s->mapped_bytes <= next) {
             continue;
         }
-         
 
         if (!s->busy && paging_virt_to_phys(cr3, s->user_base) == 0u) {
             continue;
@@ -181,8 +156,6 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
             }
         }
 
-         
-
         if (slot != NULL && slot->busy) {
             spinlock_unlock(&g_display_fb_map_lock);
             irq_restore(irq);
@@ -191,8 +164,6 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
         }
 
         if (slot == NULL && free_slot == NULL) {
-             
-
 
             spinlock_unlock(&g_display_fb_map_lock);
             irq_restore(irq);
@@ -239,7 +210,6 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
             slot->cr3 = cr3;
             newly_allocated_slot = true;
         } else if (slot->cr3 != cr3) {
-             
 
             slot->cr3 = cr3;
             slot->user_base = 0u;
@@ -250,13 +220,9 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
             newly_allocated_slot = false;
         }
 
-         
-
         if (slot->user_base != 0u &&
             slot->kernel_base == aligned_kernel &&
             slot->mapped_bytes >= map_bytes) {
-             
-
 
             uint64_t expected_phys =
                 paging_virt_to_phys(paging_get_kernel_cr3(), aligned_kernel);
@@ -267,11 +233,10 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
                 irq_restore(irq);
                 return true;
             }
-             
+
         }
 
         if (slot->user_base == 0u || slot->mapped_bytes < map_bytes) {
-             
 
             slot->user_base = 0u;
             slot->mapped_bytes = 0u;
@@ -289,7 +254,6 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
             slot->user_base = user_base;
             slot->mapped_bytes = map_bytes;
         } else {
-             
 
             user_base = slot->user_base;
         }
@@ -322,7 +286,6 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
                 slot->mapped_bytes = map_bytes;
             }
         } else {
-             
 
             slot->user_base = 0u;
             slot->mapped_bytes = 0u;
@@ -553,7 +516,6 @@ static int64_t syscall_file_write_from_user(int32_t fd, const void *user_buffer,
         return (int64_t)OS_STATUS_FAULT;
     }
 
-     
     uint8_t chunk[4096];
     uint64_t cap = sizeof(chunk);
     uint8_t *bounce = len > sizeof(chunk) ? syscall_io_bounce_get(&cap) : NULL;
@@ -619,7 +581,7 @@ static process_capability_mask_t syscall_required_capability(uint64_t syscall_nu
         case SYSCALL_VFORK:
         case SYSCALL_CLONE:
             return PROCESS_CAP_PROCESS;
-            
+
         case SYSCALL_FILE_OPEN:
         case SYSCALL_FILE_CREAT:
         case SYSCALL_FILE_READ:
@@ -745,14 +707,13 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                          uint64_t arg6)
 {
     syscall_arch_enable_interrupts();
-     
 
     process_run_pending_teardowns();
 
     int32_t current_pid = current_pid_get();
     process_perf_note_syscall(current_pid);
-    process_debug_note_syscall(current_pid, num, arg1, arg2, arg3);  
-    
+    process_debug_note_syscall(current_pid, num, arg1, arg2, arg3);
+
     int request_switch = 0;
 
     if (input_manager_check_poll()) {
@@ -769,26 +730,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         driver_manager_hotplug_poll();
     }
 
-     
-
-
-
-
-
-
-
-
-
-     
-
-
-
-
-
 #if defined(__x86_64__)
-     
-
-
 
     {
         int via_int80 = syscall_consume_int80_entry();
@@ -967,10 +909,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                              "invalid_spawn_argument");
                 break;
             }
-             
-
-
-
 
             set_syscall_i32(saved_rsp, process_spawn_user_elf_with_env(
                 path, argument, (const char *const *)(uintptr_t)arg3));
@@ -1213,7 +1151,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             uint16_t dst_port = (uint16_t)(arg3 & 0xFFFF);
             const void *payload = (const void *)(uintptr_t)arg4;
             uint16_t payload_len = (uint16_t)arg5;
-             
 
             if (src_ip != 0u && src_ip != network_stack_local_ipv4()) {
                 set_syscall_result(saved_rsp, 0ULL);
@@ -1578,8 +1515,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_WINDOW_REGISTER_SERVICE: {
-             
-
 
             bool claimed = syscall_input_owner_claim(current_pid);
             set_syscall_status(saved_rsp,
@@ -1784,7 +1719,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 
         case SYSCALL_SYSTEM_SHUTDOWN: {
             extern void acpi_shutdown(void);
-            vfs_sync();    
+            vfs_sync();
             acpi_shutdown();
             set_syscall_result(saved_rsp, 0);
             break;
@@ -1824,7 +1759,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_GET_RTC_TIME: {
-             
 
             clock_civil_time_t *out = (clock_civil_time_t *)(uintptr_t)arg1;
             if (!user_buffer_ok(out, sizeof(clock_civil_time_t))) {
@@ -1962,7 +1896,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             }
             bool is_dir = false;
             if (!real && link_len < 0) {
-                 
 
                 int32_t dh = vfs_opendir(path);
                 if (dh >= 0) {
@@ -2344,7 +2277,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
         case SYSCALL_FILE_DEV_MMAP: {
-             
 
             set_syscall_result(saved_rsp,
                 (uint64_t)syscall_file_dev_mmap((int32_t)arg1, arg2, arg3,
@@ -2430,9 +2362,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             int32_t target_pid = (int32_t)arg1;
             int32_t rc;
             if (target_pid < 0) {
-                 
-
-
 
                 rc = process_signal_deliver_session(-target_pid,
                                                     (int32_t)arg2);
@@ -2491,7 +2420,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             set_syscall_result(saved_rsp, (uint64_t)result);
             break;
         }
-        
+
         case SYSCALL_FORK: {
             int32_t child_pid = process_fork();
             set_syscall_i32(saved_rsp, child_pid);
@@ -2599,7 +2528,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_UNIX_BIND: {
             extern int64_t unix_socket_bind(int32_t, const char*);
             char kpath[108];
-             
+
             if (arg2 == 0 || copy_user_cstring(kpath, sizeof(kpath), (const char*)(uintptr_t)arg2) != 0) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_bind_path");
                 break;
@@ -2621,8 +2550,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
         case SYSCALL_DISPLAY_KMS_MIRROR: {
-             
-
 
             set_syscall_result(saved_rsp,
                                (uint64_t)(int64_t)drm_kms_set_mirror(
@@ -2647,7 +2574,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_UNIX_CONNECT: {
             extern int64_t unix_socket_connect(int32_t, const char*);
             char kpath[108];
-             
+
             if (arg2 == 0 || copy_user_cstring(kpath, sizeof(kpath), (const char*)(uintptr_t)arg2) != 0) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_connect_path");
                 break;
@@ -2769,7 +2696,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             set_syscall_result(saved_rsp, (uint64_t)(uintptr_t)p);
             break;
         }
-        
+
         case SYSCALL_GET_CPU_INFO: {
             extern os_status_t sysinfo_get_cpu_info(system_cpu_info_t *);
             void *info_out = (void *)(uintptr_t)arg1;
@@ -3130,10 +3057,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_READ_KERNEL_LOG: {
-             
-
-
-
 
             void *ubuf = (void *)(uintptr_t)arg1;
             uint64_t ucap = arg2;
@@ -3153,7 +3076,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             spinlock_unlock(&klog_stage_lock);
             irq_restore(f);
 
-            uint64_t copy_bytes = (uint64_t)got + 1u;  
+            uint64_t copy_bytes = (uint64_t)got + 1u;
             if (copy_bytes > ucap) {
                 copy_bytes = ucap;
             }
@@ -3174,7 +3097,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_WIFI_GET_SCAN_RESULTS: {
             void *out = (void *)(uintptr_t)arg1;
             uint32_t max_count = (uint32_t)arg2;
-             
 
             if (max_count > 64u) {
                 max_count = 64u;
@@ -3206,7 +3128,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_wifi_ssid");
                 break;
             }
-             
 
             const char *psk_ptr = NULL;
             if (arg2 != 0u) {
@@ -3291,21 +3212,6 @@ pre_schedule:
                                                               request_switch,
                                                               &next_user_rsp);
         if (!request_switch && current_pid_get() == scheduled_from_pid) {
-             
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
             next_saved_rsp = saved_rsp;
             if (next_user_rsp == 0u) {

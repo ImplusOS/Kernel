@@ -54,4 +54,3 @@ void arm64_wait_forever(void)
         __asm__ volatile("wfi");
     }
 }
-

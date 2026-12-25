@@ -13,30 +13,25 @@
 #include <stdlib.h>
 #include <string.h>
 
- 
 #define SHARED_FILE_MAX 256u
 
 typedef struct {
-    const vfs_driver_t *mount;   
-    uint64_t id;                 
-    int32_t  shm;                
-    int32_t  file;               
-    uint32_t users;              
-    uint32_t maps_made;          
-    uint8_t  writable;           
-    uint32_t page_count;         
-     
-
+    const vfs_driver_t *mount;
+    uint64_t id;
+    int32_t  shm;
+    int32_t  file;
+    uint32_t users;
+    uint32_t maps_made;
+    uint8_t  writable;
+    uint32_t page_count;
 
     uint64_t *clean;
-     
-
 
     spinlock_t io_lock;
 } shared_file_t;
 
 static shared_file_t g_sf[SHARED_FILE_MAX];
-static spinlock_t g_sf_lock;     
+static spinlock_t g_sf_lock;
 static uint32_t g_sf_count;
 
 static bool sf_kind_ok(const vfs_driver_t *drv)
@@ -56,7 +51,6 @@ static uint64_t sf_hash(const uint8_t *page)
     return h;
 }
 
- 
 static shared_file_t *sf_get(const vfs_driver_t *mount, uint64_t id, bool claim)
 {
     if (!claim && __atomic_load_n(&g_sf_count, __ATOMIC_ACQUIRE) == 0u) {
@@ -87,7 +81,6 @@ static shared_file_t *sf_get(const vfs_driver_t *mount, uint64_t id, bool claim)
     return found;
 }
 
- 
 static void sf_write_back_locked(shared_file_t *e)
 {
     const vfs_file_t *open_file =
@@ -96,7 +89,6 @@ static void sf_write_back_locked(shared_file_t *e)
 
     vfs_file_t file = *open_file;
     const uint64_t size = vfs_get_file_size(&file);
-     
 
     uint8_t *copy = NULL;
     for (uint32_t page = 0u;
@@ -104,7 +96,7 @@ static void sf_write_back_locked(shared_file_t *e)
         const uint8_t *frame = shared_memory_sparse_page(e->shm, page);
         if (frame == NULL || sf_hash(frame) == e->clean[page]) continue;
         if (copy == NULL && (copy = (uint8_t *)malloc(PAGE_SIZE)) == NULL) {
-            return;      
+            return;
         }
         memcpy(copy, frame, PAGE_SIZE);
         const uint64_t at = (uint64_t)page * PAGE_SIZE;
@@ -115,8 +107,6 @@ static void sf_write_back_locked(shared_file_t *e)
     }
     free(copy);
 }
-
- 
 
 static void sf_put(shared_file_t *e)
 {
@@ -133,7 +123,7 @@ static void sf_put(shared_file_t *e)
             return;
         }
         if (written && e->maps_made == seen) {
-             
+
             const int32_t shm = e->shm;
             const int32_t file = e->file;
             uint64_t *clean = e->clean;
@@ -156,8 +146,6 @@ static void sf_put(shared_file_t *e)
         written = true;
     }
 }
-
- 
 
 static bool sf_cover_locked(shared_file_t *e, uint32_t first, uint32_t count)
 {
@@ -199,8 +187,6 @@ static bool sf_cover_locked(shared_file_t *e, uint32_t first, uint32_t count)
     }
     return true;
 }
-
- 
 
 static bool sf_any(const vfs_driver_t *drv)
 {
@@ -246,15 +232,12 @@ static void sf_read(void *handle, uint32_t offset, uint8_t *buffer, uint32_t siz
     sf_copy((const shared_file_t *)handle, offset, buffer, NULL, size);
 }
 
- 
-
 static void sf_wrote(void *handle, uint32_t offset, const uint8_t *buffer,
                      uint32_t size)
 {
     sf_copy((const shared_file_t *)handle, offset, NULL, buffer, size);
 }
 
- 
 static void sf_truncated(void *handle, uint32_t new_size)
 {
     const shared_file_t *e = (const shared_file_t *)handle;
@@ -290,9 +273,6 @@ static const vfs_mapped_files_t g_sf_vfs = {
     .end       = sf_end,
 };
 
- 
-
- 
 static void *sf_map_locked(shared_file_t *e, uint64_t addr, uint64_t offset,
                            uint64_t length)
 {
@@ -313,7 +293,7 @@ static void *sf_map_locked(shared_file_t *e, uint64_t addr, uint64_t offset,
 
 static bool sf_range_ok(uint64_t addr, uint64_t offset, uint64_t length)
 {
-     
+
     return length != 0u && length <= 0xFFFFFFFFull &&
            offset <= 0xFFFFF000ull - length && (offset & (PAGE_SIZE - 1u)) == 0u &&
            (addr & (PAGE_SIZE - 1u)) == 0u;
@@ -346,8 +326,6 @@ void *shared_file_mmap(int32_t fd, uint64_t addr, uint64_t offset,
     sf_put(e);
     return mapped;
 }
-
- 
 
 static shared_file_t *sf_next(uint32_t *index,
                               int (*wanted)(int32_t shm, uint64_t a, uint64_t b),
@@ -418,8 +396,6 @@ void shared_file_unmapped(void)
     uint32_t index = 0u;
     shared_file_t *e;
     while ((e = sf_next(&index, sf_wants_unmapped, 0u, 0u)) != NULL) {
-         
-
 
         if (shared_memory_mapping_count(e->shm) != 0u) {
             spinlock_lock(&e->io_lock);

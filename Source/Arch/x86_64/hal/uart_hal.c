@@ -10,7 +10,7 @@
 
 #define COM_REG_DATA       0u
 #define COM_REG_INTERRUPT  1u
-#define COM_REG_FIFO       2u    
+#define COM_REG_FIFO       2u
 #define COM_REG_LINE       3u
 #define COM_REG_MODEM      4u
 #define COM_REG_STATUS     5u
@@ -20,33 +20,9 @@
 #define COM_STATUS_TX_EMPTY 0x20u
 #define COM_IIR_FIFO_MASK   0xC0u
 
- 
-
-
-
-
-
-
-
-
 #define COM_TX_POLL_LIMIT   20000u
 
- 
-
-
-
-
 #define COM_TX_FIFO_DEPTH   16u
-
- 
-
-
-
-
-
-
-
-
 
 static uint8_t g_uart_state = 0u;
 static uint8_t g_uart_burst = 1u;
@@ -60,16 +36,6 @@ static uint8_t x86_uart_read_reg(uint16_t reg)
 {
     return hal_io_in8((uint16_t)(COM1_BASE + reg));
 }
-
- 
-
-
-
-
-
-
-
-
 
 static uint8_t x86_uart_probe(void)
 {
@@ -107,15 +73,12 @@ static void x86_uart_init(uint32_t baud)
     x86_uart_write_reg(COM_REG_FIFO, 0xC7);
     x86_uart_write_reg(COM_REG_MODEM, 0x0B);
 
-     
     g_uart_burst =
         ((x86_uart_read_reg(COM_REG_FIFO) & COM_IIR_FIFO_MASK) == COM_IIR_FIFO_MASK)
             ? (uint8_t)COM_TX_FIFO_DEPTH : 1u;
 
     g_uart_state = x86_uart_probe();
 }
-
- 
 
 static bool x86_uart_wait_tx(void)
 {
@@ -147,7 +110,7 @@ static void x86_uart_write_string(const char *s)
     uint32_t room = 0u;
     while (*s) {
         char c = *s++;
-         
+
         if (room == 0u) {
             if (!x86_uart_wait_tx()) {
                 return;

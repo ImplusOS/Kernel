@@ -18,11 +18,6 @@
 
 #define BGRT_LOGO_BUFFER_BYTES (64u * 1024u)
 
- 
-
-
-
-
 static uint8_t *bgrt_map_phys_range(uint64_t phys_addr, uint64_t size)
 {
     if (phys_addr == 0 || size == 0) {
@@ -153,7 +148,7 @@ bool bgrt_logo_draw(void)
                              (uint32_t)src[0];
                 }
             } else {
-                 
+
                 for (uint32_t x = 0u; x < draw_w; ++x, src += 4) {
                     dst[x] = 0xFF000000u |
                              ((uint32_t)src[2] << 16) |

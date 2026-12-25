@@ -14,27 +14,11 @@ typedef enum device_type {
     DEVICE_TYPE_AUDIO = 7,
     DEVICE_TYPE_FILESYSTEM = 8,
     DEVICE_TYPE_SERIAL = 9,
-     
-
-
-
-
-
 
     DEVICE_TYPE_PLATFORM = 10,
-     
-
-
-
-
-
-
-
-
-
 
     DEVICE_TYPE_NET_PROTOCOL = 11,
-     
+
     DEVICE_TYPE_RTC = 12,
 } device_type_t;
 

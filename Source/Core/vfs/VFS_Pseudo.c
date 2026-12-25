@@ -11,23 +11,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 typedef struct {
     void                     (*init)(void);
     const char                *prefix;
@@ -38,8 +21,6 @@ typedef struct {
 static const vfs_pseudo_fs_t g_vfs_pseudo_table[] = {
     { devfs_init,   NULL,       NULL, false },
     { drm_kms_init, NULL,       NULL, false },
-     
-
 
     { sysfs_init,   "/sys",     sysfs_vfs_get_driver, false },
     { NULL,         "/dev",     devfs_vfs_get_driver, false },

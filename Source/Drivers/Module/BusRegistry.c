@@ -12,19 +12,8 @@
 
 void bus_registry_init(void)
 {
-     
-
-
-
-
 
 }
-
- 
-
-
-
-
 
 #define BUS_REGISTRY_MAX_PENDING_PER_BUS 16u
 
@@ -50,8 +39,6 @@ static bool bus_pending_same_device(const bus_pending_t *slot,
         slot->dev.device_id != dev->device_id) {
         return false;
     }
-     
-
 
     if (slot->has_ctx && dev->bus_context != NULL) {
         if (dev->bus_type == DEVICE_TYPE_USB) {
@@ -74,7 +61,7 @@ static bool bus_pending_same_device(const bus_pending_t *slot,
 static void bus_registry_remember_unclaimed(const bus_device_t *dev)
 {
     if (g_vfs_ready) {
-        return;  
+        return;
     }
 
     const uint32_t count = (uint32_t)(sizeof(g_pending) / sizeof(g_pending[0]));
@@ -83,7 +70,7 @@ static void bus_registry_remember_unclaimed(const bus_device_t *dev)
 
     for (uint32_t i = 0u; i < count; ++i) {
         if (bus_pending_same_device(&g_pending[i], dev)) {
-            slot = &g_pending[i];  
+            slot = &g_pending[i];
             break;
         }
         if (g_pending[i].in_use && g_pending[i].dev.bus_type == dev->bus_type) {
@@ -92,8 +79,6 @@ static void bus_registry_remember_unclaimed(const bus_device_t *dev)
     }
 
     if (slot == NULL) {
-         
-
 
         if (used_on_bus >= BUS_REGISTRY_MAX_PENDING_PER_BUS) {
             return;
@@ -111,7 +96,7 @@ static void bus_registry_remember_unclaimed(const bus_device_t *dev)
 
     memset(slot, 0, sizeof(*slot));
     slot->dev = *dev;
-    slot->dev.bus_context = NULL;  
+    slot->dev.bus_context = NULL;
     if (dev->bus_context != NULL) {
         if (dev->bus_type == DEVICE_TYPE_USB) {
             memcpy(&slot->ctx.usb, dev->bus_context, sizeof(slot->ctx.usb));
@@ -214,11 +199,6 @@ static bool bus_registry_dispatch(const bus_device_t *dev)
         return true;
     }
 
-     
-
-
-
-
     char module_name[DRIVER_DB_MODULE_NAME_MAX];
     if (!driver_db_lookup(dev, module_name, (uint32_t)sizeof(module_name))) {
         return false;
@@ -233,10 +213,6 @@ static bool bus_registry_dispatch(const bus_device_t *dev)
     if (!driver_module_manager_load_from_vfs(path)) {
         return false;
     }
-
-     
-
-
 
     if (bus_registry_try_loaded_modules(dev)) {
         bus_registry_publish(PNP_EVENT_DEVICE_ADDED, dev);
@@ -255,17 +231,12 @@ bool bus_registry_report_device(const bus_device_t *dev)
         return true;
     }
 
-     
-
-
     bus_registry_remember_unclaimed(dev);
     return false;
 }
 
 void bus_registry_retry_unclaimed(void)
 {
-     
-
 
     g_vfs_ready = true;
 
@@ -284,7 +255,6 @@ void bus_registry_retry_unclaimed(void)
         }
 
         (void)bus_registry_dispatch(&dev);
-         
 
         slot->in_use = false;
     }
@@ -295,8 +265,6 @@ void bus_registry_report_device_removed(const bus_device_t *dev)
     if (dev == NULL) {
         return;
     }
-
-     
 
     const uint32_t pending_count =
         (uint32_t)(sizeof(g_pending) / sizeof(g_pending[0]));

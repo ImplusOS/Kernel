@@ -7,31 +7,24 @@
 #include "Debug/serial/Serial.h"
 
 static vfs_driver_t g_vfs_drivers[16];
- 
 
 static bool g_vfs_overlay[16];
 static int g_vfs_driver_count = 0;
 static const vfs_driver_t *g_default_fs = NULL;
 
- 
-
-
-
-
 #define VFS_DIR_LAYERS_MAX 4
 typedef struct {
     const vfs_driver_t *drv;
     int32_t driver_handle;
-    uint8_t layer;         
-    uint8_t layer_count;   
-    uint8_t exhausted;     
+    uint8_t layer;
+    uint8_t layer_count;
+    uint8_t exhausted;
     const vfs_driver_t *layers[VFS_DIR_LAYERS_MAX];
-    char *path;            
+    char *path;
 } vfs_directory_handle_t;
 
 static vfs_directory_handle_t g_vfs_directory_handles[32];
 static spinlock_t g_vfs_lock;
-
 
 bool vfs_mount_overlay(const char *prefix, const vfs_driver_t *driver) {
     if (!vfs_mount(prefix, driver)) {
@@ -49,15 +42,9 @@ bool vfs_mount(const char *prefix, const vfs_driver_t *driver) {
         g_vfs_driver_count++;
         return true;
     }
-     
-
 
     return false;
 }
-
- 
-
-
 
 bool vfs_set_default_fs(const char *fs_type) {
     for (int i = 0; i < g_vfs_driver_count; i++) {
@@ -155,36 +142,8 @@ bool vfs_set_default_fs_for_file(const char *path,
     return false;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define VFS_MAX_CANDIDATES 16
 #define VFS_PATH_MAX 256
-
- 
-
-
-
-
-
-
-
 
 static const char *vfs_normalize_path(const char *path, char *buf, size_t cap)
 {
@@ -193,9 +152,9 @@ static const char *vfs_normalize_path(const char *path, char *buf, size_t cap)
     }
     size_t len = strlen(path);
     if (len == 0u || len >= cap) {
-        return path;  
+        return path;
     }
-     
+
     bool needs_fix = (len > 1u && path[len - 1u] == '/');
     if (!needs_fix) {
         for (size_t i = 1; i < len; ++i) {
@@ -212,23 +171,16 @@ static const char *vfs_normalize_path(const char *path, char *buf, size_t cap)
     size_t out = 0;
     for (size_t i = 0; i < len; ++i) {
         if (path[i] == '/' && out > 0u && buf[out - 1u] == '/') {
-            continue;  
+            continue;
         }
         buf[out++] = path[i];
     }
     while (out > 1u && buf[out - 1u] == '/') {
-        --out;  
+        --out;
     }
     buf[out] = '\0';
     return buf;
 }
-
- 
-
-
-
-
-
 
 void vfs_canonicalize_path(char *path)
 {
@@ -256,7 +208,7 @@ void vfs_canonicalize_path(char *path)
             while (out > 0u) {
                 --out;
                 if (path[out] == '/') {
-                    break;  
+                    break;
                 }
             }
             continue;
@@ -266,7 +218,7 @@ void vfs_canonicalize_path(char *path)
         out += len;
     }
     if (out == 0u) {
-        out = 1u;  
+        out = 1u;
     }
     path[out] = '\0';
 }
@@ -293,13 +245,6 @@ static int vfs_resolve_candidates(const char *path,
                 out[n++] = &g_vfs_drivers[i];
             }
         }
-         
-
-
-
-
-
-
 
     }
 
@@ -315,7 +260,6 @@ static int vfs_resolve_candidates(const char *path,
     return n;
 }
 
- 
 static const vfs_content_watch_t *g_vfs_content_watch;
 
 void vfs_set_content_watch(const vfs_content_watch_t *watch)
@@ -328,7 +272,6 @@ static const vfs_content_watch_t *vfs_watch(void)
     return __atomic_load_n(&g_vfs_content_watch, __ATOMIC_ACQUIRE);
 }
 
- 
 static const vfs_mapped_files_t *g_vfs_mapped_files;
 
 void vfs_set_mapped_files(const vfs_mapped_files_t *ops)
@@ -336,7 +279,6 @@ void vfs_set_mapped_files(const vfs_mapped_files_t *ops)
     __atomic_store_n(&g_vfs_mapped_files, ops, __ATOMIC_RELEASE);
 }
 
- 
 static const vfs_mapped_files_t *vfs_mapped(const vfs_driver_t *drv)
 {
     const vfs_mapped_files_t *m =
@@ -344,7 +286,6 @@ static const vfs_mapped_files_t *vfs_mapped(const vfs_driver_t *drv)
     return m != NULL && drv != NULL && m->any(drv) ? m : NULL;
 }
 
- 
 static void *vfs_mapped_begin(const vfs_file_t *file,
                               const vfs_mapped_files_t **m_out)
 {
@@ -353,9 +294,6 @@ static void *vfs_mapped_begin(const vfs_file_t *file,
     *m_out = m;
     return m != NULL ? m->begin(file->fs_driver, file->internal_id) : NULL;
 }
-
- 
-
 
 #define VFS_GENERATIONS 1024u
 static uint32_t g_vfs_generation[VFS_GENERATIONS];
@@ -383,7 +321,6 @@ static void vfs_watch_changed(const vfs_file_t *file)
         __atomic_add_fetch(vfs_generation_of(file), 1u, __ATOMIC_ACQ_REL);
     }
     const vfs_content_watch_t *w = vfs_watch();
-     
 
     if (w != NULL && file != NULL && file->fs_driver != NULL &&
         file->internal_id != 0u && w->watching(file->fs_driver)) {
@@ -396,15 +333,11 @@ void vfs_note_content_changed(const vfs_file_t *file)
     vfs_watch_changed(file);
 }
 
- 
 static bool vfs_watching(const vfs_driver_t *drv)
 {
     const vfs_content_watch_t *w = vfs_watch();
     return (w != NULL && w->watching(drv)) || vfs_mapped(drv) != NULL;
 }
-
- 
-
 
 static bool vfs_watch_lookup(const char *path, vfs_file_t *out)
 {
@@ -549,7 +482,7 @@ bool vfs_write_at(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint
         if (ok) m->wrote(mapped, offset, buffer, size);
         m->end(mapped);
     }
-    vfs_watch_changed(file);     
+    vfs_watch_changed(file);
     return ok;
 }
 
@@ -602,7 +535,7 @@ void vfs_release_lookup(vfs_file_t *file) {
 bool vfs_creat(const char *path) {
     char norm[VFS_PATH_MAX];
     path = vfs_normalize_path(path, norm, sizeof(norm));
-     
+
     vfs_file_t existing;
     bool watched = vfs_watch_lookup(path, &existing);
     bool ok = false;
@@ -626,7 +559,6 @@ bool vfs_creat(const char *path) {
 int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size) {
     char norm[VFS_PATH_MAX];
     path = vfs_normalize_path(path, norm, sizeof(norm));
-     
 
     vfs_file_t existing;
     if (vfs_find_file(path, &existing)) {
@@ -640,7 +572,7 @@ int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size) {
         int32_t rc = candidates[i]->creat_excl(path, data, size);
         if (rc == 0 || rc == -17) return rc;
     }
-     
+
     if (!vfs_creat(path)) return -5;
     if (size != 0u) {
         vfs_file_t created;
@@ -699,8 +631,6 @@ int32_t vfs_opendir(const char *path) {
         return -1;
     }
 
-     
-
     const vfs_driver_t *layers[VFS_DIR_LAYERS_MAX];
     uint8_t layer_count = 1u;
     layers[0] = drv;
@@ -717,7 +647,7 @@ int32_t vfs_opendir(const char *path) {
             if (path_copy != NULL) {
                 memcpy(path_copy, path, len + 1u);
             } else {
-                layer_count = 1u;  
+                layer_count = 1u;
             }
         }
     }
@@ -753,7 +683,6 @@ bool vfs_dir_is_writable(const char *path) {
         if (!candidates[i]->opendir) continue;
         int32_t handle = candidates[i]->opendir(path);
         if (handle < 0) continue;
-         
 
         if (candidates[i]->closedir) (void)candidates[i]->closedir(handle);
         return candidates[i]->creat != NULL;
@@ -809,9 +738,6 @@ bool vfs_dir_takes_symlinks(const char *path) {
     return false;
 }
 
- 
-
-
 static bool vfs_overlay_name_shadowed(const vfs_directory_handle_t *h,
                                       uint8_t layer, const char *dir,
                                       const char *name)
@@ -866,7 +792,6 @@ int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry) {
             return rc;
         }
 
-         
         drv->closedir(driver_handle);
         const vfs_driver_t *next = NULL;
         int32_t next_handle = -1;
@@ -918,7 +843,6 @@ int32_t vfs_closedir(int32_t handle) {
 }
 
 bool vfs_unlink(const char *path) {
-     
 
     vfs_file_t victim;
     bool watched = vfs_watch_lookup(path, &victim);
@@ -931,10 +855,6 @@ bool vfs_unlink(const char *path) {
     if (watched) vfs_watch_done(&victim, ok);
     return ok;
 }
-
- 
-
-
 
 bool vfs_symlink(const char *target, const char *linkpath)
 {
@@ -973,8 +893,6 @@ int32_t vfs_readlink(const char *path, char *buf, uint32_t size)
     }
     return -1;
 }
-
- 
 
 bool vfs_set_mode(const char *path, uint32_t mode)
 {
@@ -1042,21 +960,15 @@ int32_t vfs_rename(const char *old_path, const char *new_path)
     new_path = vfs_normalize_path(new_path, new_norm, sizeof(new_norm));
     if (strcmp(old_path, new_path) == 0) return 0;
 
-     
-
-
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(old_path, candidates);
-     
-
-
 
     const vfs_driver_t *new_owner[VFS_MAX_CANDIDATES];
     int new_n = vfs_resolve_candidates(new_path, new_owner);
     for (int i = 0; i < n; i++) {
         if (candidates[i]->rename == NULL) continue;
         if (new_n <= 0 || new_owner[0] != candidates[i]) continue;
-         
+
         vfs_file_t moved, replaced;
         bool watched_old = vfs_watch_lookup(old_path, &moved);
         bool watched_new = vfs_watch_lookup(new_path, &replaced);
@@ -1065,9 +977,6 @@ int32_t vfs_rename(const char *old_path, const char *new_path)
         if (watched_new) vfs_watch_done(&replaced, rc == 0);
         if (rc != VFS_RENAME_NOT_MINE) return rc;
     }
-
-     
-
 
     vfs_file_t source;
     if (!vfs_find_file(old_path, &source)) {
@@ -1114,9 +1023,6 @@ int32_t vfs_rename(const char *old_path, const char *new_path)
         offset += chunk;
     }
     if (ok) ok = vfs_truncate(&destination, size);
-     
-
-
 
     vfs_times_t times;
     if (ok && vfs_get_times(old_path, &source, &times)) {
@@ -1150,9 +1056,6 @@ void vfs_time_now(vfs_timespec_t *out)
     out->sec = ns / 1000000000LL;
     out->nsec = (uint32_t)(ns % 1000000000LL);
 }
-
- 
-
 
 void vfs_boot_times(vfs_times_t *out)
 {

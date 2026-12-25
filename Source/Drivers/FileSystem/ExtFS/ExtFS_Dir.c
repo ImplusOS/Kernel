@@ -1,22 +1,7 @@
 #include "ExtFS.h"
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
 #define DX_TAIL_SIZE        8u
 #define DX_MAX_FRAMES       3u
-
- 
 
 static inline uint32_t de_ino(const uint8_t *de)
 {
@@ -84,8 +69,6 @@ uint8_t extfs_mode_to_ft(uint16_t mode)
     }
 }
 
- 
-
 static bool de_has_tail(const extfs_volume_t *v, const uint8_t *block)
 {
     const uint8_t *t = block + v->block_size - EXTFS_DIRENT_TAIL_SIZE;
@@ -116,7 +99,6 @@ void extfs_dirent_set_tail(const extfs_volume_t *v, const extfs_node_t *dir,
     memcpy(t + 8, &c, 4u);
 }
 
- 
 static uint32_t leaf_limit(const extfs_volume_t *v)
 {
     return v->block_size - (v->csum ? EXTFS_DIRENT_TAIL_SIZE : 0u);
@@ -128,15 +110,11 @@ static bool dir_is_dx(const extfs_volume_t *v, const extfs_node_t *dir)
            !extfs_node_has_inline(dir);
 }
 
- 
 static bool dx_is_node_block(const extfs_volume_t *v, const uint8_t *block)
 {
     return de_ino(block) == 0u && de_rec_len(v, block) == v->block_size &&
            block[6] == 0u;
 }
-
- 
-
 
 static bool dir_block_ok(const extfs_volume_t *v, const extfs_node_t *dir,
                          uint64_t lblk, const uint8_t *block, uint32_t *limit)
@@ -155,7 +133,6 @@ static bool dir_block_ok(const extfs_volume_t *v, const extfs_node_t *dir,
     return dir_is_dx(v, dir) && (lblk == 0u || dx_is_node_block(v, block));
 }
 
- 
 static bool de_valid(const extfs_volume_t *v, const uint8_t *block, uint32_t off,
                      uint32_t limit, uint32_t *rec_len)
 {
@@ -186,7 +163,6 @@ static uint64_t dir_nblocks(const extfs_volume_t *v, const extfs_node_t *dir)
     return (extfs_node_size(v, dir) + v->block_size - 1u) >> v->block_log;
 }
 
- 
 static int dir_map(extfs_volume_t *v, extfs_node_t *dir, uint64_t lblk,
                    uint64_t *pblk)
 {
@@ -198,8 +174,6 @@ static int dir_map(extfs_volume_t *v, extfs_node_t *dir, uint64_t lblk,
     }
     return rc;
 }
-
- 
 
 static uint32_t rol32(uint32_t x, uint32_t s)
 {
@@ -264,8 +238,6 @@ static void half_md4_transform(uint32_t buf[4], const uint32_t in[8])
     buf[2] += c;
     buf[3] += d;
 }
-
- 
 
 static inline uint32_t hash_char(const char *name, uint32_t i, bool is_unsigned)
 {
@@ -374,7 +346,6 @@ uint32_t extfs_dx_hash(const extfs_volume_t *v, uint8_t version, const char *nam
     return hash;
 }
 
- 
 static uint8_t dx_effective_version(const extfs_volume_t *v, uint8_t on_disk)
 {
     if (on_disk <= EXTFS_DX_HASH_TEA && (v->sb.s_flags & EXTFS_FLAGS_UNSIGNED_HASH)) {
@@ -383,20 +354,18 @@ static uint8_t dx_effective_version(const extfs_volume_t *v, uint8_t on_disk)
     return on_disk;
 }
 
- 
-
 typedef struct {
     uint8_t *buf;
     uint64_t lblk;
     uint64_t pblk;
-    uint32_t count_off;      
-    uint32_t at;             
+    uint32_t count_off;
+    uint32_t at;
 } dx_frame_t;
 
 typedef struct {
     dx_frame_t f[DX_MAX_FRAMES];
     uint32_t   n;
-    uint8_t    version;      
+    uint8_t    version;
 } dx_path_t;
 
 static inline uint32_t dx_u16(const uint8_t *p)
@@ -504,7 +473,6 @@ static void dx_path_free(dx_path_t *p)
     }
 }
 
- 
 static int dx_read_frame(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p,
                          uint32_t k, uint64_t lblk)
 {
@@ -568,7 +536,6 @@ static int dx_read_frame(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p,
     return EXTFS_OK;
 }
 
- 
 static uint32_t dx_search(const dx_frame_t *f, uint32_t hash)
 {
     uint32_t lo = 1;
@@ -583,8 +550,6 @@ static uint32_t dx_search(const dx_frame_t *f, uint32_t hash)
     }
     return lo - 1u;
 }
-
- 
 
 static int dx_walk(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p,
                    uint32_t from, uint32_t hash, bool leftmost)
@@ -618,20 +583,17 @@ static inline uint32_t dx_leaf(const dx_path_t *p)
     return dx_block_at(&p->f[p->n - 1u], p->f[p->n - 1u].at);
 }
 
- 
-
 typedef struct {
     uint64_t lblk;
     uint64_t pblk;
-    uint8_t *buf;        
+    uint8_t *buf;
     uint32_t limit;
     uint32_t off;
-    int32_t  prev;       
+    int32_t  prev;
     uint32_t ino;
     uint8_t  type;
 } dir_hit_t;
 
- 
 static int block_find(const extfs_volume_t *v, const extfs_node_t *dir, uint64_t lblk,
                       const uint8_t *buf, uint32_t limit, const char *name,
                       uint32_t len, uint32_t *off, int32_t *prev)
@@ -657,7 +619,6 @@ static int block_find(const extfs_volume_t *v, const extfs_node_t *dir, uint64_t
     return EXTFS_ENOENT;
 }
 
- 
 static int dir_find_in(extfs_volume_t *v, extfs_node_t *dir, uint64_t lblk,
                        const char *name, uint32_t len, dir_hit_t *hit)
 {
@@ -697,7 +658,6 @@ static int dx_find(extfs_volume_t *v, extfs_node_t *dir, const char *name,
         if (rc != EXTFS_ENOENT) {
             break;
         }
-         
 
         int32_t k = (int32_t)p.n - 1;
         while (k >= 0 && p.f[k].at + 1u >= dx_count(&p.f[k])) {
@@ -750,8 +710,6 @@ static int dir_find(extfs_volume_t *v, extfs_node_t *dir, const char *name,
     return rc;
 }
 
- 
-
 void extfs_dir_iter_init(extfs_dir_iter_t *it, uint64_t pos)
 {
     it->pos = pos;
@@ -776,9 +734,6 @@ static void dir_entry_out(const extfs_volume_t *v, const uint8_t *de,
     memcpy(out->name, de + EXTFS_DIRENT_HEADER, out->name_len);
     out->name[out->name_len] = '\0';
 }
-
- 
-
 
 static int dir_next_inline(extfs_volume_t *v, extfs_node_t *dir,
                            extfs_dir_iter_t *it, extfs_dir_entry_t *out)
@@ -931,10 +886,6 @@ int extfs_dir_is_empty(extfs_volume_t *v, extfs_node_t *dir, bool *empty)
     return rc == EXTFS_ENOENT || rc == EXTFS_OK ? EXTFS_OK : rc;
 }
 
- 
-
- 
-
 static int leaf_insert(const extfs_volume_t *v, const extfs_node_t *dir, uint64_t lblk,
                        uint8_t *buf, uint32_t limit, const char *name, uint32_t len,
                        uint32_t ino, uint8_t type)
@@ -963,7 +914,6 @@ static int leaf_insert(const extfs_volume_t *v, const extfs_node_t *dir, uint64_
     return EXTFS_ENOSPC;
 }
 
- 
 static void leaf_init(const extfs_volume_t *v, const extfs_node_t *dir, uint8_t *buf,
                       const char *name, uint32_t len, uint32_t ino, uint8_t type)
 {
@@ -976,7 +926,6 @@ static void leaf_init(const extfs_volume_t *v, const extfs_node_t *dir, uint8_t 
     extfs_dirent_set_tail(v, dir, buf);
 }
 
- 
 static int dir_append_block(extfs_volume_t *v, extfs_node_t *dir, uint64_t *lblk,
                             uint64_t *pblk)
 {
@@ -995,7 +944,6 @@ static int dir_append_block(extfs_volume_t *v, extfs_node_t *dir, uint64_t *lblk
     return EXTFS_OK;
 }
 
- 
 static int leaf_read(extfs_volume_t *v, extfs_node_t *dir, uint64_t lblk, uint8_t *buf,
                      uint64_t *pblk, uint32_t *limit)
 {
@@ -1033,7 +981,7 @@ typedef struct {
 
 static void dx_sort_map(dx_map_t *map, uint32_t count)
 {
-     
+
     for (uint32_t gap = count / 2u; gap > 0u; gap /= 2u) {
         for (uint32_t i = gap; i < count; ++i) {
             dx_map_t t = map[i];
@@ -1047,7 +995,6 @@ static void dx_sort_map(dx_map_t *map, uint32_t count)
     }
 }
 
- 
 static void leaf_build(const extfs_volume_t *v, const extfs_node_t *dir, uint8_t *dst,
                        const uint8_t *src, const dx_map_t *map, uint32_t from,
                        uint32_t to)
@@ -1069,7 +1016,6 @@ static void leaf_build(const extfs_volume_t *v, const extfs_node_t *dir, uint8_t
     extfs_dirent_set_tail(v, dir, dst);
 }
 
- 
 static void dx_insert_entry(dx_frame_t *f, uint32_t hash, uint32_t lblk)
 {
     uint32_t count = dx_count(f);
@@ -1079,8 +1025,6 @@ static void dx_insert_entry(dx_frame_t *f, uint32_t hash, uint32_t lblk)
     dx_set_entry(f, pos, hash, lblk);
     dx_set_count(f, count + 1u);
 }
-
- 
 
 static int dx_split_leaf(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p,
                          uint8_t *buf, uint64_t pblk, uint32_t limit, const char *name,
@@ -1129,7 +1073,7 @@ static int dx_split_leaf(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p,
     }
     if (rc == EXTFS_OK) {
         dx_sort_map(map, count);
-         
+
         uint32_t size = 0;
         uint32_t move = 0;
         int32_t i;
@@ -1166,7 +1110,6 @@ static int dx_split_leaf(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p,
     return rc;
 }
 
- 
 static int dx_split_node(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p, uint32_t k)
 {
     dx_frame_t *f = &p->f[k];
@@ -1210,7 +1153,6 @@ static int dx_split_node(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p, uin
     return rc;
 }
 
- 
 static int dx_add_level(extfs_volume_t *v, extfs_node_t *dir, dx_path_t *p)
 {
     dx_frame_t *root = &p->f[0];
@@ -1283,7 +1225,7 @@ static int dx_add(extfs_volume_t *v, extfs_node_t *dir, const char *name, uint32
             dx_path_free(&p);
             break;
         }
-         
+
         uint32_t k = last;
         while (k > 0u && dx_count(&p.f[k - 1u]) >= dx_limit(&p.f[k - 1u])) {
             --k;
@@ -1309,8 +1251,6 @@ static int dx_add(extfs_volume_t *v, extfs_node_t *dir, const char *name, uint32
     return rc;
 }
 
- 
-
 static int dx_make_indexed(extfs_volume_t *v, extfs_node_t *dir)
 {
     uint8_t *root = (uint8_t *)extfs_block_alloc(v);
@@ -1332,7 +1272,7 @@ static int dx_make_indexed(extfs_volume_t *v, extfs_node_t *dir)
                   de_name_len(v, root + 12) == 2u && root[20] == '.' && root[21] == '.' &&
                   12u + dotdot_len < limit;
         if (!ok) {
-            rc = EXTFS_EINVAL;    
+            rc = EXTFS_EINVAL;
         }
     }
     uint64_t leaf_lblk = 0;

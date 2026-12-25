@@ -7,19 +7,12 @@
 #include "Crypto/Crypto.h"
 #include "interfaces/hal_cpu.h"
 
- 
-
-
-
-
 static spinlock_t g_random_lock;
 static uint8_t g_random_ready;
 static uint64_t g_random_generation;
 
 static void random_mix_fallback(uint8_t material[64])
 {
-     
-
 
     uint64_t values[8] = {
         timer_monotonic_ns(),
@@ -48,8 +41,6 @@ static void random_seed_locked(void)
         ++hardware_words;
     }
     if (hardware_words != sizeof(material) / sizeof(uint64_t)) {
-         
-
 
         uint8_t fallback[64];
         random_mix_fallback(fallback);

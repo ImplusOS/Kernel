@@ -352,26 +352,9 @@ static module_state_t g_modules[OS_CONFIG_DRIVER_MODULE_MAX_COUNT];
 static uint32_t g_module_count = 0;
 static uint8_t g_critical_init_done = 0u;
 static uint8_t g_deferred_init_done = 0u;
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 static spinlock_t g_modules_lock;
 
- 
 static bool driver_disk_info(uint32_t index, uint32_t *sector_size,
                              uint64_t *total_bytes, uint32_t *flags)
 {
@@ -566,16 +549,6 @@ static bool driver_module_has_loaded_dependents(const char *name)
     return false;
 }
 
- 
-
-
-
-
-
-
-
-
-
 bool driver_module_manager_register_from_memory(const char *name, const void *data, uint32_t size)
 {
     if (name == NULL || name[0] == '\0' || data == NULL || size == 0u) {
@@ -591,7 +564,6 @@ bool driver_module_manager_register_from_memory(const char *name, const void *da
     spinlock_lock(&g_modules_lock);
 
     if (driver_module_find_state(name) != NULL) {
-         
 
         spinlock_unlock(&g_modules_lock);
         free(kernel_buf);
@@ -776,8 +748,6 @@ static bool driver_module_prepare(module_state_t *state)
         descriptor->version < DRIVER_DESCRIPTOR_VERSION ||
         descriptor->driver_api == NULL ||
         descriptor->kind == DEVICE_TYPE_UNKNOWN) {
-         
-
 
         if (state->declined_logged == 0u) {
             state->declined_logged = 1u;
@@ -837,7 +807,7 @@ static bool driver_module_kind_is_critical(device_type_t kind)
            kind == DEVICE_TYPE_DISPLAY ||
            kind == DEVICE_TYPE_INPUT ||
            kind == DEVICE_TYPE_SERIAL ||
-            
+
            kind == DEVICE_TYPE_RTC;
 }
 
@@ -966,25 +936,6 @@ const driver_module_descriptor_t *driver_module_manager_descriptor_at(uint32_t i
     }
     return g_modules[index].descriptor;
 }
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 bool driver_module_manager_load_from_vfs(const char *path)
 {

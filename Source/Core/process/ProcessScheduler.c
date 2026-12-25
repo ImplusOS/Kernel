@@ -8,13 +8,8 @@ static int32_t g_current_pid_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static int32_t g_last_pick_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static int32_t g_leaving_pid_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static uint8_t g_resched_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
- 
-
-
 
 static uint32_t g_slice_left_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
- 
-
 
 static volatile uint8_t g_cpu_idle[OS_CONFIG_SMP_MAX_CPUS];
 static uint32_t g_timeslice_ticks = 6;
@@ -48,17 +43,6 @@ static int scheduler_pid_running_on_other_cpu(const process_t *processes,
         if (cpu == current_cpu) {
             continue;
         }
-         
-
-
-
-
-
-
-
-
-
-
 
         if (g_current_pid_per_cpu[cpu] == pid ||
             g_leaving_pid_per_cpu[cpu] == pid) {
@@ -67,8 +51,6 @@ static int scheduler_pid_running_on_other_cpu(const process_t *processes,
     }
     return 0;
 }
-
- 
 
 int scheduler_pid_held_for_fork(const process_t *processes, int32_t capacity,
                                 int32_t pid)
@@ -145,10 +127,6 @@ void process_scheduler_release_stale_pid(int32_t pid)
     uint32_t self = scheduler_cpu_id();
     for (uint32_t cpu = 0; cpu < OS_CONFIG_SMP_MAX_CPUS; ++cpu) {
         if (cpu != self && g_current_pid_per_cpu[cpu] == pid) {
-             
-
-
-
 
             g_current_pid_per_cpu[cpu] = -1;
         }
@@ -171,8 +149,6 @@ void process_scheduler_set_current_pid(int32_t pid)
     smp_set_current_pid(pid);
 }
 
- 
-
 int32_t g_process_slot_limit;
 
 int32_t process_scheduler_pick_next(process_t *processes,
@@ -182,10 +158,6 @@ int32_t process_scheduler_pick_next(process_t *processes,
     if (processes == 0 || capacity <= 0) {
         return -1;
     }
-     
-
-
-
 
     int32_t scan = capacity;
     if (g_process_slot_limit >= 2 && g_process_slot_limit < scan) {
@@ -208,11 +180,6 @@ int32_t process_scheduler_pick_next(process_t *processes,
         }
     }
 
-     
-
-
-
-
     int32_t first_woken = -1;
     int32_t first_any = -1;
     for (int32_t step = 1; step <= scan; ++step) {
@@ -223,7 +190,7 @@ int32_t process_scheduler_pick_next(process_t *processes,
         const int rt = c->rt_policy != 0u;
         const int woken = c->wake_boost != 0u;
         if (!rt && (first_woken >= 0 || !woken) && first_any >= 0) {
-            continue;  
+            continue;
         }
         if (scheduler_pid_held_for_fork(processes, capacity, idx) ||
             scheduler_pid_running_on_other_cpu(processes, capacity, idx, cpu)) {
@@ -366,13 +333,10 @@ void process_scheduler_idle_wait(void)
 {
     uint32_t cpu = scheduler_cpu_id();
     __atomic_store_n(&g_cpu_idle[cpu], 1u, __ATOMIC_SEQ_CST);
-     
-
 
 #if defined(__x86_64__)
     __asm__ volatile("sti; hlt" ::: "memory");
 #elif defined(__aarch64__)
-     
 
     __asm__ volatile("dsb sy; wfi; msr daifclr, #2" ::: "memory");
 #endif
@@ -408,8 +372,6 @@ void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity)
             return;
         }
     }
-     
-
 
     for (uint32_t c = 0; c < n; ++c) {
         if (c == me) continue;

@@ -1,12 +1,3 @@
- 
-
-
-
-
-
-
-
-
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +5,7 @@
 
 #include "Block_Cache.h"
 
-uint64_t g_stub_total_pages = 1024u * 1024u;    
+uint64_t g_stub_total_pages = 1024u * 1024u;
 int64_t  g_stub_pages_left  = 1000000;
 
 void *alloc_page(void)
@@ -30,13 +21,11 @@ void free_page(void *addr)
     free(addr);
 }
 
- 
-
 #define DISK_SECTORS 20000u
 
 static uint32_t g_fill_calls;
 static uint64_t g_fill_sectors;
-static uint32_t g_fail_beyond_disk = 1u;    
+static uint32_t g_fail_beyond_disk = 1u;
 
 static void sector_bytes(uint64_t lba, uint8_t *out)
 {
@@ -57,8 +46,6 @@ static bool disk_fill(uint64_t lba, uint8_t *buf, uint32_t sectors)
     }
     return true;
 }
-
- 
 
 static int g_failures;
 
@@ -93,7 +80,6 @@ int main(void)
     block_cache_stats(&hits, &misses, &lines);
     check("cache allocated", lines > 0u);
 
-     
     int ok = 1;
     for (uint64_t lba = 0; lba < 40u && ok; ++lba) {
         for (uint32_t n = 1; n <= 20u && ok; ++n) {
@@ -102,7 +88,6 @@ int main(void)
     }
     check("aligned and unaligned reads of every length", ok);
 
-     
     ok = 1;
     for (uint32_t i = 0; i < 400u && ok; ++i) {
         uint64_t lba = ((uint64_t)i * 4099u) % (DISK_SECTORS - 64u);
@@ -110,16 +95,12 @@ int main(void)
     }
     check("scattered reads", ok);
 
-     
-
     (void)read_and_verify(0u, 100u, 8u);
     g_fill_calls = 0;
     for (uint32_t i = 0; i < 100u; ++i) {
         (void)read_and_verify(0u, 100u, 8u);
     }
     check("repeated reads are served from the cache", g_fill_calls == 0u);
-
-     
 
     block_cache_flush();
     g_fill_calls = 0;
@@ -129,41 +110,32 @@ int main(void)
     }
     check("sequential sweep batches into runs", ok && g_fill_calls <= 64u / 8u + 2u);
 
-     
-     
-
     check("device 1 reads correctly", read_and_verify(0x1234500u, 100u, 8u));
     check("device 0 unaffected", read_and_verify(0u, 100u, 8u));
     check("a third device is independent too",
           read_and_verify(0x1234508u, 100u, 8u));
 
-     
     (void)read_and_verify(0u, 500u, 8u);
     block_cache_invalidate(0u, 500u, 8u);
     g_fill_calls = 0;
     check("write invalidates the line",
           read_and_verify(0u, 500u, 8u) && g_fill_calls > 0u);
 
-     
     g_fill_calls = 0;
     ok = read_and_verify(0u, 2000u, BLOCK_CACHE_BYPASS_SECTORS);
     check("large request bypasses", ok && g_fill_calls == 1u);
-
-     
 
     check("read at end of medium",
           read_and_verify(0u, DISK_SECTORS - 3u, 3u));
     check("read at end of medium again (warm)",
           read_and_verify(0u, DISK_SECTORS - 3u, 3u));
 
-     
     {
         uint8_t buf[512];
         check("failed read is reported",
               !block_cache_read(0u, DISK_SECTORS + 100u, buf, 1u, disk_fill));
     }
 
-     
     block_cache_flush();
     g_stub_pages_left = 0;
     ok = 1;
@@ -173,20 +145,15 @@ int main(void)
     check("correct with no pages available", ok);
     g_stub_pages_left = 1000000;
 
-     
-
-
-
-
     block_cache_flush();
     g_fill_calls = 0;
     {
         const uint64_t dir_lba[3]   = { 6000u, 6400u, 7000u };
-        const uint32_t dir_sectors[3] = { 40u, 80u, 320u };  
+        const uint32_t dir_sectors[3] = { 40u, 80u, 320u };
         int walk_ok = 1;
         for (uint32_t lookup = 0; lookup < 200u && walk_ok; ++lookup) {
             for (uint32_t d = 0; d < 3u && walk_ok; ++d) {
-                 
+
                 uint32_t scan = 4u + ((lookup * 13u + d * 7u) % dir_sectors[d]);
                 scan &= ~3u;
                 for (uint32_t off = 0; off < scan && walk_ok; off += 4u) {
@@ -195,8 +162,6 @@ int main(void)
             }
         }
         check("directory-walk workload stays correct", walk_ok);
-         
-
 
         printf("      (%u medium commands for 200 path walks)\n", g_fill_calls);
         check("directory walk collapses to the first pass",

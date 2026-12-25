@@ -56,29 +56,17 @@ static void syscall_init_fpu_for_cpu(void)
 #endif
 }
 
- 
-
 typedef struct {
-    uint64_t user_rsp;      
-    uint64_t kernel_rsp;    
-     
-
-
-
-
-
+    uint64_t user_rsp;
+    uint64_t kernel_rsp;
 
     uint64_t full_restore;
     uint64_t full_rcx;
     uint64_t full_r11;
-    uint64_t cpu_index_plus1;  
-     
-
+    uint64_t cpu_index_plus1;
 
     uint64_t user_cs;
     uint64_t user_ss;
-     
-
 
     uint64_t int80_entry;
 } syscall_cpu_state_t;
@@ -196,9 +184,6 @@ void syscall_init_per_cpu(void) {
     hal_cpu_write_msr(IA32_EFER, efer);
 
     hal_cpu_write_msr(IA32_LSTAR, (uint64_t)syscall_entry);
-     
-
-
 
     hal_cpu_write_msr(IA32_CSTAR, (uint64_t)syscall_entry);
     uint64_t star =
@@ -215,11 +200,6 @@ void syscall_init_per_cpu(void) {
 
 void syscall_init(void) {
     syscall_init_per_cpu();
-
-     
-
-
-
 
     compat_registry_init();
     linux_compat_layer_register();

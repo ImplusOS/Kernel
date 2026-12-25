@@ -66,9 +66,6 @@ static void ehci_bios_handoff(uint8_t bus, uint8_t dev, uint8_t func) {
 void ehci_init(void) {
     pci_device_t ehci_dev;
 
-     
-
-
     if (!driver_pci_find_class(g_api, 0x0Cu, 0x03u, 0x20u,
                                &ehci_dev.bus, &ehci_dev.device,
                                &ehci_dev.func)) {
@@ -434,7 +431,7 @@ bool ehci_submit_bulk(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
     if (success && length > 0 && pid == 1 && data) {
         g_api->memcpy(data, dma_buf, length);
     }
-    
+
     if (dma_buf && g_api->dma_free) {
         g_api->dma_free(dma_buf, length);
     }

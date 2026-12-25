@@ -23,19 +23,18 @@ typedef struct {
 } elf_loaded_module_t;
 
 typedef struct {
-    uint64_t entry;         
-    uint64_t main_entry;    
-    uint64_t phdr_vaddr;    
+    uint64_t entry;
+    uint64_t main_entry;
+    uint64_t phdr_vaddr;
     uint64_t phent;
     uint64_t phnum;
-    uint64_t load_bias;     
-    uint64_t interp_base;   
-    char     interp_path[64];  
-    uint8_t  linux_abi;     
-     
+    uint64_t load_bias;
+    uint64_t interp_base;
+    char     interp_path[64];
+    uint8_t  linux_abi;
 
     uint8_t  abi_mode;
-    uint64_t image_end;     
+    uint64_t image_end;
 } elf_loaded_image_info_t;
 
 const char *elf_loader_last_error(void);

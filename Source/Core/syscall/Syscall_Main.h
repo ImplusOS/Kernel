@@ -51,9 +51,6 @@
 #define SYSCALL_DISPLAY_GET_MONITOR_MODE_INFO 59
 #define SYSCALL_DISPLAY_SET_MONITOR_MODE 60
 #define SYSCALL_DISPLAY_PRESENT_RECTS 61
- 
-
-
 
 #define SYSCALL_SYSTEM_SHUTDOWN    250
 #define SYSCALL_SYSTEM_REBOOT      251
@@ -194,92 +191,47 @@
 #define SYSCALL_WIFI_CONNECT           264
 #define SYSCALL_WIFI_DISCONNECT        265
 #define SYSCALL_WIFI_GET_STATUS        266
- 
 
 #define SYSCALL_READ_KERNEL_LOG        268
- 
-
 
 #define SYSCALL_MEMFD_SHM_HANDLE       269
 
- 
-
-
 #define SYSCALL_UNIX_LISTENING         270
- 
+
 #define SYSCALL_DISPLAY_KMS_MIRROR     271
- 
+
 #define SYSCALL_DISPLAY_KMS_MIRROR_DIRTY 272
-
- 
-
-
 
 #define SYSCALL_MEMFD_FROM_SHM         273
 
- 
-
-
-
 #define SYSCALL_SHARED_MEMORY_SIZE     274
- 
 
 #define SYSCALL_EVDEV_INJECT           275
- 
 
 #define SYSCALL_SET_CREDENTIALS        276
- 
-
-
-
-
 
 #define SYSCALL_PROCESS_SPAWN_ELF_ENV  277
- 
-
-
-
 
 #define SYSCALL_FILE_DEV_MMAP          278
- 
-
 
 #define SYSCALL_GET_DISK_STATS         279
- 
 
 #define SYSCALL_GET_GPU_USAGE          280
- 
-
-
-
-
-
-
-
-
 
 #define SYSCALL_FILE_GET_INFO          281
 #define SYSCALL_FILE_INFO_WANT_WRITABLE 0x1u
 #define SYSCALL_FILE_INFO_WANT_LINKS   0x2u
- 
-#define SYSCALL_FILE_INFO_TIMES_REAL   0x1u   
-#define SYSCALL_FILE_INFO_HAS_BTIME    0x2u   
-#define SYSCALL_FILE_INFO_SYMLINK      0x4u   
-#define SYSCALL_FILE_INFO_WRITABLE     0x8u   
-#define SYSCALL_FILE_INFO_HAS_MODE     0x10u  
-#define SYSCALL_FILE_INFO_LINKS        0x20u  
 
- 
-
-
+#define SYSCALL_FILE_INFO_TIMES_REAL   0x1u
+#define SYSCALL_FILE_INFO_HAS_BTIME    0x2u
+#define SYSCALL_FILE_INFO_SYMLINK      0x4u
+#define SYSCALL_FILE_INFO_WRITABLE     0x8u
+#define SYSCALL_FILE_INFO_HAS_MODE     0x10u
+#define SYSCALL_FILE_INFO_LINKS        0x20u
 
 #define SYSCALL_NET_GET_LINK           282
- 
 
 #define SYSCALL_NET_SET_IPV4           283
- 
-
-
 
 #define SYSCALL_UDP_SEND_FROM          284
 
@@ -330,13 +282,11 @@ void     syscall_set_user_rsp(uint64_t user_rsp);
 uint64_t syscall_get_kernel_rsp(void);
 void     syscall_set_kernel_rsp(uint64_t kernel_rsp);
 void     syscall_set_full_restore(int enabled, uint64_t rcx, uint64_t r11);
- 
 
 void     syscall_set_user_segments(int compat32);
- 
 
 int      syscall_consume_int80_entry(void);
- 
+
 void     syscall_percpu_bind(uint32_t cpu_id);
 
 uint64_t syscall_dispatch(uint64_t saved_rsp,

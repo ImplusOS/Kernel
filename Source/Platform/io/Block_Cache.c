@@ -8,59 +8,37 @@
 #include "kernel/config.h"
 
 #define BLOCK_CACHE_WAYS      4u
-#define BLOCK_CACHE_MIN_LINES 512u     
-#define BLOCK_CACHE_MAX_LINES 8192u    
+#define BLOCK_CACHE_MIN_LINES 512u
+#define BLOCK_CACHE_MAX_LINES 8192u
 
 typedef struct {
-    uint8_t *data;       
-    uint64_t tag;        
-    uint64_t device;     
+    uint8_t *data;
+    uint64_t tag;
+    uint64_t device;
     uint8_t  valid;
 } block_cache_line_t;
 
 static block_cache_line_t *g_lines;
 static uint32_t            g_line_count;
 static uint32_t            g_set_count;
-static uint8_t            *g_victim;     
+static uint8_t            *g_victim;
 static spinlock_t          g_cache_lock;
 static uint64_t            g_hits;
 static uint64_t            g_misses;
- 
 
 static uint32_t            g_lines_with_page;
-
- 
-
-
-
-
-
-
 
 #define BLOCK_CACHE_MAX_DEVICES 8u
 static uint64_t            g_readahead_key[BLOCK_CACHE_MAX_DEVICES];
 static uint64_t            g_readahead_next_tag[BLOCK_CACHE_MAX_DEVICES];
 static uint8_t             g_readahead_valid[BLOCK_CACHE_MAX_DEVICES];
 
- 
-
-
 static inline uint32_t readahead_slot(uint64_t key)
 {
     return (uint32_t)((key ^ (key >> 32)) % BLOCK_CACHE_MAX_DEVICES);
 }
 
- 
-
-
-
-
 #define BLOCK_CACHE_FILL_MAX_LINES 8u
-
- 
-
-
-
 
 static uint8_t             g_staging[BLOCK_CACHE_FILL_MAX_LINES *
                                       BLOCK_CACHE_LINE_BYTES];
@@ -90,7 +68,7 @@ void block_cache_flush(void)
 void block_cache_init(void)
 {
 #if defined(OS_CONFIG_BLOCK_CACHE) && OS_CONFIG_BLOCK_CACHE == 0
-    return;  
+    return;
 #else
     if (g_lines != NULL) {
         block_cache_flush();
@@ -99,15 +77,11 @@ void block_cache_init(void)
 
     spinlock_init(&g_cache_lock);
 
-     
-
-
     uint64_t pages = get_total_memory_pages();
     uint64_t want  = pages / 64u;
     if (want < BLOCK_CACHE_MIN_LINES) want = BLOCK_CACHE_MIN_LINES;
     if (want > BLOCK_CACHE_MAX_LINES) want = BLOCK_CACHE_MAX_LINES;
 
-     
     uint32_t lines = (uint32_t)(want / BLOCK_CACHE_WAYS) * BLOCK_CACHE_WAYS;
     if (lines == 0u) {
         return;
@@ -116,7 +90,7 @@ void block_cache_init(void)
     block_cache_line_t *table =
         (block_cache_line_t *)calloc(lines, sizeof(block_cache_line_t));
     if (table == NULL) {
-        return;  
+        return;
     }
     uint8_t *victim = (uint8_t *)calloc(lines / BLOCK_CACHE_WAYS, 1u);
     if (victim == NULL) {
@@ -141,7 +115,6 @@ void block_cache_stats(uint64_t *out_hits, uint64_t *out_misses,
     if (out_lines)  *out_lines  = g_line_count;
 }
 
- 
 static block_cache_line_t *lookup_locked(uint64_t device, uint64_t tag)
 {
     block_cache_line_t *set = &g_lines[(uint64_t)set_of(tag) * BLOCK_CACHE_WAYS];
@@ -153,16 +126,6 @@ static block_cache_line_t *lookup_locked(uint64_t device, uint64_t tag)
     return NULL;
 }
 
- 
-
-
-
-
-
-
-
-
-
 static block_cache_line_t *claim_locked(uint64_t device, uint64_t tag,
                                         uint8_t *spare, int *spare_used)
 {
@@ -171,7 +134,6 @@ static block_cache_line_t *claim_locked(uint64_t device, uint64_t tag,
 
     *spare_used = 0;
 
-     
     block_cache_line_t *victim = NULL;
     for (uint32_t w = 0; w < BLOCK_CACHE_WAYS; ++w) {
         if (!set[w].valid) {
@@ -259,11 +221,6 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
         spinlock_unlock(&g_cache_lock);
         irq_restore(irq);
 
-         
-
-
-
-
         uint32_t run = 1u;
         {
             uint32_t ra = readahead_slot(device);
@@ -288,8 +245,6 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
         uint64_t line_lba = tag * BLOCK_CACHE_LINE_SECTORS;
         uint32_t run_sectors = run * BLOCK_CACHE_LINE_SECTORS;
         if (!fill(line_lba, g_staging, run_sectors)) {
-             
-
 
             if (!fill(lba + done, buffer + (uint64_t)done * 512u, take)) {
                 return false;
@@ -298,7 +253,6 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
             continue;
         }
 
-         
         uint32_t copied = 0u;
         {
             uint32_t avail = run_sectors - offset;
@@ -307,9 +261,6 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
                    g_staging + (uint64_t)offset * 512u,
                    (size_t)copied * 512u);
         }
-
-         
-
 
         uint8_t *spares[BLOCK_CACHE_FILL_MAX_LINES] = { 0 };
         if (g_lines_with_page < g_line_count) {
@@ -321,7 +272,6 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
         uint64_t irq3 = irq_save_disable();
         spinlock_lock(&g_cache_lock);
         for (uint32_t i = 0; i < run; ++i) {
-             
 
             int spare_used = 0;
             block_cache_line_t *slot =
@@ -330,7 +280,7 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
                 spares[i] = NULL;
             }
             if (slot == NULL) {
-                continue;  
+                continue;
             }
             memcpy(slot->data,
                    g_staging + (uint64_t)i * BLOCK_CACHE_LINE_BYTES,

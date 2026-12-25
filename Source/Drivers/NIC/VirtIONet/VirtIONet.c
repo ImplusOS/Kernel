@@ -71,12 +71,8 @@ static inline bool dma_init(void) { return true; }
 
 #define VIRTQ_DESC_F_NEXT             1u
 #define VIRTQ_DESC_F_WRITE            2u
- 
 
 #define VIRTQ_USED_F_NO_NOTIFY        1u
-
- 
-
 
 #define VIRTIO_NET_POLL_BATCH         16u
 
@@ -274,7 +270,7 @@ static void virtio_read_bar_addrs(uint8_t bus,
         out_bar[j] = 0;
         out_is_mem[j] = 0;
     }
-    
+
     uint8_t i = 0;
     while (i < 6u) {
         uint32_t bar = pci_cfg_read32(bus, device, func, (uint16_t)(0x10u + i * 4u));
@@ -340,7 +336,7 @@ static int find_virtio_net(virtio_net_pci_t *out_dev)
                     out_dev->bus = (uint8_t)bus;
                     out_dev->device = device;
                     out_dev->func = func;
-                    
+
                     uint32_t cmd = pci_read_config((uint8_t)bus, device, func, 0x04u);
                     cmd |= (1u << 1) | (1u << 2);
                     pci_write_config((uint8_t)bus, device, func, 0x04u, cmd);
@@ -436,13 +432,6 @@ static void virtqueue_notify(const virtqueue_t *vq)
     }
     *vq->notify_addr = vq->queue_index;
 }
-
- 
-
-
-
-
-
 
 static int virtqueue_needs_kick(const virtqueue_t *vq)
 {
@@ -902,9 +891,6 @@ bool virtio_net_send(const uint8_t *frame, uint16_t frame_len)
     g_tx_queue.avail_idx = (uint16_t)(g_tx_queue.avail_idx + 1u);
     g_tx_queue.avail->idx = g_tx_queue.avail_idx;
 
-     
-
-
     should_notify = virtqueue_needs_kick(&g_tx_queue);
 
     spinlock_unlock(&g_virtio_net_lock);
@@ -921,10 +907,6 @@ void virtio_net_poll(void)
 {
     uint8_t frame_buffer[VIRTIO_NET_MAX_FRAME_BYTES];
     uint32_t processed = 0u;
-
-     
-
-
 
     while (processed < VIRTIO_NET_POLL_BATCH) {
         uint16_t frame_len = 0u;
@@ -998,22 +980,6 @@ static void virtio_net_shutdown(void)
     g_api = NULL;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 static const driver_bus_match_t g_virtio_net_bus_matches[] = {
     {
         .bus_type = DEVICE_TYPE_PCI,
@@ -1028,10 +994,6 @@ static bool virtio_net_probe(const bus_device_t *dev)
     (void)dev;
     return virtio_net_init();
 }
-
- 
-
-
 
 static void virtio_net_remove(const bus_device_t *dev)
 {

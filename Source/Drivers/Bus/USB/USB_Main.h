@@ -76,9 +76,6 @@ bool usb_submit_control(uint8_t addr,
                         uint16_t wValue, uint16_t wIndex, uint16_t wLength,
                         void *data);
 
- 
-
-
 bool usb_submit_control_timeout(uint8_t addr,
                                 uint8_t bmRequestType, uint8_t bRequest,
                                 uint16_t wValue, uint16_t wIndex,
@@ -88,16 +85,9 @@ bool usb_submit_control_timeout(uint8_t addr,
 bool usb_submit_bulk(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                      uint8_t pid, void *data, uint32_t length);
 
- 
-
-
-
 bool usb_submit_bulk_timeout(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                              uint8_t pid, void *data, uint32_t length,
                              uint32_t timeout_ms);
-
- 
-
 
 bool usb_control_transfer_timeout(uint8_t addr, uint8_t endpoint,
                                   uint16_t max_packet_size,

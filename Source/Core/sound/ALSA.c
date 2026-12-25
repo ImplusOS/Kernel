@@ -13,10 +13,6 @@
 #include "kernel/config.h"
 #include "smp/SMP_Main.h"
 
- 
-
-
-
 #define SND_VER(a, b, c) (((a) << 16) | ((b) << 8) | (c))
 #define ALSA_PCM_VERSION SND_VER(2u, 0u, 15u)
 #define ALSA_CTL_VERSION SND_VER(2u, 0u, 8u)
@@ -28,8 +24,6 @@
 #define IOC_W    1u
 #define IOC_R    2u
 #define IOC_RW   3u
-
- 
 
 #define PCM_INFO_SIZE       288u
 #define PCM_HW_PARAMS_SIZE  608u
@@ -92,7 +86,6 @@ enum {
     ST_PAUSED, ST_SUSPENDED, ST_DISCONNECTED
 };
 
- 
 enum {
     P_ACCESS = 0, P_FORMAT = 1, P_SUBFORMAT = 2,
     P_FIRST_INTERVAL = 8,
@@ -123,7 +116,6 @@ typedef struct {
     uint32_t min, max, flags;
 } iv_t;
 
- 
 typedef struct {
     uint32_t flags;
     uint32_t masks[3][8];
@@ -249,35 +241,16 @@ typedef struct __attribute__((packed)) {
 } card_info_t;
 _Static_assert(sizeof(card_info_t) == CTL_CARD_INFO_SIZE, "card_info layout");
 
- 
-
-
-
- 
-
-
-
-
 #define DEV_RATE        48000u
 #define DEV_FRAME_BYTES 4u
- 
-
-
-
-
-
-
-
-
 
 #define DEV_TARGET_BYTES (DEV_RATE * DEV_FRAME_BYTES * 80u / 1000u)
 
 typedef struct {
     int open;
     int32_t state;
-    int32_t prev_state;  
+    int32_t prev_state;
 
-     
     uint32_t format;
     uint32_t channels;
     uint32_t rate;
@@ -286,7 +259,6 @@ typedef struct {
     uint64_t period_size;
     uint64_t buffer_size;
 
-     
     uint64_t avail_min;
     uint64_t start_threshold;
     uint64_t stop_threshold;
@@ -294,38 +266,26 @@ typedef struct {
     int32_t  tstamp_mode;
     uint32_t tstamp_type;
 
-    uint8_t *buf;           
+    uint8_t *buf;
 
-     
-
-    uint64_t appl;          
-    uint64_t hw;            
-    uint64_t pump;          
-    uint64_t pump_frac;     
-    uint64_t dev_bytes;     
-    uint64_t dev_end;       
+    uint64_t appl;
+    uint64_t hw;
+    uint64_t pump;
+    uint64_t pump_frac;
+    uint64_t dev_bytes;
+    uint64_t dev_end;
 
     uint64_t avail_max;
 
     ts_t trigger_tstamp;
 
-     
-
     int drain_wait;
 } alsa_pcm_t;
-
- 
-
-
-
-
 
 #define ALSA_SUBSTREAMS 8
 
 static spinlock_t g_alsa_lock;
 static alsa_pcm_t g_pcms[ALSA_SUBSTREAMS];
- 
-
 
 static alsa_pcm_t *g_cur = &g_pcms[0];
 static int32_t g_sel[OS_CONFIG_SMP_MAX_CPUS];
@@ -333,15 +293,8 @@ static int32_t g_sel[OS_CONFIG_SMP_MAX_CPUS];
 static int g_ctl_open_count;
 static int g_dev_open;
 static int g_dev_running;
-static uint64_t g_dev_written;   
-static spinlock_t g_open_lock;   
-
- 
-
-
-
-
-
+static uint64_t g_dev_written;
+static spinlock_t g_open_lock;
 
 static uint32_t g_dev_rate = DEV_RATE;
 static uint32_t g_dev_frame_bytes = DEV_FRAME_BYTES;
@@ -357,8 +310,6 @@ static void alsa_select(int32_t index)
 {
     g_sel[alsa_cpu()] = (index >= 0 && index < ALSA_SUBSTREAMS) ? index : 0;
 }
-
-
 
 static uint64_t lock_irq(void)
 {
@@ -388,10 +339,6 @@ int alsa_card_present(void)
     return audio_manager_init() ? 1 : 0;
 }
 
- 
-
-
-
 static int iv_is_empty(const iv_t *i) { return (i->flags & IV_EMPTY) != 0u; }
 
 static int iv_check_empty(const iv_t *i)
@@ -416,8 +363,6 @@ static uint32_t iv_value(const iv_t *i)
     }
     return i->min;
 }
-
- 
 
 static int iv_refine(iv_t *i, const iv_t *v)
 {
@@ -525,7 +470,6 @@ static void iv_div(const iv_t *a, const iv_t *b, iv_t *c)
     }
 }
 
- 
 static void iv_muldivk(const iv_t *a, const iv_t *b, uint32_t k, iv_t *c)
 {
     uint32_t r;
@@ -540,7 +484,6 @@ static void iv_muldivk(const iv_t *a, const iv_t *b, uint32_t k, iv_t *c)
     if (flg(a, IV_OPENMAX) || flg(b, IV_OPENMAX)) c->flags |= IV_OPENMAX;
 }
 
- 
 static void iv_mulkdiv(const iv_t *a, uint32_t k, const iv_t *b, iv_t *c)
 {
     uint32_t r;
@@ -558,10 +501,6 @@ static void iv_mulkdiv(const iv_t *a, uint32_t k, const iv_t *b, iv_t *c)
         c->max = 0xFFFFFFFFu;
     }
 }
-
- 
-
-
 
 static uint32_t format_width(uint32_t fmt)
 {
@@ -598,7 +537,6 @@ static void hw_constraint_iv(iv_t *out, uint32_t min, uint32_t max, int integer)
     out->flags = integer ? IV_INTEGER : 0u;
 }
 
- 
 static int apply(hw_params_t *p, uint32_t target, const iv_t *v, int *changed)
 {
     int r = iv_refine(IVP(p, target), v);
@@ -618,7 +556,7 @@ static int hw_refine(hw_params_t *p)
     for (uint32_t i = 0; i < sizeof(g_formats) / sizeof(g_formats[0]); ++i) {
         hw_masks[P_FORMAT][g_formats[i] >> 5] |= 1u << (g_formats[i] & 31u);
     }
-    hw_masks[P_SUBFORMAT][0] = 1u;  
+    hw_masks[P_SUBFORMAT][0] = 1u;
 
     p->cmask = 0u;
     for (uint32_t m = 0; m < 3u; ++m) {
@@ -632,7 +570,6 @@ static int hw_refine(hw_params_t *p)
         if (changed) p->cmask |= 1u << m;
     }
 
-     
     iv_t c;
     int dummy = 0;
     hw_constraint_iv(&c, 8u, 32u, 1);        if (apply(p, P_SAMPLE_BITS, &c, &dummy) < 0) return E_INVAL;
@@ -644,9 +581,6 @@ static int hw_refine(hw_params_t *p)
     hw_constraint_iv(&c, 2u, 128u, 1);       if (apply(p, P_PERIODS, &c, &dummy) < 0) return E_INVAL;
     hw_constraint_iv(&c, 1u, 0xFFFFFFFFu, 1); if (apply(p, P_BUFFER_SIZE, &c, &dummy) < 0) return E_INVAL;
     hw_constraint_iv(&c, 128u, 1048576u, 1); if (apply(p, P_BUFFER_BYTES, &c, &dummy) < 0) return E_INVAL;
-     
-
-
 
     hw_constraint_iv(&c, 160000u, 0xFFFFFFFFu, 0); if (apply(p, P_BUFFER_TIME, &c, &dummy) < 0) return E_INVAL;
 
@@ -654,7 +588,6 @@ static int hw_refine(hw_params_t *p)
         int changed = 0;
         iv_t t;
 
-         
         {
             const iv_t *sb = IVP(p, P_SAMPLE_BITS);
             uint32_t lo = 0xFFFFFFFFu, hi = 0u;
@@ -731,21 +664,15 @@ static int hw_refine(hw_params_t *p)
     return 0;
 }
 
- 
-
-
-
- 
-
 static int32_t float_bits_to_s16(uint32_t bits)
 {
     uint32_t exp = (bits >> 23) & 0xFFu;
     uint32_t mant = (bits & 0x7FFFFFu) | 0x800000u;
     int neg = (bits >> 31) != 0u;
-    if (exp == 0xFFu) return 0;                
-    if (exp >= 127u) return neg ? -32768 : 32767;  
+    if (exp == 0xFFu) return 0;
+    if (exp >= 127u) return neg ? -32768 : 32767;
     if (exp < 127u - 16u) return 0;
-     
+
     int32_t shift = (int32_t)(127u + 23u - 15u) - (int32_t)exp;
     int32_t v = (int32_t)(mant >> (uint32_t)shift);
     if (v > 32767) v = 32767;
@@ -774,7 +701,6 @@ static int32_t sample_s16(const uint8_t *p, uint32_t fmt)
     }
 }
 
- 
 static void frame_lr(uint64_t abs, int32_t *l, int32_t *r)
 {
     const uint8_t *f = g_pcm.buf + (abs % g_pcm.buffer_size) * g_pcm.frame_bytes;
@@ -783,17 +709,13 @@ static void frame_lr(uint64_t abs, int32_t *l, int32_t *r)
                               : *l;
 }
 
- 
-
-
-
 static uint32_t convert(int16_t *out, uint32_t max_out)
 {
     uint32_t produced = 0u;
     uint64_t step = ((uint64_t)g_pcm.rate << 32) / g_dev_rate;
     while (produced < max_out) {
         uint64_t idx = g_pcm.pump;
-         
+
         if (idx >= g_pcm.appl ||
             (g_pcm.pump_frac != 0u && idx + 1u >= g_pcm.appl)) {
             break;
@@ -803,7 +725,7 @@ static uint32_t convert(int16_t *out, uint32_t max_out)
         if (g_pcm.pump_frac != 0u) {
             int32_t l1, r1;
             frame_lr(idx + 1u, &l1, &r1);
-            int64_t fr = (int64_t)(g_pcm.pump_frac >> 16);  
+            int64_t fr = (int64_t)(g_pcm.pump_frac >> 16);
             l0 = (int32_t)(l0 + (((int64_t)(l1 - l0) * fr) >> 16));
             r0 = (int32_t)(r0 + (((int64_t)(r1 - r0) * fr) >> 16));
         }
@@ -817,10 +739,6 @@ static uint32_t convert(int16_t *out, uint32_t max_out)
     return produced;
 }
 
- 
-
-
-
 static uint64_t pcm_avail(void)
 {
     uint64_t queued = g_pcm.appl - g_pcm.hw;
@@ -831,9 +749,6 @@ static int stream_active(const alsa_pcm_t *p)
 {
     return p->open && (p->state == ST_RUNNING || p->state == ST_DRAINING);
 }
-
- 
-
 
 static void dev_stop_locked(void)
 {
@@ -848,14 +763,11 @@ static void dev_stop_locked(void)
     }
 }
 
- 
-
 static void stream_update_locked(uint64_t dev_queued)
 {
     if (g_pcm.state != ST_RUNNING && g_pcm.state != ST_DRAINING) {
         return;
     }
-     
 
     uint64_t dev_played = g_dev_written - dev_queued;
     uint64_t held_bytes = g_pcm.dev_end > dev_played ? g_pcm.dev_end - dev_played : 0u;
@@ -873,14 +785,12 @@ static void stream_update_locked(uint64_t dev_queued)
         }
         return;
     }
-     
+
     if (avail >= g_pcm.stop_threshold && held_bytes == 0u) {
         g_pcm.state = ST_XRUN;
         g_pcm.trigger_tstamp = now_ts();
     }
 }
-
- 
 
 static void pump_locked(void)
 {
@@ -940,7 +850,7 @@ static void pump_locked(void)
         if (stream_active(p)) any = 1;
     }
     g_cur = self;
-     
+
     if (!any && dev_queued == 0u && g_dev_running) {
         audio_manager_stream_stop();
         g_dev_running = 0;
@@ -980,10 +890,6 @@ void alsa_timer_tick(void)
     unlock_irq(f);
 }
 
- 
-
-
-
 static void free_buffer_locked(void)
 {
     if (g_pcm.buf != NULL) {
@@ -991,14 +897,6 @@ static void free_buffer_locked(void)
         g_pcm.buf = NULL;
     }
 }
-
- 
-
-
-
-
-
-
 
 static void alsa_refresh_device_format(void)
 {
@@ -1011,8 +909,6 @@ static void alsa_refresh_device_format(void)
         if (info.sample_rate != 0u) {
             rate = info.sample_rate;
         }
-         
-
 
         if (info.channels != 0u &&
             info.format == DRIVER_AUDIO_FORMAT_S16_LE) {
@@ -1055,7 +951,6 @@ int alsa_pcm_open(void)
             spinlock_unlock(&g_open_lock);
             return E_NODEV;
         }
-         
 
         alsa_refresh_device_format();
         g_dev_running = 0;
@@ -1136,7 +1031,6 @@ static int64_t do_hw_params(uint64_t arg, int commit)
         return rc;
     }
     if (commit) {
-         
 
         uint32_t fmt = 0xFFFFFFFFu;
         for (uint32_t i = 0; i < sizeof(g_formats) / sizeof(g_formats[0]); ++i) {
@@ -1265,8 +1159,6 @@ static int64_t do_writei(uint64_t arg)
         return ALSA_WOULD_BLOCK;
     }
 
-     
-
     uint64_t done = 0u;
     while (done < frames) {
         uint64_t off = (start + done) % bsize;
@@ -1313,7 +1205,6 @@ static int64_t do_sync_ptr(uint64_t arg)
         pump_locked();
     }
     if ((sp.flags & SYNC_PTR_APPL) == 0u && g_pcm.boundary != 0u) {
-         
 
         uint64_t cur = ptr_mod(g_pcm.appl);
         uint64_t want = sp.c.control.appl_ptr % g_pcm.boundary;
@@ -1346,7 +1237,7 @@ static void fill_pcm_info(pcm_info_t *info)
     memset(info, 0, sizeof(*info));
     info->device = 0u;
     info->subdevice = 0u;
-    info->stream = 0;  
+    info->stream = 0;
     info->card = 0;
     memcpy(info->id, "ImplusOS PCM", 13);
     memcpy(info->name, "ImplusOS Audio", 15);
@@ -1482,11 +1373,6 @@ static int64_t alsa_pcm_ioctl_impl(uint64_t request, uint64_t arg)
         switch (g_pcm.state) {
         case ST_OPEN:
         case ST_SETUP:
-             
-
-
-
-
 
             rc = g_pcm.drain_wait ? 0 : E_BADFD;
             break;
@@ -1524,7 +1410,7 @@ static int64_t alsa_pcm_ioctl_impl(uint64_t request, uint64_t arg)
         return rc;
     }
     case PCM_IOCTL_PAUSE:
-        ival = (int32_t)arg;  
+        ival = (int32_t)arg;
         f = lock_irq();
         if (ival != 0) {
             if (g_pcm.state != ST_RUNNING) {
@@ -1533,7 +1419,6 @@ static int64_t alsa_pcm_ioctl_impl(uint64_t request, uint64_t arg)
             }
             pump_locked();
             dev_stop_locked();
-             
 
             g_pcm.pump = g_pcm.hw;
             g_pcm.pump_frac = 0u;
@@ -1565,7 +1450,7 @@ static int64_t alsa_pcm_ioctl_impl(uint64_t request, uint64_t arg)
             g_pcm.appl += moved;
         }
         unlock_irq(f);
-         
+
         return copy_to_user((void *)(uintptr_t)arg, &moved, sizeof(moved)) != 0u
                    ? E_FAULT : 0;
     }
@@ -1597,21 +1482,17 @@ uint32_t alsa_pcm_poll(int32_t index, uint32_t events)
     case ST_PREPARED:
     case ST_RUNNING:
     case ST_PAUSED:
-        if (pcm_avail() >= g_pcm.avail_min) ready = 0x4u;  
+        if (pcm_avail() >= g_pcm.avail_min) ready = 0x4u;
         break;
     case ST_DRAINING:
         break;
     default:
-        ready = 0x4u | 0x8u;  
+        ready = 0x4u | 0x8u;
         break;
     }
     unlock_irq(f);
     return ready & (events | 0x8u | 0x10u);
 }
-
- 
-
-
 
 int alsa_ctl_open(void)
 {
@@ -1654,13 +1535,12 @@ int64_t alsa_ctl_ioctl(uint64_t request, uint64_t arg)
         return copy_to_user((void *)(uintptr_t)arg, &ci, sizeof(ci)) != 0u ? E_FAULT : 0;
     }
     case CTL_IOCTL_ELEM_LIST: {
-         
 
         uint8_t list[CTL_ELEM_LIST_SIZE];
         if (copy_from_user(list, (const void *)(uintptr_t)arg, sizeof(list)) != 0u) {
             return E_FAULT;
         }
-        memset(list + 8, 0, 8);  
+        memset(list + 8, 0, 8);
         return copy_to_user((void *)(uintptr_t)arg, list, sizeof(list)) != 0u ? E_FAULT : 0;
     }
     case CTL_IOCTL_SUBSCRIBE: {
@@ -1682,7 +1562,7 @@ int64_t alsa_ctl_ioctl(uint64_t request, uint64_t arg)
         }
         if (req.device != 0u || req.stream != 0 ||
             (req.subdevice != 0u && req.subdevice != 0xFFFFFFFFu)) {
-            return -2;  
+            return -2;
         }
         pcm_info_t info;
         fill_pcm_info(&info);
@@ -1695,7 +1575,7 @@ int64_t alsa_ctl_ioctl(uint64_t request, uint64_t arg)
         return copy_to_user((void *)(uintptr_t)arg, &dev, sizeof(dev)) != 0u ? E_FAULT : 0;
     }
     case CTL_IOCTL_POWER_STATE: {
-        int32_t st = 0;  
+        int32_t st = 0;
         return copy_to_user((void *)(uintptr_t)arg, &st, sizeof(st)) != 0u ? E_FAULT : 0;
     }
     default:

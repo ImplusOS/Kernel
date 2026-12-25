@@ -48,17 +48,11 @@ void *memset(void *s, int c, size_t n) {
 #include "Platform/io/IO_Main.h"
 #endif
 
- 
-
-
-
-
-
 #define EXFAT_ENTRY_SIZE               32u
 #define EXFAT_ENTRY_TYPE_UNUSED        0x00u
-#define EXFAT_ENTRY_TYPE_FILE          0x85u   
-#define EXFAT_ENTRY_TYPE_STREAM        0xC0u   
-#define EXFAT_ENTRY_TYPE_FILENAME      0xC1u   
+#define EXFAT_ENTRY_TYPE_FILE          0x85u
+#define EXFAT_ENTRY_TYPE_STREAM        0xC0u
+#define EXFAT_ENTRY_TYPE_FILENAME      0xC1u
 #define EXFAT_ENTRY_INUSE_BIT          0x80u
 
 #define EXFAT_ATTR_DIRECTORY           0x0010u
@@ -70,16 +64,16 @@ void *memset(void *s, int c, size_t n) {
 #define EXFAT_FIRST_DATA_CLUSTER       2u
 
 #define EXFAT_NAME_CHARS_PER_ENTRY     15u
-#define EXFAT_MAX_SECONDARY_ENTRIES    18u   
+#define EXFAT_MAX_SECONDARY_ENTRIES    18u
 
 #define EXFAT_DIR_HANDLE_COUNT         FILE_MAX_DIR_HANDLE_CONFIG
 
 typedef struct {
     uint64_t partition_offset;
     uint64_t volume_length;
-    uint32_t fat_offset;           
-    uint32_t fat_length;           
-    uint32_t cluster_heap_offset;  
+    uint32_t fat_offset;
+    uint32_t fat_length;
+    uint32_t cluster_heap_offset;
     uint32_t cluster_count;
     uint32_t root_cluster;
     uint8_t  bytes_per_sector_shift;
@@ -102,15 +96,12 @@ typedef struct {
 
 static exfat_dir_handle_t g_dir_handles[EXFAT_DIR_HANDLE_COUNT];
 
- 
-
-
 typedef struct {
     uint32_t first_cluster;
     uint8_t  no_fat_chain;
     uint32_t current_cluster;
     uint32_t entry_in_cluster;
-    uint32_t cached_lba;    
+    uint32_t cached_lba;
 } exfat_cursor_t;
 
 static uint16_t read_u16(const uint8_t *p) {
@@ -160,12 +151,6 @@ static uint32_t exfat_cluster_to_lba(uint32_t cluster) {
            (cluster - EXFAT_FIRST_DATA_CLUSTER) * exfat_sectors_per_cluster();
 }
 
- 
-
-
-
-
-
 static uint32_t exfat_fat_get_next_cluster(uint32_t cluster) {
     uint32_t byte_offset = cluster * 4u;
     uint32_t sector = g_sb.fat_offset + (byte_offset / exfat_bytes_per_sector());
@@ -184,8 +169,6 @@ static void exfat_cursor_init(exfat_cursor_t *c, uint32_t first_cluster, bool no
     c->entry_in_cluster = 0u;
     c->cached_lba       = 0xFFFFFFFFu;
 }
-
- 
 
 static bool exfat_cursor_read_entry(exfat_cursor_t *c, uint8_t out[EXFAT_ENTRY_SIZE]) {
     uint32_t entries_per_cluster = exfat_entries_per_cluster();
@@ -224,10 +207,6 @@ static bool exfat_cursor_read_entry(exfat_cursor_t *c, uint8_t out[EXFAT_ENTRY_S
     return true;
 }
 
- 
-
-
-
 static void exfat_utf16_to_ascii(const uint16_t *utf16, uint32_t count, char *out, uint32_t out_size) {
     uint32_t n = count < (out_size - 1u) ? count : (out_size - 1u);
     uint32_t i;
@@ -249,11 +228,6 @@ static bool exfat_ascii_ieq(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
- 
-
-
-
-
 static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
     uint8_t entry[EXFAT_ENTRY_SIZE];
 
@@ -267,10 +241,10 @@ static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
 
         uint8_t entry_type = entry[0];
         if (entry_type == EXFAT_ENTRY_TYPE_UNUSED) {
-            return false;  
+            return false;
         }
         if (entry_type != EXFAT_ENTRY_TYPE_FILE) {
-            continue;  
+            continue;
         }
 
         uint8_t  secondary_count = entry[1];
@@ -278,7 +252,7 @@ static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
         bool     is_dir          = (file_attrs & EXFAT_ATTR_DIRECTORY) != 0u;
 
         if (secondary_count == 0u || secondary_count > EXFAT_MAX_SECONDARY_ENTRIES) {
-            continue;  
+            continue;
         }
 
         bool     stream_found = false;
@@ -312,7 +286,7 @@ static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
         }
 
         if (truncated || !stream_found) {
-            continue;  
+            continue;
         }
         if (name_len_expected < name_len) {
             name_len = name_len_expected;
@@ -329,8 +303,6 @@ static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
         return true;
     }
 }
-
- 
 
 static bool exfat_parse_boot_sector(const uint8_t *sector, exFAT_SB *out) {
     if (!sector || !out) return false;
@@ -372,11 +344,6 @@ static bool exfat_try_init_at_lba(uint64_t lba) {
     g_exfat_partition_lba = (uint32_t)lba;
     return true;
 }
-
- 
-
-
-
 
 static bool exfat_detect_partition_start(uint64_t *out_lba) {
     if (!out_lba) return false;
@@ -466,8 +433,6 @@ bool exfat_init(void) {
     return ret;
 }
 
- 
-
 static bool exfat_next_component(const char **path_ptr, char *out, uint32_t out_size) {
     const char *p = *path_ptr;
     while (*p == '/') p++;
@@ -478,13 +443,10 @@ static bool exfat_next_component(const char **path_ptr, char *out, uint32_t out_
         out[n++] = *p++;
     }
     out[n] = '\0';
-    while (*p != '\0' && *p != '/') p++;  
+    while (*p != '\0' && *p != '/') p++;
     *path_ptr = p;
     return true;
 }
-
- 
-
 
 static bool exfat_resolve(const char *path, exFAT_FILE *out, bool want_directory) {
     if (!path) return false;
@@ -516,10 +478,10 @@ static bool exfat_resolve(const char *path, exFAT_FILE *out, bool want_directory
         if (!found) return false;
 
         if (!entry.is_directory) {
-             
+
             const char *rest = p;
             while (*rest == '/') rest++;
-            if (*rest != '\0') return false;  
+            if (*rest != '\0') return false;
         }
 
         result          = entry;
@@ -529,7 +491,7 @@ static bool exfat_resolve(const char *path, exFAT_FILE *out, bool want_directory
     }
 
     if (!have_result) {
-         
+
         if (!want_directory) return false;
         result.first_cluster = g_sb.root_cluster;
         result.no_fat_chain  = false;
@@ -558,13 +520,6 @@ uint64_t exfat_get_file_size(exFAT_FILE *file) {
     if (!file) return 0;
     return file->size;
 }
-
- 
-
-
-
-
-
 
 static bool exfat_cluster_at_index(uint32_t first_cluster, bool no_fat_chain,
                                     uint32_t index, uint32_t *cluster_out) {
@@ -633,7 +588,7 @@ bool exfat_read_at(exFAT_FILE *file, uint32_t offset, uint8_t *buffer, uint32_t 
 
 static bool _exfat_read_file(exFAT_FILE *file, uint8_t *buffer) {
     if (!file || !buffer) return false;
-    if (file->size > 0xFFFFFFFFu) return false;  
+    if (file->size > 0xFFFFFFFFu) return false;
     return _exfat_read_at(file, 0u, buffer, (uint32_t)file->size);
 }
 
@@ -643,8 +598,6 @@ bool exfat_read_file(exFAT_FILE *file, uint8_t *buffer) {
     spinlock_unlock(&g_exfat_lock);
     return ret;
 }
-
- 
 
 static int32_t _exfat_opendir(const char *path) {
     exFAT_FILE dir;
@@ -744,12 +697,6 @@ void exfat_list_root_files(void) {
 
 #ifdef IMPLUS_DRIVER_MODULE
 
- 
-
-
-
-
-
 static uint32_t exfat_clamp_size(uint64_t size)
 {
     return (size > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)size;
@@ -762,10 +709,6 @@ static bool exfat_ops_find_file(const char *path, void *handle,
     if (!exfat_find_file(path, file)) {
         return false;
     }
-     
-
-
-
 
     *out_id = ((uint64_t)file->dir_cluster << 32) |
               (uint64_t)file->dir_entry_offset;
@@ -803,8 +746,6 @@ static int32_t exfat_ops_readdir(int32_t handle, vfs_dirent_t *out_entry)
     return result;
 }
 
- 
-
 static bool exfat_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffer),
                               uint64_t partition_lba)
 {
@@ -815,7 +756,6 @@ static bool exfat_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffer)
         return false;
     }
 
-     
     if (memcmp(buffer + 3, "EXFAT   ", 8) == 0) return true;
 
     return false;
@@ -850,7 +790,7 @@ static const fs_module_ops_t g_exfat_driver = {
 };
 
 void exfat_unlink(void) {
-     
+
 }
 
 static void exfat_set_case_sensitive_lookup(bool enabled) {

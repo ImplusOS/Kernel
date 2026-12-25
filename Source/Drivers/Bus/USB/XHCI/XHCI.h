@@ -160,10 +160,6 @@ void xhci_init(void);
 
 bool xhci_submit_control(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                          struct usb_device_request *req, void *data);
- 
-
-
-
 
 bool xhci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
                                  uint16_t max_packet_size,
@@ -171,7 +167,6 @@ bool xhci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
                                  uint32_t timeout_ms);
 bool xhci_submit_bulk(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                       uint8_t pid, void *data, uint32_t length);
- 
 
 bool xhci_submit_bulk_timeout(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                               uint8_t pid, void *data, uint32_t length,
@@ -183,8 +178,6 @@ bool     xhci_reset_port(uint32_t port);
 void     xhci_delay_ms(uint32_t ms);
 bool     xhci_is_ready(void);
 bool     xhci_port_connected(uint32_t port);
- 
-
 
 bool     xhci_port_take_connect_change(uint32_t port);
 bool     xhci_port_valid(uint32_t port);

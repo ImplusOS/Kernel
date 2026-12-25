@@ -1,28 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #include "Compat/Linux/Linux_FrontEnd.h"
 #include "Compat/compat_registry.h"
 #include <string.h>
@@ -38,8 +13,6 @@ enum {
     A64_openat2 = 437,
     A64_NR_MAX = 448,
 };
-
- 
 
 static const uint16_t g_a64_direct[][2] = {
     {17, X64_getcwd}, {19, X64_eventfd2}, {20, X64_epoll_create1},
@@ -116,8 +89,6 @@ static const uint16_t g_a64_direct[][2] = {
 #define A64_UNMAPPED 0xFFFFu
 static uint16_t g_a64_to_x64[A64_NR_MAX];
 
- 
-
 #define A64_O_DIRECTORY 0040000u
 #define A64_O_NOFOLLOW  0100000u
 #define A64_O_DIRECT    0200000u
@@ -148,7 +119,6 @@ static uint64_t a64_oflags_out(uint64_t f)
     return out;
 }
 
- 
 typedef struct {
     uint64_t st_dev;
     uint64_t st_ino;
@@ -179,8 +149,6 @@ typedef struct {
     uint64_t sw;
     lx_scratch_t scratch;
 } a64_ctx_t;
-
- 
 
 static int64_t a64_core(a64_ctx_t *c, uint64_t x64_num, uint64_t a1,
                         uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
@@ -312,7 +280,7 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
         break;
 
     case A64_clone:
-         
+
         if ((a1 & LX_CLONE_THREAD) != 0u) {
             result = a64_clone_thread(&c, a1, a2, a3, a4, a5);
         } else {
@@ -342,7 +310,7 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
     }
 
     case A64_mmap:
-         
+
         result = a64_core(&c, X64_mmap, a1, a2, a3 & 0x7u, a4, a5, a6);
         break;
 
@@ -351,7 +319,6 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
         break;
 
     case A64_rseq:
-         
 
         result = LX_ENOSYS;
         break;

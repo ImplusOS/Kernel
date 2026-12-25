@@ -1,10 +1,3 @@
- 
-
-
-
-
-
-
 #include "ATA_Protocol.h"
 
 #define ATA_PRI_DATA     0x1F0u
@@ -123,7 +116,7 @@ static void ide_configure_ports_from_pci(void) {
     uint8_t dev = 0u;
     uint8_t func = 0u;
     if (!ata_find_ide_controller(&bus, &dev, &func)) {
-        return;  
+        return;
     }
 
     uint32_t bar0 = pci_read_config(bus, dev, func, 0x10u);
@@ -392,7 +385,7 @@ static bool ata_probe_device(uint8_t devsel_value, uint64_t *out_size) {
     uint8_t cl = inb(g_ata_lba1);
     uint8_t ch = inb(g_ata_lba2);
 
-    if ((cl == 0xFFu && ch == 0xFFu) || (cl == 0x7Fu && ch == 0x7Fu)) 
+    if ((cl == 0xFFu && ch == 0xFFu) || (cl == 0x7Fu && ch == 0x7Fu))
         return false;
 
     bool maybe_atapi = ((cl == 0x14u && ch == 0xEBu) ||
@@ -445,7 +438,7 @@ bool ata_init(uint64_t partition_lba) {
 
         uint64_t size = 0;
         if (!ata_probe_device(slots[i].devsel, &size)) continue;
-        
+
         if (size == 0) continue;
 
         if (g_ata_device_count < 4) {
@@ -598,7 +591,7 @@ static bool ata_pio_write_chunk(uint32_t real_lba, const uint8_t *buffer, uint8_
 
         outsw(g_ata_data, buffer, 256);
         buffer += 512u;
-        
+
         ata_delay(g_ata_control);
     }
 

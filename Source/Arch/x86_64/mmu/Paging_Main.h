@@ -14,9 +14,6 @@
 #define PAGE_PS      (1ULL << 7)
 #define PAGE_PAT     (1ULL << 12)
 #define PAGE_EXTERNAL (1ULL << 10)
- 
-
-
 
 #define PAGE_COW     (1ULL << 11)
 #define PAGE_NX      (1ULL << 63)
@@ -24,23 +21,9 @@
 #define PAGE_MASK 0xFFFFFFFFFFFFF000ULL
 #define PAGE_FRAME_MASK 0x000FFFFFFFFFF000ULL
 
- 
-
-
-
 #define PAGING_LEGACY_ET_EXEC_BASE  0x00400000ULL
 #define PAGING_LEGACY_ET_EXEC_SIZE  0x00400000ULL
 #define PAGING_LEGACY_ET_EXEC_LIMIT (PAGING_LEGACY_ET_EXEC_BASE + PAGING_LEGACY_ET_EXEC_SIZE)
-
- 
-
-
-
-
-
-
-
-
 
 #define PAGING_LOW_ET_EXEC_BASE  0x00200000ULL
 #define PAGING_LOW_ET_EXEC_SIZE  0x00200000ULL
@@ -48,30 +31,15 @@
 extern volatile int g_paging_low_et_exec_ready;
 void paging_low_et_exec_window_set_available(int available);
 
- 
-
-
-
-
-
-
 #define PAGING_WIN_SHARED_DATA_BASE  0x7FFE0000ULL
 #define PAGING_WIN_SHARED_DATA_SIZE  0x00020000ULL
 #define PAGING_WIN_SHARED_DATA_LIMIT (PAGING_WIN_SHARED_DATA_BASE + PAGING_WIN_SHARED_DATA_SIZE)
 
- 
-
-
 extern volatile int g_paging_compat32_window_ready;
 int paging_compat32_window_available(void);
 void paging_compat32_window_set_available(int available);
- 
-
-
 
 int paging_prepare_compat32_window(uint64_t cr3);
-
- 
 
 static inline int paging_is_user_shadow_window(uint64_t va)
 {
@@ -84,8 +52,6 @@ static inline int paging_is_user_shadow_window(uint64_t va)
             va < OS_CONFIG_LINUX_I386_WINDOW_BASE + OS_CONFIG_LINUX_I386_WINDOW_SIZE);
 }
 
- 
-
 static inline int paging_reserve_shadow_range(uint64_t address_space, uint64_t start,
                                               uint64_t size, int accessible)
 {
@@ -97,9 +63,6 @@ static inline int paging_shadow_page_reserved(uint64_t address_space, uint64_t v
     (void)address_space; (void)va;
     return 0;
 }
-
- 
-
 
 static inline int paging_user_fixed_range_allowed(uint64_t addr, uint64_t len)
 {
@@ -116,11 +79,6 @@ static inline int paging_user_fixed_range_allowed(uint64_t addr, uint64_t len)
 void init_paging(void);
 void *map_mmio_virt(uint64_t phys_addr);
 void *map_mmio_wc_virt(uint64_t phys_addr);
- 
-
-
-
-
 
 void paging_setup_pat(void);
 uint64_t paging_get_kernel_cr3(void);
@@ -128,8 +86,6 @@ uint64_t paging_get_active_cr3(void);
 void paging_switch_cr3(uint64_t cr3);
 uint64_t paging_create_process_space(void);
 void paging_destroy_process_space(uint64_t cr3);
- 
-
 
 static inline int paging_space_active_on_any_cpu(uint64_t cr3)
 {
@@ -137,9 +93,6 @@ static inline int paging_space_active_on_any_cpu(uint64_t cr3)
     return 1;
 }
 #define PAGING_TRACKS_ACTIVE_SPACE 0
- 
-
-
 
 uint64_t paging_count_user_pages(uint64_t cr3, uint64_t *priv_out,
                                  uint64_t *ext_out);
@@ -150,30 +103,17 @@ int paging_unmap_range(uint64_t cr3, uint64_t start, uint64_t size);
 int paging_is_user_range_mapped(uint64_t cr3, uint64_t start, uint64_t size);
 int paging_copy_present_user_range(uint64_t child_cr3, uint64_t parent_cr3,
                                    uint64_t start, uint64_t end);
- 
-
-
-
 
 int paging_cow_clone_user_range(uint64_t child_cr3, uint64_t parent_cr3,
                                 uint64_t start, uint64_t end);
- 
-
 
 int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr);
- 
-
-
 
 int paging_user_range_break_cow(uint64_t cr3, uint64_t start, uint64_t len);
 int paging_map_user_page(uint64_t cr3,
                          uint64_t virt_addr,
                          uint64_t phys_addr,
                          uint64_t flags);
- 
-
-
-
 
 int paging_map_user_page_cow(uint64_t cr3, uint64_t virt_addr,
                              uint64_t phys_addr, uint64_t flags);
@@ -190,30 +130,17 @@ uint64_t get_phys_base(void);
 uint64_t get_virt_base(void);
 uint64_t paging_virt_to_phys(uint64_t cr3, uint64_t virt_addr);
 
- 
-
-
 int paging_user_range_is_writable(uint64_t cr3, uint64_t start, uint64_t len);
 
- 
 uint64_t paging_debug_leaf_pte(uint64_t cr3, uint64_t virt_addr);
 
- 
-
-
- 
 uint64_t paging_debug_cow_copies(void);
 uint64_t paging_debug_count_user_pages(uint64_t cr3, uint64_t *shared_out,
                                        uint64_t *tables_out);
 
- 
 int paging_addr_is_user(uint64_t virt_addr);
 
- 
 void paging_invalidate_page(uint64_t vaddr);
-
- 
-
 
 int paging_access_is_now_permitted(uint64_t cr3, uint64_t vaddr,
                                    uint64_t error_code);

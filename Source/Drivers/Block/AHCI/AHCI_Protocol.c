@@ -4,21 +4,20 @@
 #include "mmu/Paging_Main.h"
 #include <string.h>
 
-#define AHCI_GHC   0x04u   
-#define AHCI_PI    0x0Cu   
+#define AHCI_GHC   0x04u
+#define AHCI_PI    0x0Cu
 
-
-#define P_CLB   0x00u  
-#define P_CLBU  0x04u  
-#define P_FB    0x08u  
-#define P_FBU   0x0Cu  
-#define P_IS    0x10u  
-#define P_CMD   0x18u  
-#define P_TFD   0x20u  
-#define P_SIG   0x24u  
-#define P_SSTS  0x28u  
-#define P_SERR  0x30u  
-#define P_CI    0x38u  
+#define P_CLB   0x00u
+#define P_CLBU  0x04u
+#define P_FB    0x08u
+#define P_FBU   0x0Cu
+#define P_IS    0x10u
+#define P_CMD   0x18u
+#define P_TFD   0x20u
+#define P_SIG   0x24u
+#define P_SSTS  0x28u
+#define P_SERR  0x30u
+#define P_CI    0x38u
 
 #define SATA_SIG   0x00000101u
 #define ATAPI_SIG  0xEB140101u
@@ -27,19 +26,6 @@
 #define ATA_CMD_READ_DMA_EXT  0x25u
 #define ATA_CMD_WRITE_DMA_EXT 0x35u
 #define ATA_CMD_FLUSH_CACHE_EXT 0xEAu
- 
-
-
-
-
-
-
-
-
-
-
-
-
 
 #define AHCI_DMA_SECTORS 1024u
 #define AHCI_SECTOR_SIZE 512u
@@ -49,29 +35,28 @@
 #define AHCI_CTB_BYTES   4096u
 #define AHCI_DMA_BYTES   (AHCI_DMA_SECTORS * AHCI_SECTOR_SIZE)
 
-
 typedef struct __attribute__((packed)) {
-    uint16_t flags;    
-    uint16_t prdtl;    
-    uint32_t prdbc;    
-    uint32_t ctba;     
-    uint32_t ctbau;    
+    uint16_t flags;
+    uint16_t prdtl;
+    uint32_t prdbc;
+    uint32_t ctba;
+    uint32_t ctbau;
     uint32_t rsv[4];
-} ahci_cmd_hdr_t;      
+} ahci_cmd_hdr_t;
 
 typedef struct __attribute__((packed)) {
-    uint32_t dba;      
-    uint32_t dbau;     
+    uint32_t dba;
+    uint32_t dbau;
     uint32_t rsv;
-    uint32_t dbc;      
-} ahci_prdt_t;         
+    uint32_t dbc;
+} ahci_prdt_t;
 
 typedef struct __attribute__((packed)) {
-    uint8_t    cfis[64];    
-    uint8_t    acmd[16];    
+    uint8_t    cfis[64];
+    uint8_t    acmd[16];
     uint8_t    rsv[48];
-    ahci_prdt_t prdt[1];   
-} ahci_cmd_table_t;         
+    ahci_prdt_t prdt[1];
+} ahci_cmd_table_t;
 
 static ahci_cmd_hdr_t   *s_clb  = NULL;
 static uint8_t          *s_fis  = NULL;
@@ -98,7 +83,6 @@ static uint32_t      g_current_device = 0;
 static uint8_t       g_controller_bus = 0;
 static uint8_t       g_controller_device = 0;
 static uint8_t       g_controller_function = 0;
-
 
 static uint32_t g_cached_block = 0xFFFFFFFFu;
 static uint32_t g_cached_count = 0u;
@@ -132,7 +116,6 @@ static bool ahci_ensure_dma_buffers(void) {
     return true;
 }
 
-
 static inline uint32_t hba_rd(uint32_t off) {
     return *(volatile uint32_t *)((uintptr_t)(g_abar + off));
 }
@@ -146,14 +129,13 @@ static inline void port_wr(int p, uint32_t r, uint32_t v) {
     hba_wr(0x100u + (uint32_t)p * 0x80u + r, v);
 }
 
-
 static bool port_stop(int p) {
     uint32_t cmd = port_rd(p, P_CMD);
-    cmd &= ~((1u << 0) | (1u << 4));   
+    cmd &= ~((1u << 0) | (1u << 4));
     port_wr(p, P_CMD, cmd);
     for (uint32_t t = 500000u; t; --t) {
         cmd = port_rd(p, P_CMD);
-        if (!(cmd & ((1u << 14) | (1u << 15)))) return true; 
+        if (!(cmd & ((1u << 14) | (1u << 15)))) return true;
     }
     return false;
 }
@@ -163,9 +145,9 @@ static void port_start(int p) {
         if (!(port_rd(p, P_CMD) & (1u << 15))) break;
 
     uint32_t cmd = port_rd(p, P_CMD);
-    cmd |= (1u << 4);   
+    cmd |= (1u << 4);
     port_wr(p, P_CMD, cmd);
-    cmd |= (1u << 0);   
+    cmd |= (1u << 0);
     port_wr(p, P_CMD, cmd);
 }
 
@@ -183,27 +165,14 @@ static void port_setup(int p) {
     port_wr(p, P_SERR, port_rd(p, P_SERR));
     port_wr(p, P_IS,   port_rd(p, P_IS));
 
-    
     s_clb[0].ctba  = (uint32_t)s_ctbl_phys;
     s_clb[0].ctbau = (uint32_t)(s_ctbl_phys >> 32);
 
     port_start(p);
 }
 
-
- 
-
 #define ATAPI_BLOCK_BYTES  2048u
 #define ATAPI_MAX_BLOCKS   (AHCI_DMA_BYTES / ATAPI_BLOCK_BYTES)
-
- 
-
-
-
-
-
-
-
 
 static bool atapi_read_blocks(uint32_t lba2048, uint32_t blocks) {
     if (blocks == 0u || blocks > ATAPI_MAX_BLOCKS) return false;
@@ -503,8 +472,6 @@ bool ahci_read(uint64_t lba_512, uint8_t *buffer, uint32_t sectors_512) {
         return true;
     }
 
-     
-
     uint64_t first_byte = lba_512 * 512u;
     uint64_t end_byte   = first_byte + (uint64_t)sectors_512 * 512u;
     uint64_t first_block = first_byte / ATAPI_BLOCK_BYTES;
@@ -519,7 +486,6 @@ bool ahci_read(uint64_t lba_512, uint8_t *buffer, uint32_t sectors_512) {
 
         if (!atapi_read_blocks((uint32_t)block, chunk)) return false;
 
-         
         uint64_t chunk_start = block * ATAPI_BLOCK_BYTES;
         uint64_t chunk_end   = chunk_start + (uint64_t)chunk * ATAPI_BLOCK_BYTES;
         uint64_t copy_start  = (chunk_start > first_byte) ? chunk_start : first_byte;
@@ -613,7 +579,7 @@ static bool ahci_add_device(int port, bool atapi, uint64_t total_bytes) {
 }
 
 bool ahci_init(uint64_t partition_lba) {
-    (void)partition_lba;   
+    (void)partition_lba;
     g_working      = false;
     g_port         = -1;
     g_abar         = 0;
@@ -628,7 +594,6 @@ bool ahci_init(uint64_t partition_lba) {
         return false;
     }
 
-    
     for (uint16_t bus = 0; bus < 256u; ++bus) {
         for (uint8_t dev = 0; dev < 32u; ++dev) {
             for (uint8_t func = 0; func < 8u; ++func) {
@@ -644,13 +609,11 @@ bool ahci_init(uint64_t partition_lba) {
                     continue;
                 }
 
-                
                 uint32_t bar5 = pci_read_config((uint8_t)bus, dev, func, 0x24u);
-                if (bar5 & 1u) continue;      
+                if (bar5 & 1u) continue;
                 bar5 &= 0xFFFFFFF0u;
                 if (bar5 == 0u) continue;
 
-                
                 uint32_t cmd = pci_read_config((uint8_t)bus, dev, func, 0x04u);
                 pci_write_config((uint8_t)bus, dev, func, 0x04u, cmd | 0x06u);
 
@@ -661,7 +624,6 @@ bool ahci_init(uint64_t partition_lba) {
                 g_controller_device = dev;
                 g_controller_function = func;
 
-                
                 hba_wr(AHCI_GHC, hba_rd(AHCI_GHC) | (1u << 31));
 
                 uint32_t pi = hba_rd(AHCI_PI);
@@ -677,7 +639,7 @@ bool ahci_init(uint64_t partition_lba) {
                     for (int spin = 0; spin < 1000; spin++) {
                         uint32_t sig = port_rd(p, P_SIG);
                         if (sig == ATAPI_SIG || sig == SATA_SIG) break;
-                        
+
                         for (volatile int delay = 0; delay < 10000; delay++);
                     }
 

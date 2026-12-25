@@ -4,15 +4,12 @@
 #include "Core/vfs/VFS.h"
 #include "Core/sync/Spinlock.h"
 
- 
 #ifndef PROCESS_ABI_IMPLUS
 #define PROCESS_ABI_IMPLUS 0
 #endif
 #ifndef PROCESS_ABI_LINUX
 #define PROCESS_ABI_LINUX  1
 #endif
-
- 
 
 typedef struct {
     uint8_t used;
@@ -80,7 +77,6 @@ typedef struct {
     uint64_t mask;
 } kernel_signalfd_t;
 
- 
 enum {
     FILE_USED_FILE     = 1,
     FILE_USED_PIPE_R   = 2,

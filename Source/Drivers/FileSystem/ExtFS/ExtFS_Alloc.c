@@ -1,14 +1,5 @@
 #include "ExtFS.h"
 
- 
-
-
-
-
-
-
-
-
 static bool extfs_has_group_csum(const extfs_volume_t *v)
 {
     return v->csum || v->gdt_csum;
@@ -41,11 +32,6 @@ static uint32_t extfs_count_free(const uint8_t *bitmap, uint32_t bits)
     return free;
 }
 
- 
-
-
-
-
 static int extfs_load_block_bitmap(extfs_volume_t *v, uint32_t group,
                                    const extfs_group_desc_t *gd,
                                    uint8_t *bitmap, bool *computed)
@@ -77,9 +63,6 @@ static int extfs_load_block_bitmap(extfs_volume_t *v, uint32_t group,
     return EXTFS_OK;
 }
 
- 
-
-
 static int extfs_materialize_block_bitmap(extfs_volume_t *v, uint32_t group,
                                           extfs_group_desc_t *gd,
                                           uint8_t *bitmap)
@@ -100,7 +83,6 @@ static int extfs_materialize_block_bitmap(extfs_volume_t *v, uint32_t group,
     return rc;
 }
 
- 
 static uint32_t extfs_find_zero(const uint8_t *bitmap, uint32_t from, uint32_t to)
 {
     uint32_t bit = from;
@@ -146,7 +128,7 @@ int extfs_alloc_blocks(extfs_volume_t *v, uint64_t goal, uint32_t want,
         bool computed = false;
         int lr = extfs_load_block_bitmap(v, g, &gd, bitmap, &computed);
         if (lr == EXTFS_EUCLEAN) {
-            continue;    
+            continue;
         }
         if (lr != EXTFS_OK) {
             rc = lr;
@@ -169,7 +151,7 @@ int extfs_alloc_blocks(extfs_volume_t *v, uint64_t goal, uint32_t want,
             }
         }
         if (bit >= count) {
-            continue;    
+            continue;
         }
         uint32_t n = 0;
         while (n < want && bit + n < count && !extfs_bit_test(bitmap, bit + n)) {
@@ -232,7 +214,6 @@ int extfs_free_blocks(extfs_volume_t *v, uint64_t start, uint64_t count)
         bool computed = false;
         rc = extfs_load_block_bitmap(v, g, &gd, bitmap, &computed);
         if (rc == EXTFS_EUCLEAN) {
-             
 
             rc = EXTFS_OK;
             start += n;
@@ -316,14 +297,12 @@ int extfs_alloc_inode(extfs_volume_t *v, uint32_t parent_ino, bool is_dir,
         if (extfs_gd_free_inodes(v, &gd) == 0u) {
             continue;
         }
-         
-
 
         if (extfs_has_group_csum(v) && (gd.bg_flags & EXTFS_BG_BLOCK_UNINIT)) {
             bool computed = false;
             int lr = extfs_load_block_bitmap(v, g, &gd, block_bitmap, &computed);
             if (lr == EXTFS_EUCLEAN) {
-                continue;    
+                continue;
             }
             if (lr != EXTFS_OK) {
                 rc = lr;
@@ -336,7 +315,7 @@ int extfs_alloc_inode(extfs_volume_t *v, uint32_t parent_ino, bool is_dir,
         }
         int lr = extfs_load_inode_bitmap(v, &gd, bitmap);
         if (lr == EXTFS_EUCLEAN) {
-            continue;    
+            continue;
         }
         if (lr != EXTFS_OK) {
             rc = lr;
@@ -403,7 +382,7 @@ int extfs_free_inode(extfs_volume_t *v, uint32_t ino, bool is_dir)
     int rc = extfs_load_inode_bitmap(v, &gd, bitmap);
     if (rc == EXTFS_EUCLEAN) {
         extfs_plat_free(bitmap);
-        return EXTFS_OK;    
+        return EXTFS_OK;
     }
     if (rc == EXTFS_OK) {
         if (!extfs_bit_test(bitmap, bit)) {

@@ -1,12 +1,5 @@
 #include "ExtFS.h"
 
- 
-
-
-
-
-
-
 #define IND_ROOT_OFFSET offsetof(extfs_inode_t, i_block)
 
 static inline uint32_t ind_get(const uint8_t *buf, uint32_t i)
@@ -20,9 +13,6 @@ static inline void ind_put(uint8_t *buf, uint32_t i, uint32_t value)
 {
     memcpy(buf + (size_t)i * 4u, &value, 4u);
 }
-
- 
-
 
 typedef struct {
     uint32_t root_slot;
@@ -77,7 +67,7 @@ int extfs_ind_map(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     *run = 1;
     ind_route_t r;
     if (ind_route(v, lblk, &r) != EXTFS_OK) {
-        return EXTFS_OK;    
+        return EXTFS_OK;
     }
     const uint32_t apb = v->block_size / 4u;
     const uint8_t *root = node->raw + IND_ROOT_OFFSET;
@@ -139,7 +129,7 @@ int extfs_ind_map(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
         }
         block = ind_get(buf, i);
         if (block == 0u) {
-            break;   
+            break;
         }
     }
     extfs_plat_free(buf);
@@ -193,8 +183,6 @@ int extfs_ind_alloc(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     const uint32_t apb = v->block_size / 4u;
     const uint64_t goal = extfs_alloc_goal(v, node, lblk);
     uint8_t *root = node->raw + IND_ROOT_OFFSET;
-
-     
 
     uint8_t *buf = NULL;
     uint32_t leaf_block = 0;
@@ -275,8 +263,6 @@ int extfs_ind_alloc(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return rc;
 }
 
- 
-
 typedef struct {
     uint64_t start;
     uint64_t count;
@@ -310,10 +296,6 @@ static void ind_free_add(extfs_volume_t *v, ind_freer_t *f, uint32_t block)
     f->start = block;
     f->count = 1;
 }
-
- 
-
-
 
 static int ind_trunc(extfs_volume_t *v, ind_freer_t *f, uint32_t *ptr,
                      uint32_t levels, uint64_t base, uint64_t first, bool *changed)

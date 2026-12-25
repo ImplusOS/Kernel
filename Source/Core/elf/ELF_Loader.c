@@ -6,7 +6,7 @@
 
 #include "ELF_Loader.h"
 #include "mmu/Paging_Main.h"
-#include "Core/process/ProcessManager.h"  
+#include "Core/process/ProcessManager.h"
 #include "Core/memory/FileMap.h"
 #include "Core/syscall/Syscall_File.h"
 
@@ -127,9 +127,6 @@ typedef struct {
     uint64_t p_memsz;
     uint64_t p_align;
 } Elf64_Phdr;
-
- 
-
 
 typedef struct {
     unsigned char e_ident[16];
@@ -1073,7 +1070,7 @@ static bool apply_relocations(const uint8_t     *image,
                 safe_memcpy((void *)(uintptr_t)where_addr, &res32, sizeof(uint32_t));
             }
             continue;
-            
+
         case R_X86_64_32S:
             {
                 uint64_t where_addr = load_bias + rela->r_offset;
@@ -1109,10 +1106,6 @@ static bool apply_relocations(const uint8_t     *image,
 
     return true;
 }
-
- 
-
-
 
 static bool elf_ehdr32_to_64(const uint8_t *raw, uint64_t file_size,
                              Elf64_Ehdr *out)
@@ -1167,15 +1160,7 @@ static void elf_phdr32_to_64(const Elf32_Phdr *in, Elf64_Phdr *out)
     out->p_align = in->p_align;
 }
 
- 
-
-
-#define ELF_INTERP_BIAS_RESERVE 0x08000000ULL  
-
- 
-
-
-
+#define ELF_INTERP_BIAS_RESERVE 0x08000000ULL
 
 #define ELF_DEMAND_PAGE_MIN_BYTES (16ULL * 1024ULL * 1024ULL)
 
@@ -1218,7 +1203,7 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         ELF_SET_ERROR("file not found");
         return false;
     }
-    
+
     Elf64_Phdr *phdrs = NULL;
     int32_t demand_fd = -1;
 
@@ -1240,8 +1225,6 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         ELF_SET_ERROR("failed to read ELF header");
         goto fail;
     }
-
-     
 
     Elf64_Ehdr ehdr;
     const bool elf32 = ehdr_raw[EI_CLASS] == ELFCLASS32;
@@ -1306,9 +1289,6 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         }
     }
 
-     
-
-
     bool linux_image = elf32 ||
         (ehdr.e_ident[EI_OSABI] == ELFOSABI_LINUX) ||
         (ehdr.e_ident[EI_OSABI] == 0 &&
@@ -1323,15 +1303,11 @@ static bool elf_load_image_biased(uint64_t target_cr3,
 #endif
     }
 
-     
-
     elf_load_policy_t eff_policy = *policy;
     if (elf32) {
         eff_policy.min_vaddr = is_interp ? USER32_INTERP_BASE : USER32_WINDOW_BASE;
         eff_policy.max_vaddr = is_interp ? USER32_INTERP_LIMIT : USER32_IMAGE_LIMIT;
         if (!is_interp) {
-             
-
 
             if (paging_prepare_compat32_window(target_cr3) < 0) {
                 ELF_SET_ERROR("could not prepare the i386 address window");
@@ -1344,9 +1320,6 @@ static bool elf_load_image_biased(uint64_t target_cr3,
     bool demand_page_image = !is_interp && target_pid >= 0 && linux_image &&
                              (uint64_t)file.size >= ELF_DEMAND_PAGE_MIN_BYTES;
     if (demand_page_image) {
-         
-
-
 
         demand_fd = syscall_file_open(path, 0u);
         if (demand_fd < 0) {
@@ -1362,14 +1335,6 @@ static bool elf_load_image_biased(uint64_t target_cr3,
     char   interp_path[64];
     interp_path[0] = '\0';
 
-     
-
-
-
-
-
-
-
     uint64_t bias = 0u;
     if (ehdr.e_type == ET_DYN) {
         uint64_t lowest_load = UINT64_MAX;
@@ -1384,7 +1349,7 @@ static bool elf_load_image_biased(uint64_t target_cr3,
                    (elf32 ? USER32_PIE_BIAS : USER_CODE_BASE);
         }
     }
-    uint64_t max_seg_end = 0u;  
+    uint64_t max_seg_end = 0u;
 
     for (uint16_t i = 0; i < ehdr.e_phnum; ++i) {
         Elf64_Phdr *ph = &phdrs[i];
@@ -1418,9 +1383,6 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         uint64_t seg_vaddr = bias + ph->p_vaddr;
 
 #if defined(PLATFORM_ARM64)
-         
-
-
 
         if (seg_vaddr < USER_CODE_BASE) {
             ELF_SET_ERROR("segment below 0x4000000000 (arm64 runs Linux PIE "
@@ -1488,10 +1450,6 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         bool executable = ((ph->p_flags & PF_X) != 0);
 
         if (segment_demand_paged) {
-             
-
-
-
 
             uint64_t seg_page = align_down_u64(seg_vaddr, ELF_PAGE_SIZE);
             uint64_t eager_start = align_up_u64(seg_vaddr, ELF_PAGE_SIZE);
@@ -1594,11 +1552,6 @@ static bool elf_load_image_biased(uint64_t target_cr3,
                 ELF_SET_ERROR("paging map failed (load segment)");
                 goto fail;
             }
-
-             
-
-
-
 
             if (ph->p_filesz > 0) {
             enum { ELF_SEG_CHUNK = 256u * 1024u };
@@ -1709,9 +1662,6 @@ static bool elf_load_image_biased(uint64_t target_cr3,
     image_out->image_end   = max_seg_end;
 
     if (interp_path[0] != '\0' && !is_interp) {
-         
-
-
 
         uint64_t interp_bias = elf32 ? USER32_INTERP_BASE :
             ((policy->max_vaddr - ELF_INTERP_BIAS_RESERVE) & ~0xFFFULL);

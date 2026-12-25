@@ -30,10 +30,6 @@ typedef struct file {
     mutex_t lock;
 } file_t;
 
- 
-
-
-
 typedef struct vfs_driver {
     const char *fs_type;
     const char *prefix;
@@ -56,152 +52,37 @@ typedef struct vfs_driver {
     void (*set_case_sensitive)(bool enabled);
     bool (*get_case_sensitive)(void);
 
-     
-
-
-
-
-
-
-
-
-
-
     int64_t (*dev_ioctl)(vfs_file_t *file, uint64_t request, uint64_t arg);
     int64_t (*dev_read)(vfs_file_t *file, uint8_t *buffer, uint64_t length,
                         uint32_t nonblock);
     uint32_t (*dev_poll)(vfs_file_t *file, uint32_t events);
     int64_t (*dev_mmap)(vfs_file_t *file, uint64_t offset, uint64_t length,
                         uint64_t prot, uint64_t flags);
-     
-
-
-
-
 
     int64_t (*dev_write)(vfs_file_t *file, const uint8_t *buffer,
                          uint64_t length, uint32_t nonblock);
 
-     
-
-
-
-
-
-
     bool (*open_file)(vfs_file_t *file, uint64_t flags);
-
-     
-
-
-
-
-
-
-
-
-
 
     bool (*symlink)(const char *target, const char *linkpath);
     int32_t (*readlink)(const char *path, char *buf, uint32_t size);
 
-     
-
-
-
-
-
-
-
-
-
-
-
-
-
     bool (*set_mode)(const char *path, vfs_file_t *file, uint32_t mode);
     int32_t (*get_mode)(const char *path, vfs_file_t *file);
 
-     
-
-
-
-
-
-
-
-
-
-
     int32_t (*share_map)(vfs_file_t *file, uint64_t length);
 
-     
-
-
-
-
-
-
-
-
-
-
-
-
     int32_t (*creat_excl)(const char *path, const uint8_t *data, uint32_t size);
-
-     
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     bool (*get_times)(const char *path, vfs_file_t *file, vfs_times_t *out);
     bool (*set_times)(const char *path, vfs_file_t *file,
                       const vfs_timespec_t *atime, const vfs_timespec_t *mtime);
 
-     
-
-
-
-
-
-
-
-
-
     int32_t (*rename)(const char *old_path, const char *new_path);
-
-     
-
-
-
 
     void (*sync)(void);
 
-     
-
-
-
-
-
-
-
-
-
     void (*release_lookup)(vfs_file_t *file);
-
-     
-
 
     bool (*get_space)(const char *path, vfs_file_t *file,
                       uint64_t *total_bytes, uint64_t *free_bytes);

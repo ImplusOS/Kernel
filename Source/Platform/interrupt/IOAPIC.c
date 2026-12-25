@@ -84,7 +84,7 @@ int ioapic_mask_irq(uint32_t irq)
 {
     if (!g_ioapic_present) return -1;
     if (irq < g_ioapic_gsi_base) return -1;
-    
+
     uint32_t redir_index = irq - g_ioapic_gsi_base;
     if (redir_index >= g_ioapic_max_redir) return -1;
 

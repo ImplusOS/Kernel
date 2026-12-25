@@ -1,53 +1,7 @@
 #include "AIC8800.h"
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- 
-
-#define AIC_SYSCFG_CHIPID_ADDR      0x40500000u  
-#define AIC_SYSCFG_CACHE_ADDR       0x40100020u  
+#define AIC_SYSCFG_CHIPID_ADDR      0x40500000u
+#define AIC_SYSCFG_CACHE_ADDR       0x40100020u
 #define AIC_RAM_FMAC_FW_ADDR        0x00120000u
 
 #define AIC_CHIP_REV_U01            0x01u
@@ -56,24 +10,19 @@
 #define AIC_CHIP_ID_H_MASK          0xC0u
 #define AIC_CHIP_ID_H(chip_id)      (((chip_id) & AIC_CHIP_ID_H_MASK) == AIC_CHIP_ID_H_MASK)
 
- 
-
 #define AIC_FW_RAM_ADID_BASE_U02    0x00201940u
 #define AIC_FW_RAM_PATCH_BASE_U02   0x0020B43Cu
 
-#define AIC_PATCH_CONFIG_OFS        0x0198u  
-#define AIC_PATCH_STR_OFS           0x01A0u  
-#define AIC_PATCH_BUFF_OFS          0x01A4u  
+#define AIC_PATCH_CONFIG_OFS        0x0198u
+#define AIC_PATCH_STR_OFS           0x01A0u
+#define AIC_PATCH_BUFF_OFS          0x01A4u
 #define AIC_PATCH_VERSION_OFS       0x001Cu
 #define AIC_PATCH_VERSION_NEW       0x06090100u
-#define AIC_PATCH_MAGIC_NUM         0x48435450u  
-#define AIC_PATCH_MAGIC_NUM_2       0x50544348u  
+#define AIC_PATCH_MAGIC_NUM         0x48435450u
+#define AIC_PATCH_MAGIC_NUM_2       0x50544348u
 #define AIC_PATCH_START_ADDR        0x001D7000u
 #define AIC_PATCH_PAIR_COUNT        3u
 #define AIC_PATCH_BLOCK_MAX         4u
-
- 
-
 
 #define AICBT_PT_INF                0u
 #define AICBT_PT_TRAP               1u
@@ -84,43 +33,29 @@
 #define AICBT_PT_VER                6u
 #define AICBT_PT_SKIP_TYPE          1000u
 
- 
-
-
-
-
-
 #define AICBT_PT_INF_PAIRS          4u
 
- 
-
-
-#define AICBT_HWINFO_DEFAULT        0xFFFFFFFFu  
+#define AICBT_HWINFO_DEFAULT        0xFFFFFFFFu
 #define AICBT_HWINFO_IS_DEFAULT     1u
 #define AICBT_CPMODE_WORK           0u
-#define AICBT_BTMODE_D80            5u  
+#define AICBT_BTMODE_D80            5u
 #define AICBT_BTPORT_MB             1u
 #define AICBT_UART_BAUD_1_5M        1500000u
 #define AICBT_UART_FC_ENABLE        1u
 #define AICBT_LPM_ENABLE            0u
 #define AICBT_TXPWR_LVL_D80         0x00006F2Fu
 
- 
 static bool g_fw_loaded_this_boot;
-
- 
 
 #define AIC_FW_PT_TAG               "AICBT_PT_TAG"
 #define AIC_FW_PT_TAG_LEN           12u
 #define AIC_FW_PT_HDR_LEN           16u
-#define AIC_FW_PT_BLOCK_HDR_LEN     24u  
-#define AIC_FW_PT_PAIR_LEN          8u   
+#define AIC_FW_PT_BLOCK_HDR_LEN     24u
+#define AIC_FW_PT_PAIR_LEN          8u
 
 #define AIC_FW_PATH_MAX             112u
 #define AIC_FW_EXT_NAME_MAX         48u
-#define AIC_FW_EXT_SLEEP_MS         100u  
-
- 
+#define AIC_FW_EXT_SLEEP_MS         100u
 
 static bool fw_mem_read(uint32_t addr, uint32_t *out_value)
 {
@@ -135,7 +70,7 @@ static bool fw_mem_read(uint32_t addr, uint32_t *out_value)
         return false;
     }
     if (cfm.memaddr != addr) {
-        return false;  
+        return false;
     }
     *out_value = cfm.memdata;
     return true;
@@ -153,11 +88,6 @@ static bool fw_mem_write(uint32_t addr, uint32_t value)
                    (uint16_t)AIC_TASK_DBG, &req, (uint16_t)sizeof(req),
                    &cfm, (uint16_t)sizeof(cfm), AIC_CMD_TIMEOUT_MS);
 }
-
- 
-
-
-
 
 static bool fw_block_write(uint32_t addr, const uint8_t *data, uint32_t len)
 {
@@ -177,8 +107,6 @@ static bool fw_block_write(uint32_t addr, const uint8_t *data, uint32_t len)
                    (uint16_t)AIC_TASK_DBG, &req, (uint16_t)sizeof(req),
                    &cfm, (uint16_t)sizeof(cfm), AIC_CMD_TIMEOUT_MS);
 }
-
- 
 
 static bool fw_build_path(char *out, uint32_t cap, const char *name)
 {
@@ -204,7 +132,6 @@ static void fw_upload_abort(void)
     g_aic.file_size = 0u;
 }
 
- 
 static bool fw_upload_begin(const char *name, uint32_t addr)
 {
     char path[AIC_FW_PATH_MAX];
@@ -235,13 +162,10 @@ static bool fw_upload_begin(const char *name, uint32_t addr)
 }
 
 typedef enum {
-    AIC_UP_MORE = 0,  
+    AIC_UP_MORE = 0,
     AIC_UP_DONE,
     AIC_UP_FAIL,
 } aic_upload_result_t;
-
- 
-
 
 static aic_upload_result_t fw_upload_pump(void)
 {
@@ -275,8 +199,6 @@ static aic_upload_result_t fw_upload_pump(void)
     return (g_aic.file_off >= g_aic.file_size) ? AIC_UP_DONE : AIC_UP_MORE;
 }
 
- 
-
 static aic_upload_result_t fw_upload_file(const char *name, uint32_t addr)
 {
     if (!g_aic.file_open) {
@@ -285,15 +207,11 @@ static aic_upload_result_t fw_upload_file(const char *name, uint32_t addr)
     return fw_upload_pump();
 }
 
- 
-
 typedef struct {
     uint32_t type;
-    uint32_t pairs;       
-    uint8_t *data;        
+    uint32_t pairs;
+    uint8_t *data;
 } fw_pt_block_t;
-
- 
 
 static bool fw_pt_next(uint32_t *off, fw_pt_block_t *out)
 {
@@ -315,7 +233,7 @@ static bool fw_pt_next(uint32_t *off, fw_pt_block_t *out)
     pairs = aic_rd32(base + *off + 20u);
 
     if (out->type >= AICBT_PT_SKIP_TYPE || pairs == 0u) {
-         
+
         *off += AIC_FW_PT_BLOCK_HDR_LEN;
         return true;
     }
@@ -328,14 +246,10 @@ static bool fw_pt_next(uint32_t *off, fw_pt_block_t *out)
     return true;
 }
 
- 
-
-
-
 static void fw_pt_apply_btmode(fw_pt_block_t *blk)
 {
     if (blk->pairs < 9u) {
-        return;  
+        return;
     }
     aic_wr32(blk->data + 4u, AICBT_HWINFO_IS_DEFAULT);
     aic_wr32(blk->data + 12u, AICBT_HWINFO_DEFAULT);
@@ -348,8 +262,6 @@ static void fw_pt_apply_btmode(fw_pt_block_t *blk)
     aic_wr32(blk->data + 68u, AICBT_TXPWR_LVL_D80);
 }
 
- 
-
 static bool fw_ext_name(char *out, uint32_t cap, uint32_t id)
 {
     static const char suffix[] = ".bin";
@@ -357,9 +269,6 @@ static bool fw_ext_name(char *out, uint32_t cap, uint32_t id)
     uint32_t len = aic_strnlen(AIC_FW_FILE_PATCH_EXT, cap);
     char digits[8];
     uint32_t ndigits = 0u;
-
-     
-
 
     if (len == 0u || len + sizeof(digits) + sizeof(suffix) > cap) {
         return false;
@@ -373,21 +282,20 @@ static bool fw_ext_name(char *out, uint32_t cap, uint32_t id)
         id /= 10u;
     } while (id != 0u && ndigits < sizeof(digits));
     if (id != 0u) {
-        return false;  
+        return false;
     }
     while (ndigits != 0u) {
         --ndigits;
         out[pos] = digits[ndigits];
         ++pos;
     }
-    for (uint32_t i = 0u; i < sizeof(suffix); ++i) {  
+    for (uint32_t i = 0u; i < sizeof(suffix); ++i) {
         out[pos] = suffix[i];
         ++pos;
     }
     return true;
 }
 
- 
 static bool fw_pt_parse_inf(void)
 {
     uint32_t off = AIC_FW_PT_HDR_LEN;
@@ -402,8 +310,6 @@ static bool fw_pt_parse_inf(void)
             continue;
         }
         words = blk.pairs * 2u;
-         
-
 
         copied = (blk.pairs > 4u) ? 10u : words;
         if (copied > words) {
@@ -425,7 +331,7 @@ static bool fw_pt_parse_inf(void)
             g_aic.adid_flag = aic_rd32(blk.data + 28u);
         }
         if (blk.pairs > 4u && words >= 10u) {
-            uint32_t nb = aic_rd32(blk.data + 36u);  
+            uint32_t nb = aic_rd32(blk.data + 36u);
             uint32_t ext_words = words - 10u;
             uint32_t i;
 
@@ -444,7 +350,6 @@ static bool fw_pt_parse_inf(void)
     return found;
 }
 
- 
 static bool fw_pt_load(void)
 {
     char path[AIC_FW_PATH_MAX];
@@ -493,7 +398,6 @@ static bool fw_pt_load(void)
         return false;
     }
 
-     
     walk = AIC_FW_PT_HDR_LEN;
     while (walk < size) {
         if (!fw_pt_next(&walk, &blk)) {
@@ -519,10 +423,6 @@ static void fw_pt_free(void)
     g_aic.pt_off = 0u;
     g_aic.pt_pair = 0u;
 }
-
- 
-
-
 
 static aic_upload_result_t fw_pt_write(void)
 {
@@ -573,14 +473,9 @@ static aic_upload_result_t fw_pt_write(void)
     return AIC_UP_MORE;
 }
 
- 
-
 static bool fw_sys_config(void)
 {
     uint32_t value = 0u;
-
-     
-
 
     if (!fw_mem_read(AIC_SYSCFG_CHIPID_ADDR, &value)) {
         return false;
@@ -598,24 +493,16 @@ static bool fw_sys_config(void)
             return false;
         }
     }
-     
-
-
 
     return true;
 }
 
- 
-
-
-
-
 static bool fw_patch_config(void)
 {
     static const uint32_t pair_table[AIC_PATCH_PAIR_COUNT][2] = {
-        { 0x00B4u, 0xF3010000u },  
-        { 0x0170u, 0x0001000Au },  
-        { 0x0188u, 0x00000001u },  
+        { 0x00B4u, 0xF3010000u },
+        { 0x0170u, 0x0001000Au },
+        { 0x0188u, 0x00000001u },
     };
     uint32_t config_base = 0u;
     uint32_t str_base = 0u;
@@ -641,7 +528,6 @@ static bool fw_patch_config(void)
         start_addr = buff_base;
     }
 
-     
     if (!fw_mem_write(str_base + 0u, AIC_PATCH_MAGIC_NUM) ||
         !fw_mem_write(str_base + 8u, AIC_PATCH_MAGIC_NUM_2) ||
         !fw_mem_write(str_base + 4u, start_addr) ||
@@ -669,10 +555,6 @@ bool aic_fw_loaded_this_boot(void)
     return g_fw_loaded_this_boot;
 }
 
- 
-
-
-
 bool aic_fw_send_reboot(void)
 {
     aic_dbg_start_app_req_t req;
@@ -689,13 +571,10 @@ static bool fw_start_app(void)
 
     req.bootaddr = AIC_RAM_FMAC_FW_ADDR;
     req.boottype = AIC_HOST_START_APP_AUTO;
-     
 
     return aic_cmd_nowait(AIC_DBG_START_APP_REQ, (uint16_t)AIC_TASK_DBG,
                           &req, (uint16_t)sizeof(req));
 }
-
- 
 
 static void fw_ladder_reset(void)
 {
@@ -725,7 +604,6 @@ static void fw_fail(const char *what)
 
 void aic_fw_reset(void)
 {
-     
 
     fw_pt_free();
     fw_upload_abort();
@@ -734,8 +612,6 @@ void aic_fw_reset(void)
     g_aic.fw_last_attempt = 0u;
     g_aic.fw_done = false;
 }
-
- 
 
 void aic_fw_step(void)
 {
@@ -749,8 +625,6 @@ void aic_fw_step(void)
     }
 
     if (g_aic.fw_phase == AIC_FW_IDLE) {
-         
-
 
         if (g_aic.fw_attempts != 0u &&
             aic_ms_since(g_aic.fw_last_attempt, AIC_RETRY_INTERVAL_MS) <
@@ -759,8 +633,6 @@ void aic_fw_step(void)
         }
         g_aic.fw_last_attempt = aic_now_ticks();
         fw_ladder_reset();
-         
-
 
     }
 

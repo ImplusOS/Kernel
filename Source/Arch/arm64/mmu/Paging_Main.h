@@ -25,8 +25,6 @@ uint64_t paging_get_active_cr3(void);
 void paging_switch_cr3(uint64_t address_space);
 uint64_t paging_create_process_space(void);
 void paging_destroy_process_space(uint64_t address_space);
- 
-
 
 int paging_space_active_on_any_cpu(uint64_t address_space);
 #define PAGING_TRACKS_ACTIVE_SPACE 1
@@ -36,9 +34,6 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
 int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size);
 int paging_is_user_range_mapped(uint64_t address_space, uint64_t start, uint64_t size);
 int paging_map_user_page(uint64_t address_space, uint64_t virt_addr, uint64_t phys_addr, uint64_t flags);
- 
-
-
 
 int paging_map_user_page_cow(uint64_t address_space, uint64_t virt_addr,
                              uint64_t phys_addr, uint64_t flags);
@@ -55,30 +50,15 @@ uint64_t get_phys_base(void);
 uint64_t get_virt_base(void);
 uint64_t paging_virt_to_phys(uint64_t address_space, uint64_t virt_addr);
 
- 
-
-
-
 int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                                 uint64_t start, uint64_t end);
 int paging_handle_cow_fault(uint64_t address_space, uint64_t fault_addr);
 int paging_user_range_break_cow(uint64_t address_space, uint64_t start, uint64_t len);
 
- 
-
 int paging_user_range_is_writable(uint64_t address_space, uint64_t start, uint64_t len);
-
- 
-
 
 uint64_t paging_debug_leaf_pte(uint64_t address_space, uint64_t virt_addr);
 
- 
-
-
-
-
- 
 uint64_t paging_debug_cow_copies(void);
 uint64_t paging_debug_count_user_pages(uint64_t address_space,
                                        uint64_t *shared_out,
@@ -86,56 +66,24 @@ uint64_t paging_debug_count_user_pages(uint64_t address_space,
 
 int paging_addr_is_user(uint64_t virt_addr);
 void paging_invalidate_page(uint64_t vaddr);
- 
 
 void paging_get_secondary_config(uint64_t *ttbr, uint64_t *tcr,
                                  uint64_t *mair, uint64_t *sctlr);
- 
 
 int paging_access_is_now_permitted(uint64_t address_space, uint64_t vaddr,
                                    uint64_t error_code);
-
- 
-
-
-
-
-
-
-
-
-
-
 
 #define PAGING_WIN_LOW_BASE          0x70000000ULL
 #define PAGING_WIN_SHARED_DATA_BASE  0x7FFE0000ULL
 #define PAGING_WIN_LOW_LIMIT         0x80000000ULL
 
- 
 extern volatile uint64_t g_paging_win_low_base;
 void paging_win_low_window_set(uint64_t base);
-
- 
-
-
-
-
-
-
 
 #define PAGING_WIN_EXE_BASE          0x00010000ULL
 #define PAGING_WIN_EXE_LIMIT         0x08000000ULL
 extern volatile int g_paging_win_exe_window;
 void paging_win_exe_window_set(int enabled);
-
- 
-
-
-
-
-
-
-
 
 #define PAGING_WIN_HOLE_FIRST        0x10000000ULL
 #define PAGING_WIN_HOLE_LIMIT        0x3EFF0000ULL
@@ -143,20 +91,16 @@ extern volatile uint64_t g_paging_win_hole_base;
 extern volatile uint64_t g_paging_win_hole_limit;
 void paging_win_hole_window_set(uint64_t base, uint64_t limit);
 
- 
-
-
 #define PAGING_WIN_HIGH_FIRST        0x80000000ULL
 #define PAGING_WIN_HIGH_LIMIT        0x100000000ULL
 extern volatile uint64_t g_paging_win_high_base;
 extern volatile uint64_t g_paging_win_high_limit;
 void paging_win_high_window_set(uint64_t base, uint64_t limit);
- 
 
 #define PAGING_WIN_4G_BASE           0x100000000ULL
 extern volatile uint64_t g_paging_win_4g_limit;
 void paging_win_4g_window_set(uint64_t limit);
- 
+
 static inline int paging_is_user_shadow_window(uint64_t va)
 {
     const uint64_t base = g_paging_win_low_base;
@@ -168,30 +112,13 @@ static inline int paging_is_user_shadow_window(uint64_t va)
            (va >= PAGING_WIN_4G_BASE && va < g_paging_win_4g_limit);
 }
 
- 
-
-
-
-
-
-
-
 int paging_reserve_shadow_range(uint64_t address_space, uint64_t start, uint64_t size,
                                 int accessible);
- 
-
-
 
 int paging_shadow_page_reserved(uint64_t address_space, uint64_t va);
 
- 
-
-
-
-
 int paging_user_fixed_range_allowed(uint64_t addr, uint64_t len);
 
- 
 static inline int paging_compat32_window_available(void)
 {
     return 0;

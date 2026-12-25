@@ -12,38 +12,25 @@
 #include <stdlib.h>
 #include <string.h>
 
- 
-
-
-
-
-
-
-
 #define FS_BRIDGE_MAX 8
 
 typedef struct {
-    const char            *name;         
-    const device_t        *dev;          
-    const fs_module_ops_t *ops;          
+    const char            *name;
+    const device_t        *dev;
+    const fs_module_ops_t *ops;
     bool                   initialized;
     bool                   init_failed;
     bool                   mounted;
-    vfs_driver_t           vfs;          
+    vfs_driver_t           vfs;
 } fs_bridge_state_t;
 
 static fs_bridge_state_t g_fs_bridges[FS_BRIDGE_MAX];
 static uint32_t          g_fs_bridge_count = 0u;
 
- 
-
-
 typedef struct {
     fs_bridge_state_t *state;
-    void              *handle;    
+    void              *handle;
 } fs_open_t;
-
- 
 
 static bool fs_bridge_ensure(fs_bridge_state_t *state)
 {
@@ -58,7 +45,7 @@ static bool fs_bridge_ensure(fs_bridge_state_t *state)
         return false;
     }
 
-    if (state->ops != ops) {           
+    if (state->ops != ops) {
         state->ops = ops;
         state->initialized = false;
         state->init_failed = false;
@@ -77,8 +64,6 @@ static bool fs_bridge_ensure(fs_bridge_state_t *state)
     state->initialized = true;
     return true;
 }
-
- 
 
 static fs_open_t *fs_open_of(vfs_file_t *file)
 {
@@ -176,7 +161,7 @@ static bool thunk_close_file(vfs_file_t *file)
         return false;
     }
     if (open->state->ops && open->state->ops->release_id) {
-         
+
         if (open->state->ops->release_id(open->handle)) {
             vfs_note_content_changed(file);
         }
@@ -189,13 +174,10 @@ static bool thunk_close_file(vfs_file_t *file)
     return true;
 }
 
- 
 static void thunk_release_lookup(vfs_file_t *file)
 {
     (void)thunk_close_file(file);
 }
-
- 
 
 static bool bridge_find_file(fs_bridge_state_t *state,
                              const char *path, vfs_file_t *out_file)
@@ -229,8 +211,6 @@ static bool bridge_find_file(fs_bridge_state_t *state,
     out_file->driver_data = open;
     return true;
 }
-
- 
 
 static bool bridge_get_times(fs_bridge_state_t *state, const char *path,
                              vfs_file_t *file, vfs_times_t *out)
@@ -401,14 +381,6 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
                ? state->ops->get_case_sensitive() : false;
 }
 
- 
-
-
-
-
-
-
-
 #define FS_BRIDGE_DEFINE_ENTRY(tag, id)                                             \
     static bool    tag##_find_file(const char *p, vfs_file_t *f)                     \
     { return bridge_find_file(&g_fs_bridges[id], p, f); }                            \
@@ -480,7 +452,7 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.get_case_sensitive = tag##_get_case_sensitive;                       \
         s->vfs.get_times      = tag##_get_times;                                    \
         s->vfs.set_times      = tag##_set_times;                                    \
-         
+
 \
         s->vfs.open_file  = (o && o->open)       ? thunk_open_file     : NULL;      \
         s->vfs.get_mode   = (o && o->get_mode)   ? tag##_get_mode      : NULL;      \
@@ -517,7 +489,6 @@ static void fs_bridge_install_vfs(uint32_t id)
     }
 }
 
- 
 static void fs_bridge_discover(void)
 {
     for (uint32_t i = 0;; ++i) {
@@ -555,16 +526,6 @@ bool fs_bridge_mount_all(void)
 
     bool any = false;
 
-     
-
-
-
-
-
-
-
-
-
     for (int pass = 0; pass < 2; ++pass) {
         for (uint32_t i = 0; i < g_fs_bridge_count; ++i) {
             fs_bridge_state_t *st = &g_fs_bridges[i];
@@ -573,7 +534,7 @@ bool fs_bridge_mount_all(void)
             }
 
             bool ready = fs_bridge_ensure(st);
-            fs_bridge_install_vfs(i);    
+            fs_bridge_install_vfs(i);
             if (!ready) {
                 continue;
             }
@@ -583,12 +544,8 @@ bool fs_bridge_mount_all(void)
                 continue;
             }
 
-             
-
-
             const char *prefix = (st->ops->mount_prefix != NULL)
                                      ? st->ops->mount_prefix : "";
-             
 
             serial_write_string("[fs] ");
             serial_write_string(st->ops->fs_type != NULL ? st->ops->fs_type : st->name);
@@ -607,13 +564,6 @@ bool fs_bridge_mount_all(void)
     if (!any) {
         return false;
     }
-
-     
-
-
-
-
-
 
     if (!vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_OPTICAL)) {
         (void)vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_DISK);

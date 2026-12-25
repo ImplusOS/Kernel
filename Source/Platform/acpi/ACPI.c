@@ -90,7 +90,7 @@ typedef struct {
     uint8_t  source_irq;
     uint32_t global_system_interrupt;
     uint16_t flags;
-} __attribute__((packed)) madt_iso_t; 
+} __attribute__((packed)) madt_iso_t;
 
 typedef struct {
     madt_entry_header_t h;
@@ -165,7 +165,7 @@ static int g_ready = 0;
 void acpi_reboot(void)
 {
 #if defined(__aarch64__)
-     
+
     arm64_psci_system_reset();
     while (1) {
         __asm__ volatile("wfi");
@@ -180,55 +180,52 @@ void acpi_reboot(void)
 
 void acpi_shutdown(void)
 {
-    
+
     const device_t *display_device = driver_manager_find(DEVICE_TYPE_DISPLAY, NULL);
     const driver_display_t *display = display_device ? (const driver_display_t *)display_device->ops : NULL;
     if (display) {
         uint32_t w = display->width();
         uint32_t h = display->height();
-        display->fill_rect(0, 0, w, h, 0x000000); 
-        
+        display->fill_rect(0, 0, w, h, 0x000000);
+
         for (uint32_t y = h/2 - 20; y < h/2 + 20; y++) {
             for (uint32_t x = w/2 - 100; x < w/2 + 100; x++) {
-                display->draw_pixel(x, y, 0xFFFFFF); 
+                display->draw_pixel(x, y, 0xFFFFFF);
             }
         }
         display->present();
     }
 
 #if defined(__aarch64__)
-     
+
     arm64_psci_system_off();
 #else
     if (g_info.has_s5 && g_info.pm1a_cnt_blk != 0) {
         outw((uint16_t)g_info.pm1a_cnt_blk, (uint16_t)(g_info.slp_typ_s5 | (1 << 13)));
     }
-    
-    
+
     outw(0xB004, 0x2000);
     outw(0x604, 0x2000);
     outw(0x4004, 0x3400);
 #endif
-    
+
     while(1);
 }
 
 static void parse_dsdt(const sdt_header_t *dsdt)
 {
     if (dsdt == NULL) return;
-    
+
     const uint8_t *s5_ptr = (const uint8_t *)dsdt + sizeof(sdt_header_t);
     uint32_t len = dsdt->length - sizeof(sdt_header_t);
-    
-    
+
     for (uint32_t i = 0; i < len - 4; i++) {
         if (memcmp(s5_ptr + i, "_S5_", 4) == 0) {
             i += 4;
-            
-            
-            if (s5_ptr[i] == 0x12) { 
-                i += 3; 
-                if (s5_ptr[i] == 0x0A) i++; 
+
+            if (s5_ptr[i] == 0x12) {
+                i += 3;
+                if (s5_ptr[i] == 0x0A) i++;
                 g_info.slp_typ_s5 = (uint16_t)((uint16_t)s5_ptr[i] << 10);
                 g_info.has_s5 = true;
                 return;
@@ -265,17 +262,16 @@ static const sdt_header_t *validate_sdt(const void *addr, const char sig[4])
 static void parse_fadt(const fadt_t *fadt)
 {
     if (fadt == NULL) return;
-    
+
     g_info.pm1a_cnt_blk = fadt->pm1a_cnt_blk;
 
-     
     if (fadt->header.length >= 131u) {
         const uint8_t *raw = (const uint8_t *)fadt;
         uint16_t arm_boot_arch = (uint16_t)(raw[129] | ((uint16_t)raw[130] << 8));
         g_info.psci_compliant = (uint8_t)((arm_boot_arch & 0x1u) != 0u);
         g_info.psci_use_hvc = (uint8_t)((arm_boot_arch & 0x2u) != 0u);
     }
-    
+
     const sdt_header_t *dsdt = (const sdt_header_t *)map_mmio_virt(fadt->dsdt);
     dsdt = validate_sdt(dsdt, "DSDT");
     parse_dsdt(dsdt);
@@ -441,29 +437,29 @@ int acpi_init(const BOOT_INFO *boot_info)
     g_info.bgrt_version = 0;
     g_info.bgrt_status = 0;
     g_info.bgrt_image_type = 0;
- 
+
     if (boot_info == NULL || boot_info->AcpiRsdpAddress == 0) {
         return -1;
     }
- 
+
     const rsdp_v1_t *rsdp1 = (const rsdp_v1_t *)(uintptr_t)boot_info->AcpiRsdpAddress;
-    
+
     if (memcmp(rsdp1->signature, "RSD PTR ", 8) != 0) {
         return -1;
     }
- 
+
     if (checksum8((const uint8_t *)rsdp1, sizeof(rsdp_v1_t)) != 0) {
         return -1;
     }
- 
+
     uint8_t actual_revision = rsdp1->revision;
-    
+
     int use_xsdt = 0;
     uint64_t sdt_addr = rsdp1->rsdt_address;
- 
+
     if (actual_revision >= 2) {
         const rsdp_v2_t *rsdp2 = (const rsdp_v2_t *)(uintptr_t)boot_info->AcpiRsdpAddress;
-        
+
         if (rsdp2->length >= sizeof(rsdp_v2_t) && rsdp2->length <= 64) {
             if (checksum8((const uint8_t *)rsdp2, rsdp2->length) == 0) {
                 if (rsdp2->xsdt_address != 0) {
@@ -473,18 +469,18 @@ int acpi_init(const BOOT_INFO *boot_info)
             }
         }
     }
- 
+
     const sdt_header_t *root = validate_sdt((const void *)map_mmio_virt(sdt_addr),
                                             use_xsdt ? "XSDT" : "RSDT");
     if (root == NULL) {
         return -1;
     }
- 
+
     const sdt_header_t *madt_hdr = find_sdt_entry(root, use_xsdt, "APIC");
     if (madt_hdr == NULL) {
         return -1;
     }
- 
+
     parse_madt((const madt_t *)madt_hdr);
 
     const sdt_header_t *fadt_hdr = find_sdt_entry(root, use_xsdt, "FACP");

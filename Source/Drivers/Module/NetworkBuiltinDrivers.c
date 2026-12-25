@@ -10,24 +10,6 @@
 #include "Network/udp/UDP.h"
 #include "Network/tcp/TCP.h"
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 typedef struct {
     bool     (*init)(void);
     bool     (*is_ready)(void);
@@ -120,21 +102,6 @@ static const tcp_builtin_driver_t g_tcp_driver = {
     .deps = { "IPv4_Driver", NULL },
 };
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifndef OS_CONFIG_NET_IPV4_ADDR
 #define OS_CONFIG_NET_IPV4_ADDR 0x0A00020FUL
 #endif
@@ -207,15 +174,12 @@ static bool net_layer_index(const char *name, uint32_t *out_index)
 
 bool network_builtin_drivers_init_all(void)
 {
-    network_builtin_drivers_register();    
+    network_builtin_drivers_register();
 
     bool done[NET_LAYER_COUNT];
     for (uint32_t i = 0; i < NET_LAYER_COUNT; ++i) {
         done[i] = false;
     }
-
-     
-
 
     for (uint32_t sweep = 0; sweep < NET_LAYER_COUNT; ++sweep) {
         bool progressed = false;

@@ -1,27 +1,19 @@
 #pragma once
 
- 
-
-
-
-
-
-
 #include <stdint.h>
 #include <stdbool.h>
 
 #include "kernel/interfaces/vfs_dirent.h"
 #include "kernel/interfaces/vfs_times.h"
 
-#define EXTFS_HANDLE_MAGIC  0x45585446u    
+#define EXTFS_HANDLE_MAGIC  0x45585446u
 
- 
 typedef struct {
     uint32_t magic;
     uint32_t ino;
-    uint32_t gen;        
+    uint32_t gen;
     uint8_t  vol;
-    uint8_t  opened;     
+    uint8_t  opened;
     uint16_t reserved;
 } extfs_handle_t;
 
@@ -59,8 +51,7 @@ int32_t  extfs_op_closedir(int32_t handle);
 bool     extfs_op_get_space(const char *path, void *handle,
                             uint64_t *total_bytes, uint64_t *free_bytes);
 void     extfs_op_sync(void);
- 
+
 void     extfs_op_shutdown(void);
 
- 
 int      extfs_op_last_error(void);

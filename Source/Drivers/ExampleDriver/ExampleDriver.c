@@ -12,7 +12,7 @@ static const driver_binary_t *g_api = NULL;
 #endif
 
 void example_driver_init(void) {
-    
+
 }
 
 #ifdef IMPLUS_DRIVER_MODULE

@@ -1,20 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -22,7 +5,6 @@
 #include "Drivers/Module/DriverBinary.h"
 #include "VirtIO.h"
 
- 
 #define E_NOENT   (-2)
 #define E_NOMEM   (-12)
 #define E_FAULT   (-14)
@@ -33,7 +15,6 @@
 #define E_NOSYS   (-38)
 #define E_NOTSUPP (-95)
 
- 
 #define DRM_COMMAND_BASE 0x40u
 #define VIRTGPU_NR_MAP                (DRM_COMMAND_BASE + 0x01u)
 #define VIRTGPU_NR_EXECBUFFER         (DRM_COMMAND_BASE + 0x02u)
@@ -73,13 +54,11 @@
 
 #define VIRTIO_GPU_CAPSET_VIRGL 1u
 
- 
 #define VIRTGPU_EXEC_MAX_BYTES   (16u * 1024u * 1024u)
 #define VIRTGPU_EXEC_MAX_BOS     16384u
 #define VIRTGPU_CAPS_MAX_BYTES   (64u * 1024u)
 #define VIRTGPU_CAPSET_SCAN      16u
 
- 
 struct drm_virtgpu_map {
     uint64_t offset;
     uint32_t handle;
@@ -120,8 +99,6 @@ struct drm_virtgpu_context_init {
     uint32_t num_params, pad;
     uint64_t ctx_set_params;
 };
- 
-
 
 struct drm_virtgpu_execbuffer {
     uint32_t flags, size;
@@ -144,14 +121,11 @@ _Static_assert(sizeof(struct drm_virtgpu_3d_wait) == 8u, "DRM_VIRTGPU_WAIT ABI")
 _Static_assert(sizeof(struct drm_virtgpu_get_caps) == 24u, "DRM_VIRTGPU_GET_CAPS ABI");
 _Static_assert(sizeof(struct drm_virtgpu_context_init) == 16u, "DRM_VIRTGPU_CONTEXT_INIT ABI");
 
- 
 static void vdrm_zero(void *dst, size_t n)
 {
     volatile uint8_t *p = (volatile uint8_t *)dst;
     for (size_t i = 0; i < n; ++i) p[i] = 0u;
 }
-
- 
 
 static uint32_t vdrm_capset_mask(void)
 {
@@ -159,13 +133,12 @@ static uint32_t vdrm_capset_mask(void)
     for (uint32_t index = 0u; index < VIRTGPU_CAPSET_SCAN; ++index) {
         uint32_t id = 0u, version = 0u, size = 0u;
         if (!virtio_gpu_get_capset_info(index, &id, &version, &size)) break;
-         
+
         if (id < 32u) mask |= (1u << id);
     }
     return mask;
 }
 
- 
 static uint32_t vdrm_capset_size(uint32_t id, uint32_t version)
 {
     for (uint32_t index = 0u; index < VIRTGPU_CAPSET_SCAN; ++index) {
@@ -175,8 +148,6 @@ static uint32_t vdrm_capset_size(uint32_t id, uint32_t version)
     }
     return 0u;
 }
-
- 
 
 static int64_t vdrm_map(const driver_drm_services_t *drm,
                         driver_drm_file_t *file, void *uarg)
@@ -218,7 +189,7 @@ static int64_t vdrm_getparam(const driver_drm_services_t *drm, void *uarg)
         value = vdrm_capset_mask();
         break;
     case VIRTGPU_PARAM_BLOB_ALIGNMENT:
-         
+
         return E_NOENT;
     default:
         return E_INVAL;
@@ -264,12 +235,12 @@ static int64_t vdrm_context_init(const driver_drm_services_t *drm,
             break;
         case VIRTGPU_CONTEXT_PARAM_NUM_RINGS:
             bit = 1u << 1;
-             
+
             if ((seen & bit) != 0u || value > 1u) return E_INVAL;
             break;
         case VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK:
             bit = 1u << 2;
-             
+
             if ((seen & bit) != 0u || value != 0u) return E_INVAL;
             break;
         case VIRTGPU_CONTEXT_PARAM_DEBUG_NAME:
@@ -286,7 +257,6 @@ static int64_t vdrm_context_init(const driver_drm_services_t *drm,
         }
         seen |= bit;
     }
-     
 
     return drm->context_init(file, capset_id,
                              have_debug_name ? debug_name : NULL);
@@ -299,15 +269,11 @@ static int64_t vdrm_resource_create(const driver_drm_services_t *drm,
     if (uarg == NULL || drm->copy_from_user(&create, uarg, sizeof(create)) != 0u) {
         return E_FAULT;
     }
-     
-
-
 
     if (create.width == 0u || create.height == 0u || create.depth == 0u ||
         create.target >= 9u || create.array_size == 0u) {
         return E_INVAL;
     }
-     
 
     if (create.bo_handle != 0u) return E_NOTSUPP;
 
@@ -333,7 +299,7 @@ static int64_t vdrm_resource_create(const driver_drm_services_t *drm,
     create.res_handle = resource;
     create.size = size;
     if (drm->copy_to_user(uarg, &create, sizeof(create)) != 0u) {
-         
+
         (void)drm->bo_close(file, handle);
         return E_FAULT;
     }
@@ -347,9 +313,6 @@ static int64_t vdrm_resource_info(const driver_drm_services_t *drm,
     if (uarg == NULL || drm->copy_from_user(&info, uarg, sizeof(info)) != 0u) {
         return E_FAULT;
     }
-     
-
-
 
     uint32_t resource = 0u;
     uint64_t size = 0u;
@@ -375,9 +338,6 @@ static int64_t vdrm_execbuffer(const driver_drm_services_t *drm,
     vdrm_zero(&exec, sizeof(exec));
     if (drm->copy_from_user(&exec, uarg, arg_size) != 0u) return E_FAULT;
 
-     
-
-
     if ((exec.flags & ~VIRTGPU_EXECBUF_FLAGS) != 0u ||
         ((exec.flags & VIRTGPU_EXECBUF_RING_IDX) != 0u && exec.ring_idx != 0u) ||
         exec.num_in_syncobjs != 0u || exec.num_out_syncobjs != 0u ||
@@ -386,8 +346,6 @@ static int64_t vdrm_execbuffer(const driver_drm_services_t *drm,
         return E_NOTSUPP;
     }
     if ((exec.flags & VIRTGPU_EXECBUF_FENCE_FD_IN) != 0u) {
-         
-
 
         uint64_t in_fence = 0u;
         if (drm->sync_file_fence(exec.fence_fd, &in_fence) < 0) return E_INVAL;
@@ -464,7 +422,6 @@ static int64_t vdrm_transfer(const driver_drm_services_t *drm,
     box.h = transfer.box.h;
     box.d = transfer.box.d;
     uint64_t fence = 0u;
-     
 
     return drm->transfer(file, transfer.bo_handle, to_host, &box,
                          (uint64_t)transfer.offset, transfer.level,
@@ -479,7 +436,6 @@ static int64_t vdrm_wait(const driver_drm_services_t *drm,
         return E_FAULT;
     }
     if ((wait.flags & ~VIRTGPU_WAIT_NOWAIT) != 0u) return E_INVAL;
-     
 
     return drm->bo_wait(file, wait.handle,
                         (wait.flags & VIRTGPU_WAIT_NOWAIT) != 0u);
@@ -512,7 +468,6 @@ static int64_t vdrm_get_caps(const driver_drm_services_t *drm, void *uarg)
     return rc;
 }
 
- 
 int64_t virtio_gpu_drm_ioctl(const driver_drm_services_t *drm,
                              driver_drm_file_t *file, uint32_t nr,
                              uint32_t arg_size, void *user_arg)
@@ -547,10 +502,6 @@ int64_t virtio_gpu_drm_ioctl(const driver_drm_services_t *drm,
     }
 }
 
- 
-
-
-
 void virtio_gpu_drm_version(int32_t *out_major, int32_t *out_minor,
                             int32_t *out_patchlevel)
 {
@@ -559,7 +510,6 @@ void virtio_gpu_drm_version(int32_t *out_major, int32_t *out_minor,
     if (out_patchlevel != NULL) *out_patchlevel = 0;
 }
 
- 
 bool virtio_gpu_get_render_info(driver_gpu_render_info_t *out_info)
 {
     if (out_info == NULL || !virtio_gpu_has_3d()) return false;

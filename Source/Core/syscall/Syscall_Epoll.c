@@ -15,76 +15,11 @@
 #include <stdlib.h>
 #include <string.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define EPOLL_MAX_INSTANCES   128
 #define EPOLL_FIRST_ENTRIES   32u
 #define EPOLL_MAX_ENTRIES     8192u
- 
+
 #define EPOLL_SCAN_BATCH      64u
- 
 
 #define EVENTFD_MAX_INSTANCES 128
 #define EPOLL_CTL_ADD 1
@@ -97,41 +32,12 @@
 #define EPOLLHUP     0x010u
 #define EPOLLET      (1u << 31)
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define EPOLL_POLL_SLICE_MS 4u
 #define EPOLL_POLL_SLICE_MAX_MS 32u
 
-
-
 #define EPOLL_EVENTFD_FD_BASE 0x5000
- 
+
 #define EPOLL_FD_BASE 0x4000
- 
 
 #define EPOLL_MAX_NEST 4u
 
@@ -141,39 +47,19 @@ typedef struct {
     int      fd;
     uint32_t events;
     uint64_t data;
-     
-
-
-
 
     uint32_t last_ready;
-     
-
-
-
-
-
-
-
-
-
 
     uint32_t last_seq;
 } epoll_entry_t;
 
- 
-
-
-
-
-
 typedef struct {
     uint8_t       used;
     uint32_t      refs;
-    int32_t       owner_pid;    
+    int32_t       owner_pid;
     uint32_t      count;
-    uint32_t      capacity;     
-    epoll_entry_t *entries;     
+    uint32_t      capacity;
+    epoll_entry_t *entries;
 
 } epoll_instance_t;
 
@@ -182,7 +68,6 @@ typedef struct {
     uint32_t refs;
     uint64_t counter;
     int      flags;
-     
 
     uint32_t write_seq;
 } eventfd_instance_t;
@@ -195,8 +80,6 @@ static int               g_epoll_initialized = 0;
 
 extern uint32_t syscall_file_poll(int32_t fd, uint32_t events);
 extern uint32_t syscall_socket_poll(int32_t fd, uint32_t events);
- 
-
 
 extern bool syscall_timerfd_deadline_ms(int32_t fd, uint64_t *deadline_ms_out);
 extern uint32_t syscall_file_ready_seq(int32_t fd);
@@ -250,7 +133,6 @@ int syscall_epoll_is_valid(int32_t epfd)
     return used;
 }
 
- 
 void syscall_epoll_addref(int32_t epfd)
 {
     int idx = epfd - 0x4000;
@@ -261,7 +143,6 @@ void syscall_epoll_addref(int32_t epfd)
     spinlock_unlock(&g_epoll_lock);
 }
 
- 
 int32_t syscall_epoll_close(int32_t epfd)
 {
     int idx = epfd - 0x4000;
@@ -291,11 +172,6 @@ int32_t syscall_epoll_close(int32_t epfd)
     return 0;
 }
 
- 
-
-
-
-
 void syscall_epoll_forget_fd_for(int32_t fd, int32_t owner_pid)
 {
     epoll_ensure_init();
@@ -303,7 +179,6 @@ void syscall_epoll_forget_fd_for(int32_t fd, int32_t owner_pid)
     for (int i = 0; i < EPOLL_MAX_INSTANCES; ++i) {
         epoll_instance_t *inst = &g_epoll_instances[i];
         if (!inst->used) continue;
-         
 
         if (inst->owner_pid != owner_pid) continue;
         uint32_t w = 0;
@@ -331,16 +206,6 @@ static int epoll_fd_is_epoll(int32_t fd)
     return fd >= EPOLL_FD_BASE && fd < EPOLL_FD_BASE + EPOLL_MAX_INSTANCES;
 }
 
- 
-
-
-
-
-
-
-
-
-
 static int epoll_fd_is_addressable(int32_t fd)
 {
     if (fd < 0) {
@@ -356,7 +221,6 @@ static int epoll_fd_is_addressable(int32_t fd)
         fd < EPOLL_EVENTFD_FD_BASE + EVENTFD_MAX_INSTANCES) {
         return 1;
     }
-     
 
     if (epoll_fd_is_epoll(fd)) {
         return g_epoll_instances[fd - EPOLL_FD_BASE].used != 0u;
@@ -364,19 +228,16 @@ static int epoll_fd_is_addressable(int32_t fd)
     return unix_socket_fd_in_range(fd);
 }
 
- 
-
-
 static int32_t epoll_grow(int32_t epfd, uint32_t full_capacity)
 {
     if (full_capacity >= EPOLL_MAX_ENTRIES) {
-        return -28;  
+        return -28;
     }
     const uint32_t capacity = full_capacity == 0u ? EPOLL_FIRST_ENTRIES
                                                   : full_capacity * 2u;
     epoll_entry_t *grown = malloc(capacity * sizeof(*grown));
     if (grown == NULL) {
-        return -12;  
+        return -12;
     }
     epoll_entry_t *unused = grown;
     spinlock_lock(&g_epoll_lock);
@@ -410,11 +271,11 @@ again:
 
     if (!epoll_fd_is_addressable(fd)) {
         spinlock_unlock(&g_epoll_lock);
-        return -9;  
+        return -9;
     }
     if (fd == epfd) {
         spinlock_unlock(&g_epoll_lock);
-        return -22;  
+        return -22;
     }
 
     uint32_t found = inst->count;
@@ -428,7 +289,7 @@ again:
     if (op == EPOLL_CTL_ADD) {
         if (found != inst->count) {
             spinlock_unlock(&g_epoll_lock);
-            return -17;  
+            return -17;
         }
         if (inst->count >= inst->capacity) {
             const uint32_t full = inst->capacity;
@@ -448,29 +309,27 @@ again:
     } else if (op == EPOLL_CTL_DEL) {
         if (found == inst->count) {
             spinlock_unlock(&g_epoll_lock);
-            return -2;  
+            return -2;
         }
         inst->entries[found] = inst->entries[--inst->count];
     } else if (op == EPOLL_CTL_MOD) {
         if (found == inst->count) {
             spinlock_unlock(&g_epoll_lock);
-            return -2;  
+            return -2;
         }
         inst->entries[found].events =
             event ? event->events : (EPOLLIN | EPOLLOUT);
         inst->entries[found].data = event ? event->data : 0;
-        inst->entries[found].last_ready = 0u;  
+        inst->entries[found].last_ready = 0u;
         inst->entries[found].last_seq = epoll_fd_ready_seq(fd);
     } else {
         spinlock_unlock(&g_epoll_lock);
-        return -22;  
+        return -22;
     }
 
     spinlock_unlock(&g_epoll_lock);
     return 0;
 }
-
- 
 
 static uint32_t eventfd_poll_locked(int32_t fd, uint32_t requested)
 {
@@ -480,7 +339,6 @@ static uint32_t eventfd_poll_locked(int32_t fd, uint32_t requested)
     uint32_t ready = 0;
     if (e->used) {
         if ((requested & EPOLLIN) != 0u && e->counter != 0u) ready |= EPOLLIN;
-         
 
         if ((requested & EPOLLOUT) != 0u) ready |= EPOLLOUT;
     } else {
@@ -490,30 +348,15 @@ static uint32_t eventfd_poll_locked(int32_t fd, uint32_t requested)
     return ready;
 }
 
- 
-
-
-
- 
-
-
 static uint32_t epoll_fd_ready_seq(int32_t fd)
 {
     if (unix_socket_fd_in_range(fd)) {
         return unix_socket_rx_seq(fd);
     }
-     
-
-
 
     if (syscall_socket_fd_in_range(fd)) {
         return syscall_socket_event_seq(fd);
     }
-     
-
-
-
-
 
     if (fd >= EPOLL_EVENTFD_FD_BASE &&
         fd < EPOLL_EVENTFD_FD_BASE + EVENTFD_MAX_INSTANCES) {
@@ -524,7 +367,7 @@ static uint32_t epoll_fd_ready_seq(int32_t fd)
         spinlock_unlock(&g_eventfd_lock);
         return seq;
     }
-     
+
     if (fd >= 0 && fd < (int32_t)OS_CONFIG_FILE_MAX_FD) {
         return syscall_file_ready_seq(fd);
     }
@@ -533,27 +376,6 @@ static uint32_t epoll_fd_ready_seq(int32_t fd)
 
 static uint32_t epoll_poll_fd_at(int32_t fd, uint32_t requested,
                                  uint32_t depth);
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 static uint32_t epoll_nested_poll(int32_t epfd, uint32_t requested,
                                   uint32_t depth)
@@ -597,8 +419,6 @@ static uint32_t epoll_poll_fd(int32_t fd, uint32_t requested)
 static uint32_t epoll_poll_fd_at(int32_t fd, uint32_t requested,
                                  uint32_t depth)
 {
-     
-
 
     if (unix_socket_fd_in_range(fd)) {
         return unix_socket_poll(fd, requested);
@@ -614,8 +434,6 @@ static uint32_t epoll_poll_fd_at(int32_t fd, uint32_t requested,
         return eventfd_poll_locked(fd, requested);
     }
     if (epoll_fd_is_epoll(fd)) {
-         
-
 
         return epoll_nested_poll(fd, requested, depth);
     }
@@ -625,23 +443,11 @@ static uint32_t epoll_poll_fd_at(int32_t fd, uint32_t requested,
     return EPOLLERR;
 }
 
- 
-
-
-
 uint32_t syscall_poll_one_fd(int32_t fd, uint32_t events)
 {
     epoll_ensure_init();
     return epoll_poll_fd(fd, events);
 }
-
- 
-
-
-
-
-
-
 
 static int32_t epoll_check_once(int32_t epfd, epoll_event_t *events,
                                 int32_t maxevents,
@@ -661,20 +467,11 @@ static int32_t epoll_check_once(int32_t epfd, epoll_event_t *events,
     int32_t n = 0;
     uint64_t nearest_timerfd = 0u;
 
-     
-
-
-
-
-
-
-
-
     for (uint32_t base = 0; n < maxevents;) {
         epoll_entry_t snapshot[EPOLL_SCAN_BATCH];
         uint32_t      et_ready[EPOLL_SCAN_BATCH];
         uint32_t      et_seq[EPOLL_SCAN_BATCH];
-        uint64_t      et_mask = 0u;      
+        uint64_t      et_mask = 0u;
 
         spinlock_lock(&g_epoll_lock);
         inst = epoll_lookup(epfd);
@@ -701,20 +498,13 @@ static int32_t epoll_check_once(int32_t epfd, epoll_event_t *events,
             }
             uint32_t requested = snapshot[i].events & (EPOLLIN | EPOLLOUT);
             if (requested == 0u) {
-                requested = EPOLLIN | EPOLLOUT;  
+                requested = EPOLLIN | EPOLLOUT;
             }
             uint32_t ready = epoll_poll_fd(snapshot[i].fd, requested);
             ready &= (snapshot[i].events | EPOLLERR | EPOLLHUP);
 
             uint32_t deliver = ready;
             if ((snapshot[i].events & EPOLLET) != 0u) {
-                 
-
-
-
-
-
-
 
                 uint32_t seq = epoll_fd_ready_seq(snapshot[i].fd);
                 uint32_t since_report = (seq != snapshot[i].last_seq) ? ready : 0u;
@@ -739,7 +529,7 @@ static int32_t epoll_check_once(int32_t epfd, epoll_event_t *events,
                 if ((et_mask & (1ULL << i)) == 0u) {
                     continue;
                 }
-                 
+
                 uint32_t j = base + i;
                 if (j >= inst->count || inst->entries[j].fd != snapshot[i].fd) {
                     for (j = 0; j < inst->count; ++j) {
@@ -781,36 +571,26 @@ int32_t syscall_epoll_wait_ex(int32_t epfd, epoll_event_t *events,
         return -22;
     }
 
-     
-
     uint64_t generation = poll_wait_generation();
 
     uint64_t timerfd_deadline = 0u;
     int32_t n = epoll_check_once(epfd, events, maxevents, &timerfd_deadline);
     if (n != 0) {
         if (n > 0) {
-             
 
             poll_wait_idle_reset();
         }
-        return n;  
+        return n;
     }
     if (timeout_ms == 0) {
-        return 0;  
+        return 0;
     }
-
-     
-
 
     uint32_t slice_ms = poll_wait_idle_slice(EPOLL_POLL_SLICE_MS,
                                              EPOLL_POLL_SLICE_MAX_MS);
     if (timeout_ms > 0 && (uint32_t)timeout_ms < slice_ms) {
         slice_ms = (uint32_t)timeout_ms;
     }
-     
-
-
-
 
     if (timerfd_deadline != 0u) {
         uint64_t now_ms = timer_monotonic_ns() / 1000000ULL;
@@ -857,9 +637,9 @@ int syscall_eventfd_is_valid(int32_t fd)
 
 int64_t syscall_eventfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
 {
-    if (len < 8u || buffer == NULL) return -22;  
+    if (len < 8u || buffer == NULL) return -22;
     int idx = fd - EPOLL_EVENTFD_FD_BASE;
-    if (idx < 0 || idx >= EVENTFD_MAX_INSTANCES) return -9;  
+    if (idx < 0 || idx >= EVENTFD_MAX_INSTANCES) return -9;
 
     spinlock_lock(&g_eventfd_lock);
     eventfd_instance_t *e = &g_eventfd_instances[idx];
@@ -869,11 +649,8 @@ int64_t syscall_eventfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
     }
     if (e->counter == 0u) {
         spinlock_unlock(&g_eventfd_lock);
-         
 
-
-
-        return -11;  
+        return -11;
     }
     uint64_t value;
     if ((e->flags & (int)LINUX_EFD_SEMAPHORE) != 0) {
@@ -897,7 +674,7 @@ int64_t syscall_eventfd_write(int32_t fd, const uint8_t *buffer, uint64_t len)
 
     uint64_t value;
     memcpy(&value, buffer, sizeof(value));
-    if (value == 0xFFFFFFFFFFFFFFFFULL) return -22;  
+    if (value == 0xFFFFFFFFFFFFFFFFULL) return -22;
 
     spinlock_lock(&g_eventfd_lock);
     eventfd_instance_t *e = &g_eventfd_instances[idx];
@@ -907,16 +684,12 @@ int64_t syscall_eventfd_write(int32_t fd, const uint8_t *buffer, uint64_t len)
     }
     uint64_t new_counter = e->counter + value;
     if (new_counter < e->counter) {
-         
-
-
 
         new_counter = 0xFFFFFFFFFFFFFFFEULL;
     }
     e->counter = new_counter;
     ++e->write_seq;
     spinlock_unlock(&g_eventfd_lock);
-     
 
     poll_wait_notify();
     return (int64_t)sizeof(value);
@@ -937,7 +710,6 @@ int32_t syscall_eventfd_close(int32_t fd)
     return 0;
 }
 
- 
 void syscall_eventfd_addref(int32_t fd)
 {
     int idx = fd - EPOLL_EVENTFD_FD_BASE;

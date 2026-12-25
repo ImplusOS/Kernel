@@ -22,8 +22,6 @@
 #endif
 #define GENERIC_FB_MAX_MAPPINGS 1028
 
- 
-
 #define GENERIC_FB_DIFF_ALIGN_PIXELS 16u
 
 #ifdef IMPLUS_DRIVER_MODULE
@@ -34,9 +32,6 @@ static const driver_binary_t *g_driver_api = NULL;
 #define map_mmio_virt g_driver_api->map_mmio_virt
 #define memcpy g_driver_api->memcpy
 #define memset g_driver_api->memset
-
- 
-
 
 #define FB_HAL_SAVE_INTERRUPTS()      g_driver_api->hal.cpu_save_interrupts()
 #define FB_HAL_DISABLE_INTERRUPTS()   g_driver_api->hal.cpu_disable_interrupts()
@@ -80,8 +75,6 @@ typedef struct {
 typedef struct {
     uint32_t *buffer;
     uint64_t buffer_size;
-     
-
 
     uint32_t *shadow;
     bool shadow_valid;
@@ -132,25 +125,8 @@ static bool generic_cpu_has_sse2(void)
 }
 
 #if defined(PLATFORM_X86_64)
- 
-
-
-
-
-
-
-
 
 #define GENERIC_FB_COPY_WINDOW_BYTES (64u * 1024u)
-
- 
-
-
-
-
-
-
-
 
 static void generic_copy_sse2(void *destination, const void *source,
                               size_t bytes)
@@ -159,7 +135,6 @@ static void generic_copy_sse2(void *destination, const void *source,
     uint8_t *dst = (uint8_t *)destination;
     const uint8_t *src = (const uint8_t *)source;
 
-     
     __asm__ volatile(
         "fxsave %[state]\n\t"
         "1:\n\t"
@@ -193,8 +168,6 @@ static void generic_copy_sse2(void *destination, const void *source,
         : [dst] "+r"(dst), [src] "+r"(src), [bytes] "+r"(bytes),
           [state] "+m"(fpu_state)
         :
-         
-
 
         : "cc", "memory");
 }
@@ -209,10 +182,6 @@ static void generic_copy_bytes(void *destination, const void *source,
 
 #if defined(PLATFORM_X86_64)
     if (g_copy_available && g_sse2_available && length >= 64u) {
-         
-
-
-
 
         uint64_t interrupt_state = FB_HAL_SAVE_INTERRUPTS();
         bool gaps_allowed = (interrupt_state & (1ULL << 9)) != 0u;
@@ -236,10 +205,6 @@ static void generic_copy_bytes(void *destination, const void *source,
             dst += window;
             src += window;
             simd_bytes -= window;
-             
-
-
-
 
             if (gaps_allowed && simd_bytes != 0u) {
                 FB_HAL_ENABLE_INTERRUPTS();
@@ -406,7 +371,6 @@ bool generic_fb_set(const driver_boot_framebuffer_t *framebuffer) {
     }
 
 #ifdef IMPLUS_DRIVER_MODULE
-     
 
     g_copy_available = g_driver_api != NULL;
 #else
@@ -430,14 +394,11 @@ bool generic_fb_set(const driver_boot_framebuffer_t *framebuffer) {
     g_double_buffer.buffer = buffer;
     g_double_buffer.buffer_size = buffer_size;
 
-     
-
-
     uint32_t *shadow = (uint32_t *)malloc(buffer_size);
     if (shadow != NULL &&
         (((uintptr_t)shadow ^ (uintptr_t)buffer) & 7u) == 0u) {
         g_double_buffer.shadow = shadow;
-        g_double_buffer.shadow_valid = false;  
+        g_double_buffer.shadow_valid = false;
     } else if (shadow != NULL) {
         free(shadow);
     }
@@ -718,11 +679,6 @@ static bool clip_rect_to_framebuffer(const display_rect_t *input,
     return true;
 }
 
- 
-
-
-
-
 static bool find_changed_span(const uint32_t *a, const uint32_t *b, uint32_t n,
                               uint32_t *first, uint32_t *last)
 {
@@ -766,9 +722,6 @@ lo_found:;
     *last = hi;
     return true;
 }
-
- 
-
 
 static void present_diff(void)
 {
@@ -833,7 +786,6 @@ void fb_present(void) {
         }
     }
 
-     
     if (g_double_buffer.shadow != NULL) {
         memcpy(g_double_buffer.shadow, g_double_buffer.buffer,
                (size_t)g_double_buffer.buffer_size);
@@ -870,7 +822,6 @@ void fb_present_rects(const display_rect_t *rects, uint32_t count)
                 src_bytes + ((uint64_t)(y + row) * scan_line_bytes) +
                 ((uint64_t)x * sizeof(uint32_t));
             copy_row_to_framebuffer(pixel_index, src, row_bytes);
-             
 
             if (sync_shadow) {
                 memcpy(g_double_buffer.shadow + pixel_index, src,

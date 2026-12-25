@@ -1,5 +1,3 @@
-
-
 PLATFORM_SRCS := $(shell find Platform -type d -name Tests -prune -o -type f -name '*.c' -print | sort)
 ifeq ($(ARCH),arm64)
 PLATFORM_SRCS := $(filter-out \

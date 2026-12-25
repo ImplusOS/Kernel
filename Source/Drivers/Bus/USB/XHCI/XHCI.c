@@ -83,12 +83,6 @@ typedef struct {
 
 #define XHCI_MAX_EP_PER_SLOT 32
 static xhci_xfer_ring_t g_xfer[XHCI_MAX_SLOTS][XHCI_MAX_EP_PER_SLOT];
- 
-
-
-
-
-
 
 static uint8_t g_ep_configured[XHCI_MAX_SLOTS][XHCI_MAX_EP_PER_SLOT];
 
@@ -619,7 +613,7 @@ static bool xhci_wait_event(uint32_t expected_type,
 #if defined(__aarch64__)
     uint32_t elapsed_ms = 0;
 #endif
-    
+
     rflags = hal_cpu_save_interrupts();
 
     while (1) {
@@ -668,11 +662,11 @@ static bool xhci_wait_event(uint32_t expected_type,
         }
 
         uint32_t trb_type = (trb->control >> 10) & 0x3Fu;
-        
+
         uint32_t cc       = (trb->status  >> 24) & 0xFFu;
         uint8_t ev_slot   = (uint8_t)((trb->control >> 24) & 0xFFu);
         uint8_t ev_ep     = (uint8_t)((trb->control >> 16) & 0xFFu);
-        
+
         int match = (expected_type == 0) || (trb_type == expected_type);
 
         if (match && expected_slot != 0) {
@@ -681,7 +675,7 @@ static bool xhci_wait_event(uint32_t expected_type,
         if (match && expected_ep != 0 && trb_type == 32u) {
             if (ev_ep != expected_ep) match = 0;
         }
-        
+
         g_evt_deq++;
         if (g_evt_deq >= EVT_RING_SIZE) {
             g_evt_deq   = 0;
@@ -692,7 +686,7 @@ static bool xhci_wait_event(uint32_t expected_type,
                                   offsetof(xhci_intr_regs_t, erdp)),
             (g_evt_ring_phys +
              (uint64_t)g_evt_deq * sizeof(xhci_trb_t)) | (1u << 3));
-             
+
         if (!match) {
             if (trb_type == 32u) {
                 xhci_store_completion(ev_slot, ev_ep, cc);
@@ -756,7 +750,7 @@ static bool xhci_issue_command(xhci_trb_t *cmd,
 
     ring_doorbell(0, 0);
     spinlock_unlock(&g_xhci_lock);
-    
+
     hal_cpu_restore_interrupts(rflags);
 
     return xhci_wait_event(33u, expected_slot, 0u, cc_out, 500u);
@@ -796,7 +790,6 @@ bool xhci_port_take_connect_change(uint32_t port) {
     if ((portsc & XHCI_PORTSC_CSC) == 0u) {
         return false;
     }
-     
 
     g_op->ports[port].portsc = (portsc & 0x0E000200u) | XHCI_PORTSC_CSC;
     hal_cpu_memory_barrier();
@@ -930,9 +923,6 @@ void xhci_init(void)
     g_dma_max_address = 0u;
 
     uint8_t xhci_bus = 0, xhci_dev = 0, xhci_func = 0;
-
-     
-
 
     if (!driver_pci_find_class(g_api, 0x0Cu, 0x03u, 0x30u,
                                &xhci_bus, &xhci_dev, &xhci_func)) {
@@ -1213,7 +1203,7 @@ static bool xhci_address_device(uint8_t port, uint8_t speed, uint8_t dev_addr)
 
     g_dev_root_port[dev_addr] = root_port;
     g_dev_route_string[dev_addr] = route_string;
-    
+
     uint8_t actual_speed = (g_enum_parent_hub_addr != 0) ? g_enum_speed : speed;
     if (actual_speed == 0u) {
         actual_speed = 3u;
@@ -1432,8 +1422,6 @@ static bool xhci_configure_ep(uint8_t addr, uint8_t ep_addr, uint8_t ep_type,
     if (!g_xfer[si][ep_idx].ring) {
         if (!init_xfer_ring(si, ep_idx)) return false;
     } else {
-         
-
 
         xhci_reset_xfer_ring(si, ep_idx);
     }
@@ -1621,14 +1609,6 @@ bool xhci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
     return ok;
 }
 
- 
-
-
-
-
-
-
-
 bool xhci_submit_bulk_timeout(uint8_t addr, uint8_t endpoint,
                               uint16_t max_packet_size,
                               uint8_t pid, void *data, uint32_t length,
@@ -1706,11 +1686,6 @@ bool xhci_submit_bulk_timeout(uint8_t addr, uint8_t endpoint,
             for (uint32_t i = 0; i < length; i++) dst[i] = src[i];
         }
     } else {
-         
-
-
-
-
 
         uint8_t *dst = (uint8_t *)dma_buf;
         if (g_api && g_api->memset)
@@ -1818,7 +1793,7 @@ bool xhci_submit_interrupt_in(uint8_t addr, uint8_t ep_num,
     if (!g_xfer[si][ep_idx].ring) return false;
 
     xhci_xfer_ring_t *r = &g_xfer[si][ep_idx];
-    
+
     uint64_t rflags;
     rflags = hal_cpu_save_interrupts();
     spinlock_lock(&g_xhci_lock);
@@ -1907,7 +1882,7 @@ static void xhci_drain_event_ring(void)
     spinlock_lock(&g_xhci_lock);
 
     hal_cpu_memory_barrier();
-    
+
     for (;;) {
         volatile xhci_trb_t *trb = &g_evt_ring[g_evt_deq];
         uint32_t cycle_bit = trb->control & 1u;
@@ -1916,7 +1891,7 @@ static void xhci_drain_event_ring(void)
         }
 
         uint32_t trb_type = (trb->control >> 10) & 0x3Fu;
-        
+
         uint32_t cc       = (trb->status  >> 24) & 0xFFu;
         uint8_t ev_slot   = (uint8_t)((trb->control >> 24) & 0xFFu);
         uint8_t ev_ep     = (uint8_t)((trb->control >> 16) & 0xFFu);

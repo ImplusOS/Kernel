@@ -6,8 +6,6 @@ global isr_int80
 extern syscall_dispatch
 extern process_scheduler_clear_leaving_pid
 
-
-
 %define PERCPU_USER_RSP      0
 %define PERCPU_KERNEL_RSP    8
 %define PERCPU_FULL_RESTORE  16
@@ -16,9 +14,6 @@ extern process_scheduler_clear_leaving_pid
 %define PERCPU_USER_CS       48
 %define PERCPU_USER_SS       56
 %define PERCPU_INT80         64
-
-
-
 
 %define USER_CS64   (0x28 | 3)
 %define USER_DS     (0x20 | 3)
@@ -45,21 +40,12 @@ syscall_entry:
     push rdx
     push rax
 
-
-
-
     mov rdi, rsp
     mov rsi, rax
     mov rdx, [rsp + 24]
     mov rcx, [rsp + 16]
     mov r8,  [rsp + 8]
     mov r9,  [rsp + 48]
-
-
-
-
-
-
 
     mov rax, [rsp + 40]
     mov r10, [rsp + 32]
@@ -70,16 +56,6 @@ syscall_entry:
 
     call syscall_dispatch
     jmp syscall_exit_common
-
-
-
-
-
-
-
-
-
-
 
 isr_int80:
     swapgs
@@ -113,9 +89,6 @@ isr_int80:
     mov qword [gs:PERCPU_FULL_RESTORE], 1
     mov qword [gs:PERCPU_INT80], 1
 
-
-
-
     mov rdi, rsp
     mov esi, eax
     mov edx, ebx
@@ -131,26 +104,12 @@ isr_int80:
 
     call syscall_dispatch
 
-
 syscall_exit_common:
     mov rsp, rax
-
-
-
-
-
-
-
-
 
     sub rsp, 8
     call process_scheduler_clear_leaving_pid
     add rsp, 8
-
-
-
-
-
 
     cmp qword [gs:PERCPU_FULL_RESTORE], 0
     jne .full_restore
@@ -177,10 +136,6 @@ syscall_exit_common:
 
     swapgs
     o64 sysret
-
-
-
-
 
 .full_restore:
     mov qword [gs:PERCPU_FULL_RESTORE], 0
@@ -224,9 +179,6 @@ syscall_enter_user_from_frame:
     cld
     mov rbx, rdi
     mov r12, rsi
-
-
-
 
     mov rsp, rbx
     and rsp, ~0xF

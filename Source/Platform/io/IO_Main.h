@@ -31,7 +31,7 @@ static inline void outl(uint16_t port, uint32_t val) {
 static inline uint32_t inl(uint16_t port) {
     return hal_io_in32(port);
 }
- 
+
 typedef enum {
     IO_PROTOCOL_TYPE_NONE,
     IO_PROTOCOL_TYPE_ATA,
@@ -76,12 +76,8 @@ io_protocol_type_t disk_io_get_protocol(void);
 uint64_t disk_get_partition_lba(void);
 uint32_t disk_get_count(void);
 bool disk_get_info(uint32_t index, io_disk_info_t *out_info);
- 
-
 
 bool disk_get_stats(uint32_t index, system_disk_stats_t *out_stats);
- 
-
 
 bool disk_read_on(uint32_t index, uint64_t lba, uint8_t *buffer, uint32_t sectors);
 bool disk_write_on(uint32_t index, uint64_t lba, const uint8_t *buffer, uint32_t sectors);

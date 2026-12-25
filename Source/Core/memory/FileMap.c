@@ -13,61 +13,25 @@
 #include <stddef.h>
 #include <string.h>
 
- 
-
-
-
-
-
-
-
-
- 
-
-
-
-
-
-
-
-
-
-
- 
-
-
-
-
-
 #define FILEMAP_MAX 2048
-
- 
- 
-
-
-
-
 
 #define FILEMAP_READAHEAD_PAGES 64
 
 typedef struct {
     uint8_t  used;
     int32_t  owner_pid;
-    uint64_t start;         
-    uint64_t length;        
-    int32_t  file_handle;   
-    uint64_t file_offset;   
-    uint64_t page_flags;    
-    uint64_t seq;           
+    uint64_t start;
+    uint64_t length;
+    int32_t  file_handle;
+    uint64_t file_offset;
+    uint64_t page_flags;
+    uint64_t seq;
 } filemap_t;
 
 static filemap_t  g_filemaps[FILEMAP_MAX];
- 
 
 static uint32_t   g_filemap_owner1[FILEMAP_MAX];
 static spinlock_t g_filemap_lock;
- 
-
 
 static spinlock_t g_filemap_fault_lock;
 static uint8_t    g_filemap_ready;
@@ -81,40 +45,6 @@ static void filemap_init_once(void)
     }
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifndef FILEMAP_SHARE_PAGES
 #if defined(PLATFORM_ARM64)
 #define FILEMAP_SHARE_PAGES 1
@@ -123,27 +53,20 @@ static void filemap_init_once(void)
 #endif
 #endif
 
- 
-
-
 #define FMC_BITS 18u
 #define FMC_SIZE (1u << FMC_BITS)
 #define FMC_MASK (FMC_SIZE - 1u)
 #define FMC_LIMIT (FMC_SIZE / 4u * 3u)
 
 typedef struct {
-    uint64_t mount;      
+    uint64_t mount;
     uint64_t id;
-    uint64_t page;       
+    uint64_t page;
     uint64_t phys;
 } fmc_entry_t;
 
 static fmc_entry_t *g_fmc;
 static uint32_t     g_fmc_used;
-
- 
-
-
 
 #define FMC_FILE_BITS 14u
 #define FMC_FILE_SIZE (1u << FMC_FILE_BITS)
@@ -151,7 +74,7 @@ static uint32_t     g_fmc_used;
 #define FMC_FILE_LIMIT (FMC_FILE_SIZE / 4u * 3u)
 
 typedef struct {
-    uint64_t mount;      
+    uint64_t mount;
     uint64_t id;
     uint32_t pages;
     uint32_t span;
@@ -159,14 +82,11 @@ typedef struct {
 
 static fmc_file_t  *g_fmc_files;
 static uint32_t     g_fmc_files_used;
- 
-
-
 
 #define FMC_GEN_BUCKETS 4096u
 static uint32_t     g_fmc_gen[FMC_GEN_BUCKETS];
 static uint64_t     g_fmc_stat_dropped, g_fmc_stat_stale;
- 
+
 static uint64_t     g_fmc_stat_hits, g_fmc_stat_inserts, g_fmc_stat_full;
 static uint64_t     g_fmc_stat_sweeps, g_fmc_stat_sweep_ns, g_fmc_stat_freed;
 static uint64_t     g_fm_stat_faults, g_fm_stat_read_pages, g_fm_stat_read_ns;
@@ -182,8 +102,6 @@ static inline uint32_t fmc_hash(uint64_t mount, uint64_t id, uint64_t page)
     h ^= h >> 32;
     return (uint32_t)h & FMC_MASK;
 }
-
- 
 
 static uint32_t fmc_slot_locked(uint64_t mount, uint64_t id, uint64_t page)
 {
@@ -208,8 +126,6 @@ static inline uint32_t *fmc_gen_of(uint64_t mount, uint64_t id)
 {
     return &g_fmc_gen[fmc_file_hash(mount, id) % FMC_GEN_BUCKETS];
 }
-
- 
 
 static uint32_t fmc_file_slot_locked(uint64_t mount, uint64_t id)
 {
@@ -241,8 +157,6 @@ static void fmc_file_delete_locked(uint32_t i)
     --g_fmc_files_used;
 }
 
- 
-
 static void fmc_delete_locked(uint32_t i)
 {
     const uint32_t f = fmc_file_slot_locked(g_fmc[i].mount, g_fmc[i].id);
@@ -257,7 +171,6 @@ static void fmc_delete_locked(uint32_t i)
             break;
         }
         const uint32_t k = fmc_hash(g_fmc[j].mount, g_fmc[j].id, g_fmc[j].page);
-         
 
         const int stays = (i <= j) ? (k > i && k <= j) : (k > i || k <= j);
         if (!stays) {
@@ -269,10 +182,6 @@ static void fmc_delete_locked(uint32_t i)
     --g_fmc_used;
 }
 
- 
-
-
-
 static uint64_t fmc_reclaim_locked(void)
 {
     const uint64_t t0 = timer_monotonic_ns();
@@ -282,7 +191,7 @@ static uint64_t fmc_reclaim_locked(void)
             free_page((void *)(uintptr_t)g_fmc[i].phys);
             fmc_delete_locked(i);
             ++freed;
-            continue;            
+            continue;
         }
         ++i;
     }
@@ -318,7 +227,6 @@ static int fmc_ready(void)
             memset(t, 0, (size_t)pages * PAGE_SIZE);
             memset(ft, 0, (size_t)file_pages * PAGE_SIZE);
             g_fmc_files = ft;
-             
 
             vfs_set_content_watch(&g_fmc_watch);
             __atomic_store_n(&g_fmc, t, __ATOMIC_RELEASE);
@@ -328,8 +236,6 @@ static int fmc_ready(void)
     irq_restore(irq);
     return g_fmc != NULL;
 }
-
- 
 
 static uint64_t fmc_get(uint64_t mount, uint64_t id, uint64_t page)
 {
@@ -347,11 +253,6 @@ static uint64_t fmc_get(uint64_t mount, uint64_t id, uint64_t page)
     return phys;
 }
 
- 
-
-
-
-
 static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page,
                         uint64_t frame, uint32_t gen)
 {
@@ -359,7 +260,7 @@ static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page,
     uint64_t irq = irq_save_disable();
     spinlock_lock(&g_fmc_lock);
     if (*fmc_gen_of(mount, id) != gen) {
-         
+
         ++g_fmc_stat_stale;
         spinlock_unlock(&g_fmc_lock);
         irq_restore(irq);
@@ -392,7 +293,7 @@ static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page,
         if (page >= g_fmc_files[f].span) {
             g_fmc_files[f].span = (uint32_t)page + 1u;
         }
-        pmm_page_ref_inc(frame);     
+        pmm_page_ref_inc(frame);
         out = frame;
         ++g_fmc_stat_inserts;
     } else {
@@ -402,10 +303,6 @@ static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page,
     irq_restore(irq);
     return out;
 }
-
- 
-
-
 
 static void fmc_file_changed(const vfs_driver_t *drv, uint64_t internal_id)
 {
@@ -425,7 +322,7 @@ static void fmc_file_changed(const vfs_driver_t *drv, uint64_t internal_id)
         }
         const uint64_t phys = g_fmc[i].phys;
         const int last = g_fmc_files[f].pages == 1u;
-        fmc_delete_locked(i);        
+        fmc_delete_locked(i);
         free_page((void *)(uintptr_t)phys);
         ++g_fmc_stat_dropped;
         if (last) {
@@ -436,8 +333,6 @@ static void fmc_file_changed(const vfs_driver_t *drv, uint64_t internal_id)
     spinlock_unlock(&g_fmc_lock);
     irq_restore(irq);
 }
-
- 
 
 static bool fmc_watching(const vfs_driver_t *drv)
 {
@@ -497,14 +392,6 @@ uint32_t filemap_debug_shared_pages(uint32_t *unmapped_out)
     return used;
 }
 
- 
-
-
-
-
-
-
-
 static int filemap_present(uint64_t cr3, uint64_t va)
 {
     if (paging_is_user_shadow_window(va)) {
@@ -513,9 +400,6 @@ static int filemap_present(uint64_t cr3, uint64_t va)
     return paging_virt_to_phys(cr3, va) != 0u;
 }
 
- 
-
-
 static int filemap_install(uint64_t cr3, uint64_t va, uint64_t phys,
                            uint64_t page_flags, int shared)
 {
@@ -523,7 +407,7 @@ static int filemap_install(uint64_t cr3, uint64_t va, uint64_t phys,
     uint64_t map_irq = irq_save_disable();
     spinlock_lock(&g_filemap_fault_lock);
     if (filemap_present(cr3, va)) {
-        free_page((void *)(uintptr_t)phys);      
+        free_page((void *)(uintptr_t)phys);
     } else if ((shared ? paging_map_user_page_cow(cr3, va, phys, page_flags)
                        : paging_map_user_page(cr3, va, phys, page_flags)) < 0) {
         free_page((void *)(uintptr_t)phys);
@@ -571,9 +455,9 @@ int filemap_register(int32_t pid, uint64_t start, uint64_t length,
 int filemap_register_zero(int32_t pid, uint64_t start, uint64_t length)
 {
     if (g_filemap_ready == 0u) {
-        return 0;  
+        return 0;
     }
-     
+
     int overlaps = 0;
     uint64_t irq = irq_save_disable();
     spinlock_lock(&g_filemap_lock);
@@ -606,7 +490,6 @@ int filemap_addr_is_file_backed(int32_t pid, uint64_t addr)
         if (g_filemap_owner1[i] != (uint32_t)pid + 1u) continue;
         if (addr < m->start || addr >= m->start + m->length) continue;
         if (m->file_handle < 0) {
-             
 
             file_backed = 0;
             break;
@@ -625,14 +508,6 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
     }
 
     uint64_t page = fault_addr & ~0xFFFULL;
-
-     
-
-
-
-
-
-
 
     int32_t  handle = -1;
     uint64_t file_offset = 0;
@@ -653,8 +528,6 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         page_flags  = m->page_flags;
         window_end  = m->start + m->length;
     }
-     
-
 
     if (handle >= 0) {
         uint64_t cap = page + (uint64_t)FILEMAP_READAHEAD_PAGES * PAGE_SIZE;
@@ -672,20 +545,14 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
     irq_restore(irq);
 
     if (handle < 0) {
-         
-
-
 
         return 0;
     }
-
-     
 
     uint64_t share_mount = 0, share_id = 0;
     int share = FILEMAP_SHARE_PAGES && fmc_ready() &&
                 syscall_file_mmap_identity(handle, &share_mount, &share_id);
     const uint64_t first_index = file_offset / PAGE_SIZE;
-     
 
     const uint32_t share_gen =
         share ? __atomic_load_n(fmc_gen_of(share_mount, share_id), __ATOMIC_ACQUIRE)
@@ -705,21 +572,12 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         }
     }
 
-     
-
-
-
-
     uint64_t pages = 1;
     while (page + pages * PAGE_SIZE < window_end &&
            pages < (uint64_t)FILEMAP_READAHEAD_PAGES &&
            !filemap_present(cr3, page + pages * PAGE_SIZE)) {
         ++pages;
     }
-
-     
-
-
 
     uint8_t *frames = (uint8_t *)pmm_alloc_pages((size_t)pages);
     while (frames == NULL && pages > 1u) {
@@ -736,8 +594,6 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         return 0;
     }
 
-     
-
     memset(frames, 0, (size_t)(pages * PAGE_SIZE));
 
     const uint64_t read_t0 = timer_monotonic_ns();
@@ -751,9 +607,6 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         return 0;
     }
 
-     
-
-
     if (share) {
         int serviced = 0;
         for (uint64_t i = 0; i < pages; ++i) {
@@ -762,14 +615,13 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
                                     frame, share_gen);
             int shared = phys != 0u;
             if (!shared) {
-                phys = frame;                    
+                phys = frame;
             } else if (phys != frame) {
                 pmm_free_pages((void *)(uintptr_t)frame, 1);
             }
             if (filemap_install(cr3, page + i * PAGE_SIZE, phys, page_flags, shared)) {
                 if (i == 0u) serviced = 1;
             } else if (i == 0u) {
-                 
 
                 for (uint64_t j = 1; j < pages; ++j) {
                     uint64_t f = (uint64_t)(uintptr_t)(frames + j * PAGE_SIZE);
@@ -781,13 +633,6 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         return serviced;
     }
 
-     
-
-
-
-
-
-
     uint64_t map_irq = irq_save_disable();
     spinlock_lock(&g_filemap_fault_lock);
     int serviced = 0;
@@ -796,16 +641,15 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         uint8_t *frame = frames + i * PAGE_SIZE;
         if (filemap_present(cr3, va)) {
             pmm_free_pages(frame, 1);
-            if (i == 0u) serviced = 1;  
+            if (i == 0u) serviced = 1;
             continue;
         }
         if (paging_map_user_page(cr3, va, (uint64_t)(uintptr_t)frame,
                                  page_flags) < 0) {
-             
+
             pmm_free_pages(frame, (size_t)(pages - i));
             break;
         }
-         
 
         hal_mmu_invalidate_tlb((uintptr_t)va);
         if (i == 0u) serviced = 1;
@@ -827,8 +671,6 @@ void filemap_unregister_range(int32_t pid, uint64_t start, uint64_t length)
     for (uint32_t i = 0; i < FILEMAP_MAX; ++i) {
         filemap_t *m = &g_filemaps[i];
         if (g_filemap_owner1[i] != (uint32_t)pid + 1u) continue;
-         
-
 
         if (m->start < start || m->start + m->length > end) continue;
         int32_t handle = m->file_handle;
@@ -902,7 +744,6 @@ void filemap_release_pid(int32_t pid)
         }
         spinlock_unlock(&g_filemap_lock);
         irq_restore(irq);
-         
 
         if (!found) {
             break;
@@ -911,7 +752,6 @@ void filemap_release_pid(int32_t pid)
             syscall_file_mmap_release(handle);
         }
     }
-     
 
     (void)filemap_reclaim_shared_pages();
 }
@@ -921,11 +761,6 @@ int filemap_clone_for_fork(int32_t parent_pid, int32_t child_pid)
     if (parent_pid < 0 || child_pid < 0 || g_filemap_ready == 0u) {
         return 0;
     }
-     
-
-
-
-
 
     uint64_t after_seq = 0;
     for (;;) {
@@ -950,8 +785,6 @@ int filemap_clone_for_fork(int32_t parent_pid, int32_t child_pid)
             return 0;
         }
         after_seq = entry.seq;
-
-         
 
         int32_t handle = -1;
         if (entry.file_handle >= 0) {

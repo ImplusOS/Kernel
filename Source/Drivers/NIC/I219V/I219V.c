@@ -5,9 +5,6 @@
 #include <stdbool.h>
 #include <string.h>
 
- 
- 
-
 #ifdef IMPLUS_DRIVER_MODULE
 #include "Drivers/Module/DriverBinary.h"
 #else

@@ -7,19 +7,6 @@ OBJCOPY := x86_64-elf-objcopy
 NASM := nasm
 ARCH_DIR := Arch/x86_64
 
-
-
-
-
-
-
-
-
-
-
-
-
-
 ARCH_CFLAGS := -mcmodel=small -mno-red-zone -mgeneral-regs-only -DPLATFORM_X86_64
 ARCH_ASM_FORMAT := elf64
 KERNEL_LDSCRIPT := Arch/x86_64/linker/linker.ld
@@ -29,10 +16,6 @@ LD := aarch64-elf-ld
 OBJCOPY := aarch64-elf-objcopy
 NASM := false
 ARCH_DIR := Arch/arm64
-
-
-
-
 
 ARCH_CFLAGS := -mstrict-align -mno-outline-atomics -mgeneral-regs-only -DPLATFORM_ARM64
 KERNEL_LDSCRIPT := Arch/arm64/linker/linker.ld
@@ -57,24 +40,9 @@ KERNEL_CFLAGS := \
 	-O2 -g0 -ffunction-sections -fdata-sections \
 	$(ARCH_CFLAGS)
 
-
-
-
-
-
 KERNEL_CFLAGS += $(EXTRA_KERNEL_CFLAGS)
 
 KERNEL_LDFLAGS := -nostdlib --build-id=none -e kernel_main -T $(KERNEL_LDSCRIPT) -pie --no-dynamic-linker -z max-page-size=0x1000 --gc-sections
-
-
-
-
-
-
-
-
-
-
 
 ifeq ($(CI),1)
 KERNEL_CFLAGS += -Werror

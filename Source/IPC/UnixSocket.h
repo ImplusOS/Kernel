@@ -1,50 +1,23 @@
 #pragma once
 #include <stdint.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define UNIX_SOCK_FD_BASE 768
 #define UNIX_SOCK_LOW_MAX 256
 #define UNIX_SOCK_HIGH_FD_BASE 0x8000
 #define UNIX_SOCK_MAX 1024
- 
 
 #define UNIX_SOCK_BUF_SIZE (32u * 1024u)
 #define UNIX_SOCK_PATH_MAX 108
 #define SCM_RIGHTS 1
 
- 
-
 int unix_socket_set_nonblock(int32_t fd, int on);
 int unix_socket_is_nonblock(int32_t fd);
- 
+
 int unix_socket_exists(int32_t fd);
- 
+
 int unix_socket_set_passcred(int32_t fd, int on);
 int unix_socket_peer_pid(int32_t fd, int32_t *pid_out);
- 
+
 #define AF_UNIX 1
 #define SOCK_STREAM_UNIX 1
 
@@ -54,7 +27,6 @@ int64_t unix_socket_bind(int32_t fd, const char *path);
 int64_t unix_socket_listen(int32_t fd, int32_t backlog);
 int64_t unix_socket_accept(int32_t fd);
 int64_t unix_socket_connect(int32_t fd, const char *path);
- 
 
 int unix_socket_path_bound(const char *path);
 int64_t unix_socket_send(int32_t fd, const void *buf, uint64_t len);
@@ -62,11 +34,6 @@ int64_t unix_socket_recv(int32_t fd, void *buf, uint64_t len);
 int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr);
 int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr);
 int64_t unix_socket_close(int32_t fd);
-
- 
-
-
-
 
 int64_t unix_socket_create_netlink(uint32_t portid,
                                    int64_t (*handler)(int32_t fd, uint32_t portid,
@@ -77,43 +44,22 @@ int unix_socket_is_netlink(int32_t fd);
 int unix_socket_netlink_get(int32_t fd, uint32_t *portid, uint32_t *groups);
 int unix_socket_netlink_bind(int32_t fd, uint32_t portid, uint32_t groups);
 void unix_socket_close_all_for_pid(int32_t pid);
- 
 
 void unix_socket_fork_inherit(int32_t parent_pid, int32_t child_pid);
- 
-
 
 int64_t unix_socket_pair(int32_t out_fds[2]);
- 
 
 int64_t unix_socket_pair_typed(int32_t type, int32_t out_fds[2]);
 
- 
-
-
-
-
 void unix_socket_set_fd_hooks(int32_t (*resolve)(int32_t fd),
                               int32_t (*install)(int32_t global));
- 
 
 int unix_socket_fd_in_range(int32_t fd);
 
- 
-
 int32_t unix_socket_next_open_fd(int32_t pid, int32_t after);
 
-
-
- 
-
 uint32_t unix_socket_poll(int32_t fd, uint32_t events);
- 
 
 int64_t unix_socket_available(int32_t fd);
-
- 
-
-
 
 uint32_t unix_socket_rx_seq(int32_t fd);

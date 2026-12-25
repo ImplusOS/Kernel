@@ -1,62 +1,16 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifdef IMPLUS_DRIVER_MODULE
 
 #include "IG9_Private.h"
 
 #define IG9_RING_BYTES            (32u * 1024u)
 #define IG9_BATCH_BYTES           (16u * 1024u)
-#define IG9_FENCE_OFFSET          0x100u           
-#define IG9_REQUEST_TIMEOUT_US    200000u          
+#define IG9_FENCE_OFFSET          0x100u
+#define IG9_REQUEST_TIMEOUT_US    200000u
 #define IG9_IDLE_TIMEOUT_US       20000u
 #define IG9_RESET_TIMEOUT_US      500000u
 #define IG9_MAX_HANGS             3u
 #define IG9_CTX_HW_ID             1u
- 
+
 #define IG9_MAX_RECTS_PER_BATCH   ((IG9_BATCH_BYTES / 4u - 2u) / IG9_XY_SRC_COPY_BLT_DWORDS)
 
 typedef struct {
@@ -74,13 +28,13 @@ typedef struct {
     bool fw_held;
     ig9_bo_t ring;
     ig9_bo_t batch;
-    ig9_bo_t hwsp;       
-    ig9_bo_t ctx;        
-    ig9_bo_t pd;         
-    ig9_bo_t pt;         
-    ig9_bo_t scratch;    
-    ig9_bo_t fence;      
-    ig9_bo_t test;       
+    ig9_bo_t hwsp;
+    ig9_bo_t ctx;
+    ig9_bo_t pd;
+    ig9_bo_t pt;
+    ig9_bo_t scratch;
+    ig9_bo_t fence;
+    ig9_bo_t test;
     uint32_t tail;
     uint32_t seqno;
     uint32_t csb_head;
@@ -94,10 +48,6 @@ static ig9_engine_t s_eng;
 
 #define BCS IG9_BCS_BASE
 
- 
-
-
-
 static bool ig9_bo_alloc(ig9_bo_t *bo, uint32_t bytes, bool map_ggtt)
 {
     const driver_binary_t *api = g_ig9_api;
@@ -106,7 +56,7 @@ static bool ig9_bo_alloc(ig9_bo_t *bo, uint32_t bytes, bool map_ggtt)
 
     ig9_memset(bo, 0, sizeof(*bo));
     if (api->mem.dma_alloc_ex != NULL) {
-         
+
         virt = api->mem.dma_alloc_ex(bytes, IG9_PAGE_BYTES,
                                      (1ull << 39) - 1u, &phys);
     }
@@ -146,7 +96,6 @@ static void ig9_bo_free(ig9_bo_t *bo)
         return;
     }
     if (bo->ggtt_mapped && !ig9_ggtt_unmap(bo->ggtt)) {
-         
 
         ig9_memset(bo, 0, sizeof(*bo));
         return;
@@ -187,8 +136,6 @@ static bool ig9_buffers_alloc(void)
         return false;
     }
 
-     
-
     uint64_t *pt = (uint64_t *)(void *)s_eng.pt.virt;
     uint64_t *pd = (uint64_t *)(void *)s_eng.pd.virt;
     for (uint32_t i = 0; i < IG9_PAGE_BYTES / 8u; ++i) {
@@ -207,18 +154,13 @@ static volatile uint32_t *ig9_fence_slot(void)
     return (volatile uint32_t *)(void *)(s_eng.fence.virt + IG9_FENCE_OFFSET);
 }
 
- 
-
-
-
 static bool ig9_engine_reset(void)
 {
-     
+
     bool render = ig9_forcewake_get(IG9_FW_RENDER);
 
     ig9_write32(IG9_RING_RESET_CTL(BCS),
                 IG9_MASKED_ENABLE(IG9_RESET_CTL_REQUEST_RESET));
-     
 
     (void)ig9_wait_reg(IG9_RING_RESET_CTL(BCS), IG9_RESET_CTL_READY_TO_RESET,
                        IG9_RESET_CTL_READY_TO_RESET, 700u);
@@ -236,10 +178,6 @@ static bool ig9_engine_reset(void)
     return done;
 }
 
- 
-
-
-
 static uint32_t *ig9_ctx_regs(void)
 {
     return (uint32_t *)(void *)(s_eng.ctx.virt +
@@ -253,7 +191,6 @@ static void ig9_ctx_reg(uint32_t *regs, uint32_t pos, uint32_t reg,
     regs[pos + 1u] = value;
 }
 
- 
 static void ig9_ctx_build(void)
 {
     ig9_memset(s_eng.ctx.virt, 0, s_eng.ctx.bytes);
@@ -303,12 +240,10 @@ static void ig9_ctx_build(void)
 static void ig9_csb_reset_head(void)
 {
     uint32_t wp = IG9_CSB_WRITE_PTR(ig9_read32(IG9_RING_CSB_PTR(BCS)));
-     
 
     s_eng.csb_head = (wp < IG9_CSB_ENTRIES) ? wp : IG9_CSB_ENTRIES - 1u;
 }
 
- 
 static uint32_t ig9_csb_process(void)
 {
     uint32_t wp = IG9_CSB_WRITE_PTR(ig9_read32(IG9_RING_CSB_PTR(BCS)));
@@ -352,25 +287,17 @@ static void ig9_execlists_submit(void)
 {
     uint32_t *regs = ig9_ctx_regs();
 
-     
-
     ig9_clflush_range(&regs[IG9_CTX_RING_HEAD], 16u);
     regs[IG9_CTX_RING_TAIL + 1u] = s_eng.tail;
     ig9_clflush_range(&regs[IG9_CTX_RING_TAIL + 1u], 4u);
 
     (void)ig9_csb_process();
 
-     
-
     ig9_write32(IG9_RING_ELSP(BCS), 0u);
     ig9_write32(IG9_RING_ELSP(BCS), 0u);
     ig9_write32(IG9_RING_ELSP(BCS), (uint32_t)(s_eng.desc >> 32));
     ig9_write32(IG9_RING_ELSP(BCS), (uint32_t)s_eng.desc);
 }
-
- 
-
-
 
 static bool ig9_legacy_enable(void)
 {
@@ -404,10 +331,6 @@ static bool ig9_legacy_enable(void)
     return true;
 }
 
- 
-
-
-
 static bool ig9_mode_start(ig9_submit_mode_t mode)
 {
     s_eng.mode = mode;
@@ -424,8 +347,6 @@ static bool ig9_mode_start(ig9_submit_mode_t mode)
     }
     return ok;
 }
-
- 
 
 static bool ig9_ring_emit(const uint32_t *cmds, uint32_t count)
 {
@@ -465,8 +386,6 @@ static void ig9_ring_kick(void)
     }
 }
 
- 
-
 static bool ig9_run_batch(uint32_t dwords, uint32_t timeout_us)
 {
     uint32_t *batch = (uint32_t *)(void *)s_eng.batch.virt;
@@ -485,7 +404,6 @@ static bool ig9_run_batch(uint32_t dwords, uint32_t timeout_us)
     *slot = ~seqno;
     ig9_clflush_range((const void *)slot, 4u);
 
-     
     uint32_t cmds[10];
     uint32_t n = 0u;
     cmds[n++] = IG9_MI_BATCH_BUFFER_START_GEN8;
@@ -520,9 +438,6 @@ static bool ig9_run_batch(uint32_t dwords, uint32_t timeout_us)
         }
     }
 
-     
-
-
     if (s_eng.mode == IG9_SUBMIT_EXECLISTS) {
         ig9_deadline_start(&d, IG9_IDLE_TIMEOUT_US);
         for (;;) {
@@ -542,10 +457,6 @@ static bool ig9_run_batch(uint32_t dwords, uint32_t timeout_us)
     }
     return true;
 }
-
- 
-
-
 
 static uint32_t ig9_emit_color_blt(uint32_t *b, uint32_t dst_ggtt,
                                    uint32_t pitch, uint32_t x, uint32_t y,
@@ -580,11 +491,7 @@ static uint32_t ig9_emit_copy_blt(uint32_t *b, const ig9_surface_t *dst,
     return IG9_XY_SRC_COPY_BLT_DWORDS;
 }
 
- 
-
-
-
-#define IG9_TEST_PITCH 256u      
+#define IG9_TEST_PITCH 256u
 
 static bool ig9_selftest_store(void)
 {
@@ -621,7 +528,6 @@ static bool ig9_selftest_fill(void)
     }
     ig9_clflush_range(s_eng.test.virt, IG9_PAGE_BYTES);
 
-     
     uint32_t *b = (uint32_t *)(void *)s_eng.batch.virt;
     uint32_t n = ig9_emit_color_blt(b, s_eng.test.ggtt, IG9_TEST_PITCH,
                                     7u, 2u, 20u, 5u, color);
@@ -657,7 +563,7 @@ static bool ig9_selftest_copy(void)
 
     ig9_surface_t d = { s_eng.test.ggtt, IG9_TEST_PITCH };
     ig9_surface_t s = { s_eng.test.ggtt + IG9_PAGE_BYTES, IG9_TEST_PITCH };
-     
+
     uint32_t *b = (uint32_t *)(void *)s_eng.batch.virt;
     uint32_t n = ig9_emit_copy_blt(b, &d, &s, 3u, 9u, 21u, 3u);
     b[n++] = IG9_MI_BATCH_BUFFER_END;
@@ -689,7 +595,6 @@ static bool ig9_selftests(void)
     if (!ig9_selftest_copy()) {
         return false;
     }
-     
 
     return ig9_selftest_copy();
 }
@@ -704,10 +609,6 @@ static bool ig9_try_mode(ig9_submit_mode_t mode)
     }
     return true;
 }
-
- 
-
-
 
 bool ig9_engine_ready(void)
 {
@@ -736,8 +637,6 @@ bool ig9_engine_init(void)
         return false;
     }
 
-     
-
     bool reset_ok = ig9_engine_reset();
     if (reset_ok && ig9_try_mode(IG9_SUBMIT_EXECLISTS)) {
         s_eng.ready = true;
@@ -751,7 +650,7 @@ bool ig9_engine_init(void)
 
     s_eng.mode = IG9_SUBMIT_NONE;
     if (ig9_engine_reset()) {
-         
+
         ig9_buffers_free();
     }
     ig9_forcewake_put(IG9_FW_GT);
@@ -821,4 +720,4 @@ void ig9_engine_shutdown(void)
     ig9_spin_unlock(&s_eng.lock);
 }
 
-#endif  
+#endif

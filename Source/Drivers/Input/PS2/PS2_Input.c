@@ -16,7 +16,6 @@ static const driver_binary_t *g_driver_api = NULL;
 #define inb  g_driver_api->inb
 #define outb g_driver_api->outb
 
-
 #define PS2_DATA_PORT    0x60
 #define PS2_STATUS_PORT  0x64
 #define PS2_COMMAND_PORT 0x64
@@ -58,20 +57,8 @@ static const driver_binary_t *g_driver_api = NULL;
 #define PS2_MOUSE_DEFAULT_X 12
 #define PS2_MOUSE_DEFAULT_Y 12
 
- 
-
-
-
-
-
-
-
-
 #define PS2_WAIT_TIMEOUT_MS 100u
 #define PS2_INIT_BUDGET_MS  750u
- 
-
-
 
 #define PS2_INIT_RETRY_MS   5000u
 
@@ -93,7 +80,6 @@ static uint32_t ps2_now_ms(void)
     return 0u;
 }
 
- 
 static bool ps2_deadline_passed(uint32_t start_ms, uint32_t budget_ms)
 {
     if (start_ms == 0u || budget_ms == 0u) {
@@ -319,13 +305,6 @@ static int keyboard_queue_pop(driver_keyboard_event_t *event_out)
     return 1;
 }
 
- 
-
-
-
-
-
-
 static void ps2_mouse_decode_deltas(uint8_t b0, uint8_t b1, uint8_t b2,
                                     int16_t *dx_out, int16_t *dy_out)
 {
@@ -534,9 +513,6 @@ bool ps2_input_init(void)
     }
     g_controller_absent = 0u;
 
-     
-
-
     if (ps2_deadline_passed(start_ms, PS2_INIT_BUDGET_MS)) {
         g_controller_absent = 1u;
         goto done;
@@ -666,7 +642,6 @@ bool ps2_input_poll_hotplug(void)
         if (g_controller_absent != 0u) {
             return false;
         }
-         
 
         if (ps2_now_ms() != 0u && g_last_init_ms != 0u &&
             !ps2_deadline_passed(g_last_init_ms, PS2_INIT_RETRY_MS)) {
@@ -698,12 +673,6 @@ void ps2_input_poll(void)
         uint8_t status = inb(PS2_STATUS_PORT);
         uint8_t value = inb(PS2_DATA_PORT);
         poll_count++;
-
-         
-
-
-
-
 
         if ((value == PS2_ACK || value == PS2_RESEND) &&
             ((status & PS2_STATUS_AUX_DATA) == 0u || g_mouse_packet_index == 0u)) {
@@ -804,7 +773,6 @@ int32_t ps2_input_read_keyboard(driver_keyboard_event_t *out_event)
     if (out_event == NULL) {
         return -1;
     }
-     
 
     return keyboard_queue_pop(out_event);
 }

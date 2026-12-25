@@ -1,43 +1,9 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifdef IMPLUS_DRIVER_MODULE
 
 #include "IG9_Private.h"
 
- 
-
-
-
-
 static const ig9_device_t g_ig9_devices[] = {
-     
+
     { 0x1902u, "HD Graphics 510 (Skylake GT1 Desktop)",      IG9_GEN_SKYLAKE },
     { 0x1906u, "HD Graphics 510 (Skylake GT1 Mobile)",       IG9_GEN_SKYLAKE },
     { 0x190Bu, "HD Graphics 510 (Skylake GT1 Server)",       IG9_GEN_SKYLAKE },
@@ -57,7 +23,6 @@ static const ig9_device_t g_ig9_devices[] = {
     { 0x193Bu, "Iris Pro Graphics 580 (Skylake GT4 Mobile)", IG9_GEN_SKYLAKE },
     { 0x193Du, "Iris Pro Graphics P580 (Skylake GT4 WS)",    IG9_GEN_SKYLAKE },
 
-     
     { 0x5902u, "HD Graphics 610 (Kaby Lake GT1 Desktop)",    IG9_GEN_KABYLAKE },
     { 0x5906u, "HD Graphics 610 (Kaby Lake GT1 Mobile)",     IG9_GEN_KABYLAKE },
     { 0x5908u, "HD Graphics (Kaby Lake GT1 Halo)",           IG9_GEN_KABYLAKE },
@@ -79,7 +44,6 @@ static const ig9_device_t g_ig9_devices[] = {
     { 0x87C0u, "UHD Graphics 617 (Amber Lake Y)",            IG9_GEN_AMBERLAKE },
     { 0x87CAu, "UHD Graphics (Amber Lake Y)",                IG9_GEN_AMBERLAKE },
 
-     
     { 0x3E90u, "UHD Graphics 610 (Coffee Lake)",             IG9_GEN_COFFEELAKE },
     { 0x3E91u, "UHD Graphics 630 (Coffee Lake)",             IG9_GEN_COFFEELAKE },
     { 0x3E92u, "UHD Graphics 630 (Coffee Lake)",             IG9_GEN_COFFEELAKE },
@@ -101,7 +65,6 @@ static const ig9_device_t g_ig9_devices[] = {
     { 0x3EA7u, "Iris Plus Graphics 655 (Coffee Lake)",       IG9_GEN_COFFEELAKE },
     { 0x3EA8u, "Iris Plus Graphics 655 (Coffee Lake)",       IG9_GEN_COFFEELAKE },
 
-     
     { 0x9B21u, "UHD Graphics 610 (Comet Lake Mobile)",       IG9_GEN_COMETLAKE },
     { 0x9B41u, "UHD Graphics 620 (Comet Lake Mobile)",       IG9_GEN_COMETLAKE },
     { 0x9BA0u, "UHD Graphics 630 (Comet Lake Desktop)",      IG9_GEN_COMETLAKE },
@@ -118,7 +81,6 @@ static const ig9_device_t g_ig9_devices[] = {
     { 0x9BCAu, "UHD Graphics 630 (Comet Lake)",              IG9_GEN_COMETLAKE },
     { 0x9BCCu, "UHD Graphics 630 (Comet Lake)",              IG9_GEN_COMETLAKE },
 
-     
     { 0x1A84u, "HD Graphics (Broxton)",                      IG9_GEN_BROXTON },
     { 0x1A85u, "HD Graphics (Broxton)",                      IG9_GEN_BROXTON },
     { 0x5A84u, "HD Graphics 505 (Apollo Lake)",              IG9_GEN_BROXTON },
@@ -146,7 +108,6 @@ static void ig9_pci_find_device(void)
             dev.vendor_id != IG9_PCI_VENDOR_INTEL) {
             continue;
         }
-         
 
         for (uint32_t d = 0; d < IG9_DEVICE_COUNT; ++d) {
             if (g_ig9_devices[d].device_id != dev.device_id) {
@@ -167,29 +128,23 @@ static void ig9_pci_find_device(void)
     }
 }
 
- 
-
-
-
 #define IG9_BPP 4u
 
 typedef struct {
-     
+
     uint32_t width;
     uint32_t height;
     uint32_t stride_px;
     uint64_t size_bytes;
     uint64_t phys;
-    volatile uint8_t *cpu;           
+    volatile uint8_t *cpu;
 
-     
     uint32_t *back;
     void *back_raw;
     uint64_t back_bytes;
     uint32_t back_ggtt;
     bool back_mapped;
 
-     
     uint32_t fb_ggtt;
     bool fb_ggtt_ok;
 } ig9_fb_t;
@@ -208,8 +163,8 @@ typedef struct {
 
 static ig9_fb_t g_fb;
 static ig9_scanout_t g_scanout;
-static bool g_ready = false;          
-static bool g_initialized = false;    
+static bool g_ready = false;
+static bool g_initialized = false;
 static bool g_hw_attempted = false;
 static uint32_t g_generation = 1u;
 static ig9_spinlock_t g_present_lock;
@@ -229,19 +184,13 @@ static void ig9_copy_string(char *dst, uint32_t dst_size, const char *src)
     dst[i] = '\0';
 }
 
- 
-
-
-
 static uint32_t ig9_planes_per_pipe(void)
 {
-     
 
     return (g_ig9_match.gen == IG9_GEN_BROXTON ||
             g_ig9_match.gen == IG9_GEN_GEMINILAKE) ? 4u : 3u;
 }
 
- 
 static void ig9_detect_output(uint32_t pipe)
 {
     static const char ports[] = "ABCDE";
@@ -299,7 +248,6 @@ static void ig9_detect_output(uint32_t pipe)
     ig9_copy_string(g_scanout.output_name, sizeof(g_scanout.output_name), name);
 }
 
- 
 static uint32_t ig9_measure_refresh(uint32_t pipe)
 {
     static const uint32_t common[] = {
@@ -317,7 +265,6 @@ static uint32_t ig9_measure_refresh(uint32_t pipe)
     uint32_t c0 = ig9_read32(reg);
     uint64_t t0 = 0u;
     uint32_t cs = c0;
-     
 
     for (;;) {
         uint64_t now = ig9_now_ns();
@@ -349,7 +296,7 @@ static uint32_t ig9_measure_refresh(uint32_t pipe)
     if (mhz < 20000u || mhz > 400000u) {
         return 0u;
     }
-     
+
     uint64_t best = mhz;
     uint64_t best_diff = UINT64_MAX;
     for (uint32_t i = 0; i < sizeof(common) / sizeof(common[0]); ++i) {
@@ -362,11 +309,6 @@ static uint32_t ig9_measure_refresh(uint32_t pipe)
     }
     return (uint32_t)best;
 }
-
- 
-
-
-
 
 static bool ig9_match_plane(uint32_t fb_ggtt, uint32_t pitch)
 {
@@ -412,10 +354,8 @@ static bool ig9_match_plane(uint32_t fb_ggtt, uint32_t pitch)
             return true;
         }
     }
-    return true;    
+    return true;
 }
-
- 
 
 static bool ig9_fb_fenced(uint32_t ggtt, uint64_t bytes)
 {
@@ -435,14 +375,6 @@ static bool ig9_fb_fenced(uint32_t ggtt, uint64_t bytes)
     }
     return false;
 }
-
- 
-
-
-
-
-
-
 
 static bool ig9_fb_locate(void)
 {
@@ -526,10 +458,6 @@ static void ig9_hw_bringup(void)
     ig9_forcewake_put(IG9_FW_GT);
 }
 
- 
-
-
-
 static void ig9_back_buffer_release(void)
 {
     if (g_fb.back == NULL) {
@@ -537,7 +465,6 @@ static void ig9_back_buffer_release(void)
     }
     bool can_free = true;
     if (g_fb.back_mapped) {
-         
 
         can_free = ig9_ggtt_unmap(g_fb.back_ggtt);
     }
@@ -607,7 +534,7 @@ static bool ig9_fb_set(const driver_boot_framebuffer_t *fb)
     g_fb.back_bytes = map_bytes;
 
     if (g_hw_attempted && ig9_uncore_ready()) {
-         
+
         if (ig9_forcewake_get(IG9_FW_GT)) {
             if (ig9_fb_locate() && ig9_engine_ready()) {
                 (void)ig9_back_buffer_map();
@@ -626,16 +553,12 @@ out:
 static bool ig9_probe(void)
 {
     if (!g_ig9_have_match && !g_probe_attempted) {
-         
 
         g_probe_attempted = true;
         ig9_pci_find_device();
     }
     return g_ig9_have_match;
 }
-
- 
-
 
 static bool ig9_init(void)
 {
@@ -646,10 +569,6 @@ static bool ig9_init(void)
     g_initialized = true;
     return true;
 }
-
- 
-
-
 
 static bool ig9_is_ready(void)
 {
@@ -745,8 +664,6 @@ static bool ig9_get_mode_info(uint32_t monitor, uint32_t mode,
     ig9_copy_string(out->name, sizeof(out->name), "Current");
     return true;
 }
-
- 
 
 static bool ig9_set_mode(uint32_t monitor, uint32_t mode)
 {
@@ -846,7 +763,7 @@ static void ig9_present_chunk(const ig9_blit_rect_t *rects, uint32_t n)
 {
     if (ig9_gpu_usable()) {
         uint64_t pitch = (uint64_t)g_fb.stride_px * IG9_BPP;
-         
+
         for (uint32_t i = 0; i < n; ++i) {
             for (uint32_t row = 0; row < rects[i].h; ++row) {
                 uint64_t off = (uint64_t)(rects[i].y + row) * pitch +
@@ -940,18 +857,12 @@ static const driver_display_t g_ig9_display = {
     .set_mode = ig9_set_mode,
 };
 
- 
-
-
-
 const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
 {
     static const driver_module_descriptor_t descriptor = {
         .magic = DRIVER_DESCRIPTOR_MAGIC,
         .version = DRIVER_DESCRIPTOR_VERSION,
         .kind = DEVICE_TYPE_DISPLAY,
-         
-
 
         .load_priority = 60u,
         .deps = { "PCI_Driver.ELF", NULL },
@@ -970,4 +881,4 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
     return &descriptor;
 }
 
-#endif  
+#endif

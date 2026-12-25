@@ -5,31 +5,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifdef IMPLUS_DRIVER_MODULE
 #include "Drivers/Module/DriverBinary.h"
 #endif
@@ -63,8 +38,6 @@ static inline uint64_t irq_save_disable(void) { return hal_cpu_save_interrupts()
 static inline void irq_restore(uint64_t flags) { hal_cpu_restore_interrupts(flags); }
 #endif
 
- 
-
 static size_t wifi_strnlen_local(const char *s, size_t max)
 {
     size_t n = 0;
@@ -79,14 +52,6 @@ static bool wifi_bssid_eq(const uint8_t a[6], const uint8_t b[6])
     }
     return true;
 }
-
- 
-
-
-
-
-
-
 
 #define PCI_CLASS_NETWORK          0x02u
 #define PCI_SUBCLASS_NETWORK_OTHER 0x80u
@@ -141,7 +106,7 @@ static void wifi_read_bar_addrs(uint8_t bus, uint8_t device, uint8_t func,
         }
 
         if ((bar & 0x1u) != 0u) {
-             
+
             i++;
             continue;
         }
@@ -166,10 +131,6 @@ static bool find_wifi_controller(wifi_pci_dev_t *out_dev)
     }
 
 #ifdef IMPLUS_DRIVER_MODULE
-     
-
-
-
 
     if (g_api->pci.get_device_count == NULL ||
         g_api->pci.get_device == NULL) {
@@ -228,7 +189,7 @@ static bool find_wifi_controller(wifi_pci_dev_t *out_dev)
                     out_dev->func = func;
 
                     uint32_t cmd = pci_read_config((uint8_t)bus, device, func, 0x04u);
-                    cmd |= (1u << 1) | (1u << 2);  
+                    cmd |= (1u << 1) | (1u << 2);
                     pci_write_config((uint8_t)bus, device, func, 0x04u, cmd);
 
                     wifi_read_bar_addrs((uint8_t)bus, device, func, out_dev->bar_addr, out_dev->bar_is_mem);
@@ -249,14 +210,11 @@ static bool find_wifi_controller(wifi_pci_dev_t *out_dev)
 #endif
 }
 
- 
-
 #define WIFI_DEFAULT_MTU            1500u
- 
 
 #define WIFI_MMIO_WINDOW_BYTES      0x4000u
-#define WIFI_MAX_80211_FRAME_BYTES  1560u  
-#define WIFI_MAX_ETH_FRAME_BYTES    1514u  
+#define WIFI_MAX_80211_FRAME_BYTES  1560u
+#define WIFI_MAX_ETH_FRAME_BYTES    1514u
 #define WIFI_SCAN_TIMEOUT_FALLBACK_TICKS 50u
 
 typedef struct {
@@ -287,8 +245,6 @@ typedef struct {
 
 static wifi_state_t g_wifi = {0};
 
- 
-
 static uint16_t wifi_encapsulate_8023_to_80211(const uint8_t *eth_frame, uint16_t eth_len,
                                                 const uint8_t bssid[6], const uint8_t sta_mac[6],
                                                 uint8_t *out_80211, uint16_t out_cap)
@@ -308,12 +264,9 @@ static uint16_t wifi_encapsulate_8023_to_80211(const uint8_t *eth_frame, uint16_
     hdr->hdr.frame_control = (uint16_t)((IEEE80211_FC_TYPE_DATA << 2) |
                                          (IEEE80211_FC_STYPE_QOS_DATA << 4) |
                                          IEEE80211_FCTL_TODS);
-    memcpy(hdr->hdr.addr1, bssid, 6u);         
-    memcpy(hdr->hdr.addr2, sta_mac, 6u);       
-    memcpy(hdr->hdr.addr3, eth_frame, 6u);     
-     
-
-
+    memcpy(hdr->hdr.addr1, bssid, 6u);
+    memcpy(hdr->hdr.addr2, sta_mac, 6u);
+    memcpy(hdr->hdr.addr3, eth_frame, 6u);
 
     uint8_t *snap = out_80211 + sizeof(ieee80211_qos_hdr_t);
     snap[0] = IEEE80211_SNAP_DSAP;
@@ -322,7 +275,7 @@ static uint16_t wifi_encapsulate_8023_to_80211(const uint8_t *eth_frame, uint16_
     snap[3] = 0x00u;
     snap[4] = 0x00u;
     snap[5] = 0x00u;
-    snap[6] = eth_frame[12];  
+    snap[6] = eth_frame[12];
     snap[7] = eth_frame[13];
 
     memcpy(out_80211 + sizeof(ieee80211_qos_hdr_t) + IEEE80211_SNAP_HDR_LEN,
@@ -343,7 +296,7 @@ static uint16_t wifi_decapsulate_80211_to_8023(const uint8_t *frame, uint16_t le
 
     uint16_t hdr_len = (uint16_t)sizeof(ieee80211_mac_hdr_t);
     if ((IEEE80211_FCTL_STYPE(fc) & IEEE80211_FC_STYPE_QOS_FLAG) != 0u) {
-        hdr_len = (uint16_t)(hdr_len + 2u);  
+        hdr_len = (uint16_t)(hdr_len + 2u);
     }
     if (len < (uint16_t)(hdr_len + IEEE80211_SNAP_HDR_LEN)) {
         return 0u;
@@ -351,7 +304,7 @@ static uint16_t wifi_decapsulate_80211_to_8023(const uint8_t *frame, uint16_t le
 
     const uint8_t *snap = frame + hdr_len;
     if (snap[0] != IEEE80211_SNAP_DSAP || snap[1] != IEEE80211_SNAP_SSAP) {
-        return 0u;  
+        return 0u;
     }
 
     uint16_t data_len = (uint16_t)(len - hdr_len - IEEE80211_SNAP_HDR_LEN);
@@ -360,16 +313,14 @@ static uint16_t wifi_decapsulate_80211_to_8023(const uint8_t *frame, uint16_t le
         return 0u;
     }
 
-    memcpy(out_eth, hdr->addr1, 6u);        
-    memcpy(out_eth + 6u, hdr->addr3, 6u);   
+    memcpy(out_eth, hdr->addr1, 6u);
+    memcpy(out_eth + 6u, hdr->addr3, 6u);
     out_eth[12] = snap[6];
     out_eth[13] = snap[7];
     memcpy(out_eth + 14u, snap + IEEE80211_SNAP_HDR_LEN, data_len);
 
     return total;
 }
-
- 
 
 static void wifi_scan_note_bss_locked(const uint8_t bssid[6], const char *ssid, uint8_t ssid_len,
                                        uint8_t channel, int8_t rssi_dbm, wifi_security_t security)
@@ -444,9 +395,6 @@ static void wifi_process_beacon_or_probe_resp_locked(const uint8_t *frame, uint1
 
     bool privacy = (fixed->capability_info & IEEE80211_CAPINFO_PRIVACY) != 0u;
 
-     
-
-
     wifi_security_t security = WIFI_SECURITY_OPEN;
     if (has_rsn) {
         security = WIFI_SECURITY_WPA2_PSK;
@@ -475,20 +423,13 @@ static void wifi_advance_scan_timeout_locked(void)
     }
 }
 
- 
-
-
-
-
-
-
 static bool hw_dequeue_rx(uint8_t *out_frame, uint16_t cap, uint16_t *out_len, int8_t *out_rssi)
 {
     (void)out_frame;
     (void)cap;
     (void)out_len;
     (void)out_rssi;
-     
+
     return false;
 }
 
@@ -496,12 +437,9 @@ static bool hw_enqueue_tx(const uint8_t *frame80211, uint16_t len)
 {
     (void)frame80211;
     (void)len;
-     
 
     return false;
 }
-
- 
 
 static void wifi_process_rx_frame_locked(const uint8_t *frame, uint16_t len, int8_t rssi_dbm,
                                           uint8_t *out_eth, uint16_t out_eth_cap,
@@ -522,14 +460,8 @@ static void wifi_process_rx_frame_locked(const uint8_t *frame, uint16_t len, int
         if (stype == IEEE80211_FC_STYPE_BEACON || stype == IEEE80211_FC_STYPE_PROBE_RESP) {
             wifi_process_beacon_or_probe_resp_locked(frame, len, rssi_dbm);
         } else if (stype == IEEE80211_FC_STYPE_AUTH && g_wifi.link_state == WIFI_LINK_AUTHENTICATING) {
-             
-
 
         } else if (stype == IEEE80211_FC_STYPE_ASSOC_RESP && g_wifi.link_state == WIFI_LINK_ASSOCIATING) {
-             
-
-
-
 
         }
         return;
@@ -543,8 +475,6 @@ static void wifi_process_rx_frame_locked(const uint8_t *frame, uint16_t len, int
         }
     }
 }
-
- 
 
 bool wifi_init(void)
 {
@@ -586,10 +516,6 @@ bool wifi_init(void)
 
     g_wifi.pci = dev;
     g_wifi.mmio_base = (volatile uint8_t *)mmio;
-
-     
-
-
 
     static const uint8_t placeholder_mac[6] = { 0x02u, 0x49u, 0x4Du, 0x50u, 0x4Cu, 0x00u };
     memcpy(g_wifi.mac, placeholder_mac, 6u);
@@ -736,14 +662,6 @@ bool wifi_scan_start(void)
     spinlock_unlock(&g_wifi.lock);
     irq_restore(irq_flags);
 
-     
-
-
-
-
-
-
-
     return true;
 }
 
@@ -818,16 +736,6 @@ bool wifi_connect(const char *ssid, const char *psk)
     spinlock_unlock(&g_wifi.lock);
     irq_restore(irq_flags);
 
-     
-
-
-
-
-
-
-
-
-
     return true;
 }
 
@@ -835,8 +743,6 @@ void wifi_disconnect(void)
 {
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_wifi.lock);
-
-     
 
     g_wifi.link_state = WIFI_LINK_DOWN;
     g_wifi.scanning = false;

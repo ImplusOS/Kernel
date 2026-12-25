@@ -1,7 +1,6 @@
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
- 
 
 static inline void serial_write_string(const char *s) { fputs(s ? s : "", stderr); }
 static inline void serial_write_char(char c) { fputc(c, stderr); }

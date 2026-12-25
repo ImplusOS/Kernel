@@ -4,22 +4,6 @@
 
 #include "kernel/interfaces/fs_module_ops.h"
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define UDF_SECTOR_SIZE        2048u
 #define UDF_NAME_MAX           256u
 #define UDF_MAX_EXTENTS        96u
@@ -28,16 +12,16 @@
 #define UDF_MAX_PARTITIONS     4u
 
 typedef struct {
-    uint32_t lba;    
-    uint32_t len;    
+    uint32_t lba;
+    uint32_t len;
 } udf_extent_t;
 
 typedef struct {
     uint64_t     size;
-    uint32_t     fe_lba;         
+    uint32_t     fe_lba;
     uint8_t      is_dir;
-    uint8_t      embedded;       
-    uint8_t      has_times;      
+    uint8_t      embedded;
+    uint8_t      has_times;
     vfs_times_t  times;
     uint32_t     extent_count;
     udf_extent_t extents[UDF_MAX_EXTENTS];

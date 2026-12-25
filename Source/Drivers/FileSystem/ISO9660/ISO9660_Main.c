@@ -267,10 +267,6 @@ static bool iso9660_check_susp_sp(const uint8_t *rec, uint8_t rec_len,
     return false;
 }
 
- 
-
-
-
 static bool iso9660_record_time(const uint8_t *p, vfs_timespec_t *out) {
     uint8_t month = p[1], day = p[2], hour = p[3], minute = p[4], second = p[5];
     if (month < 1u || month > 12u || day < 1u || day > 31u ||
@@ -305,7 +301,7 @@ static bool iso9660_parse_pvd(const uint8_t *sector, ISO9660_CONTEXT *ctx) {
 
 static bool iso9660_scan_descriptors(ISO9660_CONTEXT *ctx) {
     bool found_pvd = false;
-    
+
     for (uint32_t lba = 16u; lba < 32u; lba++) {
         if (!iso9660_read_sector(lba, g_iso_sector_buffer)) {
             break;
@@ -501,11 +497,8 @@ static bool iso9660_lookup_path(const char *path, ISO9660_FILE *out_entry,
         current_extent = found.extent;
         current_size   = found.size;
         cursor = end + 1;
-        while (*cursor == '/') cursor++;    
+        while (*cursor == '/') cursor++;
         if (*cursor == '\0') {
-             
-
-
 
             memcpy(out_entry, &found, sizeof(*out_entry));
             return true;
@@ -777,10 +770,6 @@ int32_t iso9660_closedir(int32_t handle) {
 
 #ifdef IMPLUS_DRIVER_MODULE
 
- 
-
-
-
 static bool iso9660_ops_find_file(const char *path, void *handle,
                                   uint64_t *out_id, uint32_t *out_size)
 {
@@ -788,9 +777,6 @@ static bool iso9660_ops_find_file(const char *path, void *handle,
     if (!iso9660_find_file(path, file)) {
         return false;
     }
-     
-
-
 
     *out_id = (uint64_t)file->extent;
     *out_size = file->size;
@@ -857,15 +843,12 @@ static int32_t iso9660_ops_readdir(int32_t handle, vfs_dirent_t *out_entry)
     return result;
 }
 
- 
-
 static bool iso9660_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffer),
                                 uint64_t partition_lba)
 {
     if (!read_sector) return false;
 
     uint8_t buffer[512];
-     
 
     if (!read_sector(partition_lba + 16u * 4u, buffer)) {
         return false;
@@ -875,7 +858,6 @@ static bool iso9660_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffe
     return false;
 }
 
- 
 static void iso9660_set_case_sensitive_lookup(bool enabled);
 static bool iso9660_get_case_sensitive_lookup(void);
 

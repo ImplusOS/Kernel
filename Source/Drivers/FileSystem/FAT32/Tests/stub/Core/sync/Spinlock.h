@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
- 
+
 typedef struct { volatile int locked; } spinlock_t;
 static inline uint64_t irq_save_disable(void) { return 0u; }
 static inline void irq_restore(uint64_t flags) { (void)flags; }

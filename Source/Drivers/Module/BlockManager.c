@@ -45,19 +45,6 @@ void block_manager_set_boot_identity(const BOOT_INFO *boot_info)
     g_initialized = false;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
 static bool boot_media_transport_fallback(void)
 {
     return g_boot_info.BootDriveType == BOOT_DRIVE_TYPE_USB &&
@@ -72,8 +59,6 @@ static bool block_transport_matches_boot(const block_device_entry_t *entry)
     if (entry->info.transport == boot_transport) {
         return true;
     }
-
-     
 
     if (boot_media_transport_fallback() &&
         entry->info.transport == DRIVER_BLOCK_TRANSPORT_USB) {
@@ -138,16 +123,8 @@ static void block_provider_add(const driver_storage_t *storage,
     ++g_provider_count;
 }
 
- 
-
-
-
-
-
 static driver_block_transport_t g_preferred_transport;
 static bool g_have_preferred_transport;
-
- 
 
 static uint32_t g_deferred_providers[BLOCK_MANAGER_MAX_PROVIDERS];
 static uint32_t g_deferred_count;
@@ -160,10 +137,6 @@ static void block_preferred_transport_from_boot(void)
     if (!g_have_boot_identity) {
         return;
     }
-
-     
-
-
 
     driver_block_transport_t transport =
         (driver_block_transport_t)g_boot_info.BootDriveType;
@@ -265,10 +238,6 @@ bool block_manager_init(void)
             ++g_device_count;
         }
 
-         
-
-
-
         bool boot_found = false;
         for (uint32_t i = first_new; i < g_device_count; ++i) {
             if (block_device_matches_boot(&g_devices[i])) {
@@ -296,20 +265,11 @@ bool block_manager_init(void)
     return g_device_count != 0u;
 }
 
- 
-
-
-
-
-
-
-
 void block_manager_scan_deferred(void)
 {
     if (!g_initialized || g_deferred_done || g_deferred_count == 0u) {
         return;
     }
-     
 
     g_deferred_done = true;
 

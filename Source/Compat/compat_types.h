@@ -1,33 +1,7 @@
 #pragma once
 #include <stdint.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 typedef uint8_t process_abi_t;
-
- 
-
-
-
-
-
-
 
 typedef uint64_t (*compat_dispatch_fn_t)(uint64_t saved_rsp, uint64_t num,
                                          uint64_t arg1, uint64_t arg2,

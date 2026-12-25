@@ -8,18 +8,6 @@
 
 #define POLL_WAIT_MASK_WORDS ((OS_CONFIG_PROCESS_MAX_COUNT + 63) / 64)
 
- 
-
-
-
-
-
-
-
-
-
-
-
 #ifndef POLL_WAIT_MAX_DECLINES
 #define POLL_WAIT_MAX_DECLINES 1u
 #endif
@@ -27,17 +15,8 @@
 static uint64_t  g_parked[POLL_WAIT_MASK_WORDS];
 static uint8_t   g_declines[OS_CONFIG_PROCESS_MAX_COUNT];
 static uint64_t  g_generation;
- 
-
-
-
-
-
 
 static spinlock_t g_poll_lock;
-
- 
-
 
 static inline uint64_t poll_lock_irq(void)
 {
@@ -57,11 +36,6 @@ uint64_t poll_wait_generation(void)
 #if !OS_CONFIG_POLL_WAIT_WAKEUPS
     return 0u;
 #else
-     
-
-
-
-
 
     return __atomic_load_n(&g_generation, __ATOMIC_ACQUIRE);
 #endif
@@ -73,14 +47,6 @@ int poll_wait_park(uint64_t generation, uint32_t ms)
     (void)generation;
     return process_sleep_current_ms(ms) == 0 ? 1 : 0;
 #else
-     
-
-
-
-
-
-
-
 
     int32_t pid = process_get_current_tid();
     if (pid < 0 || (uint32_t)pid >= (uint32_t)OS_CONFIG_PROCESS_MAX_COUNT ||
@@ -91,35 +57,14 @@ int poll_wait_park(uint64_t generation, uint32_t ms)
     uint64_t bit  = 1ULL << ((uint32_t)pid % 64u);
 
     uint64_t flags = poll_lock_irq();
-     
-
-
-
-
-
-
-
 
     g_parked[word] &= ~bit;
-
-     
-
-
-
-
-
 
     int forced = (g_declines[pid] >= POLL_WAIT_MAX_DECLINES);
     if (!forced &&
         __atomic_load_n(&g_generation, __ATOMIC_ACQUIRE) != generation) {
         ++g_declines[pid];
         poll_unlock_irq(flags);
-         
-
-
-
-
-
 
         return 0;
     }
@@ -132,17 +77,6 @@ int poll_wait_park(uint64_t generation, uint32_t ms)
     int missed = 0;
     flags = poll_lock_irq();
     if (slept) {
-         
-
-
-
-
-
-
-
-
-
-
 
         missed = ((g_parked[word] & bit) == 0u);
         g_declines[pid] = 0u;
@@ -161,12 +95,7 @@ int poll_wait_park(uint64_t generation, uint32_t ms)
 #endif
 }
 
- 
-
-
 #define POLL_WAIT_WAKE_BATCH 32u
-
- 
 
 uint64_t poll_wait_chan_seq(const poll_wait_chan_t *ch)
 {
@@ -185,7 +114,7 @@ int poll_wait_park_chan(poll_wait_chan_t *ch, uint64_t seq, uint32_t ms)
 
     uint64_t flags = poll_lock_irq();
     if (__atomic_load_n(&ch->seq, __ATOMIC_ACQUIRE) != seq) {
-         
+
         ch->mask[word] &= ~bit;
         poll_unlock_irq(flags);
         return 0;
@@ -198,8 +127,6 @@ int poll_wait_park_chan(poll_wait_chan_t *ch, uint64_t seq, uint32_t ms)
     int missed = 0;
     flags = poll_lock_irq();
     if (slept) {
-         
-
 
         missed = ((ch->mask[word] & bit) == 0u);
     } else {
@@ -237,13 +164,6 @@ void poll_wait_notify_chan(poll_wait_chan_t *ch)
         }
     } while (count == POLL_WAIT_WAKE_BATCH);
 }
-
- 
-
- 
-
-
-
 
 #define POLL_WAIT_IDLE_SHIFT_MAX 3u
 static uint8_t g_idle_shift[OS_CONFIG_PROCESS_MAX_COUNT];
@@ -283,10 +203,6 @@ void poll_wait_notify(void)
     int32_t  batch[POLL_WAIT_WAKE_BATCH];
     uint32_t count;
 
-     
-
-
-
     __atomic_add_fetch(&g_generation, 1u, __ATOMIC_RELEASE);
 
     do {
@@ -303,7 +219,6 @@ void poll_wait_notify(void)
         }
         poll_unlock_irq(flags);
 
-         
         for (uint32_t i = 0; i < count; ++i) {
             (void)process_wake_pid(batch[i]);
         }

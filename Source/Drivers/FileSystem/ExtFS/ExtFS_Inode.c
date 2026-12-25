@@ -1,7 +1,5 @@
 #include "ExtFS.h"
 
- 
-
 static int extfs_inode_loc(extfs_volume_t *v, uint32_t ino, uint64_t *lba,
                            uint32_t *offset, uint32_t *sectors)
 {
@@ -21,9 +19,6 @@ static int extfs_inode_loc(extfs_volume_t *v, uint32_t ino, uint64_t *lba,
     *sectors = (*offset + v->inode_size + 511u) / 512u;
     return EXTFS_OK;
 }
-
- 
-
 
 static int extfs_inode_io_read(extfs_volume_t *v, uint32_t ino, uint8_t *io,
                                uint8_t **slot, uint64_t *lba, uint32_t *sectors)
@@ -148,7 +143,7 @@ static int extfs_inode_store(extfs_volume_t *v, extfs_node_t *node, bool fresh)
     }
     memcpy(slot, node->raw, extfs_min_u32(v->inode_size, EXTFS_INODE_CORE));
     extfs_inode_csum_set(v, node->ino, slot);
-     
+
     memcpy(node->raw, slot, extfs_min_u32(v->inode_size, EXTFS_INODE_CORE));
     if (!extfs_plat_disk_write(v->disk, lba, io, sectors)) {
         extfs_logf("%s: inode %u write failed", v->name, node->ino);
@@ -185,8 +180,6 @@ bool extfs_inode_has_field(const extfs_volume_t *v, const extfs_node_t *node,
            field_end <= EXTFS_INODE_CORE &&
            EXTFS_GOOD_OLD_INODE_SIZE + (size_t)EXTFS_I(node)->i_extra_isize >= field_end;
 }
-
- 
 
 uint64_t extfs_node_size(const extfs_volume_t *v, const extfs_node_t *node)
 {
@@ -275,7 +268,6 @@ bool extfs_node_has_inline(const extfs_node_t *node)
     return (EXTFS_I(node)->i_flags & EXTFS_INLINE_DATA_FL) != 0u;
 }
 
- 
 bool extfs_node_is_fast_symlink(const extfs_volume_t *v, const extfs_node_t *node)
 {
     if (!extfs_node_is_symlink(node) || extfs_node_has_inline(node)) {
@@ -288,9 +280,6 @@ bool extfs_node_is_fast_symlink(const extfs_volume_t *v, const extfs_node_t *nod
     uint64_t ea = extfs_node_file_acl(node) != 0u ? v->sectors_per_block : 0u;
     return extfs_node_blocks512(v, node) == ea;
 }
-
- 
-
 
 bool extfs_node_writable(const extfs_volume_t *v, const extfs_node_t *node)
 {
@@ -320,8 +309,6 @@ void extfs_node_set_owner(extfs_node_t *node, uint32_t uid, uint32_t gid)
     raw->i_gid_high = (uint16_t)(gid >> 16);
 }
 
- 
-
 void extfs_now(int64_t *sec, uint32_t *nsec)
 {
     int64_t ns = extfs_plat_time_ns();
@@ -332,7 +319,6 @@ void extfs_now(int64_t *sec, uint32_t *nsec)
     *nsec = (uint32_t)(ns % 1000000000);
 }
 
- 
 static void extfs_time_fields(char which, size_t *base, size_t *extra)
 {
     switch (which) {
@@ -348,7 +334,7 @@ static void extfs_time_fields(char which, size_t *base, size_t *extra)
         *base = offsetof(extfs_inode_t, i_ctime);
         *extra = offsetof(extfs_inode_t, i_ctime_extra);
         break;
-    default:  
+    default:
         *base = offsetof(extfs_inode_t, i_crtime);
         *extra = offsetof(extfs_inode_t, i_crtime_extra);
         break;
@@ -389,8 +375,6 @@ void extfs_node_set_time(const extfs_volume_t *v, extfs_node_t *node,
     if (!extfs_inode_has_field(v, node, base + 4u)) {
         return;
     }
-     
-
 
     bool has_extra = extfs_inode_has_field(v, node, extra + 4u);
     const int64_t min = -2147483647LL - 1;
@@ -425,8 +409,6 @@ void extfs_node_touch(const extfs_volume_t *v, extfs_node_t *node, bool mtime,
     }
 }
 
- 
-
 int extfs_bmap(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
                uint64_t *pblk, uint32_t *run, bool *unwritten)
 {
@@ -458,7 +440,7 @@ int extfs_bmap_alloc(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
 int extfs_truncate_blocks(extfs_volume_t *v, extfs_node_t *node, uint64_t first)
 {
     if (extfs_node_has_inline(node) || extfs_node_is_fast_symlink(v, node)) {
-        return EXTFS_OK;    
+        return EXTFS_OK;
     }
     if (!extfs_node_writable(v, node)) {
         return v->read_only ? EXTFS_EROFS : EXTFS_EINVAL;
@@ -484,10 +466,6 @@ uint64_t extfs_alloc_goal(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk)
     uint32_t group = (node->ino - 1u) / v->inodes_per_group;
     return extfs_group_first_block(v, group);
 }
-
- 
-
- 
 
 int extfs_inline_load(extfs_volume_t *v, extfs_node_t *node, uint8_t **out,
                       uint32_t *len)
@@ -570,8 +548,6 @@ int extfs_inline_read(extfs_volume_t *v, extfs_node_t *node, uint64_t off,
     return EXTFS_OK;
 }
 
- 
-
 static uint32_t extfs_xattr_block_csum(const extfs_volume_t *v, uint64_t block,
                                        const uint8_t *data)
 {
@@ -582,8 +558,6 @@ static uint32_t extfs_xattr_block_csum(const extfs_volume_t *v, uint64_t block,
     c = extfs_crc32c(c, &zero, 4u);
     return extfs_crc32c(c, data + off + 4u, v->block_size - off - 4u);
 }
-
- 
 
 int extfs_xattr_release(extfs_volume_t *v, extfs_node_t *node)
 {

@@ -12,16 +12,8 @@
 extern uint64_t get_total_memory_pages(void);
 extern uint64_t get_used_memory(void);
 extern uint64_t get_free_memory(void);
- 
 
 extern uint64_t memory_free_pages(void);
-
- 
-
-
-
-
-
 
 static system_device_type_t sysinfo_classify_pci_device(uint8_t class_code, uint8_t subclass)
 {
@@ -66,7 +58,7 @@ os_status_t sysinfo_get_cpu_info(system_cpu_info_t *out_info)
     if (out_info == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
 #if defined(__aarch64__)
     uint64_t midr;
     __asm__ volatile("mrs %0, MIDR_EL1" : "=r"(midr));
@@ -90,27 +82,27 @@ os_status_t sysinfo_get_cpu_info(system_cpu_info_t *out_info)
 #else
     uint32_t eax, ebx, ecx, edx;
     hal_cpu_get_id(0, 0, &eax, &ebx, &ecx, &edx);
-    
+
     ((uint32_t *)out_info->vendor)[0] = ebx;
     ((uint32_t *)out_info->vendor)[1] = edx;
     ((uint32_t *)out_info->vendor)[2] = ecx;
     ((uint32_t *)out_info->vendor)[3] = 0;
-    
+
     hal_cpu_get_id(1, 0, &eax, &ebx, &ecx, &edx);
-    
+
     out_info->stepping = eax & 0xF;
     out_info->model = (eax >> 4) & 0xF;
     out_info->family = (eax >> 8) & 0xF;
-    
+
     out_info->logical_cores = (ebx >> 16) & 0xFF;
     if (out_info->logical_cores == 0) out_info->logical_cores = 1;
-    
+
     out_info->physical_cores = out_info->logical_cores / 2;
     if (out_info->physical_cores == 0) out_info->physical_cores = 1;
-    
+
     out_info->brand[0] = '\0';
     hal_cpu_get_id(0x80000000u, 0, &eax, &ebx, &ecx, &edx);
-    
+
     if (eax >= 0x80000004) {
         uint32_t *brand_ptr = (uint32_t *)out_info->brand;
         for (uint32_t i = 0x80000002; i <= 0x80000004; i++) {
@@ -122,14 +114,14 @@ os_status_t sysinfo_get_cpu_info(system_cpu_info_t *out_info)
         }
     }
 #endif
-    
+
     out_info->frequency_mhz = 2400;
-    
+
     out_info->cache_l1d_kb = 32;
     out_info->cache_l1i_kb = 32;
     out_info->cache_l2_kb = 256;
     out_info->cache_l3_kb = 8192;
-    
+
     return OS_STATUS_OK;
 }
 
@@ -138,19 +130,15 @@ os_status_t sysinfo_get_memory_info(system_memory_info_t *out_info)
     if (out_info == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     out_info->page_size = 4096;
-     
-
-
-
 
     out_info->total_bytes = get_total_memory_pages() * 4096;
     out_info->free_bytes  = memory_free_pages() * 4096;
     out_info->used_bytes  = out_info->total_bytes - out_info->free_bytes;
     out_info->cached_bytes = 0;
     out_info->buffers_bytes = 0;
-    
+
     return OS_STATUS_OK;
 }
 
@@ -159,12 +147,12 @@ os_status_t sysinfo_get_vmem_info(system_vmem_info_t *out_info)
     if (out_info == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     out_info->page_size = 4096;
     out_info->total_pages = get_total_memory_pages();
     out_info->free_pages  = memory_free_pages();
     out_info->mapped_pages = out_info->total_pages - out_info->free_pages;
-    
+
     return OS_STATUS_OK;
 }
 
@@ -173,7 +161,7 @@ os_status_t sysinfo_get_disk_count(uint32_t *out_count)
     if (out_count == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     *out_count = disk_get_count();
     return OS_STATUS_OK;
 }
@@ -183,7 +171,7 @@ os_status_t sysinfo_get_disk_info(uint32_t index, system_disk_info_t *out_info)
     if (out_info == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     io_disk_info_t disk_info;
     if (!disk_get_info(index, &disk_info)) {
         return OS_STATUS_NOT_FOUND;
@@ -199,7 +187,7 @@ os_status_t sysinfo_get_disk_info(uint32_t index, system_disk_info_t *out_info)
     sysinfo_copy_string(out_info->disk_name, sizeof(out_info->disk_name), disk_info.disk_name);
     sysinfo_copy_string(out_info->manufacturer, sizeof(out_info->manufacturer), disk_info.manufacturer);
     sysinfo_copy_string(out_info->model, sizeof(out_info->model), disk_info.model);
-    
+
     return OS_STATUS_OK;
 }
 
@@ -219,9 +207,9 @@ os_status_t sysinfo_get_device_count(uint32_t *out_count)
     if (out_count == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     *out_count = pci_get_device_count();
-    
+
     return OS_STATUS_OK;
 }
 
@@ -230,26 +218,26 @@ os_status_t sysinfo_get_device_info(uint32_t index, system_device_t *out_info)
     if (out_info == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     const pci_device_t *pdev = pci_get_device(index);
     if (pdev == NULL) {
         return OS_STATUS_NOT_FOUND;
     }
-    
+
     out_info->vendor_id = pdev->vendor_id;
     out_info->device_id = pdev->device_id;
     out_info->bus = pdev->bus;
     out_info->device = pdev->device;
     out_info->func = pdev->func;
     out_info->reserved = 0;
-    
+
     out_info->type = sysinfo_classify_pci_device(pdev->class_code, pdev->subclass);
     out_info->vendor_name[0] = '\0';
     out_info->device_name[0] = '\0';
-    
+
     out_info->irq = 0;
     out_info->flags = 0;
-    
+
     return OS_STATUS_OK;
 }
 
@@ -258,7 +246,7 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
     if (out_info == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     uint32_t vram_mb = 16;
     out_info->vendor[0] = '\0';
     out_info->model[0] = '\0';
@@ -269,22 +257,18 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
         if (pdev != NULL && pdev->class_code == 0x03) {
             out_info->vendor_id = pdev->vendor_id;
             out_info->device_id = pdev->device_id;
-            
+
             if (pdev->bar[0] != 0) {
                 vram_mb = 64;
             }
             break;
         }
     }
-    
+
     out_info->vram_mb = vram_mb;
     out_info->display_width = driver_manager_display_width();
     out_info->display_height = driver_manager_display_height();
     out_info->bits_per_pixel = 32;
-
-     
-
-
 
     out_info->acceleration_flags = 0u;
     out_info->render_capset_id = 0u;
@@ -297,7 +281,6 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
             gpu->gpu_has_context_init()) {
             out_info->acceleration_flags |= SYSTEM_GRAPHICS_ACCEL_CONTEXT_INIT;
         }
-         
 
         driver_gpu_render_info_t render;
         memset(&render, 0, sizeof(render));
@@ -321,16 +304,16 @@ os_status_t sysinfo_get_arch_info(system_arch_info_t *out_info)
     if (out_info == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     out_info->bits = 64;
     out_info->endianness = 0;
-    
+
     const char *arch_name = "x86_64";
     for (size_t i = 0; i < sizeof(out_info->name) - 1 && arch_name[i]; i++) {
         out_info->name[i] = arch_name[i];
     }
     out_info->name[sizeof(out_info->name) - 1] = '\0';
-    
+
     return OS_STATUS_OK;
 }
 
@@ -339,20 +322,20 @@ os_status_t sysinfo_get_system_info(system_info_t *out_info)
     if (out_info == NULL) {
         return OS_STATUS_INVALID_ARG;
     }
-    
+
     os_status_t status;
-    
+
     status = sysinfo_get_arch_info(&out_info->arch);
     if (os_status_is_error(status)) return status;
-    
+
     status = sysinfo_get_cpu_info(&out_info->cpu);
     if (os_status_is_error(status)) return status;
-    
+
     status = sysinfo_get_memory_info(&out_info->memory);
     if (os_status_is_error(status)) return status;
-    
+
     status = sysinfo_get_vmem_info(&out_info->vmem);
     if (os_status_is_error(status)) return status;
-    
+
     return OS_STATUS_OK;
 }

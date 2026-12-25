@@ -8,7 +8,7 @@ static inline char keycode_to_ascii(uint16_t keycode, uint8_t modifiers) {
     int shift = (modifiers & DRIVER_KBD_MOD_SHIFT) != 0;
     int caps = (modifiers & DRIVER_KBD_MOD_CAPS) != 0;
     int alpha_upper = shift ^ caps;
-    
+
     uint8_t base = (uint8_t)(keycode & 0xFFu);
     int extended = (keycode & 0xFF00u) != 0;
 
@@ -26,7 +26,7 @@ static inline char keycode_to_ascii(uint16_t keycode, uint8_t modifiers) {
         case KEY_BACKSPACE: return '\b';
         case KEY_TAB:       return '\t';
         case KEY_SPACE:     return ' ';
-        
+
         case KEY_A: return alpha_upper ? 'A' : 'a';
         case KEY_B: return alpha_upper ? 'B' : 'b';
         case KEY_C: return alpha_upper ? 'C' : 'c';

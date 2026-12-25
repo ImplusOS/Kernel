@@ -48,17 +48,6 @@ $(KERNEL_BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
 
-
-
-
-
-
-
-
-
-
-
-
 KERNEL_FP_SOURCES := Debug/panic/Panic.c Debug/printf/printf.c
 KERNEL_FP_OBJS := $(KERNEL_FP_SOURCES:%.c=$(KERNEL_BUILD)/%.o)
 
@@ -77,10 +66,6 @@ $(KERNEL_BUILD)/%.o: %.S
 $(KERNEL_BUILD)/libc/I_libc/%.o: $(ROOT_DIR)/libc/I_libc/Source/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
-
-
-
-
 
 $(KERNEL_BUILD)/libc/I_libc/src/math.o: $(ROOT_DIR)/libc/I_libc/Source/src/math.c
 	@mkdir -p $(dir $@)

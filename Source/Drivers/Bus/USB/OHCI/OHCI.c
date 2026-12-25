@@ -6,11 +6,11 @@
 extern const driver_binary_t *g_api;
 
 static volatile uint32_t *g_regs = NULL;
-static ohci_hcca_t *g_hcca = NULL;      
+static ohci_hcca_t *g_hcca = NULL;
 static uint64_t     g_hcca_phys = 0;
-static ohci_ed_t   *g_ed_ctrl = NULL;   
-static ohci_ed_t   *g_ed_bulk = NULL;   
-static ohci_td_t   *g_td_pool = NULL;   
+static ohci_ed_t   *g_ed_ctrl = NULL;
+static ohci_ed_t   *g_ed_bulk = NULL;
+static ohci_td_t   *g_td_pool = NULL;
 static uint64_t     g_ed_phys = 0;
 static bool         g_ready = false;
 

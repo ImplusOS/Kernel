@@ -14,11 +14,9 @@
 #define IPV4_VERSION 4u
 #define IPV4_DEFAULT_TTL 64u
 #define IPV4_MAX_HANDLERS 16u
-#define IPV4_LOOPBACK_ADDR 0x7F000001u       
- 
-#define IPV4_LOOP_MAX_PAYLOAD (1500u - IPV4_HEADER_BYTES_MIN)
- 
+#define IPV4_LOOPBACK_ADDR 0x7F000001u
 
+#define IPV4_LOOP_MAX_PAYLOAD (1500u - IPV4_HEADER_BYTES_MIN)
 
 #define IPV4_LOOP_MAX_QUEUED 2048u
 
@@ -147,8 +145,6 @@ static void ipv4_on_ethernet(const uint8_t src_mac[6],
     uint32_t src_ip = read_be32(payload + 12u);
     uint32_t dst_ip = read_be32(payload + 16u);
 
-     
-
     if ((src_ip >> 24) == 127u || !ipv4_is_local_destination(dst_ip)) {
         return;
     }
@@ -157,7 +153,6 @@ static void ipv4_on_ethernet(const uint8_t src_mac[6],
                   (uint16_t)(total_len - header_bytes));
 }
 
- 
 static void ipv4_dispatch(uint32_t src_ip, uint32_t dst_ip, uint8_t protocol,
                           const uint8_t *l4_payload, uint16_t l4_len)
 {
@@ -205,10 +200,6 @@ void ipv4_set_address(uint32_t local_ipv4_addr,
                       uint32_t subnet_mask,
                       uint32_t gateway_ipv4_addr)
 {
-     
-
-
-
 
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_ipv4_lock);
@@ -265,10 +256,6 @@ uint32_t ipv4_source_for(uint32_t dst_ipv4_addr)
                                          : ipv4_local_address();
 }
 
- 
-
-
-
 static bool ipv4_loopback_queue(uint32_t src_ip, uint32_t dst_ip,
                                 uint8_t protocol, const void *payload,
                                 uint16_t payload_len)
@@ -277,7 +264,6 @@ static bool ipv4_loopback_queue(uint32_t src_ip, uint32_t dst_ip,
         __atomic_load_n(&g_loop_count, __ATOMIC_RELAXED) >= IPV4_LOOP_MAX_QUEUED) {
         return false;
     }
-     
 
     ipv4_loop_packet_t *p = malloc(sizeof(*p) + payload_len);
     if (p == NULL) {
@@ -313,8 +299,6 @@ bool ipv4_loopback_pending(void)
 
 void ipv4_loopback_deliver(void)
 {
-     
-
 
     for (uint32_t n = 0; n < IPV4_LOOP_MAX_QUEUED; ++n) {
         uint64_t irq_flags = irq_save_disable();
@@ -414,9 +398,6 @@ bool ipv4_send_from(uint64_t src_ipv4_addr,
 
     spinlock_unlock(&g_ipv4_lock);
     irq_restore(irq_flags);
-
-     
-
 
     uint32_t src_ip = local_ip;
     if (src_ipv4_addr != IPV4_SRC_LOCAL) {

@@ -51,7 +51,7 @@ uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
         lo->ipv4 = 0x7F000001u;
         lo->mask = 0xFF000000u;
         lo->scope = RT_SCOPE_HOST;
-        lo->operstate = IF_OPER_UNKNOWN;  
+        lo->operstate = IF_OPER_UNKNOWN;
     }
     if (n < cap && ethernet_is_ready()) {
         linux_netif_t *e = &out[n++];
@@ -72,22 +72,10 @@ uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
     return n;
 }
 
- 
- 
- 
-
 static uint32_t bswap32(uint32_t v)
 {
     return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
 }
-
- 
-
-
-
-
-
-
 
 static uint32_t netif_proc_route(char *buf, uint32_t cap)
 {
@@ -148,10 +136,6 @@ static uint8_t prefix_len(uint32_t mask)
     return n;
 }
 
- 
- 
- 
-
 #define SIOCGIFNAME    0x8910u
 #define SIOCGIFCONF    0x8912u
 #define SIOCGIFFLAGS   0x8913u
@@ -163,8 +147,6 @@ static uint8_t prefix_len(uint32_t mask)
 #define SIOCGIFINDEX   0x8933u
 #define SIOCGIFTXQLEN  0x8942u
 
- 
-
 #define IFREQ_IO_SIZE 32u
 
 static bool abi_i386(void)
@@ -172,17 +154,15 @@ static bool abi_i386(void)
     return process_get_current_abi_mode() == PROCESS_ABI_LINUX_I386;
 }
 
- 
 static void put_sockaddr_in(uint8_t *u, uint32_t addr)
 {
     memset(u, 0, 16);
-    u[0] = 2;  
+    u[0] = 2;
     put_be32(u + 4, addr);
 }
 
 static int64_t netif_ifconf(const linux_netif_t *ifs, uint32_t n, uint64_t arg)
 {
-     
 
     const bool i386 = abi_i386();
     const uint32_t stride = i386 ? 32u : 40u;
@@ -204,7 +184,7 @@ static int64_t netif_ifconf(const linux_netif_t *ifs, uint32_t n, uint64_t arg)
     int32_t used = 0;
     for (uint32_t i = 0; i < n; ++i) {
         if (ifs[i].ipv4 == 0u) {
-            continue;  
+            continue;
         }
         if (buf != 0u) {
             if (room < 0 || (uint32_t)(room - used) < stride) {
@@ -273,7 +253,7 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
         int32_t v32;
         switch (request) {
         case SIOCGIFFLAGS: {
-            const uint16_t f = (uint16_t)e->flags;  
+            const uint16_t f = (uint16_t)e->flags;
             memcpy(u, &f, sizeof(f));
             break;
         }
@@ -295,7 +275,7 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
             memcpy(u + 2, e->mac, sizeof(e->mac));
             break;
         }
-        default:  
+        default:
             if (e->ipv4 == 0u) {
                 *result = LX_EADDRNOTAVAIL;
                 return true;
@@ -309,10 +289,6 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
     *result = copy_to_user((void *)(uintptr_t)arg, ifr, sizeof(ifr)) == 0u ? 0 : LX_EFAULT;
     return true;
 }
-
- 
- 
- 
 
 #define NLMSG_HDRLEN  16u
 #define NLMSG_ERROR   2u
@@ -370,7 +346,6 @@ static uint8_t *nl_reserve(nlbuf_t *b, uint32_t n)
     return p;
 }
 
- 
 static uint32_t nl_begin(nlbuf_t *b, uint16_t type, uint16_t flags,
                          uint32_t seq, uint32_t portid)
 {
@@ -430,7 +405,7 @@ static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t flags,
                     uint32_t seq, uint32_t portid)
 {
     const uint32_t at = nl_begin(b, RTM_NEWLINK, flags, seq, portid);
-    uint8_t *ifi = nl_reserve(b, 16);  
+    uint8_t *ifi = nl_reserve(b, 16);
     if (ifi != NULL) {
         const uint16_t type = e->arphrd;
         const int32_t index = (int32_t)e->index;
@@ -447,7 +422,6 @@ static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t flags,
     static const uint8_t bcast_ether[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     static const uint8_t bcast_none[6] = { 0 };
     nl_attr(b, IFLA_BROADCAST, e->arphrd == ARPHRD_ETHER ? bcast_ether : bcast_none, 6);
-     
 
     static const uint32_t stats[24] = { 0 };
     nl_attr(b, IFLA_STATS, stats, sizeof(stats));
@@ -457,9 +431,9 @@ static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t flags,
 static void nl_addr(nlbuf_t *b, const linux_netif_t *e, uint32_t seq, uint32_t portid)
 {
     const uint32_t at = nl_begin(b, RTM_NEWADDR, NLM_F_MULTI, seq, portid);
-    uint8_t *ifa = nl_reserve(b, 8);  
+    uint8_t *ifa = nl_reserve(b, 8);
     if (ifa != NULL) {
-        ifa[0] = 2;  
+        ifa[0] = 2;
         ifa[1] = prefix_len(e->mask);
         ifa[2] = (uint8_t)IFA_F_PERMANENT;
         ifa[3] = e->scope;
@@ -486,7 +460,6 @@ static void nl_done(nlbuf_t *b, uint32_t seq, uint32_t portid)
     nl_end(b, at);
 }
 
- 
 static void nl_error(nlbuf_t *b, int32_t error, const uint8_t *req_hdr,
                      uint32_t seq, uint32_t portid)
 {
@@ -507,7 +480,7 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
     memcpy(&flags, m + 6, 2);
     memcpy(&seq, m + 8, 4);
     if (type < RTM_NEWLINK) {
-        return;  
+        return;
     }
     linux_netif_t ifs[LINUX_NETIF_MAX];
     const uint32_t n = linux_netif_list(ifs, LINUX_NETIF_MAX);
@@ -539,7 +512,7 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
         return;
     }
     if (type == RTM_GETADDR && dump) {
-         
+
         if (family == 0u   || family == 2u  ) {
             for (uint32_t i = 0; i < n; ++i) {
                 if (ifs[i].ipv4 != 0u) {
@@ -551,7 +524,6 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
         return;
     }
     if ((type & 3u) == 2u && dump) {
-         
 
         nl_done(b, seq, portid);
         return;
@@ -573,7 +545,6 @@ static int64_t netlink_route_request(int32_t fd, uint32_t portid,
         free(reply.buf);
         return LX_ENOMEM;
     }
-     
 
     memcpy(req, data, take);
     uint32_t off = 0;
@@ -613,7 +584,7 @@ int64_t linux_netlink_socket(uint64_t type, uint64_t protocol)
     if (fd < 0) {
         return fd == -23 ? fd : LX_ENOMEM;
     }
-    if ((type & 0x800u) != 0u) {  
+    if ((type & 0x800u) != 0u) {
         (void)unix_socket_set_nonblock((int32_t)fd, 1);
     }
     return fd;

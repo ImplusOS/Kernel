@@ -10,7 +10,6 @@
 #define SPINNER_UPDATE_TICKS 1u
 #define SPINNER_MAX_DRAIN_TICKS 4u
 
-
 #define COLOR_BG       0x000000u
 #define COLOR_TRACK    0x1A1A1Au
 #define COLOR_PRIMARY  0x00A3FFu
@@ -31,7 +30,6 @@ static volatile uint8_t  g_ready = 0;
 static volatile uint32_t g_tick_accum = 0;
 static volatile uint32_t g_pending_ticks = 0;
 static volatile uint32_t g_draw_busy = 0;
- 
 
 static volatile uint8_t  g_pending_erase = 0;
 
@@ -56,9 +54,6 @@ static const uint16_t k_sin_90[91] = {
     32269, 32364, 32448, 32523, 32587, 32642, 32687, 32722, 32747, 32763,
     32768
 };
-
-
-
 
 static int32_t get_sin(uint32_t deg) {
     deg = deg % 360;
@@ -94,7 +89,7 @@ static void flush_backbuffer(void) {
 
 static void fill_circle_fast(int32_t cx, int32_t cy, int32_t r, uint32_t color, uint32_t intensity) {
     if (intensity == 0) return;
-    
+
     int32_t r2 = r * r;
     uint32_t r_comp = (color >> 16) & 0xFF;
     uint32_t g_comp = (color >> 8) & 0xFF;
@@ -103,7 +98,7 @@ static void fill_circle_fast(int32_t cx, int32_t cy, int32_t r, uint32_t color, 
     for (int32_t y = -r; y <= r; y++) {
         int32_t py = cy + y;
         if (py < (int32_t)g_box_y || py >= (int32_t)(g_box_y + g_box_h)) continue;
-        
+
         int32_t y2 = y * y;
         for (int32_t x = -r; x <= r; x++) {
             int32_t d2 = x * x + y2;
@@ -111,11 +106,11 @@ static void fill_circle_fast(int32_t cx, int32_t cy, int32_t r, uint32_t color, 
                 int32_t px = cx + x;
                 if (px >= (int32_t)g_box_x && px < (int32_t)(g_box_x + g_box_w)) {
                     uint32_t alpha = 255;
-                    if (d2 > (r2 * 64) / 100) { 
+                    if (d2 > (r2 * 64) / 100) {
                         alpha = 255 - (255 * (d2 - (r2 * 64) / 100)) / (r2 - (r2 * 64) / 100);
                     }
                     alpha = (alpha * intensity) / 255;
-                    
+
                     uint32_t buf_idx = (py - g_box_y) * g_box_w + (px - g_box_x);
                     if (alpha > 200) {
                         g_spinner_backbuffer[buf_idx] = color;
@@ -140,7 +135,7 @@ static void draw_track_fast(void) {
     for (int32_t y = -(int32_t)r_outer; y <= (int32_t)r_outer; y++) {
         int32_t py = (int32_t)g_center_y + y;
         if (py < (int32_t)g_box_y || py >= (int32_t)(g_box_y + g_box_h)) continue;
-        
+
         int32_t y2 = y * y;
         for (int32_t x = -(int32_t)r_outer; x <= (int32_t)r_outer; x++) {
             int32_t d2 = x * x + y2;
@@ -167,16 +162,16 @@ static void spinner_draw(void) {
     }
     int32_t cr_base = SPINNER_THICKNESS / 2;
 
-    uint32_t step = 120; 
+    uint32_t step = 120;
     for (uint32_t offset = 0; offset <= dist; offset += step) {
         uint32_t a = (g_tail + offset) % 36000;
         uint32_t deg = a / 100;
-        
+
         int32_t px = (int32_t)g_center_x + ((int32_t)g_radius * get_cos(deg)) / 32768;
         int32_t py = (int32_t)g_center_y + ((int32_t)g_radius * get_sin(deg)) / 32768;
-        
+
         uint32_t intensity = (255 * offset) / dist;
-        if (intensity < 40) intensity = 40; 
+        if (intensity < 40) intensity = 40;
 
         uint32_t cr = (cr_base * (128 + (127 * offset) / dist)) / 255;
         if (cr < 2) cr = 2;
@@ -184,7 +179,7 @@ static void spinner_draw(void) {
         uint32_t r_p = (COLOR_PRIMARY >> 16) & 0xFF;
         uint32_t g_p = (COLOR_PRIMARY >> 8) & 0xFF;
         uint32_t b_p = COLOR_PRIMARY & 0xFF;
-        
+
         uint32_t r_s = (COLOR_SECONDARY >> 16) & 0xFF;
         uint32_t g_s = (COLOR_SECONDARY >> 8) & 0xFF;
         uint32_t b_s = COLOR_SECONDARY & 0xFF;
@@ -305,8 +300,6 @@ void load_bar_tick(uint64_t tick) {
 void load_bar_stop(void) {
     if (!g_ready) return;
     g_pending_erase = 1;
-     
-
 
     if (__atomic_exchange_n(&g_draw_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
         g_ready = 0;

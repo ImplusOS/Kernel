@@ -10,13 +10,8 @@ typedef struct {
     void     (*set_handler)(void (*handler)(void));
     void     (*disable_irq)(void);
     void     (*switch_to_local)(void);
-     
-
-
 
     void     (*hires_request)(uint64_t due_ns);
-     
-
 
     uint64_t (*monotonic_ns)(void);
 } timer_hal_t;

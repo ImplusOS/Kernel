@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
-# run.sh -- build and run the kernel-log-ring harness on the build host.
-#
-#   ./Kernel/Source/Debug/serial/Tests/run.sh
-#
-# Compiles the real Serial.c (no copy, no #ifdef TEST) against the minimal
-# stand-ins in stub/, which come first on the include path so they shadow the
-# real headers. Same warning flags the kernel builds with.
+
 set -euo pipefail
 cd "$(dirname "$0")"
 

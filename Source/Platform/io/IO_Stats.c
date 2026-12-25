@@ -1,5 +1,3 @@
- 
-
 #include "IO_Stats.h"
 
 #include "Core/process/ProcessManager.h"
@@ -9,16 +7,13 @@
 #include <stddef.h>
 #include <string.h>
 
- 
-
-
 #define IO_STATS_MAX_DISKS 24u
 
 typedef struct {
-    const void *device;      
+    const void *device;
     uint32_t    unit;
     uint32_t    in_flight;
-    uint64_t    busy_since;  
+    uint64_t    busy_since;
     uint64_t    busy_ns;
     uint64_t    read_ops, write_ops;
     uint64_t    read_bytes, write_bytes;
@@ -27,11 +22,9 @@ typedef struct {
 } io_disk_counters_t;
 
 static io_disk_counters_t g_disks[IO_STATS_MAX_DISKS];
- 
+
 static io_disk_counters_t g_total;
 static spinlock_t         g_io_stats_lock;
-
- 
 
 static io_disk_counters_t *slot_for(const void *device, uint32_t unit, bool create)
 {
@@ -118,7 +111,6 @@ void io_stats_end(const void *device, uint32_t unit, io_stats_token_t token,
     }
 }
 
- 
 static void copy_out(const io_disk_counters_t *d, uint64_t now,
                      system_disk_stats_t *out_stats)
 {
@@ -132,7 +124,6 @@ static void copy_out(const io_disk_counters_t *d, uint64_t now,
         out_stats->errors = d->errors;
         out_stats->in_flight = d->in_flight;
         out_stats->busy_ns = d->busy_ns;
-         
 
         if (d->in_flight > 0u && now >= d->busy_since) {
             out_stats->busy_ns += now - d->busy_since;

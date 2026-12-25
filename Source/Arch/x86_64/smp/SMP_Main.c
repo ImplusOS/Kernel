@@ -38,9 +38,6 @@ typedef struct __attribute__((packed)) {
     uint64_t gdtr_base;
     uint16_t idtr_limit;
     uint64_t idtr_base;
-     
-
-
 
     volatile uint32_t ap_started;
 } smp_shared_t;
@@ -56,38 +53,12 @@ static uint8_t  g_cpu_apic_ids[ACPI_MAX_CPUS];
 static uint32_t g_cpu_apic_count = 0;
 static int32_t  g_current_pid_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 typedef struct {
-    volatile uint64_t cr3;      
+    volatile uint64_t cr3;
     volatile uint64_t vaddr;
-    volatile uint64_t pages;    
+    volatile uint64_t pages;
     volatile uint32_t seq;
 } tlb_request_t;
-
- 
-
-
 
 static volatile uint64_t g_cpu_cr3[OS_CONFIG_SMP_MAX_CPUS];
 
@@ -95,19 +66,9 @@ static tlb_request_t g_tlb_slot[OS_CONFIG_SMP_MAX_CPUS];
 static volatile uint32_t
     g_tlb_seen[OS_CONFIG_SMP_MAX_CPUS][OS_CONFIG_SMP_MAX_CPUS];
 
- 
-
-
 #define TLB_ACK_SPIN_LIMIT 20000000u
 
- 
-
-
 static volatile uint32_t g_tlb_inflight;
-
- 
-
-
 
 extern uint8_t smp_trampoline_start[];
 extern uint8_t smp_trampoline_end[];
@@ -125,18 +86,6 @@ static inline void io_wait(void)
     hal_io_delay();
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
 #define MSR_TSC_AUX 0xC0000103U
 static bool g_cpu_id_rdtscp;
 
@@ -149,14 +98,10 @@ static bool cpu_has_rdtscp(void)
     return (edx & (1u << 27)) != 0u;
 }
 
- 
-
 static volatile bool g_cpu_id_gs;
 
 static void smp_publish_cpu_index(uint32_t cpu_idx)
 {
-     
-
 
     syscall_percpu_bind(cpu_idx);
     if (!cpu_has_rdtscp()) return;
@@ -219,9 +164,6 @@ void ap_entry_c(void)
 
     smp_publish_cpu_index(cpu_idx);
 
-     
-
-
     {
         volatile smp_shared_t *sh =
             (volatile smp_shared_t *)(uintptr_t)SMP_SHARED_PHYS;
@@ -234,17 +176,11 @@ void ap_entry_c(void)
     init_idt_per_cpu();
     syscall_init_per_cpu();
 
-     
     {
         const uint32_t msr = 0xC0000080U;
         uint64_t efer = hal_cpu_read_msr(msr);
         hal_cpu_write_msr(msr, efer | (1ULL << 11));
     }
-
-     
-
-
-
 
     paging_setup_pat();
 
@@ -369,14 +305,6 @@ void smp_init(void)
             __atomic_load_n(&g_cpu_online, __ATOMIC_ACQUIRE) + 1u;
         smp_send_init_sipi_sipi(aid, trampoline_vector);
 
-         
-
-
-
-
-
-
-
         uint32_t consume_timeout = 200;
         while (consume_timeout-- > 0) {
             if (__atomic_load_n(&sh->ap_started, __ATOMIC_ACQUIRE) != 0u) break;
@@ -408,11 +336,6 @@ uint32_t smp_get_possible_cpu_count(void)
 
 uint32_t smp_get_current_cpu_id(void)
 {
-     
-
-
-
-
 
     if (g_cpu_id_gs) {
         uint64_t v;
@@ -448,14 +371,6 @@ void smp_set_current_pid(int32_t pid)
     g_current_pid_per_cpu[cpu] = pid;
 }
 
- 
-
-
-
-
-
-
-
 static void tlb_service_peers(uint32_t me)
 {
     uint32_t count = __atomic_load_n(&g_cpu_online, __ATOMIC_ACQUIRE);
@@ -487,16 +402,15 @@ static void tlb_service_peers(uint32_t me)
     }
 }
 
- 
 static int tlb_ack_outstanding(uint32_t c, uint32_t me, uint32_t seq,
                                uint64_t want)
 {
     if (__atomic_load_n(&g_tlb_seen[c][me], __ATOMIC_ACQUIRE) == seq) {
-        return 0;    
+        return 0;
     }
     if (want != 0u &&
         __atomic_load_n(&g_cpu_cr3[c], __ATOMIC_ACQUIRE) != want) {
-        return 0;    
+        return 0;
     }
     return 1;
 }
@@ -518,7 +432,6 @@ void smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages)
         me = 0;
     }
 
-     
     if (pages == 0u) {
         paging_switch_cr3(paging_get_active_cr3());
     } else {
@@ -533,8 +446,6 @@ void smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages)
     if (online > (uint32_t)OS_CONFIG_SMP_MAX_CPUS) {
         online = (uint32_t)OS_CONFIG_SMP_MAX_CPUS;
     }
-
-     
 
     if (cr3 != 0u) {
         int peers = 0;
@@ -572,7 +483,7 @@ void smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages)
             __atomic_fetch_sub(&g_tlb_inflight, 1u, __ATOMIC_RELAXED);
             return;
         }
-         
+
         tlb_service_peers(me);
         __asm__ volatile("pause" ::: "memory");
     }
@@ -617,8 +528,6 @@ void smp_tlb_shootdown_handler(void)
     tlb_service_peers(me);
     lapic_eoi();
 }
-
- 
 
 void smp_send_vector_ipi(uint32_t cpu, uint8_t vector)
 {

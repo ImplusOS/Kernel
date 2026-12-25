@@ -228,7 +228,7 @@ void hal_io_delay(void)
 
 void hal_cpu_invalidate_caches(void)
 {
-     
+
 }
 
 void hal_arch_switch_stack(uintptr_t sp)
@@ -353,8 +353,6 @@ void hal_cpu_restore_fpu(uint8_t *state)
                      : "x9", "x10", "memory");
 }
 
- 
-
 void hal_cpu_get_id(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx)
 {
     (void)leaf;
@@ -367,17 +365,10 @@ void hal_cpu_get_id(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *eb
 
 bool hal_cpu_random_u64(uint64_t *value_out)
 {
-     
-
-
-
 
     (void)value_out;
     return false;
 }
-
- 
-
 
 void __clear_cache(void *begin, void *end);
 void __clear_cache(void *begin, void *end)

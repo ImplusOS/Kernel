@@ -6,14 +6,6 @@
 static volatile uint32_t g_poll_pending = 0;
 static const driver_nic_t *g_active_driver = NULL;
 
- 
-
-
-
-
-
-
-
 static const driver_nic_t *nic_wifi_driver(void)
 {
     if (g_active_driver != NULL && g_active_driver->wifi_get_status != NULL) {
@@ -37,16 +29,6 @@ bool nic_init(void)
     if (g_active_driver != NULL) {
         return true;
     }
-
-     
-
-
-
-
-
-
-
-
 
     for (uint32_t pass = 0u; pass < 2u; ++pass) {
         for (uint32_t i = 0;; ++i) {
@@ -109,9 +91,6 @@ void nic_poll(void)
     if (g_active_driver != NULL && g_active_driver->poll != NULL) {
         g_active_driver->poll();
     }
-     
-
-
 
     const driver_nic_t *wifi = nic_wifi_driver();
     if (wifi != NULL && wifi != g_active_driver && wifi->poll != NULL) {

@@ -51,12 +51,8 @@ static arm64_timer_counter_source_t g_delay_counter_source = ARM64_TIMER_COUNTER
 static uint64_t g_counter_base_count = 0;
 static uint64_t g_counter_base_ticks = 0;
 static volatile uint32_t g_irq_enabled = 0;
- 
+
 static uint64_t g_ns_base_count = 0;
- 
-
-
-
 
 static uint64_t g_next_due[OS_CONFIG_SMP_MAX_CPUS];
 
@@ -303,10 +299,6 @@ static void timer_counter_delay_ms(uint32_t ms)
     }
 }
 
- 
-
-
-
 static void timer_rearm_tick(uint32_t cpu)
 {
     const uint64_t interval = (uint64_t)g_interval_count;
@@ -339,9 +331,6 @@ static void generic_timer_irq_handler(void)
 
     const uint32_t cpu = smp_get_current_cpu_id();
     timer_rearm_tick(cpu);
-     
-
-
 
     if (cpu == 0u) {
         g_ticks = timer_counter_ticks_since_base();
@@ -351,9 +340,6 @@ static void generic_timer_irq_handler(void)
         g_timer_callback();
     }
 }
-
- 
-
 
 void generic_timer_ap_init(void)
 {
@@ -406,12 +392,9 @@ static void generic_timer_init(uint32_t hz)
 
 static uint64_t generic_timer_get_ticks(void)
 {
-     
 
     return timer_counter_ticks_since_base();
 }
-
- 
 
 static uint64_t generic_timer_monotonic_ns(void)
 {
@@ -443,7 +426,6 @@ static void generic_timer_disable_irq(void)
     if (g_tick_bank != NULL) {
         arm64_gic_mask_irq(g_tick_bank->irq);
         g_tick_bank->write_ctl(CNT_CTL_IMASK);
-         
 
         g_irq_enabled = 0u;
     }

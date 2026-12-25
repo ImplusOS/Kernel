@@ -9,28 +9,6 @@
 #include "Arch/arm64/interrupt/GIC.h"
 #endif
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 typedef struct {
     const char *description;
 } platform_builtin_driver_ops_t;

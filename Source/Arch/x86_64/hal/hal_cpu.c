@@ -122,12 +122,9 @@ bool hal_cpu_random_u64(uint64_t *value_out)
         return false;
     }
     hal_cpu_get_id(1u, 0u, NULL, NULL, &ecx, NULL);
-    if ((ecx & (1u << 30u)) == 0u) {  
+    if ((ecx & (1u << 30u)) == 0u) {
         return false;
     }
-
-     
-
 
     for (uint32_t attempt = 0u; attempt < 10u; ++attempt) {
         uint64_t value = 0u;

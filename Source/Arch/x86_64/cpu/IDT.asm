@@ -108,9 +108,6 @@ isr_irq0:
     mov rdi, 32
     call irq_handler
 
-
-
-
     test qword [rsp + 16 * 8], 3
     jz .irq0_no_preempt
     mov rdi, rsp
@@ -139,14 +136,6 @@ isr_driver_%1:
     DRIVER_ISR driver_vector
 %assign driver_vector driver_vector + 1
 %endrep
-
-
-
-
-
-
-
-
 
 %macro EXC_NOERR 1
 isr_exc_%1:
@@ -180,8 +169,6 @@ isr_exc_common:
     SWAPGS_IF_USER_ENTER 24
     SAVE_REGS
 
-
-
     mov rdi, rsp
     mov rsi, [rsp + 15 * 8]
     lea rdx, [rsp + 16 * 8]
@@ -190,8 +177,6 @@ isr_exc_common:
     SWAPGS_IF_USER_EXIT 24
     add rsp, 16
     iretq
-
-
 
 isr_resched:
     SWAPGS_IF_USER_ENTER 8
@@ -279,9 +264,6 @@ isr_general_protection:
     SAVE_REGS
     sub rsp, 8
 
-
-
-
     mov rdi, rsp
     add rdi, 8
     mov rsi, [rsp + 16 * 8]
@@ -289,7 +271,6 @@ isr_general_protection:
     lea rcx, [rsp + 16 * 8]
     mov r8, rbp
     call general_protection_fault_handler
-
 
     add rsp, 8
     RESTORE_REGS

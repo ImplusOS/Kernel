@@ -1,7 +1,6 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
- 
 
 typedef struct { uint64_t internal_id; uint32_t size; void *driver_data;
                  void *fs_driver; } vfs_file_t;

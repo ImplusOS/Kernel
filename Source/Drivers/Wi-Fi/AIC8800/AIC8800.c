@@ -1,48 +1,6 @@
 #include "AIC8800.h"
 #include "AIC8800_Wpa.h"
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- 
-
 #define AIC_USB_VENDOR_ID_AIC       0xA69Cu
 #define AIC_USB_VENDOR_ID_AIC_V2    0x368Bu
 #define AIC_USB_VENDOR_ID_TP        0x2357u
@@ -51,30 +9,16 @@
 #define AIC_USB_PID_LOADER_D40      0x8D40u
 #define AIC_USB_IFACE_CLASS_VENDOR  0xFFu
 
- 
-
-
- 
-
-
 #define AIC_RX_SYNC_TIMEOUT_MS      2u
 
- 
 #define AIC_CMD_WAIT_SLEEP_MS       1u
 
- 
-
 #define AIC_RX_MAX_SUBPKTS          64u
-
- 
 
 #define AIC_DMA_BOUNDARY            0x10000u
 
 aic_state_t g_aic;
 const driver_binary_t *g_aic_api = NULL;
-
- 
-
 
 static uint8_t g_rx_buf[AIC_RX_BUF_MAX];
 static uint8_t g_rx_data_buf[AIC_RX_BUF_MAX];
@@ -82,8 +26,6 @@ static uint8_t g_rx_carry[AIC_RX_CARRY_MAX];
 static uint8_t g_rx_data_carry[AIC_RX_CARRY_MAX];
 
 static volatile int g_aic_lock;
-
- 
 
 bool aic_lock_try(void)
 {
@@ -95,8 +37,6 @@ void aic_unlock(void)
     __sync_lock_release(&g_aic_lock);
 }
 
- 
-
 uint64_t aic_now_ticks(void)
 {
     if (g_aic_api == NULL || g_aic_api->timer_ticks == NULL) {
@@ -104,9 +44,6 @@ uint64_t aic_now_ticks(void)
     }
     return g_aic_api->timer_ticks();
 }
-
- 
-
 
 uint32_t aic_ms_since(uint64_t since_ticks, uint32_t fallback)
 {
@@ -120,7 +57,7 @@ uint32_t aic_ms_since(uint64_t since_ticks, uint32_t fallback)
     }
     uint64_t now = g_aic_api->timer_ticks();
     uint64_t delta = (now >= since_ticks) ? (now - since_ticks) : 0u;
-     
+
     if (delta > 0x00000000FFFFFFFFu) {
         return fallback;
     }
@@ -134,8 +71,6 @@ void aic_msleep(uint32_t ms)
     }
 }
 
- 
-
 static bool aic_usb_bulk_to(uint8_t endpoint, uint16_t mps, uint8_t pid,
                             void *data, uint32_t length, uint32_t timeout_ms);
 
@@ -147,30 +82,16 @@ bool aic_usb_bulk(uint8_t endpoint, uint16_t mps, uint8_t pid,
                                                    : AIC_CMD_TIMEOUT_MS);
 }
 
- 
-
-
-
-
-
 static bool aic_usb_bulk_to(uint8_t endpoint, uint16_t mps, uint8_t pid,
                             void *data, uint32_t length, uint32_t timeout_ms)
 {
     if (!g_aic.attached || g_aic.submit_bulk_timeout == NULL) {
-         
-
 
         return false;
     }
     return g_aic.submit_bulk_timeout(g_aic.addr, endpoint, mps, pid,
                                      data, length, timeout_ms);
 }
-
- 
-
- 
-
-
 
 bool aic_cmd_nowait(uint16_t msg_id, uint16_t dest_id,
                     const void *param, uint16_t param_len)
@@ -201,8 +122,6 @@ bool aic_cmd_nowait(uint16_t msg_id, uint16_t dest_id,
                         tx, (uint32_t)param_len + 16u);
 }
 
- 
-
 static bool aic_rx_service_pipe(aic_rx_pipe_t *pipe, uint32_t timeout_ms);
 
 static void aic_handle_cfg_rsp(const uint8_t *payload, uint16_t payload_len)
@@ -217,7 +136,6 @@ static void aic_handle_cfg_rsp(const uint8_t *payload, uint16_t payload_len)
     id = aic_rd16(payload + 0u);
     param_len = aic_rd16(payload + 6u);
     if ((uint32_t)AIC_IPC_E2A_MSG_HDR_LEN + param_len > payload_len) {
-         
 
         return;
     }
@@ -237,9 +155,6 @@ static void aic_handle_cfg_rsp(const uint8_t *payload, uint16_t payload_len)
         return;
     }
 
-     
-
-
     switch (id) {
     case AIC_SCANU_RESULT_IND:
         aic_handle_scan_result(param, param_len);
@@ -258,8 +173,6 @@ static void aic_handle_cfg_rsp(const uint8_t *payload, uint16_t payload_len)
     }
 }
 
- 
-
 static void aic_handle_rx_packet(const uint8_t *pkt, uint32_t pkt_total_len)
 {
     uint8_t type = (uint8_t)(pkt[2] & 0x7Fu);
@@ -272,24 +185,22 @@ static void aic_handle_rx_packet(const uint8_t *pkt, uint32_t pkt_total_len)
         if (type == AIC_USB_TYPE_CFG_CMD_RSP) {
             aic_handle_cfg_rsp(pkt + AIC_USB_HDR_LEN, payload_len);
         }
-         
 
         return;
     }
     aic_rx_data_packet(pkt, pkt_total_len);
 }
 
- 
 static uint32_t aic_rx_packet_size(const uint8_t *hdr)
 {
     uint16_t pkt_len = aic_rd16(hdr);
     uint8_t type = hdr[2];
 
     if ((type & AIC_USB_TYPE_CFG) != 0u) {
-         
+
         return ((uint32_t)pkt_len + 4u + 3u) & ~3u;
     }
-     
+
     return (uint32_t)pkt_len + (uint32_t)AIC_RX_HWHRD_LEN;
 }
 
@@ -299,29 +210,17 @@ static void aic_rx_carry_reset(aic_rx_pipe_t *pipe)
     pipe->carry_need = 0u;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
 static uint32_t aic_rx_consume(aic_rx_pipe_t *pipe, const uint8_t *buf,
                                uint32_t buf_len)
 {
     uint32_t pos = 0u;
     uint32_t subpkts = 0u;
 
-     
     if (pipe->carry_len != 0u) {
         uint32_t take;
 
         if (pipe->carry_need == 0u) {
-             
+
             take = AIC_USB_HDR_LEN - pipe->carry_len;
             if (take > buf_len) {
                 take = buf_len;
@@ -336,7 +235,7 @@ static uint32_t aic_rx_consume(aic_rx_pipe_t *pipe, const uint8_t *buf,
             if (aic_rd16(pipe->carry) == 0u ||
                 pipe->carry_need > AIC_RX_CARRY_MAX) {
                 aic_rx_carry_reset(pipe);
-                return pos;  
+                return pos;
             }
         }
         take = pipe->carry_need - pipe->carry_len;
@@ -347,19 +246,17 @@ static uint32_t aic_rx_consume(aic_rx_pipe_t *pipe, const uint8_t *buf,
         pipe->carry_len += take;
         pos += take;
         if (pipe->carry_len < pipe->carry_need) {
-            return pos;  
+            return pos;
         }
         aic_handle_rx_packet(pipe->carry, pipe->carry_need);
         aic_rx_carry_reset(pipe);
     }
 
-     
     while (pos < buf_len && subpkts < AIC_RX_MAX_SUBPKTS) {
         uint32_t left = buf_len - pos;
         uint32_t chunk;
 
         if (left < AIC_USB_HDR_LEN) {
-             
 
             bool any = false;
             for (uint32_t i = 0u; i < left; ++i) {
@@ -374,7 +271,7 @@ static uint32_t aic_rx_consume(aic_rx_pipe_t *pipe, const uint8_t *buf,
             break;
         }
         if (aic_rd16(buf + pos) == 0u) {
-            break;  
+            break;
         }
         chunk = aic_rx_packet_size(buf + pos);
         if (chunk > left) {
@@ -405,20 +302,6 @@ static bool aic_rx_submit_async(aic_rx_pipe_t *pipe)
                                  (uint16_t)AIC_RX_BUF_MAX);
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
 static bool aic_rx_service_pipe(aic_rx_pipe_t *pipe, uint32_t timeout_ms)
 {
     bool got = false;
@@ -428,7 +311,7 @@ static bool aic_rx_service_pipe(aic_rx_pipe_t *pipe, uint32_t timeout_ms)
         return false;
     }
     if (g_aic.rx_busy) {
-        return false;  
+        return false;
     }
     g_aic.rx_busy = true;
 
@@ -439,13 +322,10 @@ static bool aic_rx_service_pipe(aic_rx_pipe_t *pipe, uint32_t timeout_ms)
                 uint32_t used;
                 pipe->pending = false;
                 used = aic_rx_consume(pipe, pipe->dma, AIC_RX_BUF_MAX);
-                 
-
 
                 aic_memset(pipe->dma, 0u, used);
                 got = true;
             } else if (ev < 0) {
-                 
 
                 pipe->pending = false;
                 aic_rx_carry_reset(pipe);
@@ -461,15 +341,11 @@ static bool aic_rx_service_pipe(aic_rx_pipe_t *pipe, uint32_t timeout_ms)
         }
         if (pipe->pending) {
             g_aic.rx_busy = false;
-            return false;  
+            return false;
         }
-         
 
         pipe->use_async = false;
     }
-
-     
-
 
     if (aic_usb_bulk_to(pipe->ep, pipe->mps, AIC_USB_PID_IN,
                         pipe->sync_buf, AIC_RX_BUF_MAX, timeout_ms)) {
@@ -477,16 +353,12 @@ static bool aic_rx_service_pipe(aic_rx_pipe_t *pipe, uint32_t timeout_ms)
         aic_memset(pipe->sync_buf, 0u, used);
         got = true;
     }
-     
 
     pipe->ring_ready = true;
 
     g_aic.rx_busy = false;
     return got;
 }
-
- 
-
 
 static bool aic_rx_pipe_alloc_dma(aic_rx_pipe_t *pipe)
 {
@@ -496,7 +368,7 @@ static bool aic_rx_pipe_alloc_dma(aic_rx_pipe_t *pipe)
     uint64_t off = 0u;
 
     if (g_aic_api->mem.dma_alloc_ex != NULL) {
-        size = 0x8000u;  
+        size = 0x8000u;
         base = (uint8_t *)g_aic_api->mem.dma_alloc_ex(size, size, 0u, &phys);
     } else {
         size = 2u * AIC_RX_BUF_MAX;
@@ -510,7 +382,6 @@ static bool aic_rx_pipe_alloc_dma(aic_rx_pipe_t *pipe)
     }
     if ((phys / AIC_DMA_BOUNDARY) !=
         ((phys + AIC_RX_BUF_MAX - 1u) / AIC_DMA_BOUNDARY)) {
-         
 
         off = AIC_DMA_BOUNDARY - (phys % AIC_DMA_BOUNDARY);
         if (off + AIC_RX_BUF_MAX > size) {
@@ -524,14 +395,10 @@ static bool aic_rx_pipe_alloc_dma(aic_rx_pipe_t *pipe)
     pipe->dma_base_size = size;
     pipe->dma = base + off;
     pipe->dma_phys = phys + off;
-     
+
     aic_memset(pipe->dma, 0u, AIC_RX_BUF_MAX);
     return true;
 }
-
- 
-
-
 
 static void aic_rx_pipe_enable_async(aic_rx_pipe_t *pipe)
 {
@@ -543,7 +410,6 @@ static void aic_rx_pipe_enable_async(aic_rx_pipe_t *pipe)
         return;
     }
     if (!pipe->ring_ready) {
-         
 
         (void)aic_rx_service_pipe(pipe, AIC_RX_SYNC_TIMEOUT_MS);
         if (!pipe->ring_ready) {
@@ -567,10 +433,6 @@ static void aic_rx_enable_async(void)
 
 static void aic_rx_pipe_free_dma(aic_rx_pipe_t *pipe)
 {
-     
-
-
-
 
     bool armed = pipe->pending;
     if (armed && g_aic.check_in_event != NULL && g_aic.attached &&
@@ -607,7 +469,6 @@ bool aic_cmd(uint16_t msg_id, uint16_t expect_cfm_id, uint16_t dest_id,
     if (expect_cfm_id == 0u || timeout_ms == 0u) {
         return aic_cmd_nowait(msg_id, dest_id, param, param_len);
     }
-     
 
     if (!g_aic.attached || g_aic.rx_busy || g_aic.cmd_busy) {
         return false;
@@ -628,15 +489,11 @@ bool aic_cmd(uint16_t msg_id, uint16_t expect_cfm_id, uint16_t dest_id,
             if (elapsed >= timeout_ms) {
                 break;
             }
-             
-
-
 
             (void)aic_rx_service_pipe(&g_aic.rx_cfg, timeout_ms - elapsed);
             if (g_aic.cfm_received) {
                 break;
             }
-             
 
             if (g_aic.ready && g_aic.rx_data.present) {
                 (void)aic_rx_service_pipe(&g_aic.rx_data,
@@ -668,25 +525,19 @@ void aic_pump(uint32_t max_transfers)
         bool got_data = aic_rx_service_pipe(&g_aic.rx_data,
                                             AIC_RX_SYNC_TIMEOUT_MS);
         if (!got_cfg && !got_data) {
-            break;  
+            break;
         }
     }
 }
-
- 
-
- 
-
-
 
 static bool aic_is_fdrv_identity(uint16_t vid, uint16_t pid)
 {
     if (vid == AIC_USB_VENDOR_ID_AIC || vid == AIC_USB_VENDOR_ID_AIC_V2) {
         switch (pid) {
-        case 0x8D81u:  
-        case 0x8D41u:  
-        case 0x8D83u: case 0x8D84u: case 0x8D85u: case 0x8D86u:  
-        case 0x8D88u:  
+        case 0x8D81u:
+        case 0x8D41u:
+        case 0x8D83u: case 0x8D84u: case 0x8D85u: case 0x8D86u:
+        case 0x8D88u:
         case 0x8D89u: case 0x8D8Au: case 0x8D8Bu: case 0x8D8Cu: case 0x8D8Du:
             return true;
         default:
@@ -708,15 +559,6 @@ static bool aic_is_loader_identity(uint16_t vid, uint16_t pid)
            (pid == AIC_USB_PID_LOADER || pid == AIC_USB_PID_LOADER_D40);
 }
 
- 
-
-
-
-
-
-
-
-
 static uint8_t g_boot_mac[6];
 static bool g_boot_mac_valid;
 
@@ -736,7 +578,7 @@ static void aic_make_local_mac(uint8_t mac[6])
             seed ^= seed << 17;
             g_boot_mac[i] = (uint8_t)(seed >> 24);
         }
-         
+
         g_boot_mac[0] = (uint8_t)((g_boot_mac[0] & 0xFCu) | 0x02u);
         g_boot_mac_valid = true;
     }
@@ -758,31 +600,20 @@ static bool aic_probe(const bus_device_t *dev)
     } else if (aic_is_fdrv_identity(dev->vendor_id, dev->device_id)) {
         stage = AIC_STAGE_FDRV;
     } else {
-        return false;  
+        return false;
     }
 
     ctx = (const usb_device_context_t *)dev->bus_context;
     if (ctx->ep_in == 0u || ctx->ep_out == 0u ||
         ctx->submit_bulk_timeout == NULL) {
-         
-
 
         return false;
     }
-
-     
-
 
     if (dev->subclass != AIC_USB_IFACE_CLASS_VENDOR ||
         dev->protocol != AIC_USB_IFACE_CLASS_VENDOR) {
         return false;
     }
-
-     
-
-
-
-
 
     uint8_t  first_in = (ctx->ep_in_data != 0u) ? ctx->ep_in_data : ctx->ep_in;
     uint16_t first_in_mps = (ctx->ep_in_data != 0u) ? ctx->ep_in_data_mps
@@ -819,13 +650,7 @@ static bool aic_probe(const bus_device_t *dev)
         first_out_mps = 512u;
     }
 
-     
-
-
     if (g_aic.attached && ctx->addr == g_aic.addr && stage == g_aic.stage) {
-         
-
-
 
         bool probe_has_data_pair =
             (stage == AIC_STAGE_FDRV) && (first_in != cfg_in);
@@ -833,9 +658,6 @@ static bool aic_probe(const bus_device_t *dev)
             return false;
         }
     }
-
-     
-
 
     locked = false;
     for (uint32_t spins = 0u; spins < 5000u; ++spins) {
@@ -849,16 +671,13 @@ static bool aic_probe(const bus_device_t *dev)
         return false;
     }
 
-     
-
-
     aic_rx_free_dma();
     aic_fw_reset();
     aic_wpa_stop();
 
     driver_nic_rx_callback_t keep_cb = g_aic.rx_callback;
     aic_memset(&g_aic, 0u, sizeof(g_aic));
-    g_aic.rx_callback = keep_cb;  
+    g_aic.rx_callback = keep_cb;
     g_aic.attached = true;
     g_aic.pid = dev->device_id;
     g_aic.addr = ctx->addr;
@@ -912,12 +731,6 @@ static void aic_remove(const bus_device_t *dev)
     aic_unlock();
 }
 
- 
-
- 
-
-
-
 static void aic_steady_tick(void)
 {
     aic_rx_enable_async();
@@ -925,8 +738,6 @@ static void aic_steady_tick(void)
     aic_conn_tick();
     aic_wpa_tick();
 }
-
- 
 
 void aic_tick(void)
 {
@@ -936,7 +747,6 @@ void aic_tick(void)
 
     switch (g_aic.stage) {
     case AIC_STAGE_LOADER:
-         
 
         aic_fw_step();
         break;
@@ -952,23 +762,14 @@ void aic_tick(void)
     }
 }
 
- 
-
 static bool aic_nic_init(void)
 {
-     
-
-
 
     return g_aic.attached;
 }
 
 static bool aic_nic_is_ready(void)
 {
-     
-
-
-
 
     return g_aic.attached && g_aic.conn == AIC_CONN_ASSOCIATED;
 }
@@ -996,14 +797,12 @@ static bool aic_nic_send_frame(const uint8_t *frame, uint16_t frame_len)
     if (frame == NULL || frame_len == 0u) {
         return false;
     }
-     
-
 
     if (!g_aic.ready || g_aic.conn != AIC_CONN_ASSOCIATED) {
         return false;
     }
     if (!aic_lock_try()) {
-        return false;  
+        return false;
     }
     ok = aic_tx_eth(frame, frame_len);
     aic_unlock();
@@ -1012,25 +811,13 @@ static bool aic_nic_send_frame(const uint8_t *frame, uint16_t frame_len)
 
 static void aic_nic_poll(void)
 {
-     
-
-
-
-
-
-
-
-
-
-
-
 
     if (!g_aic.attached) {
         return;
     }
     if (!g_aic.ready && aic_ms_since(g_aic.last_bring_poll, AIC_BRING_POLL_MS) <
                             AIC_BRING_POLL_MS) {
-        return;  
+        return;
     }
     if (!aic_lock_try()) {
         return;
@@ -1048,11 +835,6 @@ static void aic_nic_set_rx_callback(driver_nic_rx_callback_t cb)
 {
     g_aic.rx_callback = cb;
 }
-
- 
-
-
-
 
 static bool aic_lock_wait(uint32_t max_ms)
 {
@@ -1081,7 +863,6 @@ static uint32_t aic_wifi_get_scan_results(driver_wifi_scan_result_t *out,
                                           uint32_t max_count)
 {
     uint32_t n;
-     
 
     if (!aic_lock_wait(AIC_RESULTS_LOCK_WAIT_MS)) {
         return 0u;
@@ -1161,10 +942,6 @@ static void aic_wifi_get_status(driver_wifi_status_t *out_status)
     aic_memcpy(out_status->ssid, g_aic.ssid, sizeof(out_status->ssid));
     aic_memcpy(out_status->mac, g_aic.mac, 6u);
 
-     
-
-
-
     if (out_status->state == (uint32_t)DRIVER_WIFI_STATE_FIRMWARE_FAILED) {
         const char *why = (g_aic.stage == AIC_STAGE_LOADER)
                               ? g_aic.fw_last_error
@@ -1176,12 +953,6 @@ static void aic_wifi_get_status(driver_wifi_status_t *out_status)
         }
     }
 }
-
- 
-
- 
-
-
 
 static const driver_bus_match_t g_aic_bus_matches[] = {
     {

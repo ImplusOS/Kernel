@@ -36,45 +36,22 @@ typedef struct fat32_file {
     char     name[FAT32_NAME_MAX];
     uint32_t cached_cluster_index;
     uint32_t cached_cluster_value;
-     
-
-
-
-
-
 
     uint32_t run_clusters;
     uint32_t hint_index;
     uint32_t hint_cluster;
     uint32_t chain_gen;
-     
+
     uint16_t crt_time;
     uint16_t crt_date;
     uint16_t wrt_time;
     uint16_t wrt_date;
     uint16_t acc_date;
     uint8_t  crt_tenth;
-     
-
-
 
     uint8_t  registered;
-     
-
-
-
-
 
     uint8_t  orphan;
-     
-
-
-
-
-
-
-
-
 
     uint64_t ident;
     struct fat32_file *open_prev;
@@ -101,38 +78,16 @@ bool     fat32_truncate(FAT32_FILE *file, uint32_t new_size);
 
 bool     fat32_creat(const char *path);
 bool     fat32_mkdir(const char *path);
- 
+
 bool     fat32_unlink(const char *path);
-
- 
-
-
-
 
 int32_t  fat32_rename(const char *old_path, const char *new_path);
 bool     fat32_get_space(uint64_t *total_bytes, uint64_t *free_bytes);
-
- 
-
-
-
-
-
-
-
-
-
 
 #define FAT32_SYMLINK_TARGET_MAX 1024u
 #define FAT32_SYMLINK_FILE_SIZE  1067u
 bool     fat32_symlink(const char *target, const char *linkpath);
 int32_t  fat32_readlink(const char *path, char *buf, uint32_t size);
-
- 
-
-
-
-
 
 void     fat32_handle_register(FAT32_FILE *file);
 bool     fat32_handle_release(FAT32_FILE *file);
@@ -152,7 +107,3 @@ typedef struct {
 } fat32_cache_t;
 
 extern fat32_cache_t g_cluster_cache;
-
- 
-
-

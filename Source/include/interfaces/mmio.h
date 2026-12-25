@@ -2,22 +2,6 @@
 
 #include <stdint.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 static inline uint8_t mmio_read8(const volatile void *addr)
 {
 #if defined(__aarch64__)

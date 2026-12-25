@@ -12,23 +12,15 @@
 #include <stdlib.h>
 #include <string.h>
 
- 
-
 #define UNIX_SOCK_FD_MAX 64
- 
+
 #define UNIX_SOCK_MSG_MAX 128
- 
-
-
-
-
-
 
 #define UNIX_CMSG_MAX_BYTES 4096u
 #define UNIX_IOV_MAX 16u
 #define FILE_O_RDWR_FLAG 0x0002u
 #define SCM_CREDENTIALS 2
- 
+
 #define UNIX_CMSG_ALIGN(n) (((n) + 7u) & ~7u)
 
 struct _kernel_cmsghdr {
@@ -38,52 +30,15 @@ struct _kernel_cmsghdr {
     int32_t cmsg_type;
 };
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- 
-
-
-
-
-
-
-
-
-
-
-
 enum { USOCK_PASS_SHM = 1, USOCK_PASS_UNIX = 2, USOCK_PASS_FILE = 3,
        USOCK_PASS_INET = 4 };
 struct usock_passed {
     uint8_t kind;
     int32_t h;
-     
-
-
 
     uint32_t status_flags;
-     
-
-
-
-
 
     uint32_t seals;
-     
 
     uint32_t at;
 };
@@ -92,80 +47,45 @@ typedef struct {
     uint8_t used;
     uint8_t listening;
     uint8_t connected;
-     
-
 
     uint8_t nonblock;
-     
-
-
-
 
     uint8_t passcred;
-     
-
-
 
     int32_t last_sender_pid;
-     
 
     int32_t owner_pid;
     uint8_t refs[OS_CONFIG_PROCESS_MAX_COUNT];
-     
-
 
     uint16_t inflight;
-     
-
-
 
     uint8_t seqpacket;
-     
 
     uint8_t dying;
-     
-
 
     uint8_t netlink;
     uint32_t nl_portid;
     uint32_t nl_groups;
-     
-
-
-
 
     uint8_t embryo;
     int32_t listener_fd;
-    uint32_t backlog_seq;       
-     
+    uint32_t backlog_seq;
+
     uint32_t backlog_count, backlog_next;
-     
 
     uint8_t low_only;
-     
-
 
     int32_t peer_fd;
     char path[UNIX_SOCK_PATH_MAX];
-    uint8_t *buf;           
+    uint8_t *buf;
     uint32_t buf_head, buf_tail;
     struct { uint32_t len; uint16_t nfds; } msgs[UNIX_SOCK_MSG_MAX];
     uint32_t msg_head, msg_tail;
-     
-
-
-
-
-
-
-
-
 
     uint32_t rx_seq;
-     
 
     uint32_t in_pos, out_pos;
-     
+
     struct usock_passed fd_queue[UNIX_SOCK_FD_MAX];
     uint32_t fds_head, fds_tail;
     spinlock_t lock;
@@ -175,17 +95,6 @@ static unix_sock_t g_usocks[UNIX_SOCK_MAX];
 static int g_usock_init_done = 0;
 static int64_t (*g_netlink_handler)(int32_t fd, uint32_t portid,
                                     const uint8_t *data, uint64_t len);
-
- 
-
-
-
-
-
-
-
-
-
 
 static spinlock_t g_usock_table_lock;
 
@@ -221,8 +130,6 @@ static int usock_owner_test(const unix_sock_t *s, int32_t pid) {
     return s->refs[pid] != 0u;
 }
 
- 
-
 static int usock_alive(const unix_sock_t *s) {
     if (s->inflight != 0u || s->embryo) return 1;
     for (uint32_t i = 0; i < OS_CONFIG_PROCESS_MAX_COUNT; ++i) {
@@ -231,7 +138,6 @@ static int usock_alive(const unix_sock_t *s) {
     return 0;
 }
 
- 
 static int32_t usock_slot_fd(int slot) {
     return slot < UNIX_SOCK_LOW_MAX
                ? UNIX_SOCK_FD_BASE + slot
@@ -259,7 +165,6 @@ static unix_sock_t *usock_get(int32_t fd) {
     return g_usocks[idx].used ? &g_usocks[idx] : NULL;
 }
 
- 
 static int32_t (*g_usock_resolve)(int32_t fd);
 static int32_t (*g_usock_install)(int32_t global);
 
@@ -271,7 +176,6 @@ void unix_socket_set_fd_hooks(int32_t (*resolve)(int32_t fd),
 
 static void usock_destroy(unix_sock_t *s);
 
- 
 static void usock_release_passed(struct usock_passed p) {
     if (p.kind == USOCK_PASS_SHM) {
         if (p.h >= 0) (void)shared_memory_release(p.h);
@@ -294,9 +198,6 @@ static void usock_release_passed(struct usock_passed p) {
     }
 }
 
- 
-
-
 static void usock_destroy(unix_sock_t *s) {
     struct usock_passed pending[UNIX_SOCK_FD_MAX];
     uint32_t n = 0;
@@ -313,9 +214,6 @@ static void usock_destroy(unix_sock_t *s) {
     }
     const int was_listening = s->listening;
     spinlock_unlock(&s->lock);
-
-     
-
 
     while (was_listening) {
         unix_sock_t *waiting = NULL;
@@ -336,14 +234,6 @@ static void usock_destroy(unix_sock_t *s) {
         usock_destroy(waiting);
     }
 
-     
-
-
-
-
-
-
-
     uint64_t flags = usock_table_lock();
     for (int i = 0; i < UNIX_SOCK_MAX; i++) {
         unix_sock_t *o = &g_usocks[i];
@@ -363,13 +253,9 @@ static void usock_destroy(unix_sock_t *s) {
     for (uint32_t i = 0; i < n; ++i) {
         usock_release_passed(pending[i]);
     }
-     
 
     poll_wait_notify();
 }
-
- 
-
 
 int64_t unix_socket_path_listening(const char *path) {
     if (!g_usock_init_done) unix_socket_init();
@@ -383,24 +269,12 @@ int64_t unix_socket_path_listening(const char *path) {
     return 0;
 }
 
- 
 static uint32_t usock_ring_used(const unix_sock_t *s) {
     return (s->buf_head + UNIX_SOCK_BUF_SIZE - s->buf_tail) % UNIX_SOCK_BUF_SIZE;
 }
 
- 
-
-
-
-
-
-
-
-
 extern void serial_write_string(const char *str);
 static uint64_t g_usock_report_last_ns;
- 
-
 
 static uint32_t g_usock_high_water;
 
@@ -413,9 +287,6 @@ static const char *usock_state_tag(int32_t state) {
     default: return "live";
     }
 }
-
- 
-
 
 static void usock_report_table(const char *why, int rate_limited) {
     const uint64_t now = timer_monotonic_ns();
@@ -486,14 +357,6 @@ static void usock_report_table(const char *why, int rate_limited) {
     }
 }
 
- 
-
-
-
-
-
-
-
 static unix_sock_t *usock_take_slot_locked(int32_t type, int low_only,
                                            uint8_t *buf) {
     const int candidates = low_only ? UNIX_SOCK_LOW_MAX : UNIX_SOCK_MAX;
@@ -508,15 +371,13 @@ static unix_sock_t *usock_take_slot_locked(int32_t type, int low_only,
         s->listener_fd = -1;
         s->last_sender_pid = -1;
         s->low_only = low_only ? 1u : 0u;
-         
+
         s->seqpacket = ((type & 0xF) == 2 || (type & 0xF) == 5) ? 1u : 0u;
         s->used = 1;
         return s;
     }
     return NULL;
 }
-
- 
 
 static uint32_t usock_new_high_locked(void) {
     uint32_t in_use = 0;
@@ -528,7 +389,6 @@ static uint32_t usock_new_high_locked(void) {
 
 static void usock_report_high(uint32_t in_use) {
     if (in_use == 0u) return;
-     
 
     if (in_use == (UNIX_SOCK_MAX / 8u) * 7u) {
         usock_report_table("nearly full", 0);
@@ -553,7 +413,7 @@ int64_t unix_socket_create(int32_t type) {
         usock_table_unlock(flags);
         free(buf);
         usock_report_table("full", 1);
-        return -23;  
+        return -23;
     }
     s->owner_pid = process_get_current_pid();
     usock_owner_set(s, s->owner_pid);
@@ -563,13 +423,8 @@ int64_t unix_socket_create(int32_t type) {
     return usock_fd_of(s);
 }
 
- 
-
-
-
 int32_t unix_socket_next_open_fd(int32_t pid, int32_t after) {
     if (!g_usock_init_done) unix_socket_init();
-     
 
     int32_t start;
     if (after < UNIX_SOCK_FD_BASE) {
@@ -589,17 +444,12 @@ int32_t unix_socket_next_open_fd(int32_t pid, int32_t after) {
     return -1;
 }
 
- 
-
 int unix_socket_set_passcred(int32_t fd, int on) {
     unix_sock_t *s = usock_get(fd);
     if (!s) return -1;
     s->passcred = on ? 1u : 0u;
     return 0;
 }
-
- 
-
 
 int unix_socket_peer_pid(int32_t fd, int32_t *pid_out) {
     unix_sock_t *s = usock_get(fd);
@@ -638,17 +488,6 @@ int64_t unix_socket_listen(int32_t fd, int32_t backlog) {
     return 0;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
 int64_t unix_socket_accept(int32_t fd) {
     unix_sock_t *s = usock_get(fd);
     if (!s || !s->listening) return -22;
@@ -664,7 +503,6 @@ int64_t unix_socket_accept(int32_t fd) {
         }
     }
     if (oldest != NULL) {
-         
 
         usock_owner_set(oldest, pid);
         oldest->owner_pid = pid;
@@ -679,19 +517,17 @@ int64_t unix_socket_accept(int32_t fd) {
 int64_t unix_socket_connect(int32_t fd, const char *path) {
     unix_sock_t *s = usock_get(fd);
     if (!s || !path) return -14;
-     
-
 
     if (path[0] == '\0') return -111;
     const size_t clen = strlen(path);
     uint8_t *buf = (uint8_t *)malloc(UNIX_SOCK_BUF_SIZE);
     if (buf == NULL) return -12;
 
-    int64_t rc = -111;  
+    int64_t rc = -111;
     uint32_t high = 0;
     uint64_t flags = usock_table_lock();
     if (!s->used || s->dying) {
-        rc = -9;  
+        rc = -9;
     } else if (s->connected || s->listening) {
         rc = s->connected ? -106   : -22;
     } else {
@@ -704,11 +540,10 @@ int64_t unix_socket_connect(int32_t fd, const char *path) {
             unix_sock_t *end = usock_take_slot_locked(l->seqpacket ? 5 : 1,
                                                       l->low_only, buf);
             if (end == NULL) {
-                rc = -23;  
+                rc = -23;
                 break;
             }
             buf = NULL;
-             
 
             end->owner_pid = l->owner_pid;
             end->connected = 1;
@@ -717,7 +552,6 @@ int64_t unix_socket_connect(int32_t fd, const char *path) {
             end->backlog_seq = l->backlog_next++;
             end->embryo = 1;
             ++l->backlog_count;
-             
 
             (void)__atomic_add_fetch(&l->rx_seq, 1u, __ATOMIC_RELEASE);
             s->peer_fd = usock_fd_of(end);
@@ -732,32 +566,21 @@ int64_t unix_socket_connect(int32_t fd, const char *path) {
     if (rc == -23) usock_report_table("full", 1);
     if (rc != 0) return rc;
     usock_report_high(high);
-     
 
     poll_wait_notify();
     return 0;
 }
 
- 
-
-
-
-
-
 static int64_t usock_enqueue(unix_sock_t *s, const uint8_t *data, uint64_t len,
                              struct usock_passed *objs, uint32_t nobjs) {
-     
-
 
     const int32_t self = s ? usock_fd_of(s) : -1;
     if (s != NULL && s->netlink) {
-         
-
 
         for (uint32_t i = 0; i < nobjs; ++i) usock_release_passed(objs[i]);
         return g_netlink_handler != NULL
                    ? g_netlink_handler(self, s->nl_portid, data, len)
-                   : -95;  
+                   : -95;
     }
     unix_sock_t *peer = NULL;
     if (s && s->connected) {
@@ -775,7 +598,7 @@ static int64_t usock_enqueue(unix_sock_t *s, const uint8_t *data, uint64_t len,
     }
     if (!peer) {
         for (uint32_t i = 0; i < nobjs; ++i) usock_release_passed(objs[i]);
-        return -32;  
+        return -32;
     }
     uint32_t space = (UNIX_SOCK_BUF_SIZE - 1u) - usock_ring_used(peer);
     uint32_t fd_space = (UNIX_SOCK_FD_MAX - 1u) -
@@ -786,29 +609,18 @@ static int64_t usock_enqueue(unix_sock_t *s, const uint8_t *data, uint64_t len,
         if (len > UNIX_SOCK_BUF_SIZE - 1u) {
             spinlock_unlock(&peer->lock);
             for (uint32_t i = 0; i < nobjs; ++i) usock_release_passed(objs[i]);
-            return -90;  
+            return -90;
         }
         if (len > space || nobjs > fd_space || next_msg == peer->msg_tail) {
             spinlock_unlock(&peer->lock);
-            return -11;  
+            return -11;
         }
     } else if ((len > 0u && space == 0u) ||
                (nobjs > fd_space && fd_space < UNIX_SOCK_FD_MAX - 1u)) {
-         
-
-
-
-
-
-
-
-
 
         spinlock_unlock(&peer->lock);
         return -11;
     }
-     
-
 
     uint32_t queued_objs = nobjs < fd_space ? nobjs : fd_space;
     for (uint32_t i = 0; i < queued_objs; ++i) {
@@ -835,10 +647,8 @@ static int64_t usock_enqueue(unix_sock_t *s, const uint8_t *data, uint64_t len,
     spinlock_unlock(&peer->lock);
     for (uint32_t i = queued_objs; i < nobjs; ++i) usock_release_passed(objs[i]);
     if (written == 0 && len > 0 && !peer_seqpacket) {
-        return -11;  
+        return -11;
     }
-     
-
 
     poll_wait_notify();
     return (int64_t)written;
@@ -865,7 +675,6 @@ int64_t unix_socket_create_netlink(uint32_t portid,
     spinlock_lock(&s->lock);
     s->netlink = 1u;
     s->nl_portid = portid;
-     
 
     s->connected = 1u;
     s->peer_fd = (int32_t)fd;
@@ -881,7 +690,7 @@ int64_t unix_socket_netlink_deliver(int32_t fd, const void *data, uint64_t len) 
     const uint32_t next_msg = (s->msg_head + 1u) % UNIX_SOCK_MSG_MAX;
     if (s->dying || len > space || next_msg == s->msg_tail) {
         spinlock_unlock(&s->lock);
-        return -105;  
+        return -105;
     }
     const uint8_t *src = (const uint8_t *)data;
     for (uint64_t i = 0; i < len; ++i) {
@@ -924,7 +733,6 @@ int unix_socket_netlink_bind(int32_t fd, uint32_t portid, uint32_t groups) {
 
 static int usock_front_msg(const unix_sock_t *s, uint32_t *len, uint32_t *nfds);
 
- 
 static uint32_t usock_front_len(unix_sock_t *s) {
     uint32_t mlen = 0, mfds = 0;
     spinlock_lock(&s->lock);
@@ -933,20 +741,12 @@ static uint32_t usock_front_len(unix_sock_t *s) {
     return mlen;
 }
 
- 
-
 static int usock_front_msg(const unix_sock_t *s, uint32_t *len, uint32_t *nfds) {
     if (s->msg_tail == s->msg_head) return 0;
     *len = s->msgs[s->msg_tail].len;
     *nfds = s->msgs[s->msg_tail].nfds;
     return 1;
 }
-
- 
-
-
-
-
 
 static int64_t usock_dequeue(unix_sock_t *s, uint8_t *dst, uint64_t len,
                              struct usock_passed *objs, uint32_t *nobjs,
@@ -972,13 +772,6 @@ static int64_t usock_dequeue(unix_sock_t *s, uint8_t *dst, uint64_t len,
         }
         take_fds = have ? mfds : 0u;
     } else {
-         
-
-
-
-
-
-
 
         take_fds = 0u;
         uint64_t limit = len;
@@ -1009,21 +802,19 @@ static int64_t usock_dequeue(unix_sock_t *s, uint8_t *dst, uint64_t len,
         if (*nobjs < objs_cap) {
             objs[(*nobjs)++] = p;
         } else {
-            dropped[ndropped++] = p;  
+            dropped[ndropped++] = p;
         }
     }
     spinlock_unlock(&s->lock);
     for (uint32_t i = 0; i < ndropped; ++i) usock_release_passed(dropped[i]);
 
     if (!have) {
-         
-
 
         unix_sock_t *peer = (s->connected) ? usock_get(s->peer_fd) : NULL;
         int is_eof = (s->connected && !peer);
         return is_eof ? 0 : -11;
     }
-     
+
     poll_wait_notify();
     return (int64_t)rd;
 }
@@ -1033,8 +824,6 @@ int64_t unix_socket_recv(int32_t fd, void *buf, uint64_t len) {
     if (!s || !buf) {
         return -14;
     }
-     
-
 
     if (process_user_break_cow(buf, len) < 0) {
         return -14;
@@ -1046,10 +835,6 @@ int64_t unix_socket_recv(int32_t fd, void *buf, uint64_t len) {
     for (uint32_t i = 0; i < nobjs; ++i) usock_release_passed(objs[i]);
     return rc;
 }
-
- 
-
-
 
 struct _kernel_msghdr {
     uint64_t name;
@@ -1063,8 +848,6 @@ struct _kernel_msghdr {
     int32_t __pad1;
 };
 
- 
-
 static uint32_t usock_control_len(const struct _kernel_msghdr *msg) {
     if (!msg->control || msg->controllen < sizeof(struct _kernel_cmsghdr)) {
         return 0u;
@@ -1073,8 +856,6 @@ static uint32_t usock_control_len(const struct _kernel_msghdr *msg) {
                                                  : (uint32_t)msg->controllen;
 }
 
- 
-
 static void usock_grant_to_holders(unix_sock_t *s, int32_t file_fd, int32_t shm) {
     for (int32_t pid = 0; pid < (int32_t)OS_CONFIG_PROCESS_MAX_COUNT; ++pid) {
         if (s->refs[pid] == 0u) continue;
@@ -1082,8 +863,6 @@ static void usock_grant_to_holders(unix_sock_t *s, int32_t file_fd, int32_t shm)
         if (shm >= 0) (void)shared_memory_grant(shm, pid);
     }
 }
-
- 
 
 static int usock_capture(int32_t global, unix_sock_t *peer,
                          struct usock_passed *out) {
@@ -1120,11 +899,6 @@ static int usock_capture(int32_t global, unix_sock_t *peer,
         return 0;
     }
     if (syscall_file_get_status_flags(global) >= 0 || syscall_file_is_dir(global)) {
-         
-
-
-
-
 
         if (syscall_file_pass_hold(global) < 0) return -1;
         out->kind = USOCK_PASS_FILE;
@@ -1140,11 +914,10 @@ int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr) {
     struct _kernel_msghdr *msg = (void*)(uintptr_t)msg_ptr;
     if (!msg) return -14;
     unix_sock_t *s = usock_get(fd);
-    if (!s || !s->connected) return -107;  
+    if (!s || !s->connected) return -107;
     unix_sock_t *peer = usock_get(s->peer_fd);
     if (!peer) return -32;
 
-     
     struct usock_passed objs[UNIX_SOCK_FD_MAX];
     uint32_t nobjs = 0;
     uint32_t send_ctl = usock_control_len(msg);
@@ -1163,7 +936,7 @@ int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr) {
                     int32_t global = g_usock_resolve ? g_usock_resolve(fds[i]) : fds[i];
                     if (global < 0) {
                         for (uint32_t k = 0; k < nobjs; ++k) usock_release_passed(objs[k]);
-                        return -9;  
+                        return -9;
                     }
                     if (usock_capture(global, peer, &objs[nobjs]) == 0) {
                         ++nobjs;
@@ -1174,13 +947,12 @@ int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr) {
         }
     }
 
-     
     struct { uint64_t base; uint64_t len; } *iov = (void*)(uintptr_t)msg->iov;
     uint64_t iovn = (iov && msg->iovlen > 0) ?
                     (msg->iovlen > UNIX_IOV_MAX ? UNIX_IOV_MAX : msg->iovlen) : 0;
 
     if (peer->seqpacket) {
-         
+
         uint64_t total = 0;
         for (uint32_t i = 0; i < iovn; i++) total += iov[i].len;
         if (total > UNIX_SOCK_BUF_SIZE) {
@@ -1201,13 +973,12 @@ int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr) {
         int64_t rc = usock_enqueue(s, gather, total, objs, nobjs);
         free(gather);
         if (rc == -11) {
-             
+
             for (uint32_t k = 0; k < nobjs; ++k) usock_release_passed(objs[k]);
         }
         return rc;
     }
 
-     
     int64_t total = 0;
     int first = 1;
     for (uint32_t i = 0; i < iovn; i++) {
@@ -1216,7 +987,6 @@ int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr) {
                                   iov[i].len, first ? objs : NULL,
                                   first ? nobjs : 0u);
         if (r < 0) {
-             
 
             if (first && r == -11) {
                 for (uint32_t k = 0; k < nobjs; ++k) usock_release_passed(objs[k]);
@@ -1225,10 +995,10 @@ int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr) {
         }
         first = 0;
         total += r;
-        if ((uint64_t)r < iov[i].len) break;  
+        if ((uint64_t)r < iov[i].len) break;
     }
     if (first && nobjs != 0u) {
-         
+
         int64_t r = usock_enqueue(s, NULL, 0, objs, nobjs);
         if (r == -11) {
             for (uint32_t k = 0; k < nobjs; ++k) usock_release_passed(objs[k]);
@@ -1238,8 +1008,6 @@ int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr) {
     return total;
 }
 
- 
-
 static int32_t usock_adopt(struct usock_passed p) {
     int32_t self = process_get_current_pid();
     if (p.kind == USOCK_PASS_SHM) {
@@ -1247,7 +1015,6 @@ static int32_t usock_adopt(struct usock_passed p) {
         if (g < 0) {
             (void)shared_memory_release(p.h);
         } else if (p.seals != 0u) {
-             
 
             (void)syscall_memfd_add_seals(g, p.seals);
         }
@@ -1269,7 +1036,7 @@ static int32_t usock_adopt(struct usock_passed p) {
         int32_t g = syscall_socket_pass_adopt(p.h);
         return g >= 0 ? g : -1;
     }
-     
+
     const int32_t g = syscall_file_pass_adopt(p.h, self);
     return g >= 0 ? g : -1;
 }
@@ -1285,9 +1052,6 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
                     (msg->iovlen > UNIX_IOV_MAX ? UNIX_IOV_MAX : msg->iovlen) : 0;
     uint64_t want = 0;
     for (uint32_t i = 0; i < iovn; i++) want += iov[i].len;
-
-     
-
 
     uint32_t recv_ctl = usock_control_len(msg);
     uint64_t unshared = 0;
@@ -1305,8 +1069,6 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
         unshared += n;
     }
     if (!writable) return -14;
-
-     
 
     uint64_t cap = want < UNIX_SOCK_BUF_SIZE ? want : UNIX_SOCK_BUF_SIZE;
     uint8_t *bounce = cap ? (uint8_t *)malloc((size_t)cap) : NULL;
@@ -1327,8 +1089,6 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
         return rc;
     }
     if (s->netlink) {
-         
-
 
         if (msg->name != 0u && msg->namelen >= 12u) {
             uint8_t nl[12] = { 16, 0 };
@@ -1354,10 +1114,6 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
         uint32_t room = recv_ctl;
         uint32_t used = 0;
 
-         
-
-
-
         if (s->passcred) {
             uint32_t need = (uint32_t)sizeof(struct _kernel_cmsghdr) +
                             3u * (uint32_t)sizeof(uint32_t);
@@ -1373,7 +1129,7 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
                 }
                 cmsg->cmsg_len = need;
                 cmsg->__pad1 = 0;
-                cmsg->cmsg_level = 1;  
+                cmsg->cmsg_level = 1;
                 cmsg->cmsg_type = SCM_CREDENTIALS;
                 uint32_t su = 0, sg = 0;
                 (void)process_get_credentials(sender, &su, &sg);
@@ -1400,8 +1156,6 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
                 }
                 int32_t u = g_usock_install ? g_usock_install(g) : g;
                 if (u < 0) {
-                     
-
 
                     if (objs[i].kind == USOCK_PASS_UNIX) {
                         (void)unix_socket_close(g);
@@ -1434,10 +1188,6 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
 int64_t unix_socket_close(int32_t fd) {
     unix_sock_t *s = usock_get(fd);
     if (!s) return -9;
-     
-
-
-
 
     int32_t caller = process_get_current_pid();
     if (!usock_owner_test(s, caller)) {
@@ -1449,8 +1199,6 @@ int64_t unix_socket_close(int32_t fd) {
     }
     return 0;
 }
-
- 
 
 void unix_socket_fork_inherit(int32_t parent_pid, int32_t child_pid) {
     if (!g_usock_init_done) return;
@@ -1464,10 +1212,6 @@ void unix_socket_fork_inherit(int32_t parent_pid, int32_t child_pid) {
         }
     }
 }
-
- 
-
-
 
 void unix_socket_close_all_for_pid(int32_t pid) {
     if (!g_usock_init_done) return;
@@ -1548,11 +1292,11 @@ uint32_t unix_socket_rx_seq(int32_t fd)
 
 int64_t unix_socket_available(int32_t fd) {
     unix_sock_t *s = usock_get(fd);
-    if (!s) return -9;  
+    if (!s) return -9;
     spinlock_lock(&s->lock);
     int64_t n;
     if (s->seqpacket) {
-         
+
         uint32_t mlen = 0, mfds = 0;
         n = usock_front_msg(s, &mlen, &mfds) ? (int64_t)mlen : 0;
     } else {
@@ -1565,40 +1309,32 @@ int64_t unix_socket_available(int32_t fd) {
 
 uint32_t unix_socket_poll(int32_t fd, uint32_t events) {
     unix_sock_t *s = usock_get(fd);
-    if (!s) return 0x8u;  
+    if (!s) return 0x8u;
     uint32_t r = 0;
-    if ((events & 0x1u) != 0u) {           
+    if ((events & 0x1u) != 0u) {
 
         spinlock_lock(&s->lock);
         int has = (s->buf_tail != s->buf_head) || (s->fds_tail != s->fds_head) ||
                   (s->seqpacket && s->msg_tail != s->msg_head);
         spinlock_unlock(&s->lock);
-         
-
 
         if (has || __atomic_load_n(&s->backlog_count, __ATOMIC_ACQUIRE) != 0u) {
             r |= 0x1u;
         }
     }
-    if ((events & 0x4u) != 0u) {           
+    if ((events & 0x4u) != 0u) {
 
         unix_sock_t *peer = s->connected ? usock_get(s->peer_fd) : NULL;
         if (peer) r |= 0x4u;
-        else if (!s->connected) r |= 0x4u;  
+        else if (!s->connected) r |= 0x4u;
     }
     if (s->connected) {
         unix_sock_t *peer = usock_get(s->peer_fd);
         if (!peer) {
-             
 
-
-
-
-
-
-            r |= 0x10u;                                
-            if ((events & 0x1u) != 0u) r |= 0x1u;      
-            if ((events & 0x2000u) != 0u) r |= 0x2000u;  
+            r |= 0x10u;
+            if ((events & 0x1u) != 0u) r |= 0x1u;
+            if ((events & 0x2000u) != 0u) r |= 0x2000u;
         }
     }
     return r;

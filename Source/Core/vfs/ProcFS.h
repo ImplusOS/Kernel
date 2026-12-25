@@ -1,46 +1,18 @@
 #pragma once
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #include "kernel/interfaces/vfs_types.h"
 
 void procfs_init(void);
 const vfs_driver_t *procfs_vfs_get_driver(void);
 
- 
-
-
 int procfs_readlink(const char *path, char *out, uint32_t capacity);
-
- 
-
-
 
 int32_t procfs_parse_fd_path(const char *path);
 
- 
 void procfs_set_fd_hooks(int32_t (*translate)(int32_t pid, int32_t fd),
                          int32_t (*next)(int32_t pid, int32_t after));
 
- 
-
 void procfs_set_nofile_hook(int (*get)(int32_t pid, uint32_t *cur, uint32_t *max));
-
- 
 
 void procfs_set_net_hook(bool (*gen)(const char *name, char *buf, uint32_t cap,
                                      uint32_t *size_out));

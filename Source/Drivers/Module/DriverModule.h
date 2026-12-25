@@ -11,14 +11,8 @@ void driver_module_manager_init(const BOOT_INFO *boot_info);
 bool driver_module_manager_register_from_memory(const char *name, const void *data, uint32_t size);
 const driver_binary_t *driver_module_manager_kernel_api(void);
 
- 
-
-
-
 uint32_t driver_module_manager_count(void);
 const driver_module_descriptor_t *driver_module_manager_descriptor_at(uint32_t index);
-
- 
 
 bool driver_module_manager_load_from_vfs(const char *path);
 void *driver_module_manager_get_driver(const char *name);

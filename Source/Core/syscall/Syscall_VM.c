@@ -16,8 +16,6 @@ int64_t syscall_vm_mprotect(uint64_t addr, uint64_t len, uint64_t prot)
     if ((addr & (PAGE_SIZE - 1ULL)) != 0u ||
         (prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0u)
         return -22;
-     
-
 
     if (len == 0)
         return 0;
@@ -48,27 +46,6 @@ int64_t syscall_vm_munmap(uint64_t addr, uint64_t len)
 
 #define VM_STAGE_CHUNK (64u * 1024u)
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 int64_t syscall_vm_mremap(uint64_t old_addr, uint64_t old_size,
                           uint64_t new_size, uint64_t flags)
 {
@@ -88,7 +65,7 @@ int64_t syscall_vm_mremap5(uint64_t old_addr, uint64_t old_size,
         new_size == 0u) {
         return EINVAL_;
     }
-     
+
     if (want_fixed) {
         if ((flags & LINUX_MREMAP_MAYMOVE) == 0u) {
             return EINVAL_;
@@ -146,8 +123,6 @@ int64_t syscall_vm_mremap5(uint64_t old_addr, uint64_t old_size,
         return (int64_t)old_addr;
     }
     if ((flags & LINUX_MREMAP_MAYMOVE) == 0u) {
-         
-
 
         if (new_aligned > old_aligned) {
             return ENOMEM_;
@@ -160,10 +135,6 @@ int64_t syscall_vm_mremap5(uint64_t old_addr, uint64_t old_size,
         !process_user_buffer_is_valid((const void *)(uintptr_t)old_addr, copy_len)) {
         return EFAULT_;
     }
-
-     
-
-
 
     void *new_region = process_user_reserve(new_size);
     if (new_region == NULL) {
@@ -195,11 +166,6 @@ int64_t syscall_vm_mremap5(uint64_t old_addr, uint64_t old_size,
         }
         free(stage);
     }
-
-     
-
-
-
 
     if (!want_dontunmap) {
         (void)process_user_munmap((void *)(uintptr_t)old_addr, old_size);

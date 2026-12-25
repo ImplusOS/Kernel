@@ -26,17 +26,11 @@
 #define ARM64_DESC_PXN              (1ULL << 53)
 #define ARM64_DESC_UXN              (1ULL << 54)
 #define ARM64_DESC_EXTERNAL         (1ULL << 55)
- 
 
 #define ARM64_DESC_COW              (1ULL << 56)
 #define ARM64_DESC_ADDR_MASK        0x0000FFFFFFFFF000ULL
- 
-
-
-
 
 #define ARM64_PTE_SHADOW_RESERVED   (1ULL << 58)
- 
 
 #define ARM64_PTE_SHADOW_NOACCESS   (ARM64_PTE_SHADOW_RESERVED | (1ULL << 57))
 
@@ -53,9 +47,6 @@ static inline int pte_is_shadow_reserved(uint64_t d)
 #define ARM64_TABLE_ENTRIES         512U
 #define ARM64_L1_BLOCK_SIZE         (1ULL << ARM64_L1_SHIFT)
 #define ARM64_L2_BLOCK_SIZE         (1ULL << ARM64_L2_SHIFT)
- 
-
-
 
 #define ARM64_USER_L1_FIRST         256U
 #define ARM64_USER_L1_LIMIT         512U
@@ -77,20 +68,10 @@ static uint64_t g_kernel_ttbr = 0;
 static arm64_space_t g_spaces_static[OS_CONFIG_PROCESS_MAX_COUNT];
 static spinlock_t g_space_lock;
 static spinlock_t g_demand_fault_lock;
- 
 
 static uint64_t g_mmu_mair;
 static uint64_t g_mmu_tcr;
 static uint64_t g_mmu_sctlr;
-
- 
-
-
-
-
- 
-
-
 
 static volatile uint64_t g_cpu_ttbr0[OS_CONFIG_SMP_MAX_CPUS];
 
@@ -157,17 +138,6 @@ static inline int desc_is_valid(uint64_t desc)
 {
     return (desc & ARM64_DESC_VALID) != 0;
 }
-
- 
-
-
-
-
-
-
-
-
-
 
 static inline int shadow_desc_is_process(uint64_t desc, uint64_t va)
 {
@@ -476,10 +446,6 @@ static uint64_t *walk_l3(uint64_t ttbr0, uint64_t va, int create)
     return &l3[l3_index];
 }
 
- 
-
-
-
 static void free_l1_subtree(uint64_t *l1, uint32_t first, uint32_t limit)
 {
     for (uint32_t i = first; i < limit; ++i) {
@@ -538,16 +504,12 @@ void init_paging(void)
     g_kernel_l0[0] = table_desc((uint64_t)(uintptr_t)g_kernel_l1);
     g_kernel_ttbr = (uint64_t)(uintptr_t)g_kernel_l0;
 
-     
     const uint64_t mair = 0x0044FF00ULL;
     const uint64_t tcr = (16ULL << 0) | (16ULL << 16) |
                          (0ULL << 14) | (2ULL << 30) |
                          (3ULL << 12) | (3ULL << 28) |
                          (1ULL << 8) | (1ULL << 24) |
                          (5ULL << 32);
-     
-
-
 
     const uint64_t sctlr_on = (read_sctlr() | 1ULL | (1ULL << 2) | (1ULL << 12) |
                                (1ULL << 15) | (1ULL << 26)) &
@@ -555,20 +517,6 @@ void init_paging(void)
     g_mmu_mair = mair;
     g_mmu_tcr = tcr;
     g_mmu_sctlr = sctlr_on;
-
-     
-
-
-
-
-
-
-
-
-     
-
-
-
 
     dcache_clean_poc_range((uintptr_t)_kernel_start, (uintptr_t)_kernel_end);
 
@@ -595,21 +543,6 @@ void init_paging(void)
                      : "x9", "memory");
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #define ARM64_HIGH_MMIO_BASE   0x0000004000000000ULL
 #define ARM64_KERNEL_ALIAS     0xFFFF000000000000ULL
 
@@ -633,9 +566,6 @@ void *map_mmio_virt(uint64_t phys_addr)
 {
     return map_mmio_with_flags(phys_addr, PAGE_RW | PAGE_NX);
 }
-
- 
-
 
 void *map_mmio_wc_virt(uint64_t phys_addr)
 {
@@ -679,7 +609,6 @@ void paging_win_hole_window_set(uint64_t base, uint64_t limit)
     if (limit <= base) {
         base = limit = 0u;
     }
-     
 
     g_paging_win_hole_limit = 0u;
     g_paging_win_hole_base = base;
@@ -715,8 +644,6 @@ void paging_win_low_window_set(uint64_t base)
 
 static int va_in_user_window(uint64_t va)
 {
-     
-
 
     return (va >= USER_CODE_BASE && va < USER_DISPLAY_FB_LIMIT) ||
            (va >= USER_MMAP_BASE && va < USER_MMAP_FIXED_LIMIT);
@@ -733,7 +660,6 @@ int paging_user_fixed_range_allowed(uint64_t addr, uint64_t len)
     }
     uint64_t first = addr & PAGE_MASK;
     uint64_t last = (end - 1u) & PAGE_MASK;
-     
 
     if (va_in_user_window(first) && va_in_user_window(last) &&
         (first >= 0x0000010000000000ULL) == (last >= 0x0000010000000000ULL)) {
@@ -781,12 +707,9 @@ uint64_t paging_create_process_space(void)
         space->used = 0;
         return 0;
     }
-    
+
     memcpy(space->l0, g_kernel_l0, sizeof(g_kernel_l0));
     memcpy(space->l1, g_kernel_l1, sizeof(g_kernel_l1));
-     
-
-
 
     for (uint64_t i = ARM64_USER_L1_FIRST; i < ARM64_USER_L1_LIMIT; ++i) {
         space->l1[i] = 0;
@@ -803,11 +726,6 @@ void paging_destroy_process_space(uint64_t address_space)
     }
 
     uint64_t irq_flags = hal_cpu_save_interrupts();
-     
-
-
-
-
 
     arm64_space_t dying_copy;
     arm64_space_t *space = NULL;
@@ -831,9 +749,6 @@ void paging_destroy_process_space(uint64_t address_space)
 
     if (space->l1 != NULL) {
         free_l1_subtree(space->l1, ARM64_USER_L1_FIRST, ARM64_USER_L1_LIMIT);
-         
-
-
 
         for (uint32_t i = 0; i < ARM64_USER_L1_FIRST; ++i) {
             uint64_t d1 = space->l1[i];
@@ -841,7 +756,6 @@ void paging_destroy_process_space(uint64_t address_space)
                 continue;
             }
             uint64_t *l2 = desc_to_table(d1);
-             
 
             const uint64_t *k2 = kernel_identity_l2(i);
             for (uint32_t j = 0; j < ARM64_TABLE_ENTRIES; ++j) {
@@ -866,7 +780,6 @@ void paging_destroy_process_space(uint64_t address_space)
         free_page(space->l1);
     }
     if (space->l0 != NULL) {
-         
 
         for (uint32_t i = 1; i < ARM64_TABLE_ENTRIES; ++i) {
             uint64_t desc = space->l0[i];
@@ -911,7 +824,7 @@ int paging_set_user_access(uint64_t address_space, uint64_t start, uint64_t size
         }
         const uint64_t cow = *pte & ARM64_DESC_COW;
         if (cow != 0u) {
-            flags &= ~(uint64_t)PAGE_RW;     
+            flags &= ~(uint64_t)PAGE_RW;
         }
         *pte = block_or_page_desc(phys, flags, enable_user != 0) | cow;
     }
@@ -927,8 +840,6 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
         return -1;
     uint64_t end = (start + size + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
     if (end <= start) return -1;
-     
-
 
     const int low = start < (uint64_t)ARM64_USER_L1_FIRST * ARM64_L1_BLOCK_SIZE;
     if (low && !paging_user_fixed_range_allowed(start, end - start)) return -1;
@@ -937,18 +848,14 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
         uint64_t *pte = walk_l3_preserve_blocks(address_space, va, 0);
         if (low && pte != NULL && desc_is_valid(*pte) &&
             !shadow_desc_is_process(*pte, va)) {
-            continue;  
+            continue;
         }
         if (pte != NULL && pte_is_shadow_reserved(*pte)) {
-             
+
             *pte = (flags & PAGE_USER) != 0u ? ARM64_PTE_SHADOW_RESERVED
                                              : ARM64_PTE_SHADOW_NOACCESS;
             continue;
         }
-         
-
-
-
 
         if (pte == NULL || !desc_is_valid(*pte)) continue;
         uint64_t physical = *pte & ARM64_DESC_ADDR_MASK;
@@ -956,9 +863,6 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
         uint64_t page_flags = flags;
         const int external = (*pte & ARM64_DESC_EXTERNAL) != 0;
         if (external) page_flags |= PAGE_EXTERNAL;
-         
-
-
 
         uint64_t cow = 0;
         if ((page_flags & PAGE_RW) != 0u && user && !external &&
@@ -986,7 +890,7 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
     for (uint64_t va = start & ~(PAGE_SIZE - 1ULL); va < end; va += PAGE_SIZE) {
         uint64_t *pte = walk_l3(address_space, va, 0);
         if (pte != NULL && pte_is_shadow_reserved(*pte)) {
-             
+
             *pte = block_or_page_desc(va, PAGE_RW | PAGE_NX, 0);
             continue;
         }
@@ -994,8 +898,6 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
             continue;
         }
         if (!va_in_user_window(va)) {
-             
-
 
             if (!shadow_desc_is_process(*pte, va)) {
                 continue;
@@ -1040,22 +942,10 @@ int paging_is_user_range_mapped(uint64_t address_space, uint64_t start, uint64_t
     return 1;
 }
 
- 
-
 static uint64_t *kernel_identity_l2(uint64_t i1)
 {
     return desc_is_table(g_kernel_l1[i1], 1) ? desc_to_table(g_kernel_l1[i1]) : NULL;
 }
-
- 
-
-
-
-
-
-
-
-
 
 static int shadow_unshare_path(uint64_t *l1, uint64_t va)
 {
@@ -1063,7 +953,7 @@ static int shadow_unshare_path(uint64_t *l1, uint64_t va)
     const uint64_t i2 = level_index(va, ARM64_L2_SHIFT);
     uint64_t *k2 = kernel_identity_l2(i1);
     if (k2 == NULL || !desc_is_table(l1[i1], 1)) {
-        return 0;                
+        return 0;
     }
     int changed = 0;
     if (l1[i1] == g_kernel_l1[i1]) {
@@ -1089,12 +979,6 @@ static int shadow_unshare_path(uint64_t *l1, uint64_t va)
     }
     return changed;
 }
-
- 
-
-
-
-
 
 static uint64_t *shadow_pte_for_map(uint64_t address_space, uint64_t virt_addr)
 {
@@ -1144,7 +1028,7 @@ int paging_reserve_shadow_range(uint64_t address_space, uint64_t start, uint64_t
     uint64_t irq_flags = hal_cpu_save_interrupts();
     spinlock_lock(&g_demand_fault_lock);
     for (uint64_t va = start; va < end; va += PAGE_SIZE) {
-         
+
         uint64_t *spte = shadow_pte_for_map(address_space, va);
         if (spte == NULL) {
             rc = -1;
@@ -1177,11 +1061,6 @@ int paging_map_user_page(uint64_t address_space, uint64_t virt_addr, uint64_t ph
     }
 
     if (!va_in_user_window(virt_addr)) {
-         
-
-
-
-
 
         if (!paging_is_user_shadow_window(virt_addr) ||
             address_space == g_kernel_ttbr) {
@@ -1228,14 +1107,12 @@ int paging_map_user_page_cow(uint64_t address_space, uint64_t virt_addr,
             free_page((void *)(uintptr_t)(*pte & ARM64_DESC_ADDR_MASK));
         }
     } else {
-         
+
         pte = shadow_pte_for_map(address_space, virt_addr);
         if (pte == NULL) {
             return -1;
         }
     }
-     
-
 
     uint64_t desc = block_or_page_desc(phys_addr, flags & ~(uint64_t)PAGE_RW, 1);
     if ((flags & PAGE_RW) != 0u) {
@@ -1348,8 +1225,6 @@ int paging_copy_present_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                                       ? l3_last : ARM64_TABLE_ENTRIES - 1;
 
                 if (!desc_is_table(l2_desc, 2)) {
-                     
-
 
                     if ((l2_desc & ARM64_DESC_AP_EL0_RW) == 0u) {
                         continue;
@@ -1444,11 +1319,6 @@ int paging_swap_reclaim_one_page(void)
     return 0;
 }
 
- 
-
-
-
-
 int paging_handle_swap_fault(uint64_t address_space, uint64_t fault_addr)
 {
     if (address_space == 0) {
@@ -1466,7 +1336,7 @@ again:;
 
     uint64_t *pte = walk_l3(address_space, va, 0);
     if (pte != NULL && *pte == ARM64_PTE_SHADOW_NOACCESS) {
-         
+
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
         return 0;
@@ -1474,13 +1344,12 @@ again:;
     if (pte != NULL && desc_is_valid(*pte)) {
         uint64_t ap = *pte & (3ULL << 6);
         if (ap != ARM64_DESC_AP_EL0_RW && ap != ARM64_DESC_AP_EL0_RO) {
-             
 
             spinlock_unlock(&g_demand_fault_lock);
             hal_cpu_restore_interrupts(irq_flags);
             return 0;
         }
-         
+
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
         hal_mmu_invalidate_tlb(va);
@@ -1491,8 +1360,6 @@ again:;
     if (page == NULL) {
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
-         
-
 
         if (!reclaimed && filemap_reclaim_shared_pages() > 0u) {
             reclaimed = 1;
@@ -1522,7 +1389,6 @@ again:;
     return 1;
 }
 
- 
 #define PF_ERR_WRITE (1ULL << 1)
 #define PF_ERR_USER  (1ULL << 2)
 #define PF_ERR_INSTR (1ULL << 4)
@@ -1609,7 +1475,6 @@ uint64_t paging_virt_to_phys(uint64_t address_space, uint64_t virt_addr)
         return 0;
     }
     if (!desc_is_table(l2_desc, 2)) {
-         
 
         return (l2_desc & ARM64_DESC_ADDR_MASK & ~(ARM64_L2_BLOCK_SIZE - 1ULL)) |
                (virt_addr & (ARM64_L2_BLOCK_SIZE - 1ULL));
@@ -1623,22 +1488,6 @@ uint64_t paging_virt_to_phys(uint64_t address_space, uint64_t virt_addr)
 
     return (l3_desc & ARM64_DESC_ADDR_MASK) | (virt_addr & (PAGE_SIZE - 1ULL));
 }
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 static inline uint64_t desc_user_page_flags(uint64_t desc)
 {
@@ -1655,16 +1504,13 @@ static int cow_share_one_page(uint64_t child_ttbr0, uint64_t va, uint64_t *paren
     const uint64_t desc = *parent_pte;
     const uint64_t phys = desc & ARM64_DESC_ADDR_MASK;
     if ((desc & ARM64_DESC_EXTERNAL) != 0u) {
-         
+
         return copy_present_page(child_ttbr0, va, phys);
     }
     const uint64_t ap = desc & (3ULL << 6);
     const int writable = ap == ARM64_DESC_AP_EL0_RW;
-     
 
     const int cow = writable || (desc & ARM64_DESC_COW) != 0u;
-
-     
 
     pmm_page_ref_inc(phys);
     if (paging_map_user_page(child_ttbr0, va, phys, desc_user_page_flags(desc)) < 0) {
@@ -1711,7 +1557,7 @@ int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                 const uint64_t d2 = l2[k];
                 if (!desc_is_valid(d2)) continue;
                 if (!desc_is_table(d2, 2)) {
-                     
+
                     if ((d2 & ARM64_DESC_AP_EL0_RW) == 0u) continue;
                     for (uint64_t l = 0; l < ARM64_TABLE_ENTRIES && rc == 0; ++l) {
                         const uint64_t v = base2 | (l << ARM64_L3_SHIFT);
@@ -1727,7 +1573,7 @@ int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                     if (v < first || v > last) continue;
                     const uint64_t d3 = l3[l];
                     if (pte_is_shadow_reserved(d3)) {
-                         
+
                         uint64_t *cpte = shadow_pte_for_map(child_ttbr0, v);
                         if (cpte == NULL) {
                             rc = -1;
@@ -1746,7 +1592,6 @@ int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
     }
     spinlock_unlock(&g_demand_fault_lock);
     hal_cpu_restore_interrupts(irq_flags);
-     
 
     __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
     return rc;
@@ -1781,7 +1626,7 @@ again:;
     const uint64_t desc = *pte;
     const uint64_t ap = desc & (3ULL << 6);
     if (ap == ARM64_DESC_AP_EL0_RW) {
-         
+
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
         hal_mmu_invalidate_tlb(va);
@@ -1790,12 +1635,12 @@ again:;
     if ((desc & ARM64_DESC_COW) == 0u || ap != ARM64_DESC_AP_EL0_RO) {
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
-        return 0;                
+        return 0;
     }
     const uint64_t old_phys = desc & ARM64_DESC_ADDR_MASK;
     const uint64_t rw = (desc & ~(3ULL << 6) & ~ARM64_DESC_COW) | ARM64_DESC_AP_EL0_RW;
     if (pmm_page_ref_get(old_phys) <= 1u) {
-         
+
         *pte = rw;
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
@@ -1820,10 +1665,9 @@ again:;
     *pte = (rw & ~ARM64_DESC_ADDR_MASK) | ((uint64_t)(uintptr_t)fresh & ARM64_DESC_ADDR_MASK);
     spinlock_unlock(&g_demand_fault_lock);
     hal_cpu_restore_interrupts(irq_flags);
-     
 
     hal_mmu_invalidate_tlb(va);
-    free_page((void *)(uintptr_t)old_phys);      
+    free_page((void *)(uintptr_t)old_phys);
     return 1;
 }
 
@@ -1877,7 +1721,6 @@ uint64_t paging_debug_leaf_pte(uint64_t address_space, uint64_t virt_addr)
     uint64_t desc = 0;
     uint64_t frame = 0;
     {
-         
 
         uint64_t *l0 = (uint64_t *)(uintptr_t)(address_space & PAGE_MASK);
         uint64_t d = l0[level_index(virt_addr, ARM64_L0_SHIFT)];
@@ -1920,8 +1763,6 @@ uint64_t paging_debug_leaf_pte(uint64_t address_space, uint64_t virt_addr)
     return out;
 }
 
- 
-
 static int debug_table_ok(uint64_t desc)
 {
     return pmm_page_is_allocated(desc & ARM64_DESC_ADDR_MASK) == 1;
@@ -1939,8 +1780,6 @@ static void debug_count_l3(const uint64_t *l3, int el0_only,
         if (pmm_page_ref_get(d & ARM64_DESC_ADDR_MASK) > 1u) ++*shared;
     }
 }
-
- 
 
 static void debug_count_l1(const uint64_t *l1, uint32_t first, uint32_t limit,
                            int identity, uint64_t *own, uint64_t *shared,

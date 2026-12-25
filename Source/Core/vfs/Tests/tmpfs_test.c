@@ -1,10 +1,3 @@
- 
-
-
-
-
-
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,10 +6,8 @@
 #include "Core/vfs/TmpFS.h"
 #include "MemoryManagement/Memory_Main.h"
 
- 
-
 static long g_pages_live;
-static int g_fail_after = -1;  
+static int g_fail_after = -1;
 
 void *alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages)
 {
@@ -30,7 +21,7 @@ void *alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages)
     void *p = malloc((size_t)page_count * 4096u);
     if (p != NULL) {
         g_pages_live += page_count;
-        memset(p, 0xA5, (size_t)page_count * 4096u);  
+        memset(p, 0xA5, (size_t)page_count * 4096u);
     }
     return p;
 }
@@ -86,8 +77,6 @@ void vfs_boot_times(vfs_times_t *out)
     memset(out, 0, sizeof(*out));
 }
 
- 
-
 #define FILES 3
 #define MAXSZ (3u * 1024u * 1024u)
 
@@ -123,8 +112,6 @@ static void check(const vfs_driver_t *drv, vfs_file_t *f, int i, const char *wha
     free(buf);
 }
 
- 
-
 #define EXPECT(cond, ...) do { if (!(cond)) { printf("FAIL " __VA_ARGS__); printf("\n"); ++g_failures; } } while (0)
 
 static bool make_file(const vfs_driver_t *drv, const char *p, const char *text)
@@ -145,8 +132,6 @@ static bool has_text(const vfs_driver_t *drv, const char *p, const char *text)
     return memcmp(buf, text, n) == 0;
 }
 
- 
-
 static bool is_dir(const vfs_driver_t *drv, const char *p)
 {
     vfs_file_t file;
@@ -155,7 +140,6 @@ static bool is_dir(const vfs_driver_t *drv, const char *p)
 
 static void test_rename(const vfs_driver_t *drv)
 {
-     
 
     EXPECT(drv->mkdir("/tmp/stage"), "mkdir stage");
     EXPECT(drv->mkdir("/tmp/stage/sub"), "mkdir stage/sub");
@@ -177,7 +161,6 @@ static void test_rename(const vfs_driver_t *drv)
            "open handle lost its file");
     (void)drv->close_file(&open_b);
 
-     
     EXPECT(drv->rename("/tmp/app", "/tmp/app/sub/x") == -22, "into itself");
     EXPECT(drv->rename("/tmp/nothing", "/tmp/x") == -2, "missing source");
     EXPECT(drv->rename("/home/x", "/tmp/x") == VFS_RENAME_NOT_MINE, "not tmpfs");
@@ -190,14 +173,12 @@ static void test_rename(const vfs_driver_t *drv)
     EXPECT(drv->rename("/tmp/app", "/tmp/empty") == 0, "onto empty dir");
     EXPECT(has_text(drv, "/tmp/empty/sub/b", "bravo"), "empty/sub/b");
 
-     
     EXPECT(make_file(drv, "/tmp/new", "new"), "create new");
     EXPECT(make_file(drv, "/tmp/old", "old!"), "create old");
     EXPECT(drv->rename("/tmp/new", "/tmp/old") == 0, "file onto file");
     EXPECT(has_text(drv, "/tmp/old", "new"), "replaced contents");
     EXPECT(!drv->find_file("/tmp/new", &gone), "source name left behind");
 
-     
     EXPECT(make_file(drv, "/tmp/implicit/deep/f", "f"), "create implicit/deep/f");
     EXPECT(drv->rename("/tmp/implicit", "/tmp/explicit") == 0, "implicit dir");
     EXPECT(has_text(drv, "/tmp/explicit/deep/f", "f"), "explicit/deep/f");
@@ -210,16 +191,6 @@ static void test_rename(const vfs_driver_t *drv)
         (void)drv->unlink(leftovers[i]);
     }
 }
-
- 
-
- 
-
-
-
-
-
-
 
 static void test_open_count(const vfs_driver_t *drv)
 {
@@ -241,7 +212,7 @@ static void test_open_count(const vfs_driver_t *drv)
 
     EXPECT(drv->find_file(p, &lookup), "lookup");
     lookup.fs_driver = drv;
-    (void)drv->close_file(&lookup);           
+    (void)drv->close_file(&lookup);
     EXPECT(drv->unlink(p), "unlink");
     EXPECT(drv->write_at(&rw, 0, (const uint8_t *)"salt", 4), "write");
     (void)drv->close_file(&rw);
@@ -252,7 +223,7 @@ static void test_open_count(const vfs_driver_t *drv)
            "read-only open lost the contents");
     EXPECT(tmpfs_share_mapping(&ro, 4) > 0, "MAP_SHARED of the read-only open");
     (void)drv->close_file(&ro);
-    (void)drv->close_file(&ro);               
+    (void)drv->close_file(&ro);
 
     vfs_file_t again;
     EXPECT(!drv->find_file(p, &again), "unlinked name still found");
@@ -280,7 +251,6 @@ int main(void)
         const uint32_t op = rnd() % 100u;
         char what[64];
         if (op < 55) {
-             
 
             uint32_t off = rnd() % (g_ref_size[i] + 200000u);
             if (rnd() % 3u == 0u) off = (off & ~0xFFFFu) + 0x10000u - (rnd() % 64u);
@@ -308,14 +278,13 @@ int main(void)
             g_ref_size[i] = sz;
             snprintf(what, sizeof(what), "truncate %u", sz);
         } else if (op < 85) {
-             
+
             (void)drv->close_file(&f[i]);
             (void)drv->find_file(path[i], &f[i]);
             f[i].fs_driver = drv;
             (void)drv->open_file(&f[i], 0);
             snprintf(what, sizeof(what), "close/open");
         } else if (op < 92 && g_ref_size[i] <= 1u << 20) {
-             
 
             if (tmpfs_share_mapping(&f[i], g_ref_size[i] + 4096u) <= 0) {
                 printf("FAIL share file %d (size %u)\n", i, g_ref_size[i]);
@@ -339,8 +308,6 @@ int main(void)
         f[i].size = drv->get_file_size(&f[i]);
         check(drv, &f[i], i, what);
     }
-
-     
 
     if (g_failures == 0) {
         g_fail_after = 3;

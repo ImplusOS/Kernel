@@ -19,59 +19,14 @@
 #define GDT_TSS              0x30
 #endif
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifndef KERNEL_COW_FORK
 #define KERNEL_COW_FORK 1
 #endif
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #ifndef OS_CONFIG_PROCESS_MAX_COUNT
 #ifdef PROCESS_MAX_COUNT_CONFIG
 #define OS_CONFIG_PROCESS_MAX_COUNT PROCESS_MAX_COUNT_CONFIG
 #else
- 
-
-
-
-
-
-
-
-
 
 #define OS_CONFIG_PROCESS_MAX_COUNT 1024
 #endif
@@ -81,35 +36,6 @@
 #ifdef FILE_MAX_FD_CONFIG
 #define OS_CONFIG_FILE_MAX_FD FILE_MAX_FD_CONFIG
 #else
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #define OS_CONFIG_FILE_MAX_FD 8192
 #endif
@@ -119,7 +45,7 @@
 #ifdef FILE_MAX_DIR_HANDLE_CONFIG
 #define OS_CONFIG_FILE_MAX_DIR_HANDLE FILE_MAX_DIR_HANDLE_CONFIG
 #else
- 
+
 #define OS_CONFIG_FILE_MAX_DIR_HANDLE 192
 #endif
 #endif
@@ -139,8 +65,6 @@
 #define OS_CONFIG_PROCESS_MAX_COUNT_MIN   1
 #define OS_CONFIG_PROCESS_MAX_COUNT_MAX   1024
 #define OS_CONFIG_FILE_MAX_FD_MIN         4
- 
-
 
 #define OS_CONFIG_FILE_MAX_FD_MAX         0x4000
 #define OS_CONFIG_FILE_MAX_DIR_HANDLE_MIN 4
@@ -169,12 +93,6 @@
 #define OS_CONFIG_SMP_MAX_CPUS 16
 #endif
 
- 
-
-
-
-
-
 #ifndef OS_CONFIG_DRIVER_MODULE_MAX_COUNT
 #define OS_CONFIG_DRIVER_MODULE_MAX_COUNT 64
 #endif
@@ -187,49 +105,21 @@
 #define OS_CONFIG_LOG_FILE_MAX_BYTES (512 * 1024)
 #endif
 
- 
-
-
-
-
-
-
-
 #ifndef OS_CONFIG_BOOT_FADE
 #define OS_CONFIG_BOOT_FADE 1
 #endif
-
- 
-
 
 #ifndef OS_CONFIG_BOOT_FADE_MS
 #define OS_CONFIG_BOOT_FADE_MS 420u
 #endif
 
- 
-
-
-
-
 #ifndef OS_CONFIG_FOREIGN_LAUNCH_LOG
 #define OS_CONFIG_FOREIGN_LAUNCH_LOG 1
 #endif
 
- 
-
-
-
-
-
-
-
 #ifndef OS_CONFIG_POLL_WAIT_WAKEUPS
 #define OS_CONFIG_POLL_WAIT_WAKEUPS 1
 #endif
-
- 
-
-
 
 #ifndef OS_CONFIG_BLOCK_CACHE
 #define OS_CONFIG_BLOCK_CACHE 1
@@ -255,11 +145,6 @@
 #define OS_CONFIG_NET_IPV4_GATEWAY 0x0A000202ULL
 #endif
 
- 
-
-
-
-
 #ifndef OS_CONFIG_LINUX_RUNTIME_LIB_PATH_I386
 #define OS_CONFIG_LINUX_RUNTIME_LIB_PATH_I386 \
     "/lib:/lib/i386-linux-gnu:/usr/lib/i386-linux-gnu:/usr/lib32:/usr/lib"
@@ -269,33 +154,9 @@
     "/lib64:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu:/usr/lib"
 #endif
 
- 
-
-
-
-
-
-
 #ifndef OS_CONFIG_TRANSLATOR_DIR
 #define OS_CONFIG_TRANSLATOR_DIR "/Userland/Translator"
 #endif
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #ifndef OS_CONFIG_LINUX_I386_WINDOW_BASE
 #define OS_CONFIG_LINUX_I386_WINDOW_BASE 0x08000000ULL
@@ -304,25 +165,6 @@
 #define OS_CONFIG_LINUX_I386_WINDOW_SIZE (256ULL * 1024ULL * 1024ULL)
 #endif
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifndef OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB
 #define OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB 1024u
 #endif
@@ -330,50 +172,17 @@
 #define OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MIN_RAM_MB 6144u
 #endif
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #ifndef OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB
 #define OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB 256u
 #endif
-
- 
-
-
-
 
 #ifndef OS_CONFIG_USERLAND_INIT_PATH
 #define OS_CONFIG_USERLAND_INIT_PATH "/Userland/Userland.ELF"
 #endif
 
- 
-
 #ifndef OS_CONFIG_USERLAND_INIT_NAME
 #define OS_CONFIG_USERLAND_INIT_NAME "Userland.ELF"
 #endif
-
- 
-
-
-
-
-
-
-
-
-
 
 #ifndef OS_CONFIG_LINUX_RUNTIME_LIB_PATH
 #define OS_CONFIG_LINUX_RUNTIME_LIB_PATH \

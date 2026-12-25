@@ -1,15 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
 #ifdef IMPLUS_DRIVER_MODULE
 
 #include "IG9_Private.h"
@@ -22,15 +10,10 @@ ig9_bars_t g_ig9_bars;
 static volatile uint8_t *s_mmio = NULL;
 
 #ifdef IG9_HOST_SIM
- 
 
 uint32_t ig9_sim_mmio_read32(uint32_t offset);
 void ig9_sim_mmio_write32(uint32_t offset, uint32_t value);
 #endif
-
- 
-
-
 
 void *ig9_memset(void *dst, int value, size_t n)
 {
@@ -56,10 +39,6 @@ void ig9_memcpy(void *dst, const void *src, size_t n)
         d[i] = s[i];
     }
 }
-
- 
-
-
 
 uint64_t ig9_now_ns(void)
 {
@@ -99,7 +78,6 @@ void ig9_udelay(uint32_t us)
 {
     uint64_t start = ig9_now_ns();
     if (start == 0u && ig9_now_ns() == 0u) {
-         
 
         for (uint64_t i = 0; i < (uint64_t)us * 1000u; ++i) {
             ig9_cpu_relax();
@@ -123,7 +101,6 @@ bool ig9_deadline_expired(ig9_deadline_t *d)
 {
     ++d->polls;
     if (!d->has_clock) {
-         
 
         if (d->polls <= 64u) {
             for (uint32_t i = 0; i < 64u; ++i) {
@@ -140,7 +117,6 @@ bool ig9_deadline_expired(ig9_deadline_t *d)
         return true;
     }
     if (elapsed < 2000000u) {
-         
 
         for (uint32_t i = 0; i < 32u; ++i) {
             ig9_cpu_relax();
@@ -150,10 +126,6 @@ bool ig9_deadline_expired(ig9_deadline_t *d)
     }
     return false;
 }
-
- 
-
-
 
 void ig9_mb(void)
 {
@@ -199,10 +171,6 @@ void ig9_spin_unlock(ig9_spinlock_t *l)
 {
     __atomic_store_n(&l->lock, 0u, __ATOMIC_RELEASE);
 }
-
- 
-
-
 
 bool ig9_uncore_ready(void)
 {
@@ -257,11 +225,6 @@ uint32_t ig9_pci_read(uint16_t offset)
                                       g_ig9_match.function, offset);
 }
 
- 
-
-
-
-
 static bool ig9_pci_prepare(void)
 {
     const driver_binary_t *api = g_ig9_api;
@@ -280,7 +243,7 @@ static bool ig9_pci_prepare(void)
             uint32_t pmcsr = api->pci.read_config(bus, dev, fn, pmcsr_off);
             if ((pmcsr & 0x3u) != 0u) {
                 api->pci.write_config(bus, dev, fn, pmcsr_off, pmcsr & ~0x3u);
-                ig9_msleep(10u);    
+                ig9_msleep(10u);
                 pmcsr = api->pci.read_config(bus, dev, fn, pmcsr_off);
                 if ((pmcsr & 0x3u) != 0u) {
                     return false;
@@ -347,10 +310,6 @@ bool ig9_uncore_init(void)
     return true;
 }
 
- 
-
-
-
 typedef struct {
     uint32_t set_reg;
     uint32_t ack_reg;
@@ -369,8 +328,6 @@ static bool ig9_fw_wait_ack(const ig9_fw_domain_t *d, uint32_t bit, bool set)
 {
     return ig9_wait_reg(d->ack_reg, bit, set ? bit : 0u, IG9_FW_ACK_TIMEOUT_US);
 }
-
- 
 
 static bool ig9_fw_ack_fallback(const ig9_fw_domain_t *d)
 {
@@ -396,7 +353,6 @@ static bool ig9_fw_domain_get(ig9_fw_domain_t *d)
         return true;
     }
 
-     
     (void)ig9_fw_wait_ack(d, IG9_FORCEWAKE_KERNEL, false);
     ig9_write32(d->set_reg, IG9_MASKED_ENABLE(IG9_FORCEWAKE_KERNEL));
     if (!ig9_fw_wait_ack(d, IG9_FORCEWAKE_KERNEL, true) &&
@@ -446,4 +402,4 @@ void ig9_forcewake_put(uint32_t domains)
     }
 }
 
-#endif  
+#endif

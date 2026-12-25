@@ -23,20 +23,11 @@ uint64_t copy_to_user(void *user_dst, const void *kernel_src, uint64_t bytes)
     if (bytes == 0) {
         return 0;
     }
-     
-
-
-
-
 
     if (user_dst == 0 || kernel_src == 0 ||
         !process_user_buffer_is_valid(user_dst, bytes)) {
         return bytes;
     }
-
-     
-
-
 
     if (process_user_break_cow(user_dst, bytes) < 0) {
         return bytes;

@@ -87,9 +87,8 @@ typedef struct __attribute__((packed)) {
     uint32_t display_width;
     uint32_t display_height;
     uint32_t bits_per_pixel;
-     
+
     uint32_t acceleration_flags;
-     
 
     uint32_t render_capset_id;
     uint32_t render_capset_version;
@@ -97,7 +96,7 @@ typedef struct __attribute__((packed)) {
 } system_graphics_info_t;
 
 #define SYSTEM_GRAPHICS_ACCEL_3D           (1u << 0)
- 
+
 #define SYSTEM_GRAPHICS_ACCEL_CONTEXT_INIT (1u << 2)
 
 typedef struct __attribute__((packed)) {
@@ -122,47 +121,21 @@ typedef struct __attribute__((packed)) {
     uint64_t idle_ns[OS_CONFIG_SMP_MAX_CPUS];
 } system_cpu_usage_t;
 
- 
-
-
-
-
-
-
-
 typedef struct __attribute__((packed)) {
-    uint64_t timestamp_ns;    
+    uint64_t timestamp_ns;
     uint64_t read_ops;
     uint64_t write_ops;
     uint64_t read_bytes;
     uint64_t write_bytes;
-    uint64_t busy_ns;         
-    uint64_t read_ns;         
-    uint64_t write_ns;        
-    uint64_t errors;          
-    uint32_t in_flight;       
+    uint64_t busy_ns;
+    uint64_t read_ns;
+    uint64_t write_ns;
+    uint64_t errors;
+    uint32_t in_flight;
     uint32_t reserved;
 } system_disk_stats_t;
 
- 
-
-
 #define SYSTEM_DISK_STATS_ALL 0xFFFFFFFFu
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #define SYSTEM_GPU_ENGINE_3D    0u
 #define SYSTEM_GPU_ENGINE_COPY  1u
@@ -172,20 +145,19 @@ typedef struct __attribute__((packed)) {
 #define SYSTEM_GPU_ENGINE_FLAG_SOFTWARE (1u << 1)
 
 typedef struct __attribute__((packed)) {
-    uint64_t timestamp_ns;    
-    uint32_t engine_count;    
+    uint64_t timestamp_ns;
+    uint32_t engine_count;
     uint32_t reserved;
     uint32_t engine_flags[SYSTEM_GPU_ENGINE_MAX];
-    uint64_t engine_busy_ns[SYSTEM_GPU_ENGINE_MAX];    
-    uint64_t engine_commands[SYSTEM_GPU_ENGINE_MAX];   
-    uint64_t command_bytes;   
+    uint64_t engine_busy_ns[SYSTEM_GPU_ENGINE_MAX];
+    uint64_t engine_commands[SYSTEM_GPU_ENGINE_MAX];
+    uint64_t command_bytes;
     uint64_t fences_submitted;
     uint64_t fences_retired;
-    uint64_t present_count;   
-    uint64_t present_bytes;   
-     
+    uint64_t present_count;
+    uint64_t present_bytes;
 
     uint64_t shared_memory_bytes;
-     
+
     uint64_t dedicated_memory_bytes;
 } system_gpu_usage_t;

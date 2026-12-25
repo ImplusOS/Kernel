@@ -56,7 +56,6 @@ int memcmp(const void *s1, const void *s2, size_t n) {
 #define udf_heap_free(p)            free((p))
 #endif
 
- 
 #define UDF_TAG_PVD          1u
 #define UDF_TAG_AVDP         2u
 #define UDF_TAG_IUVD         4u
@@ -71,17 +70,14 @@ int memcmp(const void *s1, const void *s2, size_t n) {
 #define UDF_TAG_FE         261u
 #define UDF_TAG_EFE        266u
 
- 
 #define UDF_FT_DIRECTORY    4u
 #define UDF_FT_REGULAR      5u
 
- 
 #define UDF_FC_HIDDEN      0x01u
 #define UDF_FC_DIRECTORY   0x02u
 #define UDF_FC_DELETED     0x04u
 #define UDF_FC_PARENT      0x08u
 
- 
 #define UDF_EXT_RECORDED       0u
 #define UDF_EXT_ALLOC_NOTREC   1u
 #define UDF_EXT_NOT_ALLOC      2u
@@ -93,8 +89,8 @@ int memcmp(const void *s1, const void *s2, size_t n) {
 
 typedef struct {
     bool     valid;
-    uint16_t ref_partnum[UDF_MAX_PARTITIONS];  
-    uint32_t ref_start[UDF_MAX_PARTITIONS];    
+    uint16_t ref_partnum[UDF_MAX_PARTITIONS];
+    uint32_t ref_start[UDF_MAX_PARTITIONS];
     uint32_t ref_count;
     uint16_t pd_num[UDF_MAX_PARTITIONS];
     uint32_t pd_start[UDF_MAX_PARTITIONS];
@@ -111,7 +107,7 @@ static uint8_t g_udf_read_buffer  [UDF_SECTOR_SIZE] __attribute__((aligned(4096)
 static uint8_t g_udf_meta_buffer  [UDF_SECTOR_SIZE] __attribute__((aligned(4096)));
 
 static spinlock_t g_udf_lock;
-static uint64_t g_udf_partition_lba = 0;  
+static uint64_t g_udf_partition_lba = 0;
 
 typedef struct {
     uint8_t  used;
@@ -121,8 +117,6 @@ typedef struct {
 } udf_dir_handle_t;
 
 static udf_dir_handle_t g_udf_dirs[UDF_DIR_HANDLE_MAX];
-
- 
 
 static inline uint16_t rd16(const uint8_t *p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -142,7 +136,7 @@ static bool udf_read_sector(uint32_t lba, uint8_t *buffer) {
 
 static bool udf_tag_is(const uint8_t *sector, uint16_t want) {
     if (rd16(sector) != want) return false;
-     
+
     uint8_t sum = 0;
     for (int i = 0; i < 16; i++) {
         if (i == 4) continue;
@@ -167,7 +161,6 @@ static bool udf_name_eq_ci(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
- 
 static void udf_decode_dchars(uint8_t comp, const uint8_t *src, uint32_t nbytes,
                               char *dst, uint32_t dst_max) {
     uint32_t di = 0;
@@ -187,7 +180,7 @@ static void udf_decode_dchars(uint8_t comp, const uint8_t *src, uint32_t nbytes,
             }
         }
     } else {
-         
+
         for (uint32_t i = 0; i < nbytes && di + 3 < dst_max; ++i) {
             uint8_t c = src[i];
             if (c == 0) break;
@@ -202,14 +195,11 @@ static void udf_decode_dchars(uint8_t comp, const uint8_t *src, uint32_t nbytes,
     dst[di] = '\0';
 }
 
- 
-
 static bool udf_parse_lvd(const uint8_t *s, uint32_t *fsd_lbn, uint16_t *fsd_ref) {
     g_udf.block_size = rd32(&s[212]);
     uint32_t num_maps = rd32(&s[268]);
     if (num_maps > UDF_MAX_PARTITIONS) num_maps = UDF_MAX_PARTITIONS;
 
-     
     *fsd_lbn = rd32(&s[248 + 4]);
     *fsd_ref = rd16(&s[248 + 8]);
 
@@ -223,8 +213,6 @@ static bool udf_parse_lvd(const uint8_t *s, uint32_t *fsd_lbn, uint16_t *fsd_ref
         if (type == 1u && mlen >= 6u) {
             g_udf.ref_partnum[g_udf.ref_count++] = rd16(&map[4]);
         } else {
-             
-
 
             g_udf.ref_partnum[g_udf.ref_count++] = 0xFFFFu;
         }
@@ -264,7 +252,6 @@ static bool udf_scan_vds(uint32_t loc, uint32_t len_bytes) {
 
     if (!have_lvd || g_udf.pd_count == 0u) return false;
 
-     
     for (uint32_t r = 0; r < g_udf.ref_count; ++r) {
         g_udf.ref_start[r] = 0u;
         for (uint32_t p = 0; p < g_udf.pd_count; ++p) {
@@ -276,7 +263,6 @@ static bool udf_scan_vds(uint32_t loc, uint32_t len_bytes) {
     }
     if (fsd_ref >= g_udf.ref_count && g_udf.ref_count > 0u) fsd_ref = 0u;
 
-     
     uint32_t fsd_lba = udf_part_base(fsd_ref) + fsd_lbn;
     if (!udf_read_sector(fsd_lba, g_udf_sector_buffer)) return false;
     if (!udf_tag_is(g_udf_sector_buffer, UDF_TAG_FSD)) return false;
@@ -294,7 +280,7 @@ static bool udf_find_nsr(void) {
         if (memcmp(id, "NSR0", 4) == 0) return true;
         if (memcmp(id, "BEA01", 5) == 0) continue;
         if (memcmp(id, "TEA01", 5) == 0) return false;
-        if (memcmp(id, "CD001", 5) == 0) continue;  
+        if (memcmp(id, "CD001", 5) == 0) continue;
         if (g_udf_sector_buffer[0] == 0u && id[0] == 0u) return false;
     }
     return false;
@@ -342,8 +328,6 @@ bool udf_init(void) {
     return ret;
 }
 
- 
-
 static void udf_add_extent(UDF_FILE *out, uint32_t lba, uint32_t len) {
     if (len == 0u) return;
     if (out->extent_count >= UDF_MAX_EXTENTS) return;
@@ -351,9 +335,6 @@ static void udf_add_extent(UDF_FILE *out, uint32_t lba, uint32_t len) {
     out->extents[out->extent_count].len = len;
     out->extent_count++;
 }
-
- 
-
 
 static void udf_parse_ads(UDF_FILE *out, const uint8_t *ad, uint32_t ad_len,
                           uint8_t ad_kind, uint16_t home_ref, uint32_t depth) {
@@ -380,7 +361,7 @@ static void udf_parse_ads(UDF_FILE *out, const uint8_t *ad, uint32_t ad_len,
             if (!udf_tag_is(g_udf_meta_buffer, UDF_TAG_AED)) return;
             uint32_t aed_ad_len = rd32(&g_udf_meta_buffer[20]);
             if (24u + aed_ad_len > UDF_SECTOR_SIZE) aed_ad_len = UDF_SECTOR_SIZE - 24u;
-             
+
             static uint8_t s_aed_scratch[UDF_SECTOR_SIZE];
             memcpy(s_aed_scratch, &g_udf_meta_buffer[24], aed_ad_len);
             udf_parse_ads(out, s_aed_scratch, aed_ad_len, ad_kind, home_ref, depth + 1u);
@@ -390,14 +371,11 @@ static void udf_parse_ads(UDF_FILE *out, const uint8_t *ad, uint32_t ad_len,
         if (etype == UDF_EXT_RECORDED) {
             udf_add_extent(out, udf_part_base(ref) + lbn, elen);
         } else {
-             
+
             udf_add_extent(out, UDF_HOLE_LBA, elen);
         }
     }
 }
-
- 
-
 
 static bool udf_timestamp(const uint8_t *p, vfs_timespec_t *out) {
     uint16_t type_tz = rd16(p);
@@ -422,9 +400,6 @@ static bool udf_timestamp(const uint8_t *p, vfs_timespec_t *out) {
                 (uint32_t)micro * 1000u;
     return true;
 }
-
- 
-
 
 static void udf_parse_times(const uint8_t *b, bool efe, UDF_FILE *out) {
     uint32_t shift = efe ? 8u : 0u;
@@ -478,7 +453,7 @@ static bool udf_parse_file_entry(uint32_t fe_lba, uint16_t home_ref,
 
     const uint8_t *ad = b + ad_base + l_ea;
     if (ad_kind == 3u) {
-         
+
         uint32_t n = l_ad;
         if (n > info_len)       n = (uint32_t)info_len;
         if (n > UDF_EMBED_MAX)  n = UDF_EMBED_MAX;
@@ -491,14 +466,11 @@ static bool udf_parse_file_entry(uint32_t fe_lba, uint16_t home_ref,
         udf_parse_ads(out, ad, l_ad, ad_kind, home_ref, 0u);
         return true;
     }
-    return false;  
+    return false;
 }
-
- 
 
 static bool _udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t size);
 
- 
 static uint8_t *udf_load_dir(UDF_FILE *dir, uint32_t *out_len) {
     if (!dir->is_dir) return NULL;
     uint32_t len = (dir->size > UDF_DIR_MAX_BYTES) ? UDF_DIR_MAX_BYTES
@@ -514,8 +486,6 @@ static uint8_t *udf_load_dir(UDF_FILE *dir, uint32_t *out_len) {
     *out_len = len;
     return data;
 }
-
- 
 
 static int udf_next_fid(const uint8_t *data, uint32_t len, uint32_t *cursor,
                         char *name, uint32_t name_max,
@@ -550,8 +520,6 @@ static int udf_next_fid(const uint8_t *data, uint32_t len, uint32_t *cursor,
     }
     return 0;
 }
-
- 
 
 static bool _udf_lookup_path(const char *path, UDF_FILE *out) {
     if (!g_udf.valid || !path || !out || path[0] != '/') return false;
@@ -613,8 +581,6 @@ bool udf_find_file(const char *path, UDF_FILE *file) {
     spinlock_unlock(&g_udf_lock);
     return ret;
 }
-
- 
 
 static bool _udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t size) {
     if (!file || !buf) return false;
@@ -693,8 +659,6 @@ uint32_t udf_get_file_size(UDF_FILE *file) {
     return file ? (uint32_t)file->size : 0u;
 }
 
- 
-
 static int32_t _udf_opendir(const char *path) {
     const char *dir_path = (path && *path) ? path : "/";
     UDF_FILE dir;
@@ -771,7 +735,6 @@ void udf_list_root(void) {
     (void)0;
 }
 
- 
 #ifdef IMPLUS_DRIVER_MODULE
 
 static bool udf_ops_find_file(const char *path, void *handle,
@@ -804,7 +767,6 @@ static bool udf_ops_get_times(const char *path, void *handle, vfs_times_t *out) 
         return true;
     }
     if (path == NULL) return false;
-     
 
     UDF_FILE *node = (UDF_FILE *)udf_heap_alloc(sizeof(UDF_FILE));
     if (node == NULL) return false;
@@ -827,15 +789,12 @@ static int32_t udf_ops_readdir(int32_t handle, vfs_dirent_t *out_entry) {
     return result;
 }
 
- 
-
 static bool udf_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffer),
                             uint64_t partition_lba)
 {
     if (!read_sector) return false;
 
     uint8_t buffer[512];
-     
 
     if (!read_sector(partition_lba + 256u, buffer)) {
         return false;
@@ -900,9 +859,6 @@ static const driver_module_descriptor_t g_udf_module = {
     .magic = DRIVER_DESCRIPTOR_MAGIC,
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_FILESYSTEM,
-     
-
-
 
     .load_priority = 99u,
     .deps = { NULL },

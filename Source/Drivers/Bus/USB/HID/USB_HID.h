@@ -7,8 +7,6 @@
 void usb_hid_init(void);
 
 void usb_hid_add_keyboard(uint8_t dev_addr, uint8_t interface, uint8_t ep_in, uint16_t mps);
- 
-
 
 void usb_hid_add_mouse(uint8_t dev_addr, uint8_t interface, uint8_t ep_in,
                        uint16_t mps, bool boot_protocol);

@@ -39,12 +39,10 @@ struct __attribute__((packed)) TSS {
     uint16_t io_map_base;
 };
 
- 
 #define GDT_TLS_ENTRY_MIN 12u
 #define GDT_TLS_ENTRIES   3u
 
 void init_gdt(void);
- 
 
 void gdt_set_tls_entries(const uint64_t desc[GDT_TLS_ENTRIES]);
 void gdt_set_kernel_rsp0(uint64_t rsp0);

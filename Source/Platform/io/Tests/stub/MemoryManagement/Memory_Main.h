@@ -1,9 +1,6 @@
 #pragma once
 #include <stdint.h>
-#include <stdlib.h>    
-
- 
-
+#include <stdlib.h>
 
 extern uint64_t g_stub_total_pages;
 extern int64_t  g_stub_pages_left;

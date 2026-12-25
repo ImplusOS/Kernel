@@ -58,26 +58,9 @@ static bool     bot_write_protected = false;
 #define BOT_BOUNCE_BUFFER_SIZE      (64u * 1024u)
 #define BOT_SCSI_RW10_MAX_BLOCKS    0xFFFFu
 
- 
-
-
-
-
-
-
-
-
-
 #define BOT_PROBE_TIMEOUT_MS  1000u
 #define BOT_DATA_TIMEOUT_MS   2000u
 #define BOT_RESET_TIMEOUT_MS  1000u
-
- 
-
-
-
-
-
 
 #define BOT_BRINGUP_BUDGET_MS 4000u
 
@@ -221,9 +204,6 @@ static void bot_wait_ms(uint32_t ms)
     if (usb_get_hc_type() == USB_HC_XHCI) xhci_delay_ms(ms);
     else                                   ehci_delay_ms(ms);
 }
-
- 
-
 
 static uint64_t bot_now_ms(void)
 {
@@ -437,12 +417,6 @@ bool bot_init(void)
 
         uint64_t start_ms = bot_now_ms();
 
-         
-
-
-
-
-
         bot_clear_endpoint_halts();
 
         if (!bot_retry_simple_command(bot_inquiry, 4, 50, start_ms)) {
@@ -453,9 +427,6 @@ bool bot_init(void)
             if (BOT_BUDGET_EXCEEDED(start_ms)) {
                 continue;
             }
-             
-
-
 
             bot_recover_transport("drive not ready");
             if (!bot_wait_ready(10, 50, 200, start_ms)) {
@@ -519,9 +490,6 @@ static bool bot_execute_command_ex(void *cbw_cb, uint8_t cb_len, uint8_t dir_in,
         uint8_t  pid = dir_in ? 1 : 0;
         uint8_t  ep  = dir_in ? g_mass_storage_ep_in : g_mass_storage_ep_out;
         uint16_t mps = dir_in ? g_mass_storage_ep_in_mps : g_mass_storage_ep_out_mps;
-
-         
-
 
         uint32_t data_timeout_ms =
             BOT_DATA_TIMEOUT_MS + (data_len / 65536u) * 1000u;
@@ -704,7 +672,7 @@ bool bot_write_sectors(uint32_t lba, const uint8_t *buffer, uint32_t sectors)
         bool chunk_ok = false;
         for (int retry = 0; retry < 3; retry++) {
             uint32_t offset = (current_lba % factor) * 512;
-            
+
             if (factor > 1 && (offset != 0 || remaining < phys_count * factor)) {
                 uint8_t cb_rd[16] = {0};
                 cb_rd[0] = 0x28;

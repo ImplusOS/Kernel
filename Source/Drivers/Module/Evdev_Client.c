@@ -45,7 +45,6 @@ static void evdev_push(evdev_device_t *dev, uint16_t type, uint16_t code, int32_
         dev->head = next;
     }
     spinlock_unlock(&dev->lock);
-     
 
     poll_wait_notify();
 }
@@ -101,11 +100,9 @@ int64_t evdev_read(int32_t fd, void *buf, uint64_t len) {
         count += ev_size;
     }
     spinlock_unlock(&dev->lock);
-     
-
 
     if (count == 0u) {
-        return -11;  
+        return -11;
     }
     return (int64_t)count;
 }
@@ -119,21 +116,14 @@ int evdev_has_events(int32_t fd) {
     return ready;
 }
 
- 
-
-
-
-
 #define IOC_NR(c)   ((uint32_t)((c) >> 0)  & 0xffu)
 #define IOC_TYPE(c) ((uint32_t)((c) >> 8)  & 0xffu)
 #define IOC_SIZE(c) ((uint32_t)((c) >> 16) & 0x3fffu)
 
- 
 #define IOC_DIR_IS_WRITE(c) ((((uint32_t)((c) >> 30)) & 0x3u) == 0x1u)
 
 #define EVIOC_TYPE 0x45u
 
- 
 static void bm_set(uint8_t *bm, uint32_t bit) { bm[bit >> 3] |= (uint8_t)(1u << (bit & 7u)); }
 
 static int64_t evdev_fill_bits(uint64_t arg, uint32_t size, uint32_t evtype, int is_kbd)
@@ -143,35 +133,25 @@ static int64_t evdev_fill_bits(uint64_t arg, uint32_t size, uint32_t evtype, int
     if (size > sizeof(bm)) size = sizeof(bm);
 
     if (evtype == 0u) {
-         
+
         bm_set(bm, EV_SYN);
         bm_set(bm, EV_KEY);
-         
-
-
-
 
         if (is_kbd) { bm_set(bm, 0x14  ); }
         else        { bm_set(bm, EV_REL); bm_set(bm, EV_ABS); }
     } else if (evtype == EV_KEY) {
         if (is_kbd) {
-            for (uint32_t k = 1; k < 248; k++) bm_set(bm, k);  
+            for (uint32_t k = 1; k < 248; k++) bm_set(bm, k);
         } else {
             bm_set(bm, BTN_LEFT); bm_set(bm, BTN_RIGHT); bm_set(bm, BTN_MIDDLE);
         }
     } else if (evtype == EV_REL && !is_kbd) {
-         
-
-
-
-
-
 
         bm_set(bm, REL_X); bm_set(bm, REL_Y); bm_set(bm, REL_WHEEL);
     } else if (evtype == EV_ABS && !is_kbd) {
         bm_set(bm, ABS_X); bm_set(bm, ABS_Y);
     } else {
-         
+
     }
     if (copy_to_user((void *)(uintptr_t)arg, bm, size) != 0u) return -14;
     return (int64_t)size;
@@ -185,23 +165,15 @@ int64_t evdev_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
     uint32_t nr = IOC_NR(request);
     uint32_t sz = IOC_SIZE(request);
 
-    if (nr == 0x01) {  
+    if (nr == 0x01) {
         int32_t v = 0x010001;
         return (arg && copy_to_user((void *)(uintptr_t)arg, &v, sizeof(v)) == 0u) ? 0 : -14;
     }
-    if (nr == 0x02) {  
+    if (nr == 0x02) {
         uint16_t id[4] = { 0x0019  , 0x1234, (uint16_t)(is_kbd ? 1u : 2u), 1u };
         return (arg && copy_to_user((void *)(uintptr_t)arg, id, sizeof(id)) == 0u) ? 0 : -14;
     }
-    if (nr == 0x03) {  
-         
-
-
-
-
-
-
-
+    if (nr == 0x03) {
 
         uint32_t rep[2] = { 250u, 33u };
         if (IOC_DIR_IS_WRITE(request)) {
@@ -209,7 +181,7 @@ int64_t evdev_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
         }
         return (arg && copy_to_user((void *)(uintptr_t)arg, rep, sizeof(rep)) == 0u) ? 0 : -14;
     }
-    if (nr == 0x06 || nr == 0x07 || nr == 0x08) {  
+    if (nr == 0x06 || nr == 0x07 || nr == 0x08) {
         const char *s = (nr == 0x06) ? (is_kbd ? "ImplusOS Keyboard" : "ImplusOS Pointer")
                                      : (nr == 0x07 ? (is_kbd ? "implus/input0" : "implus/input1") : "");
         uint32_t n = 0; while (s[n]) n++; n++;
@@ -217,26 +189,24 @@ int64_t evdev_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
         if (!arg || copy_to_user((void *)(uintptr_t)arg, s, n) != 0u) return -14;
         return (int64_t)n;
     }
-    if (nr == 0x09) {  
+    if (nr == 0x09) {
         uint8_t z[16]; memset(z, 0, sizeof(z));
         if (sz > sizeof(z)) sz = sizeof(z);
         if (arg && copy_to_user((void *)(uintptr_t)arg, z, sz) != 0u) return -14;
         return (int64_t)sz;
     }
-    if (nr >= 0x20 && nr <= 0x20 + 0x1f) {  
+    if (nr >= 0x20 && nr <= 0x20 + 0x1f) {
         return arg ? evdev_fill_bits(arg, sz, nr - 0x20, is_kbd) : -14;
     }
-    if (nr == 0x18 || nr == 0x19 || nr == 0x1b) {  
-         
-
+    if (nr == 0x18 || nr == 0x19 || nr == 0x1b) {
 
         uint8_t z[128]; memset(z, 0, sizeof(z));
         if (sz > sizeof(z)) sz = sizeof(z);
         if (arg && copy_to_user((void *)(uintptr_t)arg, z, sz) != 0u) return -14;
         return (int64_t)sz;
     }
-    if (nr >= 0x40 && nr <= 0x40 + 0x3f) {  
-         
+    if (nr >= 0x40 && nr <= 0x40 + 0x3f) {
+
         int32_t info[6] = {0, 0, 0, 0, 0, 0};
         uint32_t axis = nr - 0x40u;
         if (!is_kbd && axis <= ABS_Y) {
@@ -246,10 +216,10 @@ int64_t evdev_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
         if (arg && copy_to_user((void *)(uintptr_t)arg, info, sizeof(info)) != 0u) return -14;
         return 0;
     }
-    if (nr == 0x90 || nr == 0x91 || nr == 0xa0) {  
+    if (nr == 0x90 || nr == 0x91 || nr == 0xa0) {
         return 0;
     }
-    return -25;  
+    return -25;
 }
 
 int64_t evdev_close(int32_t fd) {

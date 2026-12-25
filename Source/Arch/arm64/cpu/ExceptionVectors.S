@@ -47,7 +47,7 @@ arm64_exception_vector_table:
     stp x26, x27, [sp, #(26 * 8)]
     stp x28, x29, [sp, #(28 * 8)]
     str x30, [sp, #(30 * 8)]
-    
+
     mrs x0, sp_el0
     str x0, [sp, #(31 * 8)]
     mrs x0, elr_el1
@@ -67,7 +67,7 @@ arm64_exception_vector_table:
     msr elr_el1, x0
     ldr x0, [sp, #(31 * 8)]
     msr sp_el0, x0
-    
+
     ldp x0, x1, [sp, #(0 * 8)]
     ldp x2, x3, [sp, #(2 * 8)]
     ldp x4, x5, [sp, #(4 * 8)]

@@ -3,23 +3,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 typedef struct {
     uint32_t h[5];
     uint64_t total_len;
@@ -41,27 +24,17 @@ void aic_pbkdf2_sha1(const uint8_t *pass, uint32_t pass_len,
                      uint8_t *out, uint32_t out_len);
 
 typedef struct {
-    uint8_t round_keys[176];  
+    uint8_t round_keys[176];
 } aic_aes128_ctx_t;
 
 void aic_aes128_init(aic_aes128_ctx_t *ctx, const uint8_t key[16]);
 void aic_aes128_encrypt(const aic_aes128_ctx_t *ctx, const uint8_t in[16], uint8_t out[16]);
 void aic_aes128_decrypt(const aic_aes128_ctx_t *ctx, const uint8_t in[16], uint8_t out[16]);
 
- 
-
-
- 
-
 #define AIC_AES_KW_MAX_BLOCKS 32u
 
 bool aic_aes128_kw_unwrap(const uint8_t kek[16],
                           const uint8_t *wrapped, uint32_t wrapped_len,
                           uint8_t *out, uint32_t out_cap, uint32_t *out_len);
-
- 
-
-
-
 
 void aic_random_bytes(uint8_t *out, uint32_t len);

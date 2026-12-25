@@ -1,33 +1,22 @@
 #pragma once
 
- 
-
-
-
-
-
-
-
 #include <stdint.h>
 
- 
 typedef struct {
     int64_t  sec;
     uint32_t nsec;
 } vfs_timespec_t;
 
- 
 #define VFS_TIMES_HAS_BTIME 0x1u
 
 typedef struct {
-    vfs_timespec_t atime;    
-    vfs_timespec_t mtime;    
-    vfs_timespec_t ctime;    
-    vfs_timespec_t btime;    
+    vfs_timespec_t atime;
+    vfs_timespec_t mtime;
+    vfs_timespec_t ctime;
+    vfs_timespec_t btime;
     uint32_t       flags;
 } vfs_times_t;
 
- 
 static inline int vfs_timespec_cmp(const vfs_timespec_t *a,
                                    const vfs_timespec_t *b)
 {
@@ -39,10 +28,6 @@ static inline int vfs_timespec_cmp(const vfs_timespec_t *a,
     }
     return 0;
 }
-
- 
-
-
 
 static inline int64_t vfs_days_from_civil(int64_t year, uint32_t month,
                                           uint32_t day)

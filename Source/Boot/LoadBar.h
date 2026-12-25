@@ -9,11 +9,6 @@ void load_bar_set_target(uint32_t percent);
 void load_bar_update(void);
 void load_bar_tick(uint64_t tick);
 
- 
-
-
-
 void load_bar_stop(void);
 
- 
 void load_bar_finish(void);

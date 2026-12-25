@@ -12,7 +12,7 @@
 #define SYSFS_TEXT_MAX 320u
 
 typedef enum {
-    SYSFS_EMPTY = 0,  
+    SYSFS_EMPTY = 0,
     SYSFS_DIR,
     SYSFS_FILE,
     SYSFS_LINK,
@@ -21,13 +21,8 @@ typedef enum {
 typedef struct {
     sysfs_kind_t kind;
     char path[SYSFS_PATH_MAX];
-    char text[SYSFS_TEXT_MAX];  
+    char text[SYSFS_TEXT_MAX];
 } sysfs_node_t;
-
- 
-
-
-
 
 #define SYSFS_NODE_MAX 48u
 static sysfs_node_t g_sysfs_nodes[SYSFS_NODE_MAX];
@@ -42,9 +37,6 @@ static sysfs_node_t *sysfs_find(const char *path)
     }
     return NULL;
 }
-
- 
-
 
 static sysfs_node_t *sysfs_add(sysfs_kind_t kind, const char *path,
                                const char *text)
@@ -82,10 +74,6 @@ static void sysfs_add_link(const char *path, const char *target)
     (void)sysfs_add(SYSFS_LINK, path, target);
 }
 
- 
-
-
-
 static bool sysfs_norm(const char *path, char *buf, uint32_t cap)
 {
     if (path == NULL || cap == 0u) {
@@ -102,10 +90,6 @@ static bool sysfs_norm(const char *path, char *buf, uint32_t cap)
     buf[len] = '\0';
     return true;
 }
-
- 
- 
- 
 
 typedef struct {
     uint16_t vendor;
@@ -126,7 +110,6 @@ static void sysfs_slot_name(const sysfs_pci_t *pci, char *out, uint32_t cap)
              (uint32_t)pci->dev, (uint32_t)pci->func);
 }
 
- 
 static void sysfs_fill_pci(const pci_device_t *dev, sysfs_pci_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -137,9 +120,6 @@ static void sysfs_fill_pci(const pci_device_t *dev, sysfs_pci_t *out)
     out->vendor = dev->vendor_id;
     out->device = dev->device_id;
     out->revision = dev->revision;
-     
-
-
 
     uint32_t sub = pci_read_config(dev->bus, dev->device, dev->func, 0x2Cu);
     out->subvendor = (uint16_t)(sub & 0xFFFFu);
@@ -149,11 +129,6 @@ static void sysfs_fill_pci(const pci_device_t *dev, sysfs_pci_t *out)
         out->subdevice = dev->device_id;
     }
 }
-
- 
-
-
-
 
 static bool sysfs_locate_display_pci(sysfs_pci_t *out)
 {
@@ -168,8 +143,6 @@ static bool sysfs_locate_display_pci(sysfs_pci_t *out)
     }
     return false;
 }
-
- 
 
 static bool sysfs_locate_render_pci(const driver_display_t *gpu,
                                     sysfs_pci_t *out)
@@ -191,13 +164,10 @@ static bool sysfs_locate_render_pci(const driver_display_t *gpu,
     return false;
 }
 
- 
-
-
 static void sysfs_default_pci(sysfs_pci_t *out)
 {
     memset(out, 0, sizeof(*out));
-     
+
 }
 
 static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
@@ -211,8 +181,6 @@ static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
 
     sysfs_slot_name(pci, slot, sizeof(slot));
 
-     
-
     snprintf(dir, sizeof(dir), "/sys/dev/char/%u:%u",
              (uint32_t)major_num, (uint32_t)minor_num);
     sysfs_add_dir(dir);
@@ -222,10 +190,6 @@ static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
              (uint32_t)major_num, (uint32_t)minor_num, devname, slot, driver_name);
     snprintf(file, sizeof(file), "%s/uevent", dir);
     sysfs_add_file(file, text);
-
-     
-
-
 
     snprintf(file, sizeof(file), "%s/device", dir);
     sysfs_add_dir(file);
@@ -240,9 +204,6 @@ static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
              driver_name);
     snprintf(file, sizeof(file), "%s/device/uevent", dir);
     sysfs_add_file(file, text);
-
-     
-
 
     snprintf(text, sizeof(text), "0x%04X\n", (uint32_t)pci->vendor);
     snprintf(file, sizeof(file), "%s/device/vendor", dir);
@@ -260,24 +221,12 @@ static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
     snprintf(file, sizeof(file), "%s/device/subsystem_device", dir);
     sysfs_add_file(file, text);
 
-     
-
-
     snprintf(text, sizeof(text), "0x%02X\n", (uint32_t)pci->revision);
     snprintf(file, sizeof(file), "%s/device/revision", dir);
     sysfs_add_file(file, text);
 
-     
-
-
-
-
-
     snprintf(file, sizeof(file), "%s/device/subsystem", dir);
     sysfs_add_link(file, "../../../../bus/pci");
-
-     
-
 
     snprintf(file, sizeof(file), "%s/device/drm", dir);
     sysfs_add_dir(file);
@@ -296,7 +245,6 @@ static void sysfs_publish_input_event_node(uint32_t major_num, uint32_t minor_nu
     char file[SYSFS_PATH_MAX];
     char text[SYSFS_TEXT_MAX];
 
-     
     snprintf(dir, sizeof(dir), "/sys/dev/char/%u:%u",
              (uint32_t)major_num, (uint32_t)minor_num);
     sysfs_add_dir(dir);
@@ -316,7 +264,6 @@ void sysfs_init(void)
     sysfs_add_dir("/sys/bus");
     sysfs_add_dir("/sys/bus/pci");
 
-     
     sysfs_publish_input_event_node(DEVFS_INPUT_MAJOR, DEVFS_INPUT_EVENT0_MINOR, "input/event0");
     sysfs_publish_input_event_node(DEVFS_INPUT_MAJOR, DEVFS_INPUT_EVENT1_MINOR, "input/event1");
 }
@@ -333,10 +280,6 @@ void sysfs_publish_drm_nodes(void)
     const char *display_driver = display_manager_get_active_driver_name();
     if (display_driver == NULL) display_driver = "implus-display";
 
-     
-
-
-
     sysfs_pci_t render_pci = display_pci;
     const char *render_driver = display_driver;
     (void)display_init_3d_backend();
@@ -345,11 +288,6 @@ void sysfs_publish_drm_nodes(void)
         sysfs_locate_render_pci(gpu, &render_pci)) {
         render_driver = gpu->gpu_drm_name;
     }
-
-     
-
-
-
 
     if (render_driver != display_driver) {
         display_pci = render_pci;
@@ -361,10 +299,6 @@ void sysfs_publish_drm_nodes(void)
                        "dri/renderD128", &render_pci, render_driver);
 }
 
- 
- 
- 
-
 static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
     char norm[SYSFS_PATH_MAX];
@@ -372,8 +306,6 @@ static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
         return false;
     }
     sysfs_node_t *node = sysfs_find(norm);
-     
-
 
     if (node == NULL || node->kind != SYSFS_FILE) {
         return false;
@@ -462,8 +394,6 @@ static bool sysfs_vfs_unlink(const char *path)
 
 static bool sysfs_vfs_close_file(vfs_file_t *file)
 {
-     
-
 
     (void)file;
     return true;
@@ -473,8 +403,8 @@ static bool sysfs_vfs_close_file(vfs_file_t *file)
 
 typedef struct {
     uint8_t in_use;
-    uint32_t dir_index;  
-    uint32_t cursor;     
+    uint32_t dir_index;
+    uint32_t cursor;
 } sysfs_dir_t;
 
 static sysfs_dir_t g_sysfs_dirs[SYSFS_DIR_HANDLE_MAX];
@@ -522,11 +452,11 @@ static int32_t sysfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
         }
         const char *rel = node->path + prefix_len;
         if (rel[0] != '/') {
-            continue;  
+            continue;
         }
         ++rel;
         if (strchr(rel, '/') != NULL) {
-            continue;  
+            continue;
         }
         strncpy(out_entry->name, rel, sizeof(out_entry->name) - 1u);
         out_entry->name[sizeof(out_entry->name) - 1u] = '\0';

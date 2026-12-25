@@ -13,9 +13,6 @@
 #include "kernel/config.h"
 #include "smp/SMP_Main.h"
 
- 
-
- 
 static volatile int g_fault_print_owner = -1;
 
 static int fault_print_enter(uint32_t cpu)
@@ -27,7 +24,7 @@ static int fault_print_enter(uint32_t cpu)
             return 1;
         }
         if (expected == (int)cpu) {
-            return 0;  
+            return 0;
         }
         __asm__ volatile("yield");
     }
@@ -48,7 +45,6 @@ int process_signal_deliver_trap_now_arm64(arm64_exception_frame_t *f,
 #define ESR_EC_SHIFT 26
 #define ESR_EC_MASK  0x3FU
 
- 
 #define ESR_EC_UNKNOWN      0x00U
 #define ESR_EC_FP_ACCESS    0x07U
 #define ESR_EC_ILLEGAL      0x0EU
@@ -67,16 +63,11 @@ int process_signal_deliver_trap_now_arm64(arm64_exception_frame_t *f,
 #define ESR_ISS_WNR         (1ULL << 6)
 #define ESR_ISS_FSC_MASK    0x3FULL
 
- 
-
-
 #define VEC_GROUP(type)     ((type) >> 2)
 #define VEC_KIND(type)      ((type) & 3u)
 #define VEC_KIND_SYNC       0u
 #define VEC_KIND_IRQ        1u
 #define VEC_GROUP_LOWER64   2u
-
- 
 
 #define PF_ERR_PRESENT      (1ULL << 0)
 #define PF_ERR_WRITE        (1ULL << 1)
@@ -147,7 +138,6 @@ static void dump_frame(const arm64_exception_frame_t *frame, uint64_t type)
     serial_write_uint64(frame->spsr_el1);
     serial_write_string(" SP_EL0=");
     serial_write_uint64(frame->sp_el0);
-     
 
     serial_write_string(" ref(serial_write_string)=");
     serial_write_uint64((uint64_t)(uintptr_t)&serial_write_string);
@@ -169,9 +159,6 @@ static void dump_frame(const arm64_exception_frame_t *frame, uint64_t type)
     serial_write_string("\n");
 }
 
- 
-
-
 static void terminate_current_and_reschedule(int32_t signum)
 {
     if (process_get_current_pid() >= 0 || process_get_current_tid() >= 0) {
@@ -183,10 +170,6 @@ static void terminate_current_and_reschedule(int32_t signum)
         hal_cpu_disable_interrupts();
     }
 }
-
- 
-
-
 
 #define ABORT_REPEAT_REPORT 20000u
 static struct {
@@ -234,9 +217,6 @@ static void abort_note_repeat(uint32_t cpu, int32_t pid, uint64_t far,
     serial_write_string("\n");
 }
 
- 
-
-
 static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
                          uint32_t ec)
 {
@@ -246,7 +226,6 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     uint64_t far = frame->far_el1;
 
     uint64_t error_code = 0;
-     
 
     if ((fsc & 0x3CULL) != 0x04ULL) {
         error_code |= PF_ERR_PRESENT;
@@ -260,9 +239,6 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     if (is_instr) {
         error_code |= PF_ERR_INSTR;
     }
-     
-
-
 
     const int align = !is_instr && fsc == 0x21ULL;
     if (align && from_user &&
@@ -280,33 +256,15 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         g_abort_depth[cpu] = (uint8_t)(g_abort_depth[cpu] + 1u);
     }
 
-     
-
-
-
-
     int serviced = 0;
     if (pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {
         uint64_t space = process_get_current_cr3();
-         
-
 
         if ((error_code & (PF_ERR_WRITE | PF_ERR_PRESENT)) ==
                 (PF_ERR_WRITE | PF_ERR_PRESENT) &&
             paging_handle_cow_fault(space, far) > 0) {
             serviced = 1;
         }
-         
-
-
-
-
-
-
-
-
-
-
 
         const int own_page = (error_code & PF_ERR_PRESENT) != 0 &&
                              paging_is_user_range_mapped(space, far, 1u);
@@ -336,16 +294,10 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         serial_write_string("[OS] [PF] nested abort not serviced\n");
     }
 
-     
-
-
     const int print_lock = fault_print_enter(cpu);
-
-     
 
     dump_frame(frame, type);
     if (!from_user) {
-         
 
         if (!paging_addr_is_user(far)) {
             kernel_panic("PAGE_FAULT", "Abort in kernel mode");
@@ -377,9 +329,6 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         }
         process_record_page_fault(pid, far, frame->elr_el1,
                                   (uint32_t)error_code, guard);
-         
-
-
 
         if (!align && process_signal_deliver_trap_now_arm64(
                 frame, 11, (error_code & PF_ERR_PRESENT) ? 2 : 1, far)) {
@@ -396,8 +345,6 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     }
     fault_print_leave(print_lock);
 
-     
-
     if (paging_addr_is_user(far) &&
         (pid >= 0 || process_get_current_tid() >= 0)) {
         serial_write_string("[OS] [PF] refused user buffer -> terminating process\n");
@@ -408,8 +355,6 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     kernel_panic("PAGE_FAULT", "Abort in kernel mode");
 }
 
- 
-
 static void handle_user_trap(arm64_exception_frame_t *frame, uint64_t type,
                              uint32_t ec)
 {
@@ -417,15 +362,13 @@ static void handle_user_trap(arm64_exception_frame_t *frame, uint64_t type,
     switch (ec) {
     case ESR_EC_UNKNOWN:
     case ESR_EC_ILLEGAL:
-    case ESR_EC_SYSREG:    signum = 4;  break;  
+    case ESR_EC_SYSREG:    signum = 4;  break;
     case ESR_EC_PC_ALIGN:
-    case ESR_EC_SP_ALIGN:  signum = 7;  break;  
-    case ESR_EC_FP_EXC64:  signum = 8;  break;  
-    case ESR_EC_BRK64:     signum = 5;  break;  
-    default:               signum = 11; break;  
+    case ESR_EC_SP_ALIGN:  signum = 7;  break;
+    case ESR_EC_FP_EXC64:  signum = 8;  break;
+    case ESR_EC_BRK64:     signum = 5;  break;
+    default:               signum = 11; break;
     }
-
-     
 
     {
         int32_t si_code = signum == 4 ? 1 : signum == 7 ? 1 :
@@ -461,7 +404,6 @@ arm64_exception_frame_t *arm64_exception_dispatch(arm64_exception_frame_t *frame
     if (kind == VEC_KIND_IRQ) {
         handle_irq(frame);
         if (group == VEC_GROUP_LOWER64) {
-             
 
             process_preempt_from_user_irq_arm64(frame);
         }

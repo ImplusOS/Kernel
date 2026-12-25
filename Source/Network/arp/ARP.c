@@ -18,9 +18,6 @@
 #define ARP_OP_REPLY       2u
 
 #define ARP_ENTRY_TTL_SECONDS 300u
- 
-
-
 
 #define ARP_ENTRY_STALE_GRACE_SECONDS 60u
 
@@ -48,7 +45,6 @@ static spinlock_t g_arp_lock = {0};
 static arp_entry_t g_arp_table[ARP_TABLE_MAX_ENTRIES];
 
 static uint32_t g_local_ipv4_addr = 0;
- 
 
 static uint32_t g_arp_pending_ip = 0;
 static uint64_t g_arp_pending_tick = 0;
@@ -271,9 +267,9 @@ bool arp_send_reply(const uint8_t target_mac[6], uint32_t target_ipv4_addr)
 static bool arp_irq_state_enabled(uint64_t state)
 {
 #if defined(__aarch64__)
-    return (state & (1ull << 7)) == 0u;  
+    return (state & (1ull << 7)) == 0u;
 #else
-    return (state & (1ull << 9)) != 0u;  
+    return (state & (1ull << 9)) != 0u;
 #endif
 }
 
@@ -291,15 +287,6 @@ bool arp_resolve(uint32_t ipv4_addr, uint8_t mac_out[6], uint32_t timeout_ms)
     if (hz == 0u) {
         hz = 60u;
     }
-
-     
-
-
-
-
-
-
-
 
     uint64_t irq_state = hal_cpu_save_interrupts();
     hal_cpu_restore_interrupts(irq_state);
@@ -341,7 +328,7 @@ bool arp_resolve(uint32_t ipv4_addr, uint8_t mac_out[6], uint32_t timeout_ms)
         ethernet_poll();
 
         if (arp_lookup(ipv4_addr, mac_out)) {
-            hal_cpu_restore_interrupts(irq_state);  
+            hal_cpu_restore_interrupts(irq_state);
             return true;
         }
 
@@ -351,8 +338,6 @@ bool arp_resolve(uint32_t ipv4_addr, uint8_t mac_out[6], uint32_t timeout_ms)
             next_retry = now + retry_ticks;
         }
 
-         
-         
 #if defined(__aarch64__)
         __asm__ volatile("wfi" ::: "memory");
 #else
@@ -395,7 +380,6 @@ void arp_process_timer(void)
         } else if (age > ttl_ticks &&
                    (now - e->last_probe_tick) >= (uint64_t)hz &&
                    probe_count < 8u) {
-             
 
             e->last_probe_tick = now;
             probe[probe_count++] = e->ipv4_addr;

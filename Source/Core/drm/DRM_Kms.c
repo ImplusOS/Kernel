@@ -1,11 +1,3 @@
- 
-
-
-
-
-
-
-
 #include "DRM_Kms.h"
 
 #include "Drivers/Module/Display_Main.h"
@@ -24,7 +16,6 @@
 #include <stddef.h>
 #include <string.h>
 
- 
 #define E_INVAL   (-22)
 #define E_NOMEM   (-12)
 #define E_FAULT   (-14)
@@ -38,7 +29,6 @@
 #define E_RANGE   (-34)
 #define E_NOTSUPP (-95)
 
- 
 #define IOC_NR(cmd)   ((uint32_t)((cmd) >> 0) & 0xffu)
 #define IOC_TYPE(cmd) ((uint32_t)((cmd) >> 8) & 0xffu)
 #define IOC_SIZE(cmd) ((uint32_t)((cmd) >> 16) & 0x3fffu)
@@ -46,7 +36,6 @@
 #define DRM_COMMAND_BASE 0x40u
 #define DRM_COMMAND_END  0xA0u
 
- 
 #define DRM_NR_VERSION            0x00
 #define DRM_NR_SET_VERSION        0x07
 #define DRM_NR_MODESET_CTL        0x08
@@ -54,7 +43,6 @@
 #define DRM_NR_CRTC_GET_SEQUENCE  0x3B
 #define DRM_NR_CRTC_QUEUE_SEQUENCE 0x3C
 
- 
 #define DRM_VBLANK_RELATIVE      0x00000001u
 #define DRM_VBLANK_EVENT         0x04000000u
 #define DRM_VBLANK_FLIP          0x08000000u
@@ -65,11 +53,11 @@
 #define DRM_VBLANK_TYPES_MASK    (DRM_VBLANK_RELATIVE)
 #define DRM_VBLANK_FLAGS_MASK    (DRM_VBLANK_EVENT | DRM_VBLANK_SIGNAL | \
                                   DRM_VBLANK_SECONDARY | DRM_VBLANK_NEXTONMISS)
- 
+
 #define DRM_CRTC_SEQUENCE_RELATIVE     0x00000001u
 #define DRM_CRTC_SEQUENCE_NEXT_ON_MISS 0x00000002u
 #define DRM_NR_GET_MAGIC          0x02
-#define DRM_NR_AUTH_MAGIC         0x11  
+#define DRM_NR_AUTH_MAGIC         0x11
 #define DRM_NR_GET_CAP            0x0c
 #define DRM_NR_SET_CLIENT_CAP     0x0d
 #define DRM_NR_GEM_CLOSE          0x09
@@ -106,25 +94,11 @@
 #define DRM_NR_MODE_ATOMIC        0xBC
 #define DRM_NR_MODE_CREATEPROPBLOB  0xBD
 #define DRM_NR_MODE_DESTROYPROPBLOB 0xBE
- 
-
-
 
 #define DRM_NR_MODE_LIST_LESSEES  0xC7
 
- 
 #define DRM_NR_PRIME_HANDLE_TO_FD  0x2D
 #define DRM_NR_PRIME_FD_TO_HANDLE  0x2E
-
- 
-
-
-
- 
-
-
-
-
 
 #define DRM_NR_IMPLUS_SCANOUT          (DRM_COMMAND_BASE + 0x30u)
 #define DRM_IMPLUS_SCANOUT_SET     (1u << 0)
@@ -134,18 +108,14 @@
 struct drm_implus_scanout {
     uint32_t bo_handle;
     uint32_t flags;
-    int32_t  x;           
+    int32_t  x;
     int32_t  y;
-    uint32_t width;       
+    uint32_t width;
     uint32_t height;
 };
 _Static_assert(sizeof(struct drm_implus_scanout) == 24u,
                "drm_implus_scanout ABI mismatch");
 
-
- 
-
- 
 #define DRM_CAP_DUMB_BUFFER              0x1
 #define DRM_CAP_VBLANK_HIGH_CRTC        0x2
 #define DRM_CAP_DUMB_PREFERRED_DEPTH    0x3
@@ -164,57 +134,44 @@ _Static_assert(sizeof(struct drm_implus_scanout) == 24u,
 #define DRM_EVENT_FLIP_COMPLETE  0x02
 #define DRM_EVENT_CRTC_SEQUENCE  0x03
 
- 
-
 #define DRM_CRTC_ID       1u
 #define DRM_PLANE_ID      2u
 #define DRM_CONNECTOR_ID  3u
 #define DRM_ENCODER_ID    4u
 #define DRM_MODE_CONNECTED 1u
 
- 
-#define DRM_PROP_CRTC_ACTIVE    0x100u   
-#define DRM_PROP_CRTC_MODE_ID   0x101u   
-#define DRM_PROP_CONN_CRTC_ID   0x102u   
-#define DRM_PROP_PLANE_FB_ID    0x103u   
-#define DRM_PROP_PLANE_CRTC_ID  0x104u   
-#define DRM_PROP_PLANE_SRC_X    0x105u   
-#define DRM_PROP_PLANE_SRC_Y    0x106u   
-#define DRM_PROP_PLANE_SRC_W    0x107u   
-#define DRM_PROP_PLANE_SRC_H    0x108u   
-#define DRM_PROP_PLANE_CRTC_X   0x109u   
-#define DRM_PROP_PLANE_CRTC_Y   0x10Au   
-#define DRM_PROP_PLANE_CRTC_W   0x10Bu   
-#define DRM_PROP_PLANE_CRTC_H   0x10Cu   
-#define DRM_PROP_PLANE_TYPE     0x10Du   
+#define DRM_PROP_CRTC_ACTIVE    0x100u
+#define DRM_PROP_CRTC_MODE_ID   0x101u
+#define DRM_PROP_CONN_CRTC_ID   0x102u
+#define DRM_PROP_PLANE_FB_ID    0x103u
+#define DRM_PROP_PLANE_CRTC_ID  0x104u
+#define DRM_PROP_PLANE_SRC_X    0x105u
+#define DRM_PROP_PLANE_SRC_Y    0x106u
+#define DRM_PROP_PLANE_SRC_W    0x107u
+#define DRM_PROP_PLANE_SRC_H    0x108u
+#define DRM_PROP_PLANE_CRTC_X   0x109u
+#define DRM_PROP_PLANE_CRTC_Y   0x10Au
+#define DRM_PROP_PLANE_CRTC_W   0x10Bu
+#define DRM_PROP_PLANE_CRTC_H   0x10Cu
+#define DRM_PROP_PLANE_TYPE     0x10Du
 
- 
-
-
-#define DRM_MODE_PROP_ENUM      0x00000008u  
-#define DRM_MODE_PROP_RANGE     0x00000002u  
-#define DRM_MODE_PROP_BLOB      0x00000010u  
-#define DRM_MODE_PROP_OBJECT    0x00000040u  
-
- 
-
-
-
+#define DRM_MODE_PROP_ENUM      0x00000008u
+#define DRM_MODE_PROP_RANGE     0x00000002u
+#define DRM_MODE_PROP_BLOB      0x00000010u
+#define DRM_MODE_PROP_OBJECT    0x00000040u
 
 #define DRM_PLANE_TYPE_PRIMARY  0u
 #define DRM_PLANE_TYPE_CURSOR   1u
 #define DRM_PLANE_TYPE_OVERLAY  2u
 
- 
 static uint32_t g_next_blob_id = 1u;
 
- 
 struct drm_version {
     int32_t  version_major;
     int32_t  version_minor;
     int32_t  version_patchlevel;
     uint32_t _pad;
-    uint64_t name_len;   uint64_t name;    
+    uint64_t name_len;   uint64_t name;
     uint64_t date_len;   uint64_t date;
     uint64_t desc_len;   uint64_t desc;
 };
@@ -328,7 +285,6 @@ struct drm_mode_atomic {
 };
 struct drm_gem_close { uint32_t handle, pad; };
 
- 
 struct drm_prime_handle {
     uint32_t handle;
     uint32_t flags;
@@ -338,7 +294,6 @@ struct drm_prime_handle {
 #define DRM_PRIME_FLAG_IMPORT (1 << 0)
 #define DRM_PRIME_FLAG_EXPORT (1 << 1)
 
- 
 struct drm_event { uint32_t type, length; };
 struct drm_event_vblank {
     struct drm_event base;
@@ -346,26 +301,18 @@ struct drm_event_vblank {
     uint32_t tv_sec, tv_usec, sequence, crtc_id;
 };
 
- 
 #define DRM_MAX_FB   16
 #define DRM_EVQ_MAX  64
 #define DRM_VPEND_MAX 32
-#define DRM_MMAP_OFFSET_BASE 0x100000000ull   
-
- 
-
-
-
+#define DRM_MMAP_OFFSET_BASE 0x100000000ull
 
 static spinlock_t g_lock;
 static int g_inited;
 
- 
-
 static uint64_t g_vbl_epoch_ns;
 static volatile uint64_t g_vbl_next_due_ns = UINT64_MAX;
 static volatile uint32_t g_vbl_pending_total;
- 
+
 static const driver_display_t *volatile g_tick_gpu;
 
 typedef struct {
@@ -374,46 +321,16 @@ typedef struct {
     uint32_t width, height, bpp, pitch;
     uint64_t size;
     uint32_t npages;
-    void    *kva;         
-    uint64_t phys;        
-    uint64_t map_offset;  
-     
-
-
-
+    void    *kva;
+    uint64_t phys;
+    uint64_t map_offset;
 
     int32_t  prime;
     uint32_t gpu_resource_id;
     uint32_t gpu_attached_context;
-     
-
 
     uint64_t gpu_fence;
 } drm_dumb_t;
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #define DRM_BO_CHUNK         64u
 #define DRM_BO_MAX_PER_FILE  16384u
@@ -431,9 +348,9 @@ _Static_assert(((uint64_t)DRM_BO_SERIAL_MASK << DRM_BO_SLOT_BITS) +
 
 typedef struct {
     drm_dumb_t *chunks[DRM_BO_MAX_CHUNKS];
-    uint32_t    nchunks;   
-    uint32_t    serial;    
-    uint32_t    cursor;    
+    uint32_t    nchunks;
+    uint32_t    serial;
+    uint32_t    cursor;
 } drm_bo_table_t;
 
 static uint32_t bo_table_capacity(const drm_bo_table_t *t)
@@ -441,13 +358,11 @@ static uint32_t bo_table_capacity(const drm_bo_table_t *t)
     return t->nchunks * DRM_BO_CHUNK;
 }
 
- 
 static drm_dumb_t *bo_table_at(drm_bo_table_t *t, uint32_t i)
 {
     return &t->chunks[i / DRM_BO_CHUNK][i % DRM_BO_CHUNK];
 }
 
- 
 static drm_dumb_t *bo_table_lookup(drm_bo_table_t *t, uint32_t handle)
 {
     uint32_t low = handle & DRM_BO_SLOT_MASK;
@@ -455,8 +370,6 @@ static drm_dumb_t *bo_table_lookup(drm_bo_table_t *t, uint32_t handle)
     drm_dumb_t *bo = bo_table_at(t, low - 1u);
     return (bo->used && bo->handle == handle) ? bo : NULL;
 }
-
- 
 
 static drm_dumb_t *bo_table_by_offset(drm_bo_table_t *t, uint64_t off)
 {
@@ -467,13 +380,6 @@ static drm_dumb_t *bo_table_by_offset(drm_bo_table_t *t, uint64_t off)
     }
     return NULL;
 }
-
- 
-
-
-
-
-
 
 static drm_dumb_t *bo_table_claim_locked(drm_bo_table_t *t)
 {
@@ -502,14 +408,11 @@ static drm_dumb_t *bo_table_claim_locked(drm_bo_table_t *t)
     return bo;
 }
 
- 
-
 static void bo_table_unclaim(drm_dumb_t *bo)
 {
     memset(bo, 0, sizeof(*bo));
 }
 
- 
 static void bo_table_free_chunks(drm_bo_table_t *t)
 {
     for (uint32_t i = 0u; i < t->nchunks; ++i) {
@@ -519,18 +422,6 @@ static void bo_table_free_chunks(drm_bo_table_t *t)
     t->nchunks = 0u;
     t->cursor = 0u;
 }
-
- 
-
-
-
-
-
-
-
-
-
-
 
 #define DRM_MAX_PRIME 128
 
@@ -545,35 +436,23 @@ typedef struct {
     uint64_t size;
     uint32_t width, height, bpp, pitch;
     uint32_t gpu_resource_id;
-     
 
     uint64_t gpu_fence;
 } drm_prime_t;
 
 static drm_prime_t g_primes[DRM_MAX_PRIME];
 
- 
-
-
-
-
-
-
-
 #define DRM_MAX_SYNC 1024
 
 typedef struct {
     uint8_t  used;
-    uint64_t fence;       
+    uint64_t fence;
 } drm_sync_t;
 
 static drm_sync_t g_syncs[DRM_MAX_SYNC];
 static int drm_sync_fence_of_fd(int32_t fd, uint64_t *out_fence);
 
- 
 static const driver_display_t *render_gpu_backend(void);
-
- 
 
 static void *drm_pages_alloc(uint32_t npages)
 {
@@ -590,19 +469,13 @@ static void drm_pages_free(void *kva, uint32_t npages)
     gpu_stats_note_memory(-(int64_t)npages * 4096);
 }
 
- 
-
-
-
-
-
 static int32_t prime_adopt_locked(const drm_dumb_t *bo)
 {
     for (int i = 0; i < DRM_MAX_PRIME; i++) {
         drm_prime_t *p = &g_primes[i];
         if (p->used) continue;
         p->used = 1u;
-        p->refs = 1u;               
+        p->refs = 1u;
         p->kva = bo->kva;
         p->npages = bo->npages;
         p->phys = bo->phys;
@@ -617,7 +490,6 @@ static int32_t prime_adopt_locked(const drm_dumb_t *bo)
     return -1;
 }
 
- 
 static void prime_put_locked(int32_t idx)
 {
     if (idx < 0 || idx >= DRM_MAX_PRIME) return;
@@ -629,8 +501,6 @@ static void prime_put_locked(int32_t idx)
     if (p->gpu_resource_id != 0u) {
         const driver_display_t *gpu = render_gpu_backend();
         if (gpu == NULL) {
-             
-
 
             p->refs = 1u;
             return;
@@ -648,10 +518,6 @@ static void prime_put_locked(int32_t idx)
     memset(p, 0, sizeof(*p));
 }
 
- 
-
-
-
 static void dumb_release_locked(drm_dumb_t *bo)
 {
     if (bo == NULL || !bo->used) return;
@@ -662,17 +528,6 @@ static void dumb_release_locked(drm_dumb_t *bo)
     }
     memset(bo, 0, sizeof(*bo));
 }
-
- 
-
-
-
-
-
-
-
-
-
 
 static int64_t prime_handle_to_fd(drm_bo_table_t *bos, void *uarg)
 {
@@ -693,12 +548,9 @@ static int64_t prime_handle_to_fd(drm_bo_table_t *bos, void *uarg)
         }
     }
     slot = bo->prime;
-    g_primes[slot].refs++;            
+    g_primes[slot].refs++;
     size = (uint32_t)g_primes[slot].size;
     spinlock_unlock(&g_lock);
-
-     
-
 
     int32_t fd = devfs_prime_fd(slot, size);
     if (fd < 0) {
@@ -712,16 +564,11 @@ static int64_t prime_handle_to_fd(drm_bo_table_t *bos, void *uarg)
     return copy_to_user(uarg, &p, sizeof(p)) == 0u ? 0 : E_FAULT;
 }
 
- 
-
-
 static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
                                   uint64_t *next_map_off)
 {
     struct drm_prime_handle p;
     if (!uarg || copy_from_user(&p, uarg, sizeof(p)) != 0u) return E_FAULT;
-
-     
 
     vfs_file_t vf;
     if (syscall_file_get_file_info(p.fd, &vf, NULL) != 0) return E_INVAL;
@@ -730,10 +577,6 @@ static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
 
     spinlock_lock(&g_lock);
     if (!g_primes[slot].used) { spinlock_unlock(&g_lock); return E_INVAL; }
-     
-
-
-
 
     uint32_t cap = bo_table_capacity(bos);
     for (uint32_t i = 0u; i < cap; i++) {
@@ -748,7 +591,7 @@ static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
     if (bo == NULL) { spinlock_unlock(&g_lock); return E_NOMEM; }
 
     drm_prime_t *bp = &g_primes[slot];
-    bp->refs++;                        
+    bp->refs++;
     bo->width = bp->width;
     bo->height = bp->height;
     bo->bpp = bp->bpp;
@@ -769,45 +612,20 @@ static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
 typedef struct {
     uint8_t  used;
     uint32_t fb_id;
-    uint32_t handle;    
+    uint32_t handle;
     uint32_t width, height, pitch;
 } drm_fb_t;
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- 
-
-
-
-
 #define DRM_MIRROR_MAX_PAGES 8192u
 
- 
 #define DRM_MAX_SESSIONS 8
-
- 
 
 #define DRM_MMAP_OFFSET_STRIDE 0x40000000ull
 
 typedef struct {
     uint8_t  used;
-    int32_t  owner_pid;       
-    int32_t  client_pid;      
+    int32_t  owner_pid;
+    int32_t  client_pid;
 
     drm_bo_table_t bos;
     drm_fb_t   fbs[DRM_MAX_FB];
@@ -819,73 +637,42 @@ typedef struct {
     struct drm_event_vblank evq[DRM_EVQ_MAX];
     uint32_t evq_head, evq_tail;
 
-     
-
-
-
-
     uint64_t vbl_base_seq;
     uint64_t vbl_base_ns;
     uint64_t vbl_period_ns;
-     
 
     struct {
         uint8_t  used;
-        uint8_t  type;           
+        uint8_t  type;
         uint64_t seq;
         uint64_t user_data;
     } vpend[DRM_VPEND_MAX];
-     
+
     uint8_t  flip_pending;
-
-     
-
-
-
-
-
 
     uint8_t  rb_inflight;
     uint8_t  rb_again;
     uint64_t rb_fence;
     struct {
-        int32_t  slot;               
+        int32_t  slot;
         uint32_t handle;
         uint32_t resource;
         uint32_t w, h, pitch;
     } rb_cur, rb_next;
 
-     
-
-
-
-
-
     uint64_t mirror_pages[DRM_MIRROR_MAX_PAGES];
     uint32_t mirror_page_count;
     uint32_t mirror_w, mirror_h;
     volatile uint32_t mirror_dirty;
-     
-
-
-
-
-
 
     uint8_t  mirror_released;
-     
-
-
-
-
-
 
     uint64_t trail_ns;
     uint8_t  trail_stage;
 } drm_session_t;
 
 static drm_session_t g_sessions[DRM_MAX_SESSIONS];
- 
+
 static int g_trailing_copy;
 
 void drm_kms_init(void)
@@ -893,24 +680,16 @@ void drm_kms_init(void)
     if (g_inited) return;
     spinlock_init(&g_lock);
     memset(g_sessions, 0, sizeof(g_sessions));
-     
-
 
     memset(g_primes, 0, sizeof(g_primes));
     for (int i = 0; i < DRM_MAX_SESSIONS; i++) {
         g_sessions[i].owner_pid = -1;
         g_sessions[i].client_pid = -1;
     }
-     
-
-
-
-
 
     sysfs_publish_drm_nodes();
     g_vbl_epoch_ns = timer_monotonic_ns();
     g_tick_gpu = display_get_3d_driver();
-     
 
     if (g_tick_gpu != NULL && g_tick_gpu->gpu_set_fence_callback != NULL) {
         g_tick_gpu->gpu_set_fence_callback(poll_wait_notify);
@@ -935,8 +714,6 @@ static drm_fb_t *fb_by_id(drm_session_t *s, uint32_t id)
     return NULL;
 }
 
- 
-
 static drm_session_t *session_alloc(int32_t owner_pid)
 {
     for (int i = 0; i < DRM_MAX_SESSIONS; i++) {
@@ -954,7 +731,6 @@ static drm_session_t *session_alloc(int32_t owner_pid)
     return NULL;
 }
 
- 
 static void vbl_clear_locked(drm_session_t *s)
 {
     for (int i = 0; i < DRM_VPEND_MAX; i++) {
@@ -980,9 +756,6 @@ static void session_free(drm_session_t *s)
     s->client_pid = -1;
 }
 
- 
-
-
 static drm_session_t *session_panel(void)
 {
     for (int i = 0; i < DRM_MAX_SESSIONS; i++)
@@ -990,15 +763,6 @@ static drm_session_t *session_panel(void)
             return &g_sessions[i];
     return session_alloc(-1);
 }
-
- 
-
-
-
-
-
-
-
 
 static drm_session_t *session_for_current(void)
 {
@@ -1008,8 +772,6 @@ static drm_session_t *session_for_current(void)
     for (int i = 0; i < DRM_MAX_SESSIONS; i++)
         if (g_sessions[i].used && g_sessions[i].client_pid == pid)
             return &g_sessions[i];
-
-     
 
     int32_t ancestor = pid;
     for (uint32_t depth = 0u; depth < 16u && ancestor > 0; ++depth) {
@@ -1025,7 +787,6 @@ static drm_session_t *session_for_current(void)
     return session_panel();
 }
 
- 
 static drm_session_t *session_for_owner(int32_t owner_pid)
 {
     for (int i = 0; i < DRM_MAX_SESSIONS; i++)
@@ -1033,25 +794,6 @@ static drm_session_t *session_for_owner(int32_t owner_pid)
             return &g_sessions[i];
     return NULL;
 }
-
- 
-
-
-
-
-
-
-
-
-
-
-
- 
-
-
-
-
-
 
 #define DRM_MAX_RENDER_SESSIONS 64
 #define DRM_RENDER_MMAP_OFFSET_BASE 0x800000000ull
@@ -1070,11 +812,6 @@ typedef struct {
     uint32_t   context_capset_id;
 } drm_render_session_t;
 
- 
-
-
-
-
 static uint32_t g_render_scanout_resource;
 static const void *g_render_scanout_session;
 
@@ -1088,7 +825,6 @@ static drm_render_session_t *render_session_alloc(int32_t pid)
         memset(s, 0, sizeof(*s));
         s->used = 1u;
         s->client_pid = pid;
-         
 
         s->next_map_off = DRM_RENDER_MMAP_OFFSET_BASE +
                           (uint64_t)i * DRM_MMAP_OFFSET_STRIDE;
@@ -1097,7 +833,6 @@ static drm_render_session_t *render_session_alloc(int32_t pid)
     return NULL;
 }
 
- 
 static drm_render_session_t *render_session_by_slot(int32_t slot)
 {
     if (slot < 0 || slot >= DRM_MAX_RENDER_SESSIONS) return NULL;
@@ -1116,7 +851,6 @@ static void render_session_free(drm_render_session_t *s)
         return;
     }
     if (!render_session_release_gpu_locked(s)) {
-         
 
         s->client_pid = -1;
         spinlock_unlock(&g_lock);
@@ -1146,9 +880,6 @@ static const driver_display_t *render_gpu_backend(void)
     return display_get_3d_driver();
 }
 
- 
-
-
 #define DRM_GENERIC_NAME "implusdrm"
 #define DRM_GENERIC_DESC "ImplusOS DRM node"
 
@@ -1158,7 +889,6 @@ static const char *drm_render_driver_name(const driver_display_t *gpu)
                                                       : DRM_GENERIC_NAME;
 }
 
- 
 static void drm_copy_name(char *dst, uint64_t cap, const char *src)
 {
     uint64_t n = (uint64_t)strlen(src);
@@ -1166,9 +896,6 @@ static void drm_copy_name(char *dst, uint64_t cap, const char *src)
     memcpy(dst, src, n);
     dst[n] = '\0';
 }
-
- 
-
 
 static void render_default_context_name(char *out, uint32_t cap)
 {
@@ -1194,9 +921,6 @@ static int render_ensure_context(drm_render_session_t *sess)
     return rc;
 }
 
- 
-
-
 static uint32_t render_bo_gpu_resource_id_locked(const drm_dumb_t *bo)
 {
     if (bo == NULL || !bo->used) return 0u;
@@ -1208,7 +932,6 @@ static uint32_t render_bo_gpu_resource_id_locked(const drm_dumb_t *bo)
     return 0u;
 }
 
- 
 static uint64_t bo_fence_locked(const drm_dumb_t *bo)
 {
     uint64_t f = bo->gpu_fence;
@@ -1219,7 +942,6 @@ static uint64_t bo_fence_locked(const drm_dumb_t *bo)
     return f;
 }
 
- 
 static void bo_fence_set_locked(drm_dumb_t *bo, uint64_t fence)
 {
     if (fence > bo->gpu_fence) bo->gpu_fence = fence;
@@ -1235,8 +957,6 @@ static uint64_t gpu_fence_done(const driver_display_t *gpu)
     return gpu->gpu_fence_completed();
 }
 
- 
- 
 static void render_scanout_release_locked(const driver_display_t *gpu)
 {
     if (g_render_scanout_resource == 0u) return;
@@ -1266,9 +986,6 @@ static bool render_release_gpu_bo_locked(drm_render_session_t *sess,
     }
     bo->gpu_attached_context = 0u;
 
-     
-
-
     if (bo->prime >= 0 && bo->prime < DRM_MAX_PRIME &&
         g_primes[bo->prime].used &&
         g_primes[bo->prime].gpu_resource_id == resource_id) {
@@ -1288,7 +1005,6 @@ static bool render_release_gpu_bo_locked(drm_render_session_t *sess,
     return true;
 }
 
- 
 static bool render_dumb_release_locked(drm_render_session_t *sess,
                                        drm_dumb_t *bo)
 {
@@ -1340,15 +1056,6 @@ static int render_attach_bo_to_context_locked(
     bo->gpu_attached_context = sess->context_id;
     return 0;
 }
-
- 
-
-
-
-
-
-
-
 
 _Static_assert(DRIVER_DRM_WOULD_BLOCK == DRM_WOULD_BLOCK,
                "the driver API and the DRM core park callers the same way");
@@ -1429,8 +1136,6 @@ static int64_t svc_context_ensure(driver_drm_file_t *file)
     return render_ensure_context(sess);
 }
 
- 
-
 static int64_t svc_bo_create(driver_drm_file_t *file,
                              const driver_drm_resource_desc_t *desc,
                              uint32_t *out_handle, uint32_t *out_resource,
@@ -1507,8 +1212,6 @@ static int64_t svc_bo_create(driver_drm_file_t *file,
 
     if (!resource_created || !backing_attached) {
         if (resource_created) {
-             
-
 
             slot->gpu_resource_id = resource_id;
             (void)render_dumb_release_locked(sess, slot);
@@ -1552,7 +1255,7 @@ static int64_t svc_bo_query(driver_drm_file_t *file, uint32_t handle,
         spinlock_unlock(&g_lock);
         return E_INVAL;
     }
-     
+
     uint32_t resource = render_bo_gpu_resource_id_locked(bo);
     uint64_t size = bo->size;
     uint64_t map_offset = bo->map_offset;
@@ -1575,8 +1278,6 @@ static int64_t svc_bo_wait(driver_drm_file_t *file, uint32_t handle,
     spinlock_unlock(&g_lock);
     if (bo == NULL) return E_INVAL;
     if (fence == 0u || fence <= gpu_fence_done(gpu)) return 0;
-     
-
 
     return nowait ? E_BUSY : DRM_WOULD_BLOCK;
 }
@@ -1594,8 +1295,6 @@ static int64_t svc_submit(driver_drm_file_t *file, const void *commands,
     int rc = render_ensure_context(sess);
     if (rc < 0) return rc;
 
-     
-
     spinlock_lock(&g_lock);
     if (!sess->used || sess->context_id == 0u) {
         rc = E_NODEV;
@@ -1610,7 +1309,6 @@ static int64_t svc_submit(driver_drm_file_t *file, const void *commands,
     }
     if (rc == 0) {
         if (gpu->gpu_submit_3d_async != NULL) {
-             
 
             uint64_t fence = gpu->gpu_submit_3d_async(sess->context_id,
                                                       commands, command_bytes);
@@ -1693,7 +1391,6 @@ void drm_set_fd_hooks(int32_t (*resolve)(int32_t fd),
     g_drm_fd_install = install;
 }
 
- 
 static int32_t svc_sync_file_create(uint64_t fence)
 {
     int32_t global_fd = drm_sync_file_create(fence);
@@ -1737,7 +1434,6 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     void *uarg = (void *)(uintptr_t)arg;
     const driver_display_t *gpu = render_gpu_backend();
 
-     
     switch (nr) {
     case DRM_NR_MODE_SETCRTC:
     case DRM_NR_MODE_PAGE_FLIP:
@@ -1750,7 +1446,7 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_MODE_SETPROPERTY:
     case DRM_NR_MODE_OBJ_SETPROP:
     case DRM_NR_MODE_LIST_LESSEES:
-        return -13;  
+        return -13;
     default:
         break;
     }
@@ -1759,7 +1455,6 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_VERSION: {
         struct drm_version v;
         if (!uarg || copy_from_user(&v, uarg, sizeof(v)) != 0u) return E_FAULT;
-         
 
         static const char date[] = "20261101";
         const char *name = drm_render_driver_name(gpu);
@@ -1774,7 +1469,6 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             copy_to_user((void *)(uintptr_t)v.date, date, dl) != 0u) return E_FAULT;
         if (v.desc && v.desc_len >= sl &&
             copy_to_user((void *)(uintptr_t)v.desc, desc, sl) != 0u) return E_FAULT;
-         
 
         int32_t major = 0, minor = 0, patchlevel = 0;
         if (gpu != NULL && gpu->gpu_drm_version != NULL) {
@@ -1804,11 +1498,8 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_CAP_DUMB_PREFERRED_DEPTH:  cap.value = 24u; break;
         case DRM_CAP_DUMB_PREFER_SHADOW:    cap.value = 1u; break;
         case DRM_CAP_TIMESTAMP_MONOTONIC:   cap.value = 1u; break;
-         
-
 
         case DRM_CAP_PRIME:                 cap.value = 3u; break;
-         
 
         case DRM_CAP_ADDFB2_MODIFIERS:      cap.value = 0u; break;
         case DRM_CAP_SYNCOBJ:               cap.value = 0u; break;
@@ -1819,7 +1510,6 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_SET_CLIENT_CAP: {
         struct drm_set_client_cap cap;
         if (!uarg || copy_from_user(&cap, uarg, sizeof(cap)) != 0u) return E_FAULT;
-         
 
         return 0;
     }
@@ -1932,7 +1622,6 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             return E_INVAL;
         }
         if ((so.flags & DRM_IMPLUS_SCANOUT_SET) != 0u) {
-             
 
             if (g_render_scanout_session != NULL &&
                 g_render_scanout_session != (const void *)sess) {
@@ -1955,12 +1644,11 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
                 rc = E_NODEV;
             } else if (!gpu->gpu_scanout_flush(resource_id, so.x, so.y,
                                                so.width, so.height)) {
-                 
+
                 g_render_scanout_resource = 0u;
                 g_render_scanout_session = NULL;
                 rc = E_NODEV;
             } else {
-                 
 
                 gpu_stats_note_present(current_pid_get(), t0,
                                        timer_monotonic_ns(),
@@ -1971,8 +1659,6 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return rc;
     }
     default:
-         
-
 
         if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_END &&
             gpu != NULL && gpu->gpu_drm_ioctl != NULL) {
@@ -1987,13 +1673,13 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
 int64_t drm_render_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
 {
     (void)user_buf; (void)len; (void)nonblock;
-    return E_AGAIN;  
+    return E_AGAIN;
 }
 
 uint32_t drm_render_poll(uint32_t events)
 {
     (void)events;
-    return 0;  
+    return 0;
 }
 
 int64_t drm_render_mmap(int32_t slot, uint64_t offset, uint64_t length,
@@ -2020,15 +1706,6 @@ int64_t drm_render_mmap(int32_t slot, uint64_t offset, uint64_t length,
     if (!va) return E_NOMEM;
     uint64_t uva = (uint64_t)(uintptr_t)va;
     for (uint32_t i = 0; i < np; i++) {
-         
-
-
-
-
-
-
-
-
 
         if (paging_map_user_page(cr3, uva + (uint64_t)i * 4096u,
                                  bo_phys + (uint64_t)i * 4096u,
@@ -2086,9 +1763,6 @@ int drm_kms_set_mirror(uint64_t pixels, uint32_t width, uint32_t height)
     uint64_t cr3 = process_get_current_cr3();
     if (cr3 == 0u) return E_INVAL;
 
-     
-
-
     for (uint64_t i = 0; i < pages; ++i) {
         uint64_t phys = paging_virt_to_phys(cr3, pixels + i * PAGE_SIZE);
         if (phys == 0u) {
@@ -2110,18 +1784,11 @@ void drm_kms_notify_process_exit(int32_t pid)
     for (int i = 0; i < DRM_MAX_SESSIONS; i++) {
         drm_session_t *s = &g_sessions[i];
         if (!s->used) continue;
-         
-
-
 
         if (s->owner_pid == pid) { session_free(s); continue; }
-         
 
         if (s->client_pid == pid) s->client_pid = -1;
     }
-     
-
-
 
 }
 
@@ -2137,8 +1804,6 @@ int drm_kms_mirror_take_dirty(void)
 {
     drm_session_t *s = session_for_owner(process_get_current_pid());
     if (!s) return 0;
-     
-
 
     spinlock_lock(&g_lock);
     kms_readback_service_locked(s);
@@ -2163,25 +1828,10 @@ int drm_kms_mirror_take_dirty(void)
     return d != 0u;
 }
 
- 
- 
-
-
-
-
-
-
-
-
-
-
 static int kms_render_mode(void)
 {
     return render_gpu_backend() != NULL;
 }
-
- 
-
 
 static drm_dumb_t *kms_bo_by_handle_locked(drm_session_t *s,
                                            drm_render_session_t *rs,
@@ -2191,9 +1841,6 @@ static drm_dumb_t *kms_bo_by_handle_locked(drm_session_t *s,
     if (bo != NULL || !kms_render_mode() || rs == NULL) return bo;
     return render_dumb_by_handle(rs, h);
 }
-
- 
-
 
 static void kms_bo_sync_from_host_locked(drm_render_session_t *rs,
                                          drm_dumb_t *bo, uint32_t width,
@@ -2227,10 +1874,6 @@ static void mirror_write(drm_session_t *s, uint64_t offset,
     }
 }
 
- 
-
- 
-
 static void kms_copy_bo_locked(drm_session_t *s, const drm_dumb_t *bo,
                                uint32_t width, uint32_t height, uint32_t pitch)
 {
@@ -2248,12 +1891,9 @@ static void kms_copy_bo_locked(drm_session_t *s, const drm_dumb_t *bo,
             s->trail_ns = timer_monotonic_ns();
             s->trail_stage = 1u;
         }
-         
 
         return;
     }
-
-     
 
     if (s->mirror_released) return;
 
@@ -2272,7 +1912,6 @@ static void kms_copy_bo_locked(drm_session_t *s, const drm_dumb_t *bo,
     display_present();
 }
 
- 
 static bool kms_readback_issue_locked(drm_session_t *s,
                                       drm_render_session_t *rs,
                                       drm_dumb_t *bo, uint32_t width,
@@ -2291,7 +1930,6 @@ static bool kms_readback_issue_locked(drm_session_t *s,
                                                 false, 0u, 0u, 0u, width,
                                                 height, 1u, 0u, 0u, pitch, 0u);
     if (fence == 0u) return false;
-     
 
     gpu_stats_note_submit(s->client_pid >= 0 ? s->client_pid : s->owner_pid,
                           fence);
@@ -2307,16 +1945,12 @@ static bool kms_readback_issue_locked(drm_session_t *s,
     return true;
 }
 
- 
-
 static void kms_readback_service_locked(drm_session_t *s)
 {
     if (!s->rb_inflight) return;
     const driver_display_t *gpu = render_gpu_backend();
     if (gpu_fence_done(gpu) < s->rb_fence) return;
     s->rb_inflight = 0u;
-
-     
 
     drm_render_session_t *rs = render_session_by_slot(s->rb_cur.slot);
     drm_dumb_t *bo = rs != NULL ? render_dumb_by_handle(rs, s->rb_cur.handle)
@@ -2348,17 +1982,12 @@ static void blit_fb_to_display(drm_session_t *s, drm_render_session_t *rs,
     if (!fb) return;
     drm_dumb_t *bo = kms_bo_by_handle_locked(s, rs, fb->handle);
     if (!bo || !bo->kva) return;
-     
-
-
 
     uint32_t src_pitch = fb->pitch ? fb->pitch : (bo->pitch ? bo->pitch : fb->width * 4u);
     if ((uint64_t)src_pitch < (uint64_t)fb->width * 4u ||
         (uint64_t)src_pitch * (uint64_t)fb->height > bo->size) {
         return;
     }
-     
-
 
     if (s->mirror_page_count != 0u && rs != NULL &&
         render_bo_gpu_resource_id_locked(bo) != 0u) {
@@ -2381,8 +2010,6 @@ static void blit_fb_to_display(drm_session_t *s, drm_render_session_t *rs,
     kms_copy_bo_locked(s, bo, fb->width, fb->height, src_pitch);
 }
 
-
- 
 static void append_u32(char *buf, int *pos, uint32_t v)
 {
     char rev[10];
@@ -2399,10 +2026,6 @@ static void append_u32(char *buf, int *pos, uint32_t v)
     }
 }
 
- 
-
-
-
 static uint32_t mode_width(const drm_session_t *s)
 {
     return s->mirror_page_count != 0u ? s->mirror_w : display_width();
@@ -2412,7 +2035,6 @@ static uint32_t mode_height(const drm_session_t *s)
     return s->mirror_page_count != 0u ? s->mirror_h : display_height();
 }
 
- 
 static void fill_mode(const drm_session_t *s, struct drm_mode_modeinfo *m)
 {
     uint32_t w = mode_width(s);
@@ -2424,9 +2046,6 @@ static void fill_mode(const drm_session_t *s, struct drm_mode_modeinfo *m)
         h = 768u;
     }
     memset(m, 0, sizeof(*m));
-     
-
-
 
     m->clock = (uint32_t)((((uint64_t)w + 32u) * ((uint64_t)h + 8u) * 60ull +
                            500ull) / 1000ull);
@@ -2439,7 +2058,7 @@ static void fill_mode(const drm_session_t *s, struct drm_mode_modeinfo *m)
     m->vsync_end = (uint16_t)(h + 4u);
     m->vtotal = (uint16_t)(h + 8u);
     m->vrefresh = 60u;
-    m->type = 1u << 3;  
+    m->type = 1u << 3;
     int p = 0;
     append_u32(m->name, &p, w);
     if (p < 30) {
@@ -2449,7 +2068,6 @@ static void fill_mode(const drm_session_t *s, struct drm_mode_modeinfo *m)
     m->name[p] = '\0';
 }
 
- 
 static int64_t write_id_array(uint64_t uptr, uint32_t cap, const uint32_t *ids,
                               uint32_t count)
 {
@@ -2461,21 +2079,6 @@ static int64_t write_id_array(uint64_t uptr, uint32_t cap, const uint32_t *ids,
     return 0;
 }
 
- 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
 static uint64_t vbl_mode_period_ns(const drm_session_t *s)
 {
     struct drm_mode_modeinfo m;
@@ -2486,7 +2089,6 @@ static uint64_t vbl_mode_period_ns(const drm_session_t *s)
     return p != 0u ? p : 16666667ull;
 }
 
- 
 static uint64_t vbl_now_locked(drm_session_t *s, uint64_t *out_ns)
 {
     uint64_t now = timer_monotonic_ns();
@@ -2496,7 +2098,6 @@ static uint64_t vbl_now_locked(drm_session_t *s, uint64_t *out_ns)
         s->vbl_base_seq = 0u;
         s->vbl_base_ns = g_vbl_epoch_ns;
     } else if (period != s->vbl_period_ns) {
-         
 
         uint64_t old = s->vbl_period_ns;
         uint64_t n = now > s->vbl_base_ns ? (now - s->vbl_base_ns) / old : 0u;
@@ -2510,21 +2111,18 @@ static uint64_t vbl_now_locked(drm_session_t *s, uint64_t *out_ns)
     return s->vbl_base_seq + n;
 }
 
- 
 static uint64_t vbl_time_of_locked(const drm_session_t *s, uint64_t seq)
 {
     if (seq <= s->vbl_base_seq) return s->vbl_base_ns;
     return s->vbl_base_ns + (seq - s->vbl_base_seq) * s->vbl_period_ns;
 }
 
- 
 static void vbl_arm_due(uint64_t due_ns)
 {
     uint64_t cur = __atomic_load_n(&g_vbl_next_due_ns, __ATOMIC_RELAXED);
     while (due_ns < cur) {
         if (__atomic_compare_exchange_n(&g_vbl_next_due_ns, &cur, due_ns, 0,
                                         __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-             
 
             timer_hires_request(due_ns);
             break;
@@ -2541,14 +2139,13 @@ void drm_hires_service(uint64_t now_ns)
 {
     uint64_t due = __atomic_load_n(&g_vbl_next_due_ns, __ATOMIC_ACQUIRE);
     if (due == UINT64_MAX || now_ns < due) return;
-     
+
     if (__atomic_compare_exchange_n(&g_vbl_next_due_ns, &due, UINT64_MAX, 0,
                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
         poll_wait_notify();
     }
 }
 
- 
 static void vbl_emit_locked(drm_session_t *s, uint8_t type, uint64_t seq,
                             uint64_t user_data)
 {
@@ -2560,7 +2157,7 @@ static void vbl_emit_locked(drm_session_t *s, uint8_t type, uint64_t seq,
     struct drm_event_vblank *e = &s->evq[s->evq_head];
     memset(e, 0, sizeof(*e));
     if (type == DRM_EVENT_CRTC_SEQUENCE) {
-         
+
         struct {
             struct drm_event base;
             uint64_t user_data;
@@ -2587,8 +2184,6 @@ static void vbl_emit_locked(drm_session_t *s, uint8_t type, uint64_t seq,
     s->evq_head = next;
 }
 
- 
-
 static void vbl_promote_locked(drm_session_t *s)
 {
     uint64_t cur = vbl_now_locked(s, NULL);
@@ -2608,7 +2203,6 @@ static void vbl_promote_locked(drm_session_t *s)
     }
 }
 
- 
 static int vbl_queue_locked(drm_session_t *s, uint8_t type, uint64_t seq,
                             uint64_t user_data)
 {
@@ -2619,18 +2213,16 @@ static int vbl_queue_locked(drm_session_t *s, uint8_t type, uint64_t seq,
         s->vpend[i].seq = seq;
         s->vpend[i].user_data = user_data;
         __atomic_fetch_add(&g_vbl_pending_total, 1u, __ATOMIC_RELAXED);
-        vbl_promote_locked(s);    
+        vbl_promote_locked(s);
         return 0;
     }
     return E_BUSY;
 }
 
- 
-
 static void queue_flip_event(drm_session_t *s, uint64_t user_data,
                              uint32_t crtc_id)
 {
-    (void)crtc_id;  
+    (void)crtc_id;
     uint64_t cur = vbl_now_locked(s, NULL);
     s->flip_seq = (uint32_t)(cur + 1u);
     if (vbl_queue_locked(s, DRM_EVENT_FLIP_COMPLETE, cur + 1u, user_data) == 0) {
@@ -2643,11 +2235,7 @@ void drm_timer_tick(void)
     if (!g_inited) return;
     int wake = 0;
 
-     
-
     drm_hires_service(timer_monotonic_ns());
-
-     
 
     static uint64_t last_fence;
     const driver_display_t *gpu = g_tick_gpu;
@@ -2656,7 +2244,6 @@ void drm_timer_tick(void)
         if (done != last_fence) {
             last_fence = done;
             wake = 1;
-             
 
             gpu_stats_note_retired(done);
         }
@@ -2671,7 +2258,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     if (kms_render_mode() && IOC_TYPE(request) == (uint32_t)DRM_IOCTL_BASE) {
         uint32_t fwd = IOC_NR(request);
         switch (fwd) {
-        case DRM_NR_VERSION:           
+        case DRM_NR_VERSION:
         case DRM_NR_MODE_CREATE_DUMB:
         case DRM_NR_MODE_MAP_DUMB:
         case DRM_NR_MODE_DESTROY_DUMB:
@@ -2682,7 +2269,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_NR_PRIME_FD_TO_HANDLE:
             return drm_render_ioctl(file_slot, request, arg);
         default:
-             
 
             if (fwd >= DRM_COMMAND_BASE && fwd < DRM_COMMAND_END) {
                 return drm_render_ioctl(file_slot, request, arg);
@@ -2692,7 +2278,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
     drm_session_t *sess = session_for_current();
     if (!sess) return E_NOMEM;
-     
 
     drm_render_session_t *kms_rs = render_session_by_slot(file_slot);
     if (IOC_TYPE(request) != (uint32_t)DRM_IOCTL_BASE) return E_NOTTY;
@@ -2703,10 +2288,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_VERSION: {
         struct drm_version v;
         if (!uarg || copy_from_user(&v, uarg, sizeof(v)) != 0u) return E_FAULT;
-         
-
-
-
 
         static const char nm[] = "kms_swrast";
         static const char dt[] = "20261001";
@@ -2729,7 +2310,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return 0;
     }
     case DRM_NR_SET_VERSION: {
-         
+
         struct { int32_t di_major, di_minor, dd_major, dd_minor; } sv;
         if (!uarg || copy_from_user(&sv, uarg, sizeof(sv)) != 0u) return E_FAULT;
         sv.di_major = 1; sv.di_minor = 4;
@@ -2752,7 +2333,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_CAP_VBLANK_HIGH_CRTC:       c.value = 1; break;
         case DRM_CAP_CURSOR_WIDTH:
         case DRM_CAP_CURSOR_HEIGHT:          c.value = 64; break;
-        case DRM_CAP_PRIME:                  c.value = 3; break;  
+        case DRM_CAP_PRIME:                  c.value = 3; break;
         case DRM_CAP_ADDFB2_MODIFIERS:       c.value = 1; break;
         case DRM_CAP_SYNCOBJ:                c.value = 1; break;
         default:                             c.value = 0; break;
@@ -2760,18 +2341,14 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return copy_to_user(uarg, &c, sizeof(c)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_SET_CLIENT_CAP: {
-         
-
 
         struct drm_set_client_cap cap;
         if (!uarg || copy_from_user(&cap, uarg, sizeof(cap)) != 0u) return E_FAULT;
-         
-
 
         if (cap.capability == 2 || cap.capability == 3 || cap.capability == 4)
             return 0;
-         
-        return -95;  
+
+        return -95;
     }
     case DRM_NR_SET_MASTER:
     case DRM_NR_DROP_MASTER:
@@ -2810,7 +2387,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         c.count_props = 0;
         c.encoder_id = DRM_ENCODER_ID;
         c.connector_id = DRM_CONNECTOR_ID;
-        c.connector_type = 2;       
+        c.connector_type = 2;
         c.connector_type_id = 1;
         c.connection = DRM_MODE_CONNECTED;
         c.mm_width = 520;
@@ -2853,8 +2430,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_MODE_CREATE_DUMB: {
         struct drm_mode_create_dumb d;
         if (!uarg || copy_from_user(&d, uarg, sizeof(d)) != 0u) return E_FAULT;
-         
-
 
         if (!d.width || !d.height || !d.bpp || d.bpp > 64u) {
             return E_INVAL;
@@ -2960,12 +2535,9 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return copy_to_user(uarg, &f, sizeof(f)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_MODESET_CTL:
-         
 
         return 0;
     case DRM_NR_WAIT_VBLANK: {
-         
-
 
         struct {
             uint32_t type;
@@ -2995,7 +2567,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             (int32_t)(req - cur32) <= 0) {
             req = cur32 + 1u;
         }
-         
+
         int32_t delta = (int32_t)(req - cur32);
         uint64_t target = delta > 0 ? cur + (uint64_t)delta : cur;
 
@@ -3008,8 +2580,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             return copy_to_user(uarg, &wv, sizeof(wv)) == 0u ? 0 : E_FAULT;
         }
         if (delta > 0) {
-             
-
 
             vbl_arm_due(vbl_time_of_locked(sess, target));
             spinlock_unlock(&g_lock);
@@ -3075,7 +2645,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         struct drm_mode_crtc_page_flip pf;
         if (!uarg || copy_from_user(&pf, uarg, sizeof(pf)) != 0u) return E_FAULT;
         spinlock_lock(&g_lock);
-         
 
         vbl_promote_locked(sess);
         if (sess->flip_pending) {
@@ -3122,7 +2691,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_MODE_OBJ_GETPROPS: {
         struct drm_mode_obj_get_properties o;
         if (!uarg || copy_from_user(&o, uarg, sizeof(o)) != 0u) return E_FAULT;
-         
+
         static const uint32_t crtc_props[] = { DRM_PROP_CRTC_ACTIVE,
                                                DRM_PROP_CRTC_MODE_ID };
         static const uint32_t conn_props[] = { DRM_PROP_CONN_CRTC_ID };
@@ -3143,7 +2712,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         } else if (obj_id == DRM_PLANE_ID) {
             plist = plane_props; pcount = 11;
         }
-         
+
         if (pcount && o.props_ptr && o.count_props >= pcount) {
             if (copy_to_user((void *)(uintptr_t)o.props_ptr, plist,
                              (uint64_t)pcount * sizeof(uint32_t)) != 0u)
@@ -3153,17 +2722,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return copy_to_user(uarg, &o, sizeof(o)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_MODE_GETPROPERTY: {
-         
-
-
-
-
-
-
-
-
-
-
 
         struct {
             uint64_t values_ptr;
@@ -3194,9 +2752,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_PROP_PLANE_TYPE:    pname = "type";     pflags = DRM_MODE_PROP_ENUM;   break;
         default: break;
         }
-         
-
-
 
         static const struct { uint64_t value; char name[32]; } plane_enums[3] = {
             { DRM_PLANE_TYPE_PRIMARY, "Primary" },
@@ -3226,9 +2781,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return copy_to_user(uarg, &gp, sizeof(gp)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_MODE_ATOMIC: {
-         
-
-
 
         struct drm_mode_atomic a;
         if (!uarg || copy_from_user(&a, uarg, sizeof(a)) != 0u) return E_FAULT;
@@ -3242,8 +2794,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         }
 
         uint32_t new_fb_id = 0;
-         
-
 
         uint64_t objs_ptr = a.objs_ptr;
         uint64_t counts_ptr = a.count_props_ptr;
@@ -3268,7 +2818,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
                 if (copy_from_user(&value, (void *)(uintptr_t)(values_ptr + voff), 8) != 0u)
                     return E_FAULT;
 
-                 
                 if (prop_id == DRM_PROP_PLANE_FB_ID) {
                     new_fb_id = (uint32_t)value;
                 } else if (prop_id == DRM_PROP_CRTC_ACTIVE && value == 0) {
@@ -3287,7 +2836,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             if (fb) blit_fb_to_display(sess, kms_rs, fb);
             spinlock_unlock(&g_lock);
 
-             
             if (a.flags & DRM_MODE_PAGE_FLIP_EVENT) {
                 spinlock_lock(&g_lock);
                 queue_flip_event(sess, a.user_data, DRM_CRTC_ID);
@@ -3310,7 +2858,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return 0;
     }
     case DRM_NR_MODE_GETPROPBLOB: {
-         
 
         struct { uint64_t blob_id, length, pad; uint64_t data; } gb;
         if (!uarg || copy_from_user(&gb, uarg, sizeof(gb)) != 0u) return E_FAULT;
@@ -3320,13 +2867,9 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
     case DRM_NR_MODE_CURSOR:
     case DRM_NR_MODE_CURSOR2:
-         
-
-
 
         return 0;
     case DRM_NR_MODE_LIST_LESSEES: {
-         
 
         struct { uint32_t pad, count; uint64_t lessees; } ll;
         if (!uarg || copy_from_user(&ll, uarg, sizeof(ll)) != 0u) return E_FAULT;
@@ -3336,12 +2879,12 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
     case DRM_NR_MODE_GETGAMMA:
     case DRM_NR_MODE_SETGAMMA:
-        return 0;  
+        return 0;
     case DRM_NR_MODE_SETPROPERTY:
     case DRM_NR_MODE_OBJ_SETPROP:
-        return 0;  
+        return 0;
     case DRM_NR_MODE_SETPLANE:
-        return 0;  
+        return 0;
     case DRM_NR_GEM_CLOSE: {
         struct drm_gem_close g;
         if (uarg && copy_from_user(&g, uarg, sizeof(g)) == 0u) {
@@ -3354,7 +2897,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
     case DRM_NR_GEM_FLINK:
     case DRM_NR_GEM_OPEN:
-        return E_INVAL;  
+        return E_INVAL;
     case DRM_NR_PRIME_HANDLE_TO_FD:
         return prime_handle_to_fd(&sess->bos, uarg);
     case DRM_NR_PRIME_FD_TO_HANDLE:
@@ -3364,7 +2907,6 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
 }
 
- 
 int64_t drm_kms_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
 {
     ensure_init();
@@ -3376,7 +2918,7 @@ int64_t drm_kms_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
     vbl_promote_locked(sess);
     if (sess->evq_tail == sess->evq_head) {
         spinlock_unlock(&g_lock);
-        return E_AGAIN;  
+        return E_AGAIN;
     }
     uint64_t written = 0;
     while (sess->evq_tail != sess->evq_head) {
@@ -3403,17 +2945,15 @@ uint32_t drm_kms_poll(uint32_t events)
     uint32_t r = 0;
     spinlock_lock(&g_lock);
     vbl_promote_locked(sess);
-    if (sess->evq_tail != sess->evq_head) r |= 0x1u;  
+    if (sess->evq_tail != sess->evq_head) r |= 0x1u;
     spinlock_unlock(&g_lock);
     return r & (events | 0x1u);
 }
 
- 
 int64_t drm_kms_mmap(int32_t slot, uint64_t offset, uint64_t length,
                      uint64_t prot, uint64_t flags)
 {
     ensure_init();
-     
 
     if (kms_render_mode()) {
         return drm_render_mmap(slot, offset, length, prot, flags);
@@ -3439,15 +2979,6 @@ int64_t drm_kms_mmap(int32_t slot, uint64_t offset, uint64_t length,
     if (!va) return E_NOMEM;
     uint64_t uva = (uint64_t)(uintptr_t)va;
     for (uint32_t i = 0; i < np; i++) {
-         
-
-
-
-
-
-
-
-
 
         if (paging_map_user_page(cr3, uva + (uint64_t)i * 4096u,
                                  bo_phys + (uint64_t)i * 4096u,
@@ -3464,9 +2995,6 @@ void drm_kms_close(void)
 {
     ensure_init();
     if (kms_render_mode()) {
-         
-
-
 
         int32_t pid = process_get_current_pid();
         bool bound = false;
@@ -3480,13 +3008,11 @@ void drm_kms_close(void)
     }
     drm_session_t *sess = session_for_current();
     if (!sess) return ;
-     
+
     ensure_init();
     spinlock_lock(&g_lock);
     uint32_t cap = bo_table_capacity(&sess->bos);
     for (uint32_t i = 0u; i < cap; i++) {
-         
-
 
         dumb_release_locked(bo_table_at(&sess->bos, i));
     }
@@ -3501,18 +3027,12 @@ void drm_kms_close(void)
     spinlock_unlock(&g_lock);
 }
 
- 
-
-
-
-
-
 int64_t drm_prime_ioctl(int32_t slot, uint64_t request, uint64_t arg)
 {
     ensure_init();
     (void)arg;
     if (slot < 0 || slot >= DRM_MAX_PRIME) return E_INVAL;
-     
+
     if (IOC_TYPE(request) != 0x62u) return E_NOTTY;
 
     int used;
@@ -3522,11 +3042,11 @@ int64_t drm_prime_ioctl(int32_t slot, uint64_t request, uint64_t arg)
     if (!used) return E_INVAL;
 
     switch (IOC_NR(request)) {
-    case 0:   
+    case 0:
 
-    case 1:   
+    case 1:
         return 0;
-    case 2: {  
+    case 2: {
         struct { uint32_t flags; int32_t fd; } ex;
         if (arg == 0u || copy_from_user(&ex, (void *)(uintptr_t)arg,
                                         sizeof(ex)) != 0u) return E_FAULT;
@@ -3540,7 +3060,7 @@ int64_t drm_prime_ioctl(int32_t slot, uint64_t request, uint64_t arg)
         return copy_to_user((void *)(uintptr_t)arg, &ex, sizeof(ex)) == 0u
                    ? 0 : E_FAULT;
     }
-    case 3: {  
+    case 3: {
         struct { uint32_t flags; int32_t fd; } im;
         if (arg == 0u || copy_from_user(&im, (void *)(uintptr_t)arg,
                                         sizeof(im)) != 0u) return E_FAULT;
@@ -3586,8 +3106,6 @@ int64_t drm_prime_mmap(int32_t slot, uint64_t offset, uint64_t length,
     if (!va) return E_NOMEM;
     uint64_t uva = (uint64_t)(uintptr_t)va;
     for (uint32_t i = 0; i < np; i++) {
-         
-
 
         if (paging_map_user_page(cr3, uva + (uint64_t)i * 4096u,
                                  bo_phys + (uint64_t)i * 4096u,
@@ -3609,8 +3127,6 @@ void drm_prime_close(int32_t slot)
     spinlock_unlock(&g_lock);
 }
 
- 
-
 uint32_t drm_prime_poll(int32_t slot, uint32_t events)
 {
     ensure_init();
@@ -3619,15 +3135,13 @@ uint32_t drm_prime_poll(int32_t slot, uint32_t events)
     uint64_t fence = g_primes[slot].used ? g_primes[slot].gpu_fence : 0u;
     spinlock_unlock(&g_lock);
     if (fence != 0u && fence > gpu_fence_done(render_gpu_backend())) return 0u;
-    return events & 0x5u;  
+    return events & 0x5u;
 }
 
 static bool sync_fence_signaled(uint64_t fence)
 {
     return fence == 0u || fence <= gpu_fence_done(render_gpu_backend());
 }
-
- 
 
 int32_t drm_sync_file_create(uint64_t fence)
 {
@@ -3643,7 +3157,7 @@ int32_t drm_sync_file_create(uint64_t fence)
         }
     }
     spinlock_unlock(&g_lock);
-    if (slot < 0) return -24;  
+    if (slot < 0) return -24;
     int32_t fd = devfs_sync_fd(slot);
     if (fd < 0) {
         spinlock_lock(&g_lock);
@@ -3652,8 +3166,6 @@ int32_t drm_sync_file_create(uint64_t fence)
     }
     return fd;
 }
-
- 
 
 static int drm_sync_fence_of_fd(int32_t fd, uint64_t *out_fence)
 {
@@ -3683,10 +3195,10 @@ uint32_t drm_sync_file_poll(int32_t slot, uint32_t events)
     spinlock_lock(&g_lock);
     uint64_t fence = g_syncs[slot].used ? g_syncs[slot].fence : 0u;
     spinlock_unlock(&g_lock);
-    return sync_fence_signaled(fence) ? (events & 0x1u) : 0u;  
+    return sync_fence_signaled(fence) ? (events & 0x1u) : 0u;
 }
 
-#define SYNC_IOC_TYPE       0x3Eu  
+#define SYNC_IOC_TYPE       0x3Eu
 #define SYNC_IOC_MERGE_NR   3u
 #define SYNC_IOC_FILE_INFO_NR 4u
 
@@ -3731,7 +3243,6 @@ int64_t drm_sync_file_ioctl(int32_t slot, uint64_t request, uint64_t arg)
 
     switch (IOC_NR(request)) {
     case SYNC_IOC_MERGE_NR: {
-         
 
         struct sync_merge_data m;
         if (!uarg || copy_from_user(&m, uarg, sizeof(m)) != 0u) return E_FAULT;
@@ -3746,7 +3257,7 @@ int64_t drm_sync_file_ioctl(int32_t slot, uint64_t request, uint64_t arg)
     case SYNC_IOC_FILE_INFO_NR: {
         struct sync_file_info info;
         if (!uarg || copy_from_user(&info, uarg, sizeof(info)) != 0u) return E_FAULT;
-         
+
         const char *fence_name = drm_render_driver_name(render_gpu_backend());
         if (info.flags != 0u) return E_INVAL;
         int32_t status = sync_fence_signaled(fence) ? 1 : 0;

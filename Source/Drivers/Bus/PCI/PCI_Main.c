@@ -69,8 +69,6 @@ static bool arm64_pci_ensure_bus_mapped(uint8_t bus)
 
     g_arm64_pci_bus_mapped[bus] = 1u;
     if (g_arm64_pci_ecam == NULL) {
-         
-
 
         g_arm64_pci_ecam = mapped - ((uint64_t)bus * ARM64_PCI_ECAM_BUS_SIZE);
     }
@@ -313,14 +311,6 @@ static void pci_probe_device_with_driver(const pci_device_t *dev, pci_bus_driver
         }
     }
 }
-
- 
-
-
-
-
-
-
 
 static void pci_report_bus_device(const pci_device_t *dev)
 {
@@ -572,12 +562,6 @@ static int32_t pci_find_in_list(const pci_device_t *devices,
     return -1;
 }
 
- 
-
-
-
-
-
 static void pci_read_function(pci_device_t *dev, uint8_t bus, uint8_t device,
                               uint8_t func, uint32_t vendor_device)
 {
@@ -611,11 +595,6 @@ static void pci_read_function(pci_device_t *dev, uint8_t bus, uint8_t device,
     dev->interrupt_pin = (uint8_t)((irq_reg >> 8u) & 0xFFu);
     pci_read_bars(dev);
 }
-
- 
-
-
-
 
 static uint32_t pci_collect_devices(pci_device_t *devices, uint32_t max_devices)
 {
@@ -658,7 +637,7 @@ static uint32_t pci_collect_devices(pci_device_t *devices, uint32_t max_devices)
                 pci_read_function(dev, bus, device, func, vendor_device);
 
                 uint32_t header_type = pci_read_config(bus, device, func, 0x0C);
-                 
+
                 if (!all_buses && ((header_type >> 16) & 0x7Fu) != 0u) {
                     uint32_t buses = pci_read_config(bus, device, func, 0x18);
                     uint8_t secondary = (uint8_t)((buses >> 8) & 0xFFu);

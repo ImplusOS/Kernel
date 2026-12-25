@@ -13,21 +13,10 @@ typedef struct {
     void (*irq_restore)(uint64_t flags);
     void (*enter_user_mode)(uint64_t saved_rsp, uint64_t user_rsp, uint64_t address_space);
     int (*virtualization_init)(void);
-     
-
-
-
-
 
     const timer_hal_t *(*get_timer_hal)(void);
-     
-
-
-
-
 
     void (*reserve_user_windows)(void);
-     
 
     void (*user_windows_after_pci)(void);
 } arch_ops_t;

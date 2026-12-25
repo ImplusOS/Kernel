@@ -21,7 +21,6 @@ bool udp_send(uint32_t dst_ipv4_addr,
               const void *payload,
               uint16_t payload_len);
 
- 
 bool udp_send_from(uint64_t src_ipv4_addr,
                    uint32_t dst_ipv4_addr,
                    uint16_t src_port,
@@ -43,17 +42,14 @@ int32_t udp_user_recv(int32_t owner_pid,
                       uint16_t port,
                       uint8_t *out_buf,
                       uint32_t out_buf_len);
- 
 
 int32_t udp_user_recv_ex(int32_t owner_pid,
                          uint16_t port,
                          uint8_t *out_buf,
                          uint32_t out_buf_len,
                          int peek);
- 
 
 int32_t udp_user_available(int32_t owner_pid, uint16_t port);
- 
 
 uint32_t udp_user_rx_seq(int32_t owner_pid, uint16_t port);
 void    udp_user_release_all(int32_t owner_pid);

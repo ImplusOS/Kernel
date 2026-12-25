@@ -15,10 +15,6 @@
 #include <stdio.h>
 #include <string.h>
 
- 
-
-
-
 #define SOCKET_TYPE_STREAM 1
 #define SOCKET_TYPE_DGRAM  2
 #define SOCKET_SOL_SOCKET 1
@@ -31,43 +27,27 @@
 #define SOCKET_POLL_ERR  0x0008u
 #define SOCKET_POLL_HUP  0x0010u
 
- 
 #define SOCKET_HOLDER_BYTES ((OS_CONFIG_PROCESS_MAX_COUNT + 7u) / 8u)
 
 typedef struct {
     uint8_t used;
     uint8_t type;
-     
-
-
-
-
-
-
-
-
-
-
 
     uint8_t holders[SOCKET_HOLDER_BYTES];
-     
 
     uint16_t inflight;
-    int32_t connection_id;    
-    uint32_t bound_ip;        
+    int32_t connection_id;
+    uint32_t bound_ip;
     uint16_t bound_port;
     uint16_t backlog;
     uint8_t reuse_address;
     uint8_t shutdown_read;
     uint8_t shutdown_write;
     int32_t last_error;
-     
-
 
     uint32_t udp_peer_ip;
     uint16_t udp_peer_port;
     uint8_t udp_connected;
-     
 
     uint8_t nonblocking;
 } kernel_socket_t;
@@ -85,7 +65,6 @@ static void socket_ensure_initialized(void)
     g_socket_initialized = 1;
 }
 
- 
 static int32_t socket_index(int32_t fd)
 {
     if (fd >= SOCKET_FD_BASE && fd < SOCKET_FD_BASE + SOCKET_LOW_MAX) {
@@ -122,7 +101,6 @@ static void socket_holder_clear(kernel_socket_t *s, int32_t pid)
     s->holders[pid >> 3] &= (uint8_t)~(1u << (pid & 7));
 }
 
- 
 static int socket_alive(const kernel_socket_t *s)
 {
     if (s->inflight != 0u) return 1;
@@ -132,18 +110,10 @@ static int socket_alive(const kernel_socket_t *s)
     return 0;
 }
 
- 
-
-
-
-
-
 static int32_t socket_udp_key(const kernel_socket_t *s)
 {
     return -2 - (int32_t)(s - g_sockets);
 }
-
- 
 
 typedef struct {
     int32_t connection_id;
@@ -151,7 +121,6 @@ typedef struct {
     uint16_t udp_port;
 } socket_remains_t;
 
- 
 static void socket_retire_locked(kernel_socket_t *s, socket_remains_t *out)
 {
     out->connection_id = s->connection_id;
@@ -162,14 +131,10 @@ static void socket_retire_locked(kernel_socket_t *s, socket_remains_t *out)
 
 static void socket_remains_release(const socket_remains_t *r)
 {
-     
 
     if (r->connection_id >= 0) (void)tcp_close(r->connection_id);
     if (r->udp_port != 0u) (void)udp_user_unbind(r->udp_key, r->udp_port);
 }
-
- 
-
 
 static int32_t socket_find_free_slot_locked(void)
 {
@@ -184,9 +149,6 @@ static int32_t socket_find_free_slot_locked(void)
     }
     return -1;
 }
-
- 
-
 
 static void socket_report_usage_locked(char *line, uint32_t cap, int failed)
 {
@@ -216,13 +178,9 @@ static void socket_report_usage_locked(char *line, uint32_t cap, int failed)
     }
 }
 
- 
-
-
 int32_t syscall_socket_next_open_fd(int32_t pid, int32_t after)
 {
     socket_ensure_initialized();
-     
 
     int32_t found = -1;
     uint64_t irq_flags = irq_save_disable();
@@ -239,7 +197,6 @@ int32_t syscall_socket_next_open_fd(int32_t pid, int32_t after)
     return found;
 }
 
- 
 static kernel_socket_t *socket_held_locked(int32_t fd)
 {
     int32_t index = socket_index(fd);
@@ -249,9 +206,6 @@ static kernel_socket_t *socket_held_locked(int32_t fd)
         return NULL;
     return &g_sockets[index];
 }
-
- 
-
 
 static int32_t socket_udp_auto_bind_locked(kernel_socket_t *socket)
 {
@@ -268,10 +222,6 @@ static int32_t socket_udp_auto_bind_locked(kernel_socket_t *socket)
     }
     return -1;
 }
-
- 
-
-
 
 static uint16_t socket_pick_tcp_port_locked(void)
 {
@@ -328,12 +278,6 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     if (socket->type == SOCKET_TYPE_DGRAM) {
-         
-
-
-
-
-
 
         if (socket_udp_auto_bind_locked(socket) < 0) {
             spinlock_unlock(&g_socket_lock);
@@ -351,9 +295,6 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
     }
     uint16_t local_port = socket->bound_port;
     spinlock_unlock(&g_socket_lock);
-
-     
-
 
     int32_t connection_id = tcp_connect(ip, port, local_port);
     network_stack_deliver_loopback();
@@ -383,10 +324,6 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
     spinlock_unlock(&g_socket_lock);
     return 0;
 }
-
- 
-
-
 
 int32_t syscall_socket_disconnect(int32_t fd)
 {
@@ -418,12 +355,6 @@ int32_t syscall_socket_bind_addr(int32_t fd, uint32_t ip, uint16_t port)
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-     
-
-
-
-
-
 
     if (port == 0u) {
         int32_t rc = 0;
@@ -493,7 +424,7 @@ int32_t syscall_socket_listen_with_backlog(int32_t fd, int32_t backlog)
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-     
+
     if (socket->bound_port == 0u) {
         uint16_t picked = socket_pick_tcp_port_locked();
         if (picked == 0u) {
@@ -535,7 +466,6 @@ int32_t syscall_socket_accept(int32_t fd)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     int32_t listener_id = listener->connection_id;
-     
 
     int32_t caller_pid = process_get_current_pid();
     spinlock_unlock(&g_socket_lock);
@@ -583,12 +513,6 @@ int32_t syscall_socket_recv(int32_t fd, void *data, uint16_t length)
     return syscall_socket_recvfrom(fd, data, length, NULL, NULL);
 }
 
- 
-
-
-
-
-
 static int32_t socket_tcp_failure(int32_t connection_id)
 {
     int32_t error = tcp_connection_error(connection_id);
@@ -603,12 +527,6 @@ static int32_t socket_tcp_failure(int32_t connection_id)
     }
     return 0;
 }
-
- 
-
-
-
-
 
 static int32_t socket_sendto_common(int32_t fd, const void *data,
                                     uint16_t length, uint32_t dst_ip,
@@ -633,7 +551,7 @@ static int32_t socket_sendto_common(int32_t fd, const void *data,
             effective_port = socket->udp_peer_port;
         }
         if (effective_port == 0u) {
-             
+
             spinlock_unlock(&g_socket_lock);
             return (int32_t)OS_STATUS_INVALID_ARG;
         }
@@ -664,8 +582,6 @@ static int32_t socket_sendto_common(int32_t fd, const void *data,
         if (failure != 0) {
             return failure;
         }
-         
-
 
         uint32_t pr = tcp_poll(connection_id, SOCKET_POLL_OUT);
         if ((pr & (SOCKET_POLL_HUP | SOCKET_POLL_ERR)) != 0u) {
@@ -688,9 +604,6 @@ int32_t syscall_socket_sendto_kernel(int32_t fd, const void *data,
 {
     return socket_sendto_common(fd, data, length, dst_ip, dst_port, true);
 }
-
- 
-
 
 int32_t syscall_socket_recvfrom(int32_t fd, void *data, uint16_t length,
                                 uint32_t *src_ip_out, uint16_t *src_port_out)
@@ -717,7 +630,7 @@ int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
         uint16_t port = socket->bound_port;
         spinlock_unlock(&g_socket_lock);
         if (port == 0u) {
-             
+
             return syscall_socket_is_nonblocking(fd) ?
                 (int32_t)OS_STATUS_WOULD_BLOCK : 0;
         }
@@ -727,10 +640,6 @@ int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
         int32_t got = udp_user_recv_ex(udp_key, port, staging, want, peek);
         if (got < (int32_t)UDP_USER_HEADER_BYTES) {
             if (got < 0) return (int32_t)OS_STATUS_IO_ERROR;
-             
-
-
-
 
             return syscall_socket_is_nonblocking(fd) ?
                 (int32_t)OS_STATUS_WOULD_BLOCK : 0;
@@ -763,18 +672,12 @@ int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
     }
     int32_t result = peek ? tcp_peek(connection_id, data, length)
                           : tcp_recv(connection_id, data, length);
-    network_stack_deliver_loopback();    
+    network_stack_deliver_loopback();
     if (result < 0) {
         int32_t failure = socket_tcp_failure(connection_id);
         return failure != 0 ? failure : (int32_t)OS_STATUS_IO_ERROR;
     }
     if (result == 0 && length != 0u && syscall_socket_is_nonblocking(fd)) {
-         
-
-
-
-
-
 
         uint32_t pr = tcp_poll(connection_id, SOCKET_POLL_IN);
         if ((pr & (SOCKET_POLL_IN | SOCKET_POLL_HUP | SOCKET_POLL_ERR)) == 0u) {
@@ -793,8 +696,6 @@ int32_t syscall_socket_close(int32_t fd)
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-     
-
 
     socket_holder_clear(socket, process_get_current_pid());
     socket_remains_t remains = { -1, 0, 0u };
@@ -804,8 +705,6 @@ int32_t syscall_socket_close(int32_t fd)
     if (dead) socket_remains_release(&remains);
     return 0;
 }
-
- 
 
 void syscall_socket_fork_inherit(int32_t parent_pid, int32_t child_pid)
 {
@@ -910,8 +809,6 @@ int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out)
     }
     spinlock_unlock(&g_socket_lock);
 
-     
-
     if (udp_connected && bound_ip == 0u) {
         info_out->local_ip = ipv4_source_for(info_out->remote_ip);
     }
@@ -919,7 +816,7 @@ int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out)
     if (connection_id >= 0) {
         tcp_connection_info_t tcp_info;
         if (tcp_get_connection_info(connection_id, &tcp_info) == 0) {
-             
+
             info_out->local_ip = tcp_info.local_ip != 0u ? tcp_info.local_ip
                                                          : bound_ip;
             info_out->remote_ip = tcp_info.remote_ip;
@@ -1032,7 +929,6 @@ int64_t syscall_socket_available(int32_t fd)
         spinlock_unlock(&g_socket_lock);
         if (port == 0u) return 0;
         int32_t count = udp_user_available(udp_key, port);
-         
 
         return count > 0 ? (int64_t)count : 0;
     }
@@ -1045,11 +941,6 @@ int64_t syscall_socket_available(int32_t fd)
     }
     return (int64_t)info.receive_available;
 }
-
- 
-
-
-
 
 uint32_t syscall_socket_event_seq(int32_t fd)
 {
@@ -1084,7 +975,7 @@ uint32_t syscall_socket_poll(int32_t fd, uint32_t events)
         int32_t udp_key = socket_udp_key(socket);
         uint16_t port = socket->bound_port;
         spinlock_unlock(&g_socket_lock);
-        uint32_t ready = SOCKET_POLL_OUT;  
+        uint32_t ready = SOCKET_POLL_OUT;
         if (port != 0u && udp_user_available(udp_key, port) > 0) {
             ready |= SOCKET_POLL_IN;
         }
@@ -1124,7 +1015,7 @@ int32_t syscall_socket_get_status_flags(int32_t fd)
         spinlock_unlock(&g_socket_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    int32_t flags = socket->nonblocking ? 0x0800 : 0;  
+    int32_t flags = socket->nonblocking ? 0x0800 : 0;
     spinlock_unlock(&g_socket_lock);
     return flags;
 }
@@ -1139,8 +1030,6 @@ void syscall_socket_close_all_for_pid(int32_t pid)
 {
     if (pid < 0) return;
     socket_ensure_initialized();
-     
-
 
     int32_t next = 0;
     for (;;) {
@@ -1164,7 +1053,6 @@ void syscall_socket_close_all_for_pid(int32_t pid)
         if (!dead) break;
         socket_remains_release(&remains);
     }
-     
 
     udp_user_release_all(pid);
 }

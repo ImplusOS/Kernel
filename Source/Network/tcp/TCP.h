@@ -4,44 +4,23 @@
 #include <stdint.h>
 
 #define TCP_PROTOCOL_NUMBER  6u
- 
-
-
-
-
-
-
-
-
 
 #define TCP_MAX_CONNECTIONS  1024u
- 
-
-
 
 #define TCP_RECV_BUF_SIZE    65535u
 #define TCP_SEND_BUF_SIZE    16384u
 #define TCP_MAX_SEGMENT_DATA 1460u
 #define TCP_DEFAULT_WINDOW   TCP_RECV_BUF_SIZE
 #define TCP_RETRANSMIT_MS    1000u
- 
-
-
-
-
 
 #define TCP_SYN_RETRIES      6u
 #define TCP_MAX_RETRANSMITS  8u
 #define TCP_MAX_BACKOFF_SHIFT 6u
 #define TCP_TIME_WAIT_MS     2000u
- 
-
-
 
 #define TCP_FIN_WAIT2_MS     60000u
- 
-#define TCP_DUPACK_THRESHOLD 3u
 
+#define TCP_DUPACK_THRESHOLD 3u
 
 typedef enum {
     TCP_STATE_CLOSED = 0,
@@ -57,7 +36,6 @@ typedef enum {
     TCP_STATE_TIME_WAIT,
 } tcp_state_t;
 
-
 #define TCP_FLAG_FIN  0x01u
 #define TCP_FLAG_SYN  0x02u
 #define TCP_FLAG_RST  0x04u
@@ -72,68 +50,43 @@ typedef struct {
     uint16_t remote_port;
     tcp_state_t state;
 
-    
-    uint32_t snd_una;    
-    uint32_t snd_nxt;    
-    uint32_t snd_wnd;    
-    uint32_t rcv_nxt;    
-    uint32_t rcv_wnd;    
-    uint32_t iss;        
-    uint32_t irs;        
-
-    
-     
+    uint32_t snd_una;
+    uint32_t snd_nxt;
+    uint32_t snd_wnd;
+    uint32_t rcv_nxt;
+    uint32_t rcv_wnd;
+    uint32_t iss;
+    uint32_t irs;
 
     uint8_t *recv_buf;
     uint16_t recv_head;
     uint16_t recv_tail;
     uint16_t recv_count;
 
-    
     uint8_t *send_buf;
     uint16_t send_head;
     uint16_t send_tail;
     uint16_t send_count;
 
-    
     uint64_t last_send_tick;
     uint32_t retransmit_count;
 
-    
     uint64_t time_wait_start;
 
-    
     uint8_t  in_use;
     uint8_t  accept_pending;
-     
-
-
-
 
     uint8_t  user_ref;
-     
-
-
-
 
     uint8_t  error;
-     
 
     uint16_t snd_mss;
-     
 
     uint8_t  dup_acks;
-     
-
-
 
     uint8_t  recovering;
     int32_t  parent_conn_id;
     uint16_t listen_backlog;
-     
-
-
-
 
     uint32_t event_seq;
 } tcp_connection_t;
@@ -147,62 +100,39 @@ typedef struct {
     uint16_t receive_available;
 } tcp_connection_info_t;
 
-
 typedef void (*tcp_accept_callback_t)(int32_t conn_id);
 
 void tcp_init(void);
 
-
- 
-
 int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_port);
-
- 
 
 int32_t tcp_connection_error(int32_t conn_id);
 int tcp_local_port_in_use(uint16_t local_port);
 
-
 int32_t tcp_listen(uint16_t port);
 int tcp_set_listen_backlog(int32_t conn_id, uint16_t backlog);
 
-
 int32_t tcp_accept(int32_t listen_conn_id);
-
 
 int32_t tcp_send(int32_t conn_id, const void *data, uint16_t len);
 
-
 int32_t tcp_recv(int32_t conn_id, void *buf, uint16_t buf_len);
-
- 
 
 int32_t tcp_peek(int32_t conn_id, void *buf, uint16_t buf_len);
 
-
 int32_t tcp_close(int32_t conn_id);
-
- 
-
 
 int32_t tcp_shutdown_write(int32_t conn_id);
 
-
 tcp_state_t tcp_get_state(int32_t conn_id);
 int tcp_get_connection_info(int32_t conn_id, tcp_connection_info_t *info_out);
- 
-
-
 
 uint32_t tcp_format_proc_net(char *buf, uint32_t cap);
 uint32_t tcp_poll(int32_t conn_id, uint32_t events);
- 
+
 uint32_t tcp_event_seq(int32_t conn_id);
 
-
 void tcp_process_timer(void);
-
- 
 
 void tcp_rx_batch_begin(void);
 void tcp_rx_batch_end(void);

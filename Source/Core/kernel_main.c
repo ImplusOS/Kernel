@@ -95,7 +95,6 @@ uint64_t kernel_get_boot_fb_phys_size(void)
     return g_boot_framebuffer_phys_size;
 }
 
-
 static uint64_t boot_profile_begin(void)
 {
     return timer_monotonic_ns();
@@ -128,7 +127,6 @@ int32_t kernel_boot_profile_get(int32_t index, boot_profile_entry_t *entry_out)
     *entry_out = g_boot_profile[index];
     return 0;
 }
-
 
 static inline void kernel_arch_halt(void)
 {
@@ -210,16 +208,9 @@ bool all_fs_initialize(void)
         return false;
     }
 
-     
-
-
-
     if (!fs_bridge_mount_all()) {
         return false;
     }
-
-     
-
 
     vfs_mount_pseudo_filesystems();
 
@@ -236,14 +227,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 {
     uint64_t phase_ns = 0;
 
-     
-
-
-
-
-
-
-
     stack_protector_reseed((uint64_t)(uintptr_t)boot_info);
 
     load_bar_init(boot_info);
@@ -251,10 +234,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 
     phase_ns = boot_profile_begin();
     {
-         
-
-
-
 
         const arch_ops_t *ops = arch_ops_get();
         if (ops && ops->init_cpu_tables) {
@@ -274,23 +253,8 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
         boot_info->FrameBufferBase,
         boot_info->FrameBufferSize
     );
-     
-
-
-
-
-
-
-
-
-
-
-
 
     physical_memory_reserve_region(0x0ULL, 0x100000ULL);
-     
-
-
 
     {
         const arch_ops_t *ops = arch_ops_get();
@@ -309,7 +273,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     phase_ns = boot_profile_begin();
     memory_init();
 #if KERNEL_COW_FORK
-     
 
     memory_init_page_refcounts();
 #endif
@@ -320,10 +283,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     platform_interrupts_configure(acpi_get_info());
     boot_profile_end("acpi_interrupts", phase_ns);
 
-     
-
-
-
     const arch_ops_t *timer_ops = arch_ops_get();
     const timer_hal_t *timer = (timer_ops && timer_ops->get_timer_hal)
                                     ? timer_ops->get_timer_hal()
@@ -331,7 +290,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     phase_ns = boot_profile_begin();
     timer_init(timer);
     boot_profile_end("timer", phase_ns);
-     
 
     kernel_random_init();
     stack_protector_reseed(timer_ticks());
@@ -345,11 +303,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     boot_profile_end("smp", phase_ns);
 
     {
-         
-
-
-
-
 
         const arch_ops_t *ops = arch_ops_get();
         if (ops && ops->virtualization_init) {
@@ -363,21 +316,12 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
             ops->enable_interrupts();
         }
     }
-     
-
-
-
 
     timer_switch_lapic();
     timer_start_clock();
     phase_ns = boot_profile_begin();
     driver_module_manager_init(boot_info);
     boot_profile_end("driver_module_load", phase_ns);
-
-     
-
-
-
 
     platform_builtin_drivers_register();
 
@@ -419,9 +363,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
         kernel_panic("Filesystem initialization failed and diskless boot not enabled", "kernel_main");
     }
 
-     
-
-
     serial_enable_file_logging("/Kernel.log");
     phase_ns = boot_profile_begin();
     bool display_ready = driver_manager_display_init();
@@ -433,7 +374,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     }
 
     {
-         
 
         const arch_ops_t *ops = arch_ops_get();
         if (ops->user_windows_after_pci != NULL) {
@@ -448,16 +388,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     ipc_init();
     syscall_file_init();
     boot_profile_end("kernel_services", phase_ns);
-
-     
-
-
-
-
-
-
-
-
 
     phase_ns = boot_profile_begin();
 #if OS_CONFIG_BOOT_FADE
@@ -500,9 +430,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     }
 
     phase_ns = boot_profile_begin();
-     
-
-
 
     bus_registry_retry_unclaimed();
     uint64_t deferred_irq_flags = irq_save_disable();
@@ -512,8 +439,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 
     phase_ns = boot_profile_begin();
     audio_manager_init();
-     
-
 
     network_stack_init();
     boot_profile_end("audio_network_init", phase_ns);
@@ -557,15 +482,12 @@ void kernel_main(BOOT_INFO *boot_info)
     debugger_init(boot_info);
 
     serial_init();
-     
-
 
     flight_rec_init();
 
     if (boot_info != NULL) {
         memcpy(&g_boot_info_copy, boot_info, sizeof(BOOT_INFO));
         boot_info = &g_boot_info_copy;
-         
 
         clock_realtime_set_boot_wall_clock(boot_info->BootWallClock);
         g_boot_framebuffer_phys_base = boot_info->FrameBufferBase;

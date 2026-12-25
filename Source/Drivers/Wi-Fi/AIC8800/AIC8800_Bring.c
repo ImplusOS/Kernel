@@ -1,48 +1,7 @@
 #include "AIC8800.h"
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- 
-
 #define AIC_TXPWR_LVL_V3_ENABLE     1u
 
- 
 #define AIC_RF_CAL_CFG_24G          0x00000F8Fu
 #define AIC_RF_CAL_CFG_5G           0x00000F0Fu
 #define AIC_RF_CAL_PARAM_ALPHA      0x0C34C008u
@@ -51,18 +10,10 @@
 #define AIC_RF_CAL_XTAL_CAP         0u
 #define AIC_RF_CAL_XTAL_CAP_FINE    0u
 
- 
-#define AIC_STACK_SET_VENDOR_INFO   0x20u  
-
- 
+#define AIC_STACK_SET_VENDOR_INFO   0x20u
 
 #define AIC_MM_START_UAPSD_TIMEOUT  300u
 #define AIC_MM_START_LP_CLK_ACC     20u
-
- 
-
-
-
 
 #define AIC_HT_CAP_LDPC             0x0001u
 #define AIC_HT_CAP_SUP_WIDTH_20_40  0x0002u
@@ -73,24 +24,17 @@
 #define AIC_HT_AMPDU_DENSITY_16US   7u
 #define AIC_HT_RX_HIGHEST_1SS_40SGI 150u
 #define AIC_HT_MCS_TX_DEFINED       0x01u
-#define AIC_ME_TX_LIFETIME_MS       1000u  
+#define AIC_ME_TX_LIFETIME_MS       1000u
 #define AIC_PHY_CHNL_BW_40          1u
-
- 
-
 
 #define AIC_CHAN_TX_POWER_DBM       20
 
-#define AIC_MM_STA_TYPE             0u  
-#define AIC_STA_IDX_INVALID         0xFFu  
+#define AIC_MM_STA_TYPE             0u
+#define AIC_STA_IDX_INVALID         0xFFu
 #define AIC_REASON_DEAUTH_LEAVING   3u
-#define AIC_UAPSD_QUEUES_VO         1u  
-
- 
+#define AIC_UAPSD_QUEUES_VO         1u
 
 #define AIC_PORT_MAX_ATTEMPTS       5u
-
- 
 
 static const uint16_t g_freq_24[AIC_DOMAIN_CHAN_24G_MAX] = {
     2412u, 2417u, 2422u, 2427u, 2432u, 2437u, 2442u,
@@ -103,28 +47,19 @@ static const uint16_t g_freq_5[AIC_DOMAIN_CHAN_5G_MAX] = {
     5825u, 5845u, 5865u, 5885u,
 };
 
- 
-
-
 #define AIC_CONNECT_CFM_TIMEOUT_MS  1000u
 
- 
 #define AIC_IE_SSID                 0u
 #define AIC_IE_VENDOR               221u
 #define AIC_IE_RSN                  48u
 
- 
-
 #define AIC_MGMT_HDR_LEN            24u
 #define AIC_BEACON_FIXED_LEN        12u
-#define AIC_BSSID_OFS               16u  
+#define AIC_BSSID_OFS               16u
 #define AIC_CAPINFO_OFS             34u
 #define AIC_CAPINFO_PRIVACY         0x0010u
 #define AIC_IE_OFS                  (AIC_MGMT_HDR_LEN + AIC_BEACON_FIXED_LEN)
 
- 
-
- 
 static const uint8_t *ie_find(const uint8_t *ies, uint32_t len, uint8_t id,
                               uint32_t *out_len)
 {
@@ -147,8 +82,6 @@ static const uint8_t *ie_find(const uint8_t *ies, uint32_t len, uint8_t id,
     }
     return NULL;
 }
-
- 
 
 static bool ie_has_wpa1(const uint8_t *ies, uint32_t len)
 {
@@ -179,8 +112,6 @@ static void chan_fill(aic_mac_chan_def_t *chan, uint16_t freq)
     chan->tx_power = (int8_t)AIC_CHAN_TX_POWER_DBM;
 }
 
- 
-
 static bool bring_stack_start(void)
 {
     aic_mm_set_stack_start_req_t req;
@@ -201,18 +132,11 @@ static bool bring_stack_start(void)
     return true;
 }
 
- 
-
-
-
 static bool bring_rf_init(void)
 {
     aic_mm_set_txpwr_lvl_req_t txpwr;
     aic_mm_set_rf_calib_req_t calib;
     uint8_t cfm[16];
-
-     
-
 
     static const aic_txpwr_lvl_conf_v3_t txpwr_defaults = {
         .enable = AIC_TXPWR_LVL_V3_ENABLE,
@@ -249,9 +173,6 @@ static bool bring_rf_init(void)
                    cfm, (uint16_t)sizeof(cfm), AIC_CMD_TIMEOUT_MS);
 }
 
- 
-
-
 static bool bring_read_mac(void)
 {
     aic_mm_get_mac_addr_req_t req;
@@ -287,7 +208,7 @@ static bool bring_mm_version(void)
                  AIC_CMD_TIMEOUT_MS)) {
         return false;
     }
-     
+
     return true;
 }
 
@@ -303,16 +224,15 @@ static bool bring_me_config(void)
     req.ht_cap.ht_capa_info = ht_cap;
     req.ht_cap.a_mpdu_param = (uint8_t)(AIC_HT_AMPDU_FACTOR_64K |
                                         (AIC_HT_AMPDU_DENSITY_16US << 2));
-     
-    req.ht_cap.mcs_rate[0] = 0xFFu;  
-    req.ht_cap.mcs_rate[4] = 0x01u;  
+
+    req.ht_cap.mcs_rate[0] = 0xFFu;
+    req.ht_cap.mcs_rate[4] = 0x01u;
     aic_wr16(&req.ht_cap.mcs_rate[10], AIC_HT_RX_HIGHEST_1SS_40SGI);
     req.ht_cap.mcs_rate[12] = AIC_HT_MCS_TX_DEFINED;
     req.ht_supp = 1u;
     req.vht_supp = 0u;
     req.he_supp = 0u;
     req.he_ul_on = 0u;
-     
 
     req.ps_on = 0u;
     req.dpsm = 0u;
@@ -363,8 +283,6 @@ static bool bring_mm_start(void)
                    AIC_CMD_TIMEOUT_MS);
 }
 
- 
-
 static void bring_mm_coex(void)
 {
     aic_mm_set_coex_req_t req;
@@ -413,7 +331,7 @@ static void bring_fail(const char *what)
     if (g_aic.bring_attempts >= AIC_MAX_ATTEMPTS) {
         g_aic.bring_phase = AIC_BRING_FAILED;
     } else {
-        g_aic.bring_phase = AIC_BRING_IDLE;  
+        g_aic.bring_phase = AIC_BRING_IDLE;
     }
 }
 
@@ -447,8 +365,6 @@ void aic_bring_step(void)
         g_aic.bring_last_attempt = aic_now_ticks();
 
         if (g_aic.bring_attempts == 0u && !aic_fw_loaded_this_boot()) {
-             
-
 
             if (aic_fw_send_reboot()) {
                 g_aic.reboot_ticks = aic_now_ticks();
@@ -461,8 +377,6 @@ void aic_bring_step(void)
 
     switch (g_aic.bring_phase) {
     case AIC_BRING_REBOOT_WAIT:
-         
-
 
         if (aic_ms_since(g_aic.reboot_ticks, AIC_REBOOT_WAIT_MS) >=
             AIC_REBOOT_WAIT_MS) {
@@ -554,8 +468,6 @@ void aic_bring_step(void)
     }
 }
 
- 
-
 bool aic_scan_start(void)
 {
     aic_scanu_start_req_t req;
@@ -565,7 +477,7 @@ bool aic_scan_start(void)
         return false;
     }
     if (g_aic.conn == AIC_CONN_CONNECTING || g_aic.conn == AIC_CONN_4WAY) {
-        return false;  
+        return false;
     }
 
     aic_memset(&req, 0u, sizeof(req));
@@ -578,11 +490,9 @@ bool aic_scan_start(void)
         }
     }
     req.chan_cnt = (uint8_t)n;
-     
 
     req.ssid_cnt = 1u;
     req.ssid[0].length = 0u;
-     
 
     aic_memset(&req.bssid, 0xFFu, sizeof(req.bssid));
     req.vif_idx = g_aic.vif_idx;
@@ -590,7 +500,6 @@ bool aic_scan_start(void)
     req.add_ies = 0u;
     req.add_ie_len = 0u;
 
-     
     aic_memset(g_aic.scan_results, 0u, sizeof(g_aic.scan_results));
     aic_memset(g_aic.scan_freq, 0u, sizeof(g_aic.scan_freq));
     aic_memset(g_aic.scan_rsn_group, 0u, sizeof(g_aic.scan_rsn_group));
@@ -598,11 +507,6 @@ bool aic_scan_start(void)
     g_aic.scan_result_count = 0u;
     g_aic.scanning = true;
     g_aic.scan_deadline = aic_now_ticks();
-
-     
-
-
-
 
     (void)aic_cmd(AIC_SCANU_START_REQ, AIC_SCANU_START_CFM_ADDTIONAL,
                   (uint16_t)AIC_TASK_SCANU, &req, (uint16_t)sizeof(req),
@@ -624,7 +528,6 @@ uint32_t aic_scan_results_copy(driver_wifi_scan_result_t *out, uint32_t max_coun
     if (out == NULL || max_count == 0u) {
         return count;
     }
-     
 
     uint8_t order[AIC_MAX_SCAN_RESULTS];
     for (uint32_t i = 0u; i < count; ++i) {
@@ -680,7 +583,7 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
     if (frame_len < AIC_IE_OFS) {
         return;
     }
-     
+
     if (frame[0] != 0x80u && frame[0] != 0x50u) {
         return;
     }
@@ -692,7 +595,7 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
 
     ssid_ie = ie_find(ies, ies_len, AIC_IE_SSID, &ssid_len);
     if (ssid_ie == NULL || ssid_len == 0u || ssid_ie[2] == 0u) {
-        return;  
+        return;
     }
     if (ssid_len > DRIVER_WIFI_SSID_MAX) {
         ssid_len = DRIVER_WIFI_SSID_MAX;
@@ -703,11 +606,9 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
         rsn_ok = aic_wpa_rsn_usable(rsn_ie, rsn_len + 2u, &rsn_group);
     } else if (ie_has_wpa1(ies, ies_len) ||
                (capinfo & AIC_CAPINFO_PRIVACY) != 0u) {
-         
+
         security = (uint32_t)DRIVER_WIFI_SECURITY_WPA_PSK;
     }
-
-     
 
     for (uint32_t i = 0u; i < g_aic.scan_result_count; ++i) {
         if (aic_memequal(g_aic.scan_results[i].bssid, bssid, 6u)) {
@@ -721,7 +622,6 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
     if (g_aic.scan_result_count < AIC_MAX_SCAN_RESULTS) {
         slot = g_aic.scan_result_count++;
     } else {
-         
 
         slot = 0u;
         for (uint32_t i = 1u; i < AIC_MAX_SCAN_RESULTS; ++i) {
@@ -745,12 +645,6 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
     g_aic.scan_rsn_group[slot] = rsn_group;
     g_aic.scan_rsn_ok[slot] = rsn_ok ? 1u : 0u;
 }
-
- 
-
- 
-
-
 
 static int32_t scan_find_ssid(const char *ssid, uint32_t ssid_len,
                               bool want_secure)
@@ -785,7 +679,7 @@ bool aic_connect(const char *ssid, const char *psk)
         return false;
     }
     if (psk != NULL && psk[0] == '\0') {
-        psk = NULL;  
+        psk = NULL;
     }
     ssid_len = aic_strnlen(ssid, DRIVER_WIFI_SSID_MAX + 1u);
     if (ssid_len == 0u || ssid_len > DRIVER_WIFI_SSID_MAX) {
@@ -806,9 +700,6 @@ bool aic_connect(const char *ssid, const char *psk)
         return false;
     }
 
-     
-
-
     if (g_aic.conn != AIC_CONN_NONE && g_aic.conn != AIC_CONN_FAILED) {
         aic_disconnect();
     }
@@ -820,9 +711,9 @@ bool aic_connect(const char *ssid, const char *psk)
     aic_memcpy(req.ssid.array, ssid, ssid_len);
     aic_memcpy(&req.bssid, g_aic.scan_results[index].bssid, 6u);
     chan_fill(&req.chan, g_aic.scan_freq[index]);
-    req.listen_interval = 0u;  
-    req.dont_wait_bcmc = 0u;   
-    req.auth_type = 0u;        
+    req.listen_interval = 0u;
+    req.dont_wait_bcmc = 0u;
+    req.auth_type = 0u;
     req.uapsd_queues = AIC_UAPSD_QUEUES_VO;
     req.vif_idx = g_aic.vif_idx;
     req.flags = 0u;
@@ -839,14 +730,10 @@ bool aic_connect(const char *ssid, const char *psk)
         }
         aic_memcpy(req.ie_buf, ie, ie_len);
         req.ie_len = (uint16_t)ie_len;
-         
-
 
         req.flags = AIC_SM_CONTROL_PORT_HOST | AIC_SM_WPA_WPA2_IN_USE;
-        req.ctrl_port_ethertype = 0x8E88u;  
+        req.ctrl_port_ethertype = 0x8E88u;
     }
-
-     
 
     aic_memcpy(g_aic.ssid, ssid, ssid_len);
     g_aic.ssid[ssid_len] = '\0';
@@ -900,7 +787,6 @@ void aic_disconnect(void)
     if (!g_aic.ready) {
         return;
     }
-     
 
     aic_conn_state_t was = g_aic.conn;
     g_aic.conn = AIC_CONN_NONE;
@@ -916,9 +802,6 @@ void aic_disconnect(void)
     g_aic.port_opened = false;
 }
 
- 
-
-
 bool aic_mm_key_add(uint8_t key_idx, uint8_t sta_idx, const uint8_t *key,
                     uint8_t key_len, uint8_t cipher_suite, bool pairwise)
 {
@@ -931,12 +814,11 @@ bool aic_mm_key_add(uint8_t key_idx, uint8_t sta_idx, const uint8_t *key,
     }
 
     aic_memset(&req, 0u, sizeof(req));
-     
 
     req.key_idx = (sta_idx == AIC_STA_IDX_INVALID) ? key_idx : 0u;
     req.sta_idx = sta_idx;
     req.key.length = key_len;
-    aic_memcpy(&req.key.array[0], key, key_len);  
+    aic_memcpy(&req.key.array[0], key, key_len);
     req.cipher_suite = cipher_suite;
     req.inst_nbr = g_aic.vif_idx;
     req.spp = 0u;
@@ -956,9 +838,6 @@ bool aic_mm_key_add(uint8_t key_idx, uint8_t sta_idx, const uint8_t *key,
     return true;
 }
 
- 
-
-
 static bool aic_open_control_port(void)
 {
     aic_me_set_control_port_req_t req;
@@ -973,8 +852,6 @@ static bool aic_open_control_port(void)
                    cfm, (uint16_t)sizeof(cfm), AIC_CMD_TIMEOUT_MS);
 }
 
- 
-
 void aic_handle_connect_ind(const uint8_t *payload, uint16_t len)
 {
     uint16_t status;
@@ -983,7 +860,7 @@ void aic_handle_connect_ind(const uint8_t *payload, uint16_t len)
         return;
     }
     if (g_aic.conn != AIC_CONN_CONNECTING) {
-        return;  
+        return;
     }
 
     status = aic_rd16(payload);
@@ -996,7 +873,6 @@ void aic_handle_connect_ind(const uint8_t *payload, uint16_t len)
     g_aic.ap_idx = payload[10u];
 
     if (g_aic.wpa_enabled) {
-         
 
         if (!aic_wpa_start(g_aic.psk, (const uint8_t *)g_aic.ssid,
                            aic_strnlen(g_aic.ssid, DRIVER_WIFI_SSID_MAX + 1u),
@@ -1016,16 +892,13 @@ void aic_handle_disconnect_ind(const uint8_t *payload, uint16_t len)
         return;
     }
     if (g_aic.conn == AIC_CONN_NONE) {
-        return;  
+        return;
     }
-     
 
     aic_wpa_stop();
     g_aic.port_opened = false;
     g_aic.conn = AIC_CONN_FAILED;
 }
-
- 
 
 void aic_conn_tick(void)
 {
@@ -1033,7 +906,6 @@ void aic_conn_tick(void)
         return;
     }
 
-     
     if (g_aic.scanning &&
         aic_ms_since(g_aic.scan_deadline, AIC_SCAN_WINDOW_MS) >=
             AIC_SCAN_WINDOW_MS * 3u) {
@@ -1054,7 +926,6 @@ void aic_conn_tick(void)
             g_aic.conn = AIC_CONN_FAILED;
             aic_mm_disconnect();
         } else if (aic_wpa_keys_installed()) {
-             
 
             if (aic_open_control_port()) {
                 g_aic.port_opened = true;
@@ -1068,7 +939,7 @@ void aic_conn_tick(void)
 
     case AIC_CONN_ASSOCIATED:
         if (g_aic.wpa_enabled && aic_wpa_state() == AIC_WPA_FAILED) {
-             
+
             g_aic.conn = AIC_CONN_FAILED;
             aic_mm_disconnect();
         }

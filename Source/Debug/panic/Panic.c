@@ -153,7 +153,7 @@ static void draw_text_ttf(int x, int y, const char* text, float size, uint32_t c
         }
 
         cur_x += (int)(advance * scale);
-        
+
         if (*p) {
             const char* tmp = p;
             utf8_codepoint_t next_cp;
@@ -249,19 +249,19 @@ void kernel_panic(const char* module_name, const char* message) {
         }
 
         int center_x = (int)width / 2;
-        
+
         draw_text_ttf(center_x - 300, 100, ":(", 80.0f, 0xFFFFFF);
-        
+
         draw_text_ttf(center_x - 300, 200, "コンピューターに問題が発生しました", 48.0f, 0xFFFFFF);
         draw_text_ttf(center_x - 300, 260, "OSで重大なエラーが発生しました。", 24.0f, 0xFFFFFF);
-        
+
         char buf[512];
         if (module_name) {
             strcpy(buf, "モジュール名: ");
             strcat(buf, module_name);
             draw_text_ttf(center_x - 300, 320, buf, 20.0f, 0xCCCCCC);
         }
-        
+
         if (message) {
             strcpy(buf, "エラー: ");
             strcat(buf, message);

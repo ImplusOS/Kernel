@@ -13,7 +13,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
- 
 #define CLOCK_REALTIME           0
 #define CLOCK_MONOTONIC          1
 #define CLOCK_PROCESS_CPUTIME_ID 2
@@ -28,36 +27,12 @@ typedef struct {
     int64_t tv_nsec;
 } kernel_timespec_t;
 
- 
-
-
-
-
-
-
-
-
-
-
-
 static void clock_monotonic_now(kernel_timespec_t *out)
 {
     uint64_t ns = timer_monotonic_ns();
     out->tv_sec = (int64_t)(ns / 1000000000ULL);
     out->tv_nsec = (int64_t)(ns % 1000000000ULL);
 }
-
- 
-
-
-
-
-
-
-
-
-
-
 
 enum {
     CLOCK_BASE_NONE = 0,
@@ -72,7 +47,6 @@ static uint64_t g_realtime_base_mono_ns;
 static spinlock_t g_realtime_base_lock;
 static uint64_t g_boot_wall_clock_seconds;
 
- 
 static int64_t clock_days_from_civil(int64_t year, uint32_t month, uint32_t day)
 {
     int64_t y = year - (month <= 2u ? 1 : 0);
@@ -112,7 +86,7 @@ void clock_realtime_rtc_attached(void)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_realtime_base_lock);
     if (g_realtime_base_source < CLOCK_BASE_RTC) {
-         
+
         __atomic_store_n(&g_realtime_base_ready, 0u, __ATOMIC_RELEASE);
     }
     spinlock_unlock(&g_realtime_base_lock);
@@ -129,7 +103,6 @@ int64_t clock_realtime_ns(void)
         if (g_realtime_base_ready == 0u) {
             int64_t first = 0;
             if (clock_rtc_epoch_seconds(&first)) {
-                 
 
                 int64_t secs = first;
                 uint64_t start = timer_monotonic_ns();
@@ -141,7 +114,7 @@ int64_t clock_realtime_ns(void)
                 g_realtime_base_ns = secs * 1000000000LL;
                 g_realtime_base_source = CLOCK_BASE_RTC;
             } else {
-                 
+
                 g_realtime_base_mono_ns = 0u;
                 g_realtime_base_ns =
                     (int64_t)g_boot_wall_clock_seconds * 1000000000LL;
@@ -164,9 +137,6 @@ int64_t clock_realtime_ns(void)
         }
     }
 
-     
-
-
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_realtime_base_lock);
     int64_t base_ns = g_realtime_base_ns;
@@ -187,7 +157,6 @@ void clock_realtime_civil(clock_civil_time_t *out)
     out->minute = (uint8_t)((rem % 3600) / 60);
     out->second = (uint8_t)(rem % 60);
 
-     
     int64_t z = days + 719468;
     int64_t era = (z >= 0 ? z : z - 146096) / 146097;
     uint64_t doe = (uint64_t)(z - era * 146097);
@@ -209,7 +178,7 @@ void clock_realtime_set_ns(int64_t realtime_ns)
 {
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_realtime_base_lock);
-     
+
     g_realtime_base_mono_ns = timer_monotonic_ns();
     g_realtime_base_ns = realtime_ns;
     g_realtime_base_source = CLOCK_BASE_SET;
@@ -246,9 +215,6 @@ int64_t syscall_clock_gettime(int32_t clk_id, uint64_t tp_ptr)
             break;
         case CLOCK_PROCESS_CPUTIME_ID:
         case CLOCK_THREAD_CPUTIME_ID:
-             
-
-
 
             clock_monotonic_now(&value);
             break;
@@ -295,10 +261,6 @@ int64_t syscall_clock_getres(int32_t clk_id, uint64_t res_ptr)
         case CLOCK_THREAD_CPUTIME_ID:
         case CLOCK_REALTIME_COARSE:
         case CLOCK_MONOTONIC_COARSE: {
-             
-
-
-
 
             uint32_t hz = timer_hz();
             if (hz == 0u) {

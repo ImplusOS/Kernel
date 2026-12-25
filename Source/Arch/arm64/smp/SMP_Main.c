@@ -18,22 +18,20 @@
 #include <stdbool.h>
 #include <stdint.h>
 
- 
 #define ARM64_SGI_RESCHED 1u
 
 #define AP_KERNEL_STACK_SIZE (64u * 1024u)
 #define SMP_MAX_TRACKED      64u
 
- 
 typedef struct {
-    uint64_t stack_top;    
-    uint64_t ttbr;         
-    uint64_t tcr;          
-    uint64_t mair;         
-    uint64_t sctlr;        
-    uint64_t entry;        
-    uint64_t cpacr;        
-    uint64_t cpu_index;    
+    uint64_t stack_top;
+    uint64_t ttbr;
+    uint64_t tcr;
+    uint64_t mair;
+    uint64_t sctlr;
+    uint64_t entry;
+    uint64_t cpacr;
+    uint64_t cpu_index;
 } __attribute__((aligned(64))) arm64_ap_boot_t;
 
 extern void arm64_secondary_entry(void);
@@ -41,8 +39,8 @@ extern void generic_timer_ap_init(void);
 extern char _kernel_start[];
 extern char _kernel_end[];
 
-static volatile uint32_t g_cpu_count = 1;      
-static volatile uint32_t g_cpu_possible = 1;   
+static volatile uint32_t g_cpu_count = 1;
+static volatile uint32_t g_cpu_possible = 1;
 static volatile int32_t g_current_pid[SMP_MAX_TRACKED];
 static volatile uint64_t g_cpu_mpidr[SMP_MAX_TRACKED];
 static uint32_t g_cpu_iface[SMP_MAX_TRACKED];
@@ -61,8 +59,6 @@ static inline uint64_t mpidr_affinity(uint64_t mpidr)
 {
     return mpidr & 0xFF00FFFFFFULL;
 }
-
- 
 
 static void dcache_clean_poc(const void *start, const void *end)
 {
@@ -84,12 +80,9 @@ static void smp_delay_spin(uint32_t iterations)
 
 static void arm64_resched_sgi_handler(void)
 {
-     
 
     process_scheduler_request_reschedule();
 }
-
- 
 
 __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot);
 __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot)
@@ -97,8 +90,8 @@ __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot)
     uint32_t cpu_idx = (uint32_t)boot->cpu_index;
     (void)cpu_idx;
 
-    arm64_cpu_early_init();           
-    syscall_init_per_cpu();           
+    arm64_cpu_early_init();
+    syscall_init_per_cpu();
     (void)arm64_gic_init_secondary();
 
     __atomic_fetch_add(&g_cpu_count, 1u, __ATOMIC_SEQ_CST);
@@ -135,10 +128,6 @@ void smp_init(void)
                                    info->psci_compliant == 0u);
     }
 
-     
-
-
-
     uint32_t possible = 1;
     if (info != NULL) {
         for (uint32_t i = 0; i < info->cpu_count && i < ACPI_MAX_CPUS; ++i) {
@@ -171,7 +160,6 @@ void smp_init(void)
     uint64_t cpacr;
     __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
 
-     
     dcache_clean_poc(_kernel_start, _kernel_end);
 
     uint32_t started = 0;
@@ -285,9 +273,6 @@ void smp_set_current_pid(int32_t pid)
     uint32_t cpu = smp_get_current_cpu_id();
     if (cpu < SMP_MAX_TRACKED) g_current_pid[cpu] = pid;
 }
-
- 
-
 
 void smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages)
 {

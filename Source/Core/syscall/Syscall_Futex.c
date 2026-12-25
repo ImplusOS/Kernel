@@ -10,15 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
- 
-
-
 #define FUTEX_WAIT_QUEUE_SIZE  OS_CONFIG_PROCESS_MAX_COUNT
-
- 
-
-
-
 
 #define FUTEX_EINTR       (-4LL)
 
@@ -36,7 +28,6 @@
 #define FUTEX_PRIVATE     128
 #define FUTEX_CMD_MASK    0x7f
 
- 
 #define FUTEX_TID_MASK    0x3FFFFFFFu
 #define FUTEX_WAITERS     0x80000000u
 #define FUTEX_OWNER_DIED  0x40000000u
@@ -46,7 +37,6 @@
 #define FUTEX_EAGAIN_     (-11LL)
 #define FUTEX_EOWNERDEAD  (-130LL)
 
- 
 #define FUTEX_OP_SET  0
 #define FUTEX_OP_ADD  1
 #define FUTEX_OP_OR   2
@@ -67,30 +57,18 @@ typedef struct {
     uint64_t  uaddr;
     uint32_t  bitset;
     uint64_t  deadline_ms;
-     
 
     uint32_t  word_tid;
 } futex_waiter_t;
 
 static futex_waiter_t g_futex_waiters[FUTEX_WAIT_QUEUE_SIZE];
 static spinlock_t     g_futex_lock;
- 
 
 static uint8_t        g_futex_timed_out[FUTEX_WAIT_QUEUE_SIZE];
- 
 
 static int16_t        g_futex_linux_slot[FUTEX_WAIT_QUEUE_SIZE];
- 
 
 static uint64_t       g_futex_linux_uaddr[FUTEX_WAIT_QUEUE_SIZE];
-
- 
-
-
-
-
-
-
 
 static inline uint64_t futex_lock_irq(void)
 {
@@ -98,12 +76,6 @@ static inline uint64_t futex_lock_irq(void)
     spinlock_lock(&g_futex_lock);
     return flags;
 }
-
- 
-
-
-
-
 
 #define FUTEX_SHARED_KEY_PID (-2)
 
@@ -141,19 +113,10 @@ static void futex_ensure_init(void)
     }
 }
 
- 
-
-
 static uint64_t futex_uptime_ms(void)
 {
     return timer_monotonic_ns() / 1000000ULL;
 }
-
- 
-
-
-
-
 
 static void futex_gc_locked(void)
 {
@@ -174,7 +137,7 @@ static int64_t futex_wait_common(uint64_t uaddr, int32_t expected,
     if (uaddr == 0) {
         return -14;
     }
-    
+
     int32_t *ptr = (int32_t *)(uintptr_t)uaddr;
     if (!process_user_buffer_is_valid(ptr, sizeof(int32_t))) {
         return -14;
@@ -229,7 +192,7 @@ static int64_t futex_wait_common(uint64_t uaddr, int32_t expected,
     }
     if (slot < 0) {
         futex_unlock_irq(futex_flags);
-        return FUTEX_EINTR;  
+        return FUTEX_EINTR;
     }
     int32_t key_pid;
     uint64_t key_addr;
@@ -269,9 +232,6 @@ int64_t syscall_futex_wait(uint64_t uaddr, int32_t expected,
     return futex_wait_common(uaddr, expected, timeout_ns, bitset, NULL, 1);
 }
 
- 
-
-
 int64_t syscall_futex_wait_linux(uint64_t uaddr, int32_t expected,
                                  uint64_t timeout_ns, uint32_t bitset,
                                  int *restart_out, int shared)
@@ -282,26 +242,6 @@ int64_t syscall_futex_wait_linux(uint64_t uaddr, int32_t expected,
     return futex_wait_common(uaddr, expected, timeout_ns, bitset,
                              restart_out, shared);
 }
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 int syscall_futex_linux_resume(uint64_t uaddr, int64_t *result_out,
                                int *restart_out)
@@ -320,12 +260,6 @@ int syscall_futex_linux_resume(uint64_t uaddr, int64_t *result_out,
         return 0;
     }
     if (g_futex_linux_uaddr[tid] != uaddr) {
-         
-
-
-
-
-
 
         if (g_futex_waiters[slot].used && g_futex_waiters[slot].tid == tid) {
             g_futex_waiters[slot].used = 0;
@@ -337,8 +271,6 @@ int syscall_futex_linux_resume(uint64_t uaddr, int64_t *result_out,
     }
     if (g_futex_waiters[slot].used && g_futex_waiters[slot].tid == tid) {
         futex_unlock_irq(futex_flags);
-         
-
 
         if (process_block_current() < 0) {
             futex_flags = futex_lock_irq();
@@ -441,14 +373,6 @@ void syscall_futex_on_timer_tick(void)
     }
 }
 
- 
-
-
-
-
-
-
-
 static int64_t syscall_futex_requeue(uint64_t uaddr, int32_t nr_wake,
                                      int32_t nr_requeue, uint64_t uaddr2,
                                      const int32_t *expected, int shared)
@@ -510,10 +434,6 @@ static int64_t syscall_futex_requeue(uint64_t uaddr, int32_t nr_wake,
     return (int64_t)(woken + moved);
 }
 
- 
-
-
-
 static int64_t syscall_futex_wake_op(uint64_t uaddr, int32_t nr_wake,
                                      int32_t nr_wake2, uint64_t uaddr2,
                                      uint32_t val3, int shared)
@@ -524,7 +444,7 @@ static int64_t syscall_futex_wake_op(uint64_t uaddr, int32_t nr_wake,
     int32_t op = (int32_t)((val3 >> 28) & 0xFu);
     int32_t cmp = (int32_t)((val3 >> 24) & 0xFu);
     int32_t oparg = (int32_t)((val3 >> 12) & 0xFFFu);
-    if ((oparg & 0x800) != 0) oparg -= 4096;  
+    if ((oparg & 0x800) != 0) oparg -= 4096;
     int32_t cmparg = (int32_t)(val3 & 0xFFFu);
     if ((cmparg & 0x800) != 0) cmparg -= 4096;
     int use_shift = (op & FUTEX_OP_OPARG_SHIFT) != 0;
@@ -535,7 +455,7 @@ static int64_t syscall_futex_wake_op(uint64_t uaddr, int32_t nr_wake,
         return -14;
     }
     if (use_shift && (oparg < 0 || oparg > 31)) {
-        return -22;  
+        return -22;
     }
 
     int32_t *ptr2 = (int32_t *)(uintptr_t)uaddr2;
@@ -586,21 +506,6 @@ static int64_t syscall_futex_wake_op(uint64_t uaddr, int32_t nr_wake,
     return woken1 + woken2;
 }
 
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 static int futex_uaddr_has_waiter_locked(int32_t owner_pid, uint64_t uaddr,
                                          int32_t except_slot)
 {
@@ -631,11 +536,6 @@ static int64_t syscall_futex_lock_pi(uint64_t uaddr, int try_only)
     if (tid < 0 || owner_pid < 0) {
         return -3;
     }
-     
-
-
-
-
 
     uint32_t self_word = (uint32_t)process_pid_as_seen_by_current(tid);
 
@@ -684,7 +584,6 @@ static int64_t syscall_futex_lock_pi(uint64_t uaddr, int try_only)
     }
     if (slot < 0) {
         futex_unlock_irq(futex_flags);
-         
 
         return FUTEX_EAGAIN_;
     }
@@ -704,9 +603,6 @@ static int64_t syscall_futex_lock_pi(uint64_t uaddr, int try_only)
         return -3;
     }
 
-     
-
-
     futex_flags = futex_lock_irq();
     g_futex_waiters[slot].used = 0;
     word = 0;
@@ -723,26 +619,7 @@ static int64_t syscall_futex_lock_pi(uint64_t uaddr, int try_only)
     return FUTEX_EAGAIN_;
 }
 
- 
-
 static uint64_t g_futex_pi_pending[FUTEX_WAIT_QUEUE_SIZE];
-
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
                                     int *restart_out)
@@ -782,11 +659,11 @@ int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
     uint32_t cur_owner = word & FUTEX_TID_MASK;
 
     if (cur_owner == self_word && resuming) {
-         
+
         if (slot >= 0) g_futex_waiters[slot].used = 0;
         g_futex_pi_pending[tid] = 0u;
         futex_unlock_irq(futex_flags);
-        return 0;  
+        return 0;
     }
     if (cur_owner == self_word) {
         futex_unlock_irq(futex_flags);
@@ -802,7 +679,7 @@ int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
         g_futex_pi_pending[tid] = 0u;
         futex_unlock_irq(futex_flags);
         if (rc) return -14;
-        return 0;  
+        return 0;
     }
     if (try_only) {
         if (slot >= 0) g_futex_waiters[slot].used = 0;
@@ -811,7 +688,6 @@ int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
         return FUTEX_EAGAIN_;
     }
 
-     
     if ((word & FUTEX_WAITERS) == 0u) {
         uint32_t newword = word | FUTEX_WAITERS;
         if (copy_to_user_trusted(ptr, &newword, sizeof(newword)) != 0u) {
@@ -832,7 +708,7 @@ int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
             }
         }
         if (slot < 0) {
-             
+
             futex_unlock_irq(futex_flags);
             (void)process_sleep_current_ms(1u);
             g_futex_pi_pending[tid] = uaddr;
@@ -877,11 +753,6 @@ static int64_t syscall_futex_unlock_pi(uint64_t uaddr)
     if (tid < 0 || owner_pid < 0) {
         return -3;
     }
-     
-
-
-
-
 
     uint32_t self_word = (uint32_t)process_pid_as_seen_by_current(tid);
 

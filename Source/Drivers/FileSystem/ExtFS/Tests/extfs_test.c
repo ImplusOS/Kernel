@@ -1,24 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #include "../ExtFS.h"
 #include "../ExtFS_Ops.h"
 
@@ -31,8 +10,6 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-
- 
 
 typedef struct {
     int      fd;
@@ -134,8 +111,6 @@ void extfs_plat_unlock(void)
     g_locked = 0;
 }
 
- 
-
 static void fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void fail(const char *fmt, ...)
 {
@@ -230,8 +205,6 @@ static bool vis_dir(const char *path)
     return true;
 }
 
- 
-
 static int name_cmp(const void *a, const void *b)
 {
     return strcmp(*(char *const *)a, *(char *const *)b);
@@ -313,8 +286,6 @@ static void tree_compare(const char *host, const char *vpath)
             close(fd);
             CHECK(got == st.st_size && memcmp(hd, data, (size_t)got) == 0,
                   "%s: content differs", vp);
-             
-
 
             vfs_times_t t;
             bool got_times = extfs_op_get_times(vp, NULL, &t);
@@ -333,8 +304,6 @@ static void tree_compare(const char *host, const char *vpath)
         free(vnames[i]);
     }
 }
-
- 
 
 typedef struct {
     char     path[512];
@@ -421,7 +390,7 @@ static void model_write_through(const char *path, uint32_t off, uint32_t n, uint
 
 static void make_name(char *out, size_t cap, const char *dir, uint32_t i)
 {
-     
+
     uint32_t len = 1u + (i * 7919u) % 120u + (i % 5u == 0 ? 80u : 0u);
     char name[256];
     int n = snprintf(name, sizeof(name), "f%u_", i);
@@ -487,7 +456,6 @@ static void workout_checks(const char *base, uint32_t nmany)
     CHECK(model_get(p)->size == 5u, "moved file");
     snprintf(p, sizeof(p), "%s/data/mode", base);
     CHECK(extfs_op_get_mode(p, NULL) == 0600, "mode %o", extfs_op_get_mode(p, NULL));
-     
 
     bool small = getenv("EXTFS_SMALL_INODES") != NULL;
     vfs_times_t tm;
@@ -510,7 +478,6 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     snprintf(p, sizeof(p), "%s/data", base);
     CHECK(extfs_op_mkdir(p), "mkdir data");
 
-     
     const uint32_t sizes[] = { 0, 1, 1023, 1024, 1025, 4095, 4096, 4097, 65536, 300001,
                                1u << 20 };
     for (uint32_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
@@ -527,7 +494,7 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     model_write_through(p, 5u << 20, 100, 77);
     model_write_through(p, 1000, 10, 78);
     model_write_through(p, (3u << 20) + 17u, 70000, 79);
-     
+
     model_write_through(p, 70u << 20, 5000, 84);
     CHECK(vtruncate(p, (70u << 20) + 100u), "truncate inside the triple-indirect range");
     model_truncate(model_get(p), (70u << 20) + 100u);
@@ -541,8 +508,8 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     model_truncate(model_get(q), 1u << 20);
 
     snprintf(p, sizeof(p), "%s/data/s%u", base, 1u << 20);
-    model_write_through(p, 4000, 9000, 80);           
-    model_write_through(p, (1u << 20) + 5000u, 3000, 81);    
+    model_write_through(p, 4000, 9000, 80);
+    model_write_through(p, (1u << 20) + 5000u, 3000, 81);
     CHECK(vtruncate(p, 777777), "truncate down");
     model_truncate(model_get(p), 777777);
     CHECK(vtruncate(p, 900000), "truncate up");
@@ -554,14 +521,13 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     model_truncate(model_get(p), 0);
     model_write_through(p, 100, 50, 83);
 
-     
     snprintf(p, sizeof(p), "%s/data/appended", base);
     CHECK(extfs_op_creat(p), "creat appended");
     model_get(p);
     for (uint32_t i = 0; i < 400u; ++i) {
         model_write_through(p, i * 3001u, 3001, 1000u + i);
     }
-     
+
     for (uint32_t i = 0; i < 300u; ++i) {
         snprintf(q, sizeof(q), "%s/data/frag%u", base, i % 2u);
         if (i < 2u) {
@@ -571,7 +537,6 @@ static int cmd_workout(const char *vol, uint32_t nmany)
         model_write_through(q, (i / 2u) * 4096u, 4096, 2000u + i);
     }
 
-     
     snprintf(p, sizeof(p), "%s/data/s4097", base);
     CHECK(extfs_op_creat(p), "creat existing");
     model_truncate(model_get(p), 0);
@@ -579,8 +544,6 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     snprintf(p, sizeof(p), "%s/data/excl", base);
     CHECK(extfs_op_creat_excl(p, (const uint8_t *)"exclusive", 9) == 0, "creat_excl new");
     model_write(model_get(p), 0, (const uint8_t *)"exclusive", 9);
-
-     
 
     snprintf(q, sizeof(q), "%s/many", base);
     CHECK(extfs_op_mkdir(q), "mkdir many");
@@ -598,7 +561,6 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     }
     many_check(q, nmany, 3u);
 
-     
     snprintf(p, sizeof(p), "%s/link_fast", base);
     CHECK(extfs_op_symlink("data/file", p), "fast symlink");
     char target[151];
@@ -609,7 +571,6 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     CHECK(extfs_op_symlink(target, p), "slow symlink");
     CHECK(!extfs_op_symlink("x", p), "symlink over an existing name");
 
-     
     snprintf(p, sizeof(p), "%s/d1", base);
     CHECK(extfs_op_mkdir(p), "mkdir d1");
     snprintf(p, sizeof(p), "%s/d1/inner", base);
@@ -647,7 +608,6 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     CHECK(extfs_op_unlink(p), "rmdir");
     CHECK(!vis_dir(p), "rmdir'ed dir still there");
 
-     
     snprintf(p, sizeof(p), "%s/data/s1", base);
     snprintf(q, sizeof(q), "%s/data/s1_renamed", base);
     CHECK(extfs_op_rename(p, q) == 0, "rename file");
@@ -658,7 +618,7 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     CHECK(extfs_op_rename(p, q) == 0, "rename over a file");
     m = model_get(q);
     m->live = false;
-    m->path[0] = '\0';    
+    m->path[0] = '\0';
     m = model_get(p);
     snprintf(m->path, sizeof(m->path), "%s", q);
     snprintf(p, sizeof(p), "%s/data/s4095", base);
@@ -672,7 +632,6 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     snprintf(q, sizeof(q), "%s/data/s1_renamed", base);
     CHECK(extfs_op_rename(p, q) == EXTFS_ENOTDIR, "rename dir over a file");
 
-     
     snprintf(p, sizeof(p), "%s/data/s4096", base);
     extfs_handle_t h;
     uint64_t id;
@@ -682,24 +641,21 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     uint8_t buf[4096];
     CHECK(extfs_op_read_at(&h, 0, buf, 4096), "read unlinked open file");
     uint8_t ref[4096];
-    fill_pattern(ref, 4096, 7);    
+    fill_pattern(ref, 4096, 7);
     CHECK(memcmp(buf, ref, 4096) == 0, "unlinked open file content");
     CHECK(extfs_op_write_at(&h, 10, (const uint8_t *)"still", 5), "write unlinked file");
     extfs_op_release(&h);
     model_get(p)->live = false;
 
-     
     snprintf(p, sizeof(p), "%s/data/mode", base);
     CHECK(extfs_op_creat(p), "creat mode");
     model_get(p);
     CHECK(extfs_op_set_mode(p, NULL, 0600), "chmod");
-     
 
     vfs_timespec_t at = { 1234567890, 0 };
     vfs_timespec_t mt = { 4102444800LL, 5000 };
     CHECK(extfs_op_set_times(p, NULL, &at, &mt), "utimens");
 
-     
     snprintf(p, sizeof(p), "%s/data/nope", base);
     CHECK(!extfs_op_unlink(p) && extfs_op_last_error() == EXTFS_ENOENT, "unlink missing");
 
@@ -708,14 +664,11 @@ static int cmd_workout(const char *vol, uint32_t nmany)
     extfs_op_shutdown();
     CHECK(g_allocs == 0, "%ld allocations leaked", g_allocs);
 
-     
     workout_checks(base, nmany);
     extfs_op_shutdown();
     CHECK(g_allocs == 0, "%ld allocations leaked after remount", g_allocs);
     return g_failures != 0;
 }
-
- 
 
 static int cmd_list(void)
 {
@@ -761,7 +714,7 @@ static int cmd_orphan(const char *vol)
     uint32_t size;
     CHECK(extfs_op_find_file(p, &h, &id, &size) && extfs_op_open(&h, 0), "open orphan");
     CHECK(extfs_op_unlink(p), "unlink orphan");
-     
+
     extfs_op_sync();
     return g_failures != 0;
 }

@@ -10,7 +10,4 @@ uint32_t ata_get_device_count(void);
 bool ata_select_device(uint32_t index);
 uint64_t ata_get_total_bytes(void);
 
- 
-
-
 bool ata_find_ide_controller(uint8_t *bus, uint8_t *dev, uint8_t *func);

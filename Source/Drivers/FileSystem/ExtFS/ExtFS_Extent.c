@@ -1,25 +1,14 @@
 #include "ExtFS.h"
 
- 
-
-
-
-
-
-
-
-
-
-
 #define EXT_ROOT_OFFSET   offsetof(extfs_inode_t, i_block)
 #define EXT_ENTRY_SIZE    12u
 #define EXT_HEADER_SIZE   12u
 #define EXT_ROOT_MAX      4u
 
 typedef struct {
-    uint8_t *buf;        
-    uint64_t block;      
-    int32_t  index;      
+    uint8_t *buf;
+    uint64_t block;
+    int32_t  index;
 } ext_level_t;
 
 typedef struct {
@@ -86,7 +75,6 @@ static uint32_t ext_block_capacity(const extfs_volume_t *v)
     return (v->block_size - EXT_HEADER_SIZE) / EXT_ENTRY_SIZE;
 }
 
- 
 static uint32_t ext_first_key(uint8_t *buf)
 {
     return ext_hdr(buf)->eh_depth == 0u ? ext_leaf(buf, 0)->ee_block
@@ -174,7 +162,7 @@ static int ext_write_level(extfs_volume_t *v, const extfs_node_t *node,
                            ext_path_t *path, uint32_t level)
 {
     if (level == 0u) {
-        return EXTFS_OK;    
+        return EXTFS_OK;
     }
     return ext_write_node(v, node, path->lv[level].block, path->lv[level].buf);
 }
@@ -187,7 +175,6 @@ static void ext_path_free(ext_path_t *path)
     }
 }
 
- 
 static int32_t ext_search(uint8_t *buf, uint64_t lblk)
 {
     extfs_extent_header_t *h = ext_hdr(buf);
@@ -249,7 +236,6 @@ static int ext_find(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return EXTFS_OK;
 }
 
- 
 static uint64_t ext_next_key(ext_path_t *path)
 {
     uint8_t *leaf = path->lv[path->depth].buf;
@@ -308,7 +294,6 @@ int extfs_ext_map(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return EXTFS_OK;
 }
 
- 
 static int ext_fix_keys(extfs_volume_t *v, const extfs_node_t *node,
                         ext_path_t *path, uint32_t level)
 {
@@ -341,8 +326,6 @@ static int ext_new_node_block(extfs_volume_t *v, extfs_node_t *node, uint64_t go
     }
     return rc;
 }
-
- 
 
 static int ext_grow(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path)
 {
@@ -385,9 +368,6 @@ static int ext_grow(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path)
     return EXTFS_OK;
 }
 
- 
-
-
 static int ext_split(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path,
                      uint32_t level, uint64_t lblk)
 {
@@ -403,7 +383,6 @@ static int ext_split(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path,
     extfs_extent_header_t *h = ext_hdr(buf);
     uint32_t n = h->eh_entries;
     bool leaf = h->eh_depth == 0u;
-     
 
     bool append = leaf && n != 0u && path->lv[level].index == (int32_t)n - 1 &&
                   lblk > ext_leaf(buf, n - 1u)->ee_block;
@@ -454,8 +433,6 @@ static int ext_split(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path,
     ph->eh_entries = (uint16_t)(ph->eh_entries + 1u);
     return ext_write_level(v, node, path, level - 1u);
 }
-
- 
 
 static int ext_insert(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
                       uint32_t len, uint64_t pstart, bool unwritten)
@@ -534,7 +511,6 @@ static int ext_insert(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return EXTFS_EUCLEAN;
 }
 
- 
 static int ext_convert(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
                        uint32_t n)
 {
@@ -632,8 +608,6 @@ int extfs_ext_alloc(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return EXTFS_OK;
 }
 
- 
-
 static int ext_trunc_level(extfs_volume_t *v, extfs_node_t *node, uint8_t *buf,
                            uint32_t depth, uint64_t first, bool *empty)
 {
@@ -684,7 +658,7 @@ static int ext_trunc_level(extfs_volume_t *v, extfs_node_t *node, uint8_t *buf,
             }
             extfs_plat_free(cbuf);
             if (key < first || !child_empty) {
-                break;   
+                break;
             }
         }
     }

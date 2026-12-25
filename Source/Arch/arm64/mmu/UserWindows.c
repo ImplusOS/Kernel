@@ -1,16 +1,3 @@
- 
-
-
-
-
-
-
-
-
-
-
-
-
 #include "mmu/UserWindows.h"
 
 #include "mmu/Paging_Main.h"
@@ -20,12 +7,6 @@
 #include "kernel/config.h"
 
 #include <stdio.h>
-
- 
-
-
-
-
 
 void arm64_user_windows_after_pci(void)
 {
@@ -42,7 +23,7 @@ void arm64_user_windows_after_pci(void)
         if (dev == NULL) continue;
         for (uint32_t i = 0; i < 6u; ++i) {
             const uint32_t raw = dev->bar[i];
-            if ((raw & 1u) != 0u) continue;  
+            if ((raw & 1u) != 0u) continue;
             uint64_t addr = raw & ~0xFull;
             if (((raw >> 1) & 3u) == 2u && i + 1u < 6u) {
                 addr |= (uint64_t)dev->bar[i + 1u] << 32;
@@ -57,7 +38,7 @@ void arm64_user_windows_after_pci(void)
                 return;
             }
             uint64_t end = addr + (addr & (0u - addr));
-             
+
             uint32_t k = n++;
             while (k > 0u && lo[k - 1u] > addr) {
                 lo[k] = lo[k - 1u];
@@ -68,7 +49,7 @@ void arm64_user_windows_after_pci(void)
             hi[k] = end;
         }
     }
-    const uint64_t align = 0x1000000ull;  
+    const uint64_t align = 0x1000000ull;
     uint64_t best_lo = 0, best_hi = 0, cur = PAGING_WIN_HOLE_FIRST;
     for (uint32_t k = 0; k <= n; ++k) {
         const uint64_t next = k < n ? lo[k] : PAGING_WIN_HOLE_LIMIT;
@@ -81,7 +62,7 @@ void arm64_user_windows_after_pci(void)
         }
         if (k < n && hi[k] > cur) cur = hi[k];
     }
-    if (best_hi - best_lo < 0x4000000ull) {  
+    if (best_hi - best_lo < 0x4000000ull) {
         serial_write_string("[OS] [arm64] PCIe aperture full: no MMIO window for Wine\n");
         return;
     }
@@ -94,10 +75,6 @@ void arm64_user_windows_after_pci(void)
 
 void arm64_reserve_user_windows(void)
 {
-     
-
-
-
 
     if (physical_memory_region_is_free(PAGING_WIN_LOW_BASE,
                                        PAGING_WIN_LOW_LIMIT - PAGING_WIN_LOW_BASE)) {
@@ -114,9 +91,6 @@ void arm64_reserve_user_windows(void)
     } else {
         serial_write_string("[OS] [arm64] no low window for Wine\n");
     }
-     
-
-
 
 #if OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB != 0
     if (get_total_memory_pages() * PAGE_SIZE >=
@@ -149,8 +123,6 @@ void arm64_reserve_user_windows(void)
         }
     }
 #endif
-     
-
 
 #if OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB != 0
     if (get_total_memory_pages() * PAGE_SIZE >=
@@ -168,9 +140,6 @@ void arm64_reserve_user_windows(void)
         }
     }
 #endif
-     
-
-
 
     paging_win_exe_window_set(1);
     serial_write_string("[OS] [arm64] executable window for Wine at 0x10000..0x8000000\n");
