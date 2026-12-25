@@ -1,3 +1,6 @@
+    /* PSCI starts a CPU here with the MMU off: this runs at its physical
+       address, and x0 is the physical address of an arm64_ap_boot_t. The
+       stack and C entry in it are virtual, valid once TTBR1 is live. */
     .section .text
     .align 12
     .global arm64_secondary_entry
@@ -33,13 +36,14 @@ arm64_secondary_entry:
     ldr     x2, [x19, #48]
     msr     cpacr_el1, x2
     ldr     x1, [x19, #8]
+    ldr     x5, [x19, #64]
     ldr     x2, [x19, #16]
     ldr     x3, [x19, #24]
     ldr     x4, [x19, #32]
     msr     mair_el1, x3
     msr     tcr_el1, x2
     msr     ttbr0_el1, x1
-    msr     ttbr1_el1, x1
+    msr     ttbr1_el1, x5
     isb
     tlbi    vmalle1
     dsb     nsh

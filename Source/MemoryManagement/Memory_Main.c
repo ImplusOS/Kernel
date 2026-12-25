@@ -1,4 +1,5 @@
 #include "Memory_Main.h"
+#include "KernelImage.h"
 #include "Core/process/ProcessManager.h"
 #include "Core/sync/Spinlock.h"
 #include "Debug/serial/Serial.h"
@@ -22,8 +23,6 @@ static uint8_t  *g_page_refcount   = NULL;
 static uint64_t  g_page_refcount_pages = 0;
 static spinlock_t g_page_refcount_lock;
 
-extern char _kernel_start[];
-extern char _kernel_end[];
 
 #define PAGE_BITMAP_STATIC_SIZE 1048576U
 #define PAGE_BITMAP_CAPACITY_PAGES ((uint64_t)PAGE_BITMAP_STATIC_SIZE * 8ULL)
@@ -347,8 +346,9 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
         }
     }
 
-    uint64_t kernel_start_page = ((uint64_t)(uintptr_t)_kernel_start) / PAGE_SIZE;
-    uint64_t kernel_end_page   = (((uint64_t)(uintptr_t)_kernel_end) + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t kernel_start_page = kernel_image_phys_base() / PAGE_SIZE;
+    uint64_t kernel_end_page   = (kernel_image_phys_base() + kernel_image_size() +
+                                  PAGE_SIZE - 1) / PAGE_SIZE;
     mark_pages(kernel_start_page, kernel_end_page - kernel_start_page, 1);
 
     uint64_t free_pages = 0;

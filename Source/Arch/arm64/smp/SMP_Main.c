@@ -7,6 +7,7 @@
 #include "cpu/IDT_Main.h"
 #include "interrupt/GIC.h"
 #include "mmu/Paging_Main.h"
+#include "MemoryManagement/KernelImage.h"
 #include "Platform/acpi/ACPI.h"
 #include "Core/process/ProcessManager.h"
 #include "Core/process/ProcessScheduler.h"
@@ -32,6 +33,7 @@ typedef struct {
     uint64_t entry;
     uint64_t cpacr;
     uint64_t cpu_index;
+    uint64_t ttbr1;
 } __attribute__((aligned(64))) arm64_ap_boot_t;
 
 extern void arm64_secondary_entry(void);
@@ -155,8 +157,8 @@ void smp_init(void)
         return;
     }
 
-    uint64_t ttbr, tcr, mair, sctlr;
-    paging_get_secondary_config(&ttbr, &tcr, &mair, &sctlr);
+    uint64_t ttbr, ttbr1, tcr, mair, sctlr;
+    paging_get_secondary_config(&ttbr, &ttbr1, &tcr, &mair, &sctlr);
     uint64_t cpacr;
     __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
 
@@ -168,6 +170,7 @@ void smp_init(void)
         boot->stack_top = ((uint64_t)(uintptr_t)&g_ap_stacks[cpu][AP_KERNEL_STACK_SIZE]) &
                           ~0xFULL;
         boot->ttbr = ttbr;
+        boot->ttbr1 = ttbr1;
         boot->tcr = tcr;
         boot->mair = mair;
         boot->sctlr = sctlr;
@@ -178,8 +181,9 @@ void smp_init(void)
 
         uint32_t expected = __atomic_load_n(&g_cpu_count, __ATOMIC_ACQUIRE) + 1u;
         int64_t rc = arm64_psci_cpu_on(g_cpu_mpidr[cpu],
-                                       (uint64_t)(uintptr_t)arm64_secondary_entry,
-                                       (uint64_t)(uintptr_t)boot);
+                                       kernel_image_to_phys(
+                                           (const void *)(uintptr_t)arm64_secondary_entry),
+                                       kernel_image_to_phys(boot));
         if (rc != PSCI_SUCCESS) {
             serial_write_string("[SMP] PSCI CPU_ON failed for cpu ");
             serial_write_uint32(cpu);

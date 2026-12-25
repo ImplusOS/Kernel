@@ -6,6 +6,7 @@
 
 #include "Paging_Main.h"
 #include "MemoryManagement/Memory_Main.h"
+#include "MemoryManagement/KernelImage.h"
 #include "Core/process/ProcessManager.h"
 #include "Core/sync/Spinlock.h"
 #include "kernel/config.h"
@@ -39,6 +40,8 @@ static uint64_t g_kernel_pdpt[512] __attribute__((aligned(4096)));
 static uint64_t g_kernel_pd[MAX_PDPT_ENTRIES][512] __attribute__((aligned(4096)));
 static uint64_t g_mmio_pdpt[512] __attribute__((aligned(4096)));
 static uint64_t g_mmio_pd[512] __attribute__((aligned(4096)));
+static uint64_t g_image_pdpt[512] __attribute__((aligned(4096)));
+static uint64_t g_image_pd[512] __attribute__((aligned(4096)));
 static uint64_t g_mmio_phys_base[MMIO_WINDOW_SLOTS];
 static uint8_t g_mmio_is_wc[MMIO_WINDOW_SLOTS];
 static uint32_t g_mmio_slots_used = 0;
@@ -164,7 +167,7 @@ static int ensure_kernel_pdpt_entry(uint64_t pdpt_index)
     for (uint64_t j = 0; j < 512; ++j) {
         g_kernel_pd[pdpt_index][j] = (base + (j * MB2)) | PAGE_PRESENT | PAGE_RW | PAGE_PS;
     }
-    g_kernel_pdpt[pdpt_index] = ((uint64_t)g_kernel_pd[pdpt_index]) | PAGE_PRESENT | PAGE_RW;
+    g_kernel_pdpt[pdpt_index] = kernel_image_to_phys(g_kernel_pd[pdpt_index]) | PAGE_PRESENT | PAGE_RW;
 
     if (pdpt_index + 1 > g_kernel_identity_entries) {
         g_kernel_identity_entries = pdpt_index + 1;
@@ -222,13 +225,15 @@ static int refresh_pdpt_entry(uint64_t cr3, uint64_t virt_addr,
     return 0;
 }
 
+/* Takes a table pointer as the page walks produce it: a physical address. */
 static int is_kernel_table(const void *table)
 {
-    if (table == (const void *)g_kernel_pdpt) {
+    const uint64_t phys = (uint64_t)(uintptr_t)table;
+    if (phys == kernel_image_to_phys(g_kernel_pdpt)) {
         return 1;
     }
     for (uint32_t i = 0; i < MAX_PDPT_ENTRIES; ++i) {
-        if (table == (const void *)g_kernel_pd[i]) {
+        if (phys == kernel_image_to_phys(g_kernel_pd[i])) {
             return 1;
         }
     }
@@ -856,10 +861,10 @@ static void *map_mmio_virt_internal(uint64_t phys_addr, bool write_combining)
 
     if ((g_kernel_pml4[PML4_INDEX(MMIO_WINDOW_BASE)] & PAGE_PRESENT) == 0) {
         g_kernel_pml4[PML4_INDEX(MMIO_WINDOW_BASE)] =
-            ((uint64_t)g_mmio_pdpt) | PAGE_PRESENT | PAGE_RW;
+            kernel_image_to_phys(g_mmio_pdpt) | PAGE_PRESENT | PAGE_RW;
     }
     if ((g_mmio_pdpt[pdpt_index] & PAGE_PRESENT) == 0) {
-        g_mmio_pdpt[pdpt_index] = ((uint64_t)g_mmio_pd) | PAGE_PRESENT | PAGE_RW;
+        g_mmio_pdpt[pdpt_index] = kernel_image_to_phys(g_mmio_pd) | PAGE_PRESENT | PAGE_RW;
     }
 
     uint64_t cache_flags = write_combining ? (PAGE_PWT | PAGE_PAT)
@@ -885,6 +890,24 @@ void *map_mmio_wc_virt(uint64_t phys_addr)
     return map_mmio_virt_internal(phys_addr, true);
 }
 
+/* The image lies in one 1 GiB slot, 2 MiB aligned at both ends of the mapping
+   (kernel_image_init() checks that), so one page directory is enough. Process
+   spaces copy the PML4 entry and share these tables. */
+static void map_kernel_image(void)
+{
+    const uint64_t virt = kernel_image_virt_base();
+    const uint64_t phys = kernel_image_phys_base();
+
+    for (uint64_t off = 0; off < kernel_image_size(); off += MB2) {
+        g_image_pd[PD_INDEX(virt + off)] =
+            (phys + off) | PAGE_PRESENT | PAGE_RW | PAGE_PS;
+    }
+    g_image_pdpt[PDPT_INDEX(virt)] =
+        kernel_image_to_phys(g_image_pd) | PAGE_PRESENT | PAGE_RW;
+    g_kernel_pml4[PML4_INDEX(virt)] =
+        kernel_image_to_phys(g_image_pdpt) | PAGE_PRESENT | PAGE_RW;
+}
+
 void init_paging(void)
 {
 
@@ -900,6 +923,8 @@ void init_paging(void)
     memset(g_kernel_pd, 0, sizeof(g_kernel_pd));
     memset(g_mmio_pdpt, 0, sizeof(g_mmio_pdpt));
     memset(g_mmio_pd, 0, sizeof(g_mmio_pd));
+    memset(g_image_pdpt, 0, sizeof(g_image_pdpt));
+    memset(g_image_pd, 0, sizeof(g_image_pd));
     memset(g_mmio_phys_base, 0, sizeof(g_mmio_phys_base));
     memset(g_mmio_is_wc, 0, sizeof(g_mmio_is_wc));
     memset(g_swap_slots, 0, sizeof(g_swap_slots));
@@ -932,11 +957,11 @@ void init_paging(void)
         g_kernel_identity_entries = 256;
     }
 
-    g_kernel_pml4[0] = ((uint64_t)g_kernel_pdpt) | PAGE_PRESENT | PAGE_RW;
+    g_kernel_pml4[0] = kernel_image_to_phys(g_kernel_pdpt) | PAGE_PRESENT | PAGE_RW;
     g_kernel_pml4[PML4_INDEX(MMIO_WINDOW_BASE)] =
-        ((uint64_t)g_mmio_pdpt) | PAGE_PRESENT | PAGE_RW;
+        kernel_image_to_phys(g_mmio_pdpt) | PAGE_PRESENT | PAGE_RW;
     g_mmio_pdpt[PDPT_INDEX(MMIO_WINDOW_BASE)] =
-        ((uint64_t)g_mmio_pd) | PAGE_PRESENT | PAGE_RW;
+        kernel_image_to_phys(g_mmio_pd) | PAGE_PRESENT | PAGE_RW;
 
     for (uint64_t i = 0; i < g_kernel_identity_entries; ++i) {
         if (ensure_kernel_pdpt_entry(i) < 0) {
@@ -944,12 +969,14 @@ void init_paging(void)
         }
     }
 
-    write_cr3((uint64_t)g_kernel_pml4);
+    map_kernel_image();
+
+    write_cr3(kernel_image_to_phys(g_kernel_pml4));
 }
 
 uint64_t paging_get_kernel_cr3(void)
 {
-    return (uint64_t)g_kernel_pml4;
+    return kernel_image_to_phys(g_kernel_pml4);
 }
 
 uint64_t paging_get_active_cr3(void)
@@ -1180,7 +1207,7 @@ uint64_t paging_create_process_space(void)
 
 void paging_destroy_process_space(uint64_t cr3)
 {
-    if (cr3 == 0 || cr3 == (uint64_t)g_kernel_pml4) {
+    if (cr3 == 0 || cr3 == kernel_image_to_phys(g_kernel_pml4)) {
         return;
     }
 
@@ -1199,8 +1226,8 @@ void paging_destroy_process_space(uint64_t cr3)
     irq_restore(irq_flags);
 
     if (read_cr3() == cr3) {
-        write_cr3((uint64_t)g_kernel_pml4);
-        smp_note_cr3((uint64_t)g_kernel_pml4);
+        write_cr3(kernel_image_to_phys(g_kernel_pml4));
+        smp_note_cr3(kernel_image_to_phys(g_kernel_pml4));
     }
 
     smp_tlb_shootdown_cr3(cr3, 0u, 0u);
@@ -1239,7 +1266,7 @@ void paging_destroy_process_space(uint64_t cr3)
 
         free_page(space_copy.pd_tables[i]);
     }
-    if (space_copy.pdpt != NULL && space_copy.pdpt != g_kernel_pdpt) {
+    if (space_copy.pdpt != NULL && !is_kernel_table(space_copy.pdpt)) {
         free_page(space_copy.pdpt);
     }
     if (space_copy.pml4 != NULL) {
@@ -1258,7 +1285,7 @@ uint64_t paging_count_user_pages(uint64_t cr3, uint64_t *priv_out,
 {
     uint64_t priv = 0;
     uint64_t ext = 0;
-    if (cr3 == 0 || cr3 == (uint64_t)g_kernel_pml4) {
+    if (cr3 == 0 || cr3 == kernel_image_to_phys(g_kernel_pml4)) {
         if (priv_out) *priv_out = 0;
         if (ext_out) *ext_out = 0;
         return 0;
@@ -1342,11 +1369,12 @@ int paging_set_user_access(uint64_t cr3,
 
         uint64_t *pd_table = walk_pd_table(cr3, addr);
         if (pd_table == NULL) {
-            if (cr3 == (uint64_t)g_kernel_pml4) {
+            if (cr3 == kernel_image_to_phys(g_kernel_pml4)) {
                 if (ensure_kernel_pdpt_entry(pdpt_index) < 0) {
                     return -1;
                 }
-                pd_table = g_kernel_pd[pdpt_index];
+                pd_table = (uint64_t *)(uintptr_t)
+                    kernel_image_to_phys(g_kernel_pd[pdpt_index]);
             } else {
                 uint64_t irq_f = irq_save_disable();
                 spinlock_lock(&g_paging_space_lock);

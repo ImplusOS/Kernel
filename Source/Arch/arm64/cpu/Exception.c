@@ -138,9 +138,6 @@ static void dump_frame(const arm64_exception_frame_t *frame, uint64_t type)
     serial_write_uint64(frame->spsr_el1);
     serial_write_string(" SP_EL0=");
     serial_write_uint64(frame->sp_el0);
-
-    serial_write_string(" ref(serial_write_string)=");
-    serial_write_uint64((uint64_t)(uintptr_t)&serial_write_string);
     serial_write_string("\n[OS] [EXC] regs:");
     for (uint32_t i = 0; i < 31u; ++i) {
         char name[5] = { 'x', 0, 0, '=', 0 };

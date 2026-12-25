@@ -1,5 +1,6 @@
 #include "Panic.h"
 #include "Debug/serial/Serial.h"
+#include "MemoryManagement/KernelImage.h"
 #include "kernel/boot_info.h"
 #include "Boot/LoadBar.h"
 #include "Platform/io/IO_Main.h"
@@ -227,6 +228,7 @@ static void draw_recent_kernel_log(int x, int y, int max_width_px, int max_lines
 }
 
 void kernel_panic(const char* module_name, const char* message) {
+    kernel_image_log_slide();
     load_bar_finish();
 
     if (!g_font_valid && bi != NULL && bi->FontDataAddress != 0) {

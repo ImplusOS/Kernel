@@ -3,7 +3,11 @@ ENTRY(kernel_main)
 
 SECTIONS
 {
-    . = 0x01800000;
+    /* KERNEL_IMAGE_LINK_BASE. The boot manager relocates the image to a random
+       address in the top 512 GiB and maps it there before the jump. Its place
+       in RAM is chosen separately, so the physical addresses in the program
+       headers mean nothing. */
+    . = 0xFFFFFFFF80000000;
 
     _kernel_start = .;
 

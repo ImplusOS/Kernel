@@ -1,6 +1,7 @@
 #include "kernel/boot_info.h"
 #include "kernel/platform.h"
 #include "MemoryManagement/Memory_Main.h"
+#include "MemoryManagement/KernelImage.h"
 #include "mmu/Paging_Main.h"
 #include "smp/SMP_Main.h"
 #include "Platform/io/IO_Main.h"
@@ -478,6 +479,8 @@ void kernel_main(BOOT_INFO *boot_info)
     debugger_init(boot_info);
 
     serial_init();
+
+    kernel_image_init(boot_info);
 
     flight_rec_init();
 

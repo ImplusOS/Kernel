@@ -67,8 +67,8 @@ uint64_t paging_debug_count_user_pages(uint64_t address_space,
 int paging_addr_is_user(uint64_t virt_addr);
 void paging_invalidate_page(uint64_t vaddr);
 
-void paging_get_secondary_config(uint64_t *ttbr, uint64_t *tcr,
-                                 uint64_t *mair, uint64_t *sctlr);
+void paging_get_secondary_config(uint64_t *ttbr0, uint64_t *ttbr1,
+                                 uint64_t *tcr, uint64_t *mair, uint64_t *sctlr);
 
 int paging_access_is_now_permitted(uint64_t address_space, uint64_t vaddr,
                                    uint64_t error_code);

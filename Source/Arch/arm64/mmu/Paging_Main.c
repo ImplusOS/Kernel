@@ -4,6 +4,8 @@
 
 #include "Core/sync/Spinlock.h"
 #include "MemoryManagement/Memory_Main.h"
+#include "MemoryManagement/KernelImage.h"
+#include "Arch/arm64/mmu/BootMMU.h"
 #include "Debug/serial/Serial.h"
 #include "Arch/arm64/smp/SMP_Main.h"
 #include "interfaces/hal_cpu.h"
@@ -65,6 +67,11 @@ typedef struct {
 static uint64_t g_kernel_l0[ARM64_TABLE_ENTRIES] __attribute__((aligned(4096)));
 static uint64_t g_kernel_l1[ARM64_TABLE_ENTRIES] __attribute__((aligned(4096)));
 static uint64_t g_kernel_ttbr = 0;
+static uint64_t g_kernel_ttbr1 = 0;
+
+/* TTBR1 root, set up by KernelEntry.S. The kernel image is mapped only here,
+   never in a TTBR0 space. */
+extern uint64_t arm64_boot_high_l0[ARM64_TABLE_ENTRIES];
 static arm64_space_t g_spaces_static[OS_CONFIG_PROCESS_MAX_COUNT];
 static spinlock_t g_space_lock;
 static spinlock_t g_demand_fault_lock;
@@ -475,20 +482,6 @@ static void free_l1_subtree(uint64_t *l1, uint32_t first, uint32_t limit)
     }
 }
 
-extern char _kernel_start[];
-extern char _kernel_end[];
-
-static void dcache_clean_poc_range(uintptr_t start, uintptr_t end)
-{
-    uint64_t ctr;
-    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-    uintptr_t line = (uintptr_t)4u << ((ctr >> 16) & 0xFu);
-    for (uintptr_t p = start & ~(line - 1u); p < end; p += line) {
-        __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
-    }
-    __asm__ volatile("dsb sy" ::: "memory");
-}
-
 void init_paging(void)
 {
     memset(g_kernel_l0, 0, sizeof(g_kernel_l0));
@@ -501,46 +494,28 @@ void init_paging(void)
         g_kernel_l1[i] = kernel_block_desc(i * ARM64_L1_BLOCK_SIZE, i == 0 ? 1 : 0);
     }
 
-    g_kernel_l0[0] = table_desc((uint64_t)(uintptr_t)g_kernel_l1);
-    g_kernel_ttbr = (uint64_t)(uintptr_t)g_kernel_l0;
+    g_kernel_l0[0] = table_desc(kernel_image_to_phys(g_kernel_l1));
+    g_kernel_ttbr = kernel_image_to_phys(g_kernel_l0);
 
-    const uint64_t mair = 0x0044FF00ULL;
-    const uint64_t tcr = (16ULL << 0) | (16ULL << 16) |
-                         (0ULL << 14) | (2ULL << 30) |
-                         (3ULL << 12) | (3ULL << 28) |
-                         (1ULL << 8) | (1ULL << 24) |
-                         (5ULL << 32);
-
-    const uint64_t sctlr_on = (read_sctlr() | 1ULL | (1ULL << 2) | (1ULL << 12) |
-                               (1ULL << 15) | (1ULL << 26)) &
-                              ~(1ULL << 19);
-    g_mmu_mair = mair;
-    g_mmu_tcr = tcr;
-    g_mmu_sctlr = sctlr_on;
-
-    dcache_clean_poc_range((uintptr_t)_kernel_start, (uintptr_t)_kernel_end);
+    /* KernelEntry.S turned the MMU on with these; the kernel runs from its
+       TTBR1 mapping, so the MMU cannot go off again. Only the identity half
+       changes here. TTBR1 keeps the boot table, which maps the image, and gains
+       the ARM64_KERNEL_ALIAS view of the identity map. */
+    g_mmu_mair = ARM64_BOOT_MAIR;
+    g_mmu_tcr = ARM64_BOOT_TCR;
+    g_mmu_sctlr = read_sctlr();
+    g_kernel_ttbr1 = kernel_image_to_phys(arm64_boot_high_l0);
+    arm64_boot_high_l0[0] = g_kernel_l0[0];
 
     __asm__ volatile("dsb ish\n"
-                     "mrs x9, sctlr_el1\n"
-                     "bic x9, x9, #1\n"
-                     "msr sctlr_el1, x9\n"
-                     "isb\n"
-                     "msr mair_el1, %0\n"
-                     "msr tcr_el1, %1\n"
-                     "msr ttbr0_el1, %2\n"
-                     "msr ttbr1_el1, %2\n"
+                     "msr ttbr0_el1, %0\n"
                      "isb\n"
                      "tlbi vmalle1\n"
                      "dsb ish\n"
                      "isb\n"
-                     "msr sctlr_el1, %3\n"
-                     "isb\n"
-                     "ic iallu\n"
-                     "dsb ish\n"
-                     "isb\n"
                      :
-                     : "r"(mair), "r"(tcr), "r"(g_kernel_ttbr), "r"(sctlr_on)
-                     : "x9", "memory");
+                     : "r"(g_kernel_ttbr)
+                     : "memory");
 }
 
 #define ARM64_HIGH_MMIO_BASE   0x0000004000000000ULL
@@ -572,10 +547,11 @@ void *map_mmio_wc_virt(uint64_t phys_addr)
     return map_mmio_with_flags(phys_addr, PAGE_RW | PAGE_NX | PAGE_PWT);
 }
 
-void paging_get_secondary_config(uint64_t *ttbr, uint64_t *tcr,
-                                 uint64_t *mair, uint64_t *sctlr)
+void paging_get_secondary_config(uint64_t *ttbr0, uint64_t *ttbr1,
+                                 uint64_t *tcr, uint64_t *mair, uint64_t *sctlr)
 {
-    *ttbr = g_kernel_ttbr;
+    *ttbr0 = g_kernel_ttbr;
+    *ttbr1 = g_kernel_ttbr1;
     *tcr = g_mmu_tcr;
     *mair = g_mmu_mair;
     *sctlr = g_mmu_sctlr;
@@ -1290,6 +1266,10 @@ int paging_map_kernel_range(uint64_t start, uint64_t size, uint64_t flags)
     if (last_l0 >= first_l0) {
         uint64_t irq_flags = hal_cpu_save_interrupts();
         spinlock_lock(&g_space_lock);
+        const uint64_t image_l0 = level_index(kernel_image_virt_base(), ARM64_L0_SHIFT);
+        for (uint64_t l0i = first_l0; l0i <= last_l0 && l0i < image_l0; ++l0i) {
+            arm64_boot_high_l0[l0i] = g_kernel_l0[l0i];
+        }
         for (uint32_t i = 0; i < OS_CONFIG_PROCESS_MAX_COUNT; ++i) {
             arm64_space_t *space = &g_spaces_static[i];
             if (!space->used || space->l0 == NULL) {
@@ -1447,6 +1427,9 @@ uint64_t paging_virt_to_phys(uint64_t address_space, uint64_t virt_addr)
 {
     if (address_space == 0) {
         return 0;
+    }
+    if (kernel_image_contains(virt_addr)) {
+        return kernel_image_to_phys((const void *)(uintptr_t)virt_addr);
     }
 
     uint64_t *l0 = (uint64_t *)(uintptr_t)(address_space & PAGE_MASK);

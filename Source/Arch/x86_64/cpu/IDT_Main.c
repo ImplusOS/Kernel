@@ -5,6 +5,7 @@
 
 #include "Platform/io/IO_Main.h"
 #include "MemoryManagement/Memory_Main.h"
+#include "MemoryManagement/KernelImage.h"
 #include "mmu/Paging_Main.h"
 #include "Core/process/ProcessManager.h"
 #include "Core/process/ProcessScheduler.h"
@@ -137,6 +138,7 @@ static void panic_exception(const char *name,
         extern void process_scheduler_debug_dump_cpus(void);
         int32_t p = process_get_current_pid();
         serial_write_string("\n[OS] [PANIC] Fatal exception\n");
+        kernel_image_log_slide();
         process_scheduler_debug_dump_cpus();
         if (p >= 0) {
             const char *pn = process_get_current_name_str();

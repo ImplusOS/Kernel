@@ -8,6 +8,7 @@
 
 #include "Core/sync/Spinlock.h"
 #include "DMA_Memory.h"
+#include "MemoryManagement/KernelImage.h"
 #include "MemoryManagement/Memory_Main.h"
 #include "mmu/Paging_Main.h"
 
@@ -350,7 +351,7 @@ uint64_t virt_to_phys(void *virt)
         }
     }
 
-    return virt_addr + VIRT_TO_PHYS_OFFSET;
+    return kernel_image_to_phys(virt) + VIRT_TO_PHYS_OFFSET;
 }
 
 void dma_dump_stats(void)
