@@ -69,8 +69,6 @@ static uint64_t g_kernel_l1[ARM64_TABLE_ENTRIES] __attribute__((aligned(4096)));
 static uint64_t g_kernel_ttbr = 0;
 static uint64_t g_kernel_ttbr1 = 0;
 
-/* TTBR1 root, set up by KernelEntry.S. The kernel image is mapped only here,
-   never in a TTBR0 space. */
 extern uint64_t arm64_boot_high_l0[ARM64_TABLE_ENTRIES];
 static arm64_space_t g_spaces_static[OS_CONFIG_PROCESS_MAX_COUNT];
 static spinlock_t g_space_lock;
@@ -497,10 +495,6 @@ void init_paging(void)
     g_kernel_l0[0] = table_desc(kernel_image_to_phys(g_kernel_l1));
     g_kernel_ttbr = kernel_image_to_phys(g_kernel_l0);
 
-    /* KernelEntry.S turned the MMU on with these; the kernel runs from its
-       TTBR1 mapping, so the MMU cannot go off again. Only the identity half
-       changes here. TTBR1 keeps the boot table, which maps the image, and gains
-       the ARM64_KERNEL_ALIAS view of the identity map. */
     g_mmu_mair = ARM64_BOOT_MAIR;
     g_mmu_tcr = ARM64_BOOT_TCR;
     g_mmu_sctlr = read_sctlr();

@@ -225,7 +225,6 @@ static int refresh_pdpt_entry(uint64_t cr3, uint64_t virt_addr,
     return 0;
 }
 
-/* Takes a table pointer as the page walks produce it: a physical address. */
 static int is_kernel_table(const void *table)
 {
     const uint64_t phys = (uint64_t)(uintptr_t)table;
@@ -890,9 +889,6 @@ void *map_mmio_wc_virt(uint64_t phys_addr)
     return map_mmio_virt_internal(phys_addr, true);
 }
 
-/* The image lies in one 1 GiB slot, 2 MiB aligned at both ends of the mapping
-   (kernel_image_init() checks that), so one page directory is enough. Process
-   spaces copy the PML4 entry and share these tables. */
 static void map_kernel_image(void)
 {
     const uint64_t virt = kernel_image_virt_base();
