@@ -452,8 +452,6 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.get_case_sensitive = tag##_get_case_sensitive;                       \
         s->vfs.get_times      = tag##_get_times;                                    \
         s->vfs.set_times      = tag##_set_times;                                    \
-
-\
         s->vfs.open_file  = (o && o->open)       ? thunk_open_file     : NULL;      \
         s->vfs.get_mode   = (o && o->get_mode)   ? tag##_get_mode      : NULL;      \
         s->vfs.symlink    = (o && o->symlink)    ? tag##_symlink       : NULL;      \

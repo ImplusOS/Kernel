@@ -47,7 +47,7 @@ static uint8_t *bgrt_map_phys_range(uint64_t phys_addr, uint64_t size)
         }
         if (i == 0) {
             first = mapped;
-        } else if (mapped != first + i * BGRT_LOGO_MAP_GRANULE) {
+        } else if (mapped != first + i * granule) {
             return NULL;
         }
     }
