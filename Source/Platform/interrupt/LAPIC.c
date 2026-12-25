@@ -1,4 +1,5 @@
 #include "LAPIC.h"
+#include "interfaces/hal_cpu.h"
 #include <stddef.h>
 
 #include <stddef.h>
@@ -25,20 +26,6 @@ static volatile uint32_t *g_lapic = NULL;
 static uint64_t g_lapic_phys = 0;
 static int g_lapic_present = 0;
 
-static inline uint64_t rdmsr(uint32_t msr)
-{
-    uint32_t lo, hi;
-    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
-    return ((uint64_t)hi << 32) | (uint64_t)lo;
-}
-
-static inline void wrmsr(uint32_t msr, uint64_t val)
-{
-    uint32_t lo = (uint32_t)(val & 0xFFFFFFFFu);
-    uint32_t hi = (uint32_t)(val >> 32);
-    __asm__ volatile("wrmsr" :: "c"(msr), "a"(lo), "d"(hi));
-}
-
 static inline void lapic_write(uint32_t reg, uint32_t val)
 {
     g_lapic[reg / 4] = val;
@@ -56,11 +43,11 @@ int lapic_init(uint64_t phys_base)
         return -1;
     }
 
-    uint64_t msr = rdmsr(IA32_APIC_BASE_MSR);
+    uint64_t msr = hal_cpu_read_msr(IA32_APIC_BASE_MSR);
     msr &= ~0xFFFFF000ULL;
     msr |= (phys_base & 0xFFFFF000ULL);
     msr |= IA32_APIC_BASE_ENABLE;
-    wrmsr(IA32_APIC_BASE_MSR, msr);
+    hal_cpu_write_msr(IA32_APIC_BASE_MSR, msr);
 
     g_lapic_phys = phys_base;
     g_lapic = (volatile uint32_t *)map_mmio_virt(phys_base);
@@ -79,15 +66,9 @@ int lapic_is_present(void)
 void lapic_ap_init(void)
 {
     if (!g_lapic_present) return;
-    uint64_t msr;
-    __asm__ volatile("rdmsr" : "=a"(((uint32_t *)&msr)[0]),
-                                "=d"(((uint32_t *)&msr)[1])
-                              : "c"((uint32_t)0x1BU));
+    uint64_t msr = hal_cpu_read_msr(IA32_APIC_BASE_MSR);
     msr |= (1ULL << 11);
-    __asm__ volatile("wrmsr" : : "a"(((uint32_t *)&msr)[0]),
-                                 "d"(((uint32_t *)&msr)[1]),
-                                 "c"((uint32_t)0x1BU)
-                               : "memory");
+    hal_cpu_write_msr(IA32_APIC_BASE_MSR, msr);
     lapic_write(LAPIC_REG_SVR, 0xFFu | (1u << 8));
 }
 

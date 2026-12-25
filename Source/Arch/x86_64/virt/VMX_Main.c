@@ -45,8 +45,8 @@ static int      vmx_handle_cr_access(vmx_vcpu_t *vcpu);
 
 int vmx_is_supported(void)
 {
-    uint32_t ecx;
-    __asm__ volatile("cpuid" : "=c"(ecx) : "a"(1) : "ebx", "edx");
+    uint32_t ecx = 0;
+    hal_cpu_get_id(1, 0, NULL, NULL, &ecx, NULL);
     return (ecx >> 5) & 1;
 }
 
@@ -73,22 +73,22 @@ int vmx_init(void)
 
      
     uint64_t cr4;
-    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 = hal_cpu_read_cr(4);
     cr4 |= CR4_VMXE;
-    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
+    hal_cpu_write_cr(4, cr4);
 
      
     uint64_t cr0;
-    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 = hal_cpu_read_cr(0);
     cr0 |= vmx_rdmsr(IA32_VMX_CR0_FIXED0);
     cr0 &= vmx_rdmsr(IA32_VMX_CR0_FIXED1);
-    __asm__ volatile("mov %0, %%cr0" :: "r"(cr0));
+    hal_cpu_write_cr(0, cr0);
 
      
-    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 = hal_cpu_read_cr(4);
     cr4 |= vmx_rdmsr(IA32_VMX_CR4_FIXED0);
     cr4 &= vmx_rdmsr(IA32_VMX_CR4_FIXED1);
-    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
+    hal_cpu_write_cr(4, cr4);
 
      
     g_vmxon_region = alloc_page();
@@ -328,9 +328,9 @@ static void vmx_setup_vmcs_host(vmx_vcpu_t *vcpu)
     struct GDTR gdtr;
     struct GDTR idtr;
 
-    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
-    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr0 = hal_cpu_read_cr(0);
+    cr3 = hal_cpu_read_cr(3);
+    cr4 = hal_cpu_read_cr(4);
 
     vmx_vmwrite(VMCS_HOST_CR0, cr0);
     vmx_vmwrite(VMCS_HOST_CR3, cr3);
@@ -943,9 +943,9 @@ static int vmx_handle_exit(vmx_vcpu_t *vcpu)
 
     case EXIT_REASON_INVALID_GUEST_STATE:
         uint64_t hcr0, hcr3, hcr4;
-        __asm__ volatile("mov %%cr0, %0" : "=r"(hcr0));
-        __asm__ volatile("mov %%cr3, %0" : "=r"(hcr3));
-        __asm__ volatile("mov %%cr4, %0" : "=r"(hcr4));
+        hcr0 = hal_cpu_read_cr(0);
+        hcr3 = hal_cpu_read_cr(3);
+        hcr4 = hal_cpu_read_cr(4);
         
         vcpu->run->exit_reason = KVM_EXIT_INTERNAL_ERROR;
         vcpu->run->internal.suberror = exit_reason;
@@ -968,9 +968,7 @@ static void vmx_handle_cpuid(vmx_vcpu_t *vcpu)
     uint32_t ecx = (uint32_t)vcpu->guest_regs.rcx;
     uint32_t out_eax, out_ebx, out_ecx, out_edx;
 
-    __asm__ volatile("cpuid"
-        : "=a"(out_eax), "=b"(out_ebx), "=c"(out_ecx), "=d"(out_edx)
-        : "a"(eax), "c"(ecx));
+    hal_cpu_get_id(eax, ecx, &out_eax, &out_ebx, &out_ecx, &out_edx);
 
      
     if (eax == 1) {

@@ -3,6 +3,7 @@
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/Display_Main.h"
 #include "Platform/io/IO_Main.h"
+#include "interfaces/hal_cpu.h"
 #include "kernel/config.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -88,14 +89,14 @@ os_status_t sysinfo_get_cpu_info(system_cpu_info_t *out_info)
     out_info->brand[7] = '\0';
 #else
     uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0));
+    hal_cpu_get_id(0, 0, &eax, &ebx, &ecx, &edx);
     
     ((uint32_t *)out_info->vendor)[0] = ebx;
     ((uint32_t *)out_info->vendor)[1] = edx;
     ((uint32_t *)out_info->vendor)[2] = ecx;
     ((uint32_t *)out_info->vendor)[3] = 0;
     
-    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1));
+    hal_cpu_get_id(1, 0, &eax, &ebx, &ecx, &edx);
     
     out_info->stepping = eax & 0xF;
     out_info->model = (eax >> 4) & 0xF;
@@ -108,15 +109,12 @@ os_status_t sysinfo_get_cpu_info(system_cpu_info_t *out_info)
     if (out_info->physical_cores == 0) out_info->physical_cores = 1;
     
     out_info->brand[0] = '\0';
-    eax = 0x80000000;
-    __asm__ volatile("cpuid" : "=a"(eax) : "a"(eax) : "ebx", "ecx", "edx");
+    hal_cpu_get_id(0x80000000u, 0, &eax, &ebx, &ecx, &edx);
     
     if (eax >= 0x80000004) {
         uint32_t *brand_ptr = (uint32_t *)out_info->brand;
         for (uint32_t i = 0x80000002; i <= 0x80000004; i++) {
-            __asm__ volatile("cpuid" 
-                           : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) 
-                           : "a"(i));
+            hal_cpu_get_id(i, 0, &eax, &ebx, &ecx, &edx);
             *brand_ptr++ = eax;
             *brand_ptr++ = ebx;
             *brand_ptr++ = ecx;

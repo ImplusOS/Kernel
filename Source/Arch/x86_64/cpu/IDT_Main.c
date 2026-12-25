@@ -21,14 +21,6 @@
 /* FS_BASE is not swapped on a kernel entry, so on the exception path it still
  * holds the faulting thread's pointer. Read directly: the process table copy
  * is only refreshed on a context switch. */
-#define IDT_IA32_FS_BASE 0xC0000100U
-static inline uint64_t rdmsr_fs_base_dbg(void)
-{
-    uint32_t lo, hi;
-    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(IDT_IA32_FS_BASE));
-    return ((uint64_t)hi << 32) | (uint64_t)lo;
-}
-
 
 #define MAX_IRQS 256
 #define PANIC_STACK_DUMP_QWORDS 8
@@ -935,7 +927,7 @@ int32_t page_fault_handler(uint64_t error_code,
                 const uint64_t *kregs =
                     (const uint64_t *)(uintptr_t)(kernel_rsp + 8u);
                 serial_write_string("[OS] [PF] fault-regs fsbase=");
-                serial_write_uint64(rdmsr_fs_base_dbg());
+                serial_write_uint64(hal_cpu_read_fs_base());
                 serial_write_string("\n");
                 serial_write_string("[OS] [PF] regs:");
                 for (int i = 0; i < 15; ++i) {

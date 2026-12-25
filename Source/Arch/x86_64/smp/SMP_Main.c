@@ -2,6 +2,7 @@
 #include "cpu/GDT_Main.h"
 #include "cpu/IDT_Main.h"
 #include "mmu/Paging_Main.h"
+#include "interfaces/hal_cpu.h"
 
 #include "kernel/config.h"
 #include "Platform/acpi/ACPI.h"
@@ -235,11 +236,9 @@ void ap_entry_c(void)
 
     /* Per-CPU MSR setup: EFER (NX), PAT, LAPIC */
     {
-        uint32_t msr = 0xC0000080U;
-        uint32_t lo, hi;
-        __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
-        lo |= (1u << 11);
-        __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(msr) : "memory");
+        const uint32_t msr = 0xC0000080U;
+        uint64_t efer = hal_cpu_read_msr(msr);
+        hal_cpu_write_msr(msr, efer | (1ULL << 11));
     }
 
     /* The PAT MSR is per-CPU while the kernel page tables are shared: an AP

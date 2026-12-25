@@ -62,31 +62,16 @@
  * vfs_file_t.size is uint32_t, so the hard ceiling is 4 GiB regardless. */
 #define PROCESS_ELF_MAX_SIZE (768ULL * 1024ULL * 1024ULL)
 
-#define IA32_FS_BASE      0xC0000100U
 #define IA32_KERNEL_GS_BASE 0xC0000102U
 
 static inline uint64_t rdmsr_fs_base(void)
 {
-#if defined(__aarch64__)
-    uint64_t val;
-    __asm__ volatile("mrs %0, TPIDR_EL0" : "=r"(val));
-    return val;
-#else
-    uint32_t lo, hi;
-    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(IA32_FS_BASE));
-    return ((uint64_t)hi << 32) | lo;
-#endif
+    return hal_cpu_read_fs_base();
 }
 
 static inline void wrmsr_fs_base(uint64_t val)
 {
-#if defined(__aarch64__)
-    __asm__ volatile("msr TPIDR_EL0, %0" :: "r"(val) : "memory");
-#else
-    uint32_t lo = (uint32_t)(val & 0xFFFFFFFFU);
-    uint32_t hi = (uint32_t)(val >> 32);
-    __asm__ volatile("wrmsr" :: "c"(IA32_FS_BASE), "a"(lo), "d"(hi) : "memory");
-#endif
+    hal_cpu_write_fs_base(val);
 }
 
 static inline void wrmsr_gs_base(uint64_t val)
@@ -99,9 +84,7 @@ static inline uint64_t rdmsr_kernel_gs_base(void)
 #if defined(__aarch64__)
     return 0;
 #else
-    uint32_t lo, hi;
-    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(IA32_KERNEL_GS_BASE));
-    return ((uint64_t)hi << 32) | lo;
+    return hal_cpu_read_msr(IA32_KERNEL_GS_BASE);
 #endif
 }
 
@@ -110,19 +93,13 @@ static inline void wrmsr_kernel_gs_base(uint64_t val)
 #if defined(__aarch64__)
     (void)val;
 #else
-    uint32_t lo = (uint32_t)(val & 0xFFFFFFFFU);
-    uint32_t hi = (uint32_t)(val >> 32);
-    __asm__ volatile("wrmsr" :: "c"(IA32_KERNEL_GS_BASE), "a"(lo), "d"(hi) : "memory");
+    hal_cpu_write_msr(IA32_KERNEL_GS_BASE, val);
 #endif
 }
 
 static inline void process_cpu_halt(void)
 {
-#if defined(__aarch64__)
-    __asm__ volatile("wfi");
-#else
-    __asm__ volatile("hlt");
-#endif
+    hal_cpu_halt();
 }
 
 static inline void process_fpu_save(uint8_t *state)

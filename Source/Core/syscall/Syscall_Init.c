@@ -4,21 +4,11 @@
 #include "smp/SMP_Main.h"
 #include "Compat/compat_registry.h"
 #include "Compat/Linux/Syscall_LinuxCompat.h"
+#include "interfaces/hal_cpu.h"
 #include <stdint.h>
 
 #define SYSCALL_KERNEL_STACK_SIZE (64 * 1024)
 #define SYSCALL_MAX_CPUS OS_CONFIG_SMP_MAX_CPUS
-
-static inline void wrmsr(uint32_t msr, uint64_t value) {
-#if defined(__aarch64__)
-    (void)msr;
-    (void)value;
-#else
-    uint32_t low = value & 0xFFFFFFFF;
-    uint32_t high = value >> 32;
-    __asm__ volatile ("wrmsr" :: "c"(msr), "a"(low), "d"(high));
-#endif
-}
 
 #define IA32_EFER           0xC0000080
 #define IA32_STAR           0xC0000081
@@ -52,14 +42,14 @@ static void syscall_init_fpu_for_cpu(void)
     uint64_t cr4 = 0;
     uint32_t mxcsr = 0x1F80U;
 
-    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 = hal_cpu_read_cr(0);
     cr0 &= ~(CR0_EM | CR0_TS);
     cr0 |= (CR0_MP | CR0_NE);
-    __asm__ volatile("mov %0, %%cr0" :: "r"(cr0) : "memory");
+    hal_cpu_write_cr(0, cr0);
 
-    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 = hal_cpu_read_cr(4);
     cr4 |= (CR4_OSFXSR | CR4_OSXMMEXCPT);
-    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+    hal_cpu_write_cr(4, cr4);
 
     __asm__ volatile("fninit");
     __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr));
@@ -164,7 +154,7 @@ void syscall_percpu_bind(uint32_t cpu_id)
     }
     g_syscall_cpu_state[cpu_id].cpu_index_plus1 = (uint64_t)cpu_id + 1u;
 #if !defined(__aarch64__)
-    wrmsr(IA32_GS_BASE, (uint64_t)&g_syscall_cpu_state[cpu_id]);
+    hal_cpu_write_msr(IA32_GS_BASE, (uint64_t)&g_syscall_cpu_state[cpu_id]);
 #endif
 }
 
@@ -201,26 +191,24 @@ void syscall_init_per_cpu(void) {
 #if defined(__aarch64__)
     __asm__ volatile("msr TPIDR_EL1, %0" :: "r"(&g_syscall_cpu_state[cpu_id]) : "memory");
 #else
-    uint64_t efer_low, efer_high;
-    __asm__ volatile ("rdmsr" : "=a"(efer_low), "=d"(efer_high) : "c"(IA32_EFER));
-    uint64_t efer = (efer_high << 32) | efer_low;
+    uint64_t efer = hal_cpu_read_msr(IA32_EFER);
     efer |= EFER_SCE;
-    wrmsr(IA32_EFER, efer);
+    hal_cpu_write_msr(IA32_EFER, efer);
 
-    wrmsr(IA32_LSTAR, (uint64_t)syscall_entry);
+    hal_cpu_write_msr(IA32_LSTAR, (uint64_t)syscall_entry);
     /* SYSCALL from 32-bit compatibility mode (AMD only; Intel raises #UD)
      * lands here. Linux i386 programs trap with `int $0x80`; one that uses
      * SYSCALL anyway gets ENOSYS from the i386 layer rather than a jump to
      * address 0 in kernel mode. */
-    wrmsr(IA32_CSTAR, (uint64_t)syscall_entry);
+    hal_cpu_write_msr(IA32_CSTAR, (uint64_t)syscall_entry);
     uint64_t star =
         ((uint64_t)GDT_KERNEL_CODE << 32) |
         ((uint64_t)GDT_USER_COMPAT_CODE << 48);
-    wrmsr(IA32_STAR, star);
+    hal_cpu_write_msr(IA32_STAR, star);
 
-    wrmsr(IA32_GS_BASE, (uint64_t)&g_syscall_cpu_state[cpu_id]);
-    wrmsr(IA32_KERNEL_GS_BASE, 0);
-    wrmsr(IA32_FMASK, RFLAGS_TF | RFLAGS_IF | RFLAGS_DF |
+    hal_cpu_write_msr(IA32_GS_BASE, (uint64_t)&g_syscall_cpu_state[cpu_id]);
+    hal_cpu_write_msr(IA32_KERNEL_GS_BASE, 0);
+    hal_cpu_write_msr(IA32_FMASK, RFLAGS_TF | RFLAGS_IF | RFLAGS_DF |
                       RFLAGS_IOPL | RFLAGS_NT | RFLAGS_AC);
 #endif
 }
