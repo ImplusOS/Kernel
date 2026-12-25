@@ -4,7 +4,7 @@
 #include "MMU/Paging.h"
 #include "Debug/Serial/Serial.h"
 #include "Drivers/Module/DriverManager.h"
-#include "../../../../BootManager/Source/BGRT.h"
+#include "../../../../BootManager/Source/ACPI/BGRT.h"
 
 typedef struct {
     char     signature[8];
