@@ -2,13 +2,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "Platform/IO/IO_Main.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "Platform/IO/IO.h"
+#include "MemoryManagement/Memory.h"
 #include "../Display_Driver.h"
 #ifndef IMPLUS_DRIVER_MODULE
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 #include "Drivers/Module/DriverSelect.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 #endif
 
 #include "Drivers/Module/DriverBinary.h"

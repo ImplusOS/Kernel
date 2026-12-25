@@ -1,4 +1,4 @@
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 #include "CPU/EntryData.h"
 #include <stdint.h>
 

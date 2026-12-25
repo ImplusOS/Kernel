@@ -1,4 +1,4 @@
-#include "IO_Main.h"
+#include "IO.h"
 #include "IO_Stats.h"
 #include "Block_Cache.h"
 #include "Drivers/Module/BlockManager.h"
@@ -7,7 +7,7 @@
 #include "Core/Sync/Spinlock.h"
 #include "Debug/Serial/Serial.h"
 #include "Core/Timer/Timer.h"
-#include "Kernel/Interfaces/fs_module_ops.h"
+#include "Kernel/Interfaces/FS_ModuleOps.h"
 #include <stddef.h>
 #include <string.h>
 

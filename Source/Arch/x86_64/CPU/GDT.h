@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 struct __attribute__((packed)) GDTEntry {
     uint16_t limit_low;

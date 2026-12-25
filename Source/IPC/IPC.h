@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include "Kernel/status.h"
+#include "Kernel/Status.h"
 
 #define IPC_MESSAGE_MAX_SIZE 256
 #define IPC_MAX_MESSAGES_PER_PROCESS 128

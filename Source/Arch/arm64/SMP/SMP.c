@@ -1,21 +1,21 @@
-#include "SMP_Main.h"
+#include "SMP.h"
 #include "PSCI.h"
 
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 #include "CPU/CPU.h"
 #include "CPU/Exception.h"
-#include "CPU/IDT_Main.h"
+#include "CPU/IDT.h"
 #include "Interrupt/GIC.h"
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 #include "MemoryManagement/KernelImage.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "MemoryManagement/Memory.h"
 #include "Platform/ACPI/ACPI.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
-#include "Core/Syscall/Syscall_Main.h"
+#include "Core/Syscall/Syscall.h"
 #include "Core/Timer/Timer.h"
 #include "Debug/Serial/Serial.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 #include <stdbool.h>
 #include <stdint.h>

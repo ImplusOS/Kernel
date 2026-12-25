@@ -1,10 +1,10 @@
 #include "Panic.h"
 #include "Debug/Serial/Serial.h"
 #include "MemoryManagement/KernelImage.h"
-#include "Kernel/boot_info.h"
+#include "Kernel/BootInfo.h"
 #include "Boot/LoadBar.h"
-#include "Platform/IO/IO_Main.h"
-#include "Include/Interfaces/hal_cpu.h"
+#include "Platform/IO/IO.h"
+#include "Include/Interfaces/HAL_CPU.h"
 #include "Unicode/UTF8/UTF8.h"
 #include <stdint.h>
 #include <stddef.h>

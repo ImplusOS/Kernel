@@ -4,8 +4,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "Network/ipv4.h"
-#include "Network/network_utils.h"
+#include "Network/IPv4.h"
+#include "Network/NetworkUtils.h"
 #include "Debug/Serial/Serial.h"
 
 typedef struct __attribute__((packed)) {

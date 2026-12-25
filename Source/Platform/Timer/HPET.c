@@ -1,7 +1,7 @@
 #include "HPET.h"
 
 #include "Platform/ACPI/ACPI.h"
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 
 #include <stddef.h>
 

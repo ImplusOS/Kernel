@@ -4,8 +4,8 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "Kernel/config.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "Kernel/Config.h"
+#include "MemoryManagement/Memory.h"
 #include "Core/Timer/Timer.h"
 
 #define BOOT_ANIM_DURATION_MS   OS_CONFIG_BOOT_FADE_MS

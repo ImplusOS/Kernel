@@ -1,7 +1,7 @@
 #include "ACPI.h"
 
 #include <string.h>
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 #include "Debug/Serial/Serial.h"
 #include "Drivers/Module/DriverManager.h"
 #include "../../../../BootManager/Source/Bgrt.h"
@@ -156,7 +156,7 @@ typedef struct {
 static acpi_info_t g_info;
 static int g_ready = 0;
 
-#include "Platform/IO/IO_Main.h"
+#include "Platform/IO/IO.h"
 
 #if defined(__aarch64__)
 #include "Arch/arm64/SMP/PSCI.h"

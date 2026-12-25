@@ -6,7 +6,7 @@
 
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 #include "Core/Syscall/Syscall_File.h"
 #include "Debug/Serial/Serial.h"
 

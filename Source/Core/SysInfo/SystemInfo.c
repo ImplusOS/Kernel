@@ -1,10 +1,10 @@
 #include "SystemInfo.h"
-#include "Drivers/Module/PCI_Main.h"
+#include "Drivers/Module/PCI.h"
 #include "Drivers/Module/DriverManager.h"
-#include "Drivers/Module/Display_Main.h"
-#include "Platform/IO/IO_Main.h"
-#include "Interfaces/hal_cpu.h"
-#include "Kernel/config.h"
+#include "Drivers/Module/Display.h"
+#include "Platform/IO/IO.h"
+#include "Interfaces/HAL_CPU.h"
+#include "Kernel/Config.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>

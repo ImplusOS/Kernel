@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 typedef struct __attribute__((packed)) {
     char vendor[16];

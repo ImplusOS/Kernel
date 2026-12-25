@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Kernel/Interfaces/vfs_types.h"
+#include "Kernel/Interfaces/VFS_Types.h"
 
 void devfs_init(void);
 const vfs_driver_t *devfs_vfs_get_driver(void);

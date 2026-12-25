@@ -1,5 +1,5 @@
 #include "Compat/Linux/Linux_FrontEnd.h"
-#include "Compat/compat_registry.h"
+#include "Compat/CompatRegistry.h"
 #include <string.h>
 
 #if defined(__aarch64__)

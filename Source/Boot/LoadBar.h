@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include "Kernel/boot_info.h"
+#include "Kernel/BootInfo.h"
 
 void load_bar_init(BOOT_INFO* boot_info);
 

@@ -1,5 +1,5 @@
-#include "Kernel/boot_info.h"
-#include "Interfaces/hal_cpu.h"
+#include "Kernel/BootInfo.h"
+#include "Interfaces/HAL_CPU.h"
 #include <stdint.h>
 
 #if defined(PLATFORM_X86_64)

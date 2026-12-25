@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include "Kernel/Interfaces/fs_module_ops.h"
+#include "Kernel/Interfaces/FS_ModuleOps.h"
 
 #define ISO9660_SECTOR_SIZE                 2048u
 #define ISO9660_PATH_MAX                    512u

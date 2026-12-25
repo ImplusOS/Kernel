@@ -1,11 +1,11 @@
-#include "Syscall_Main.h"
+#include "Syscall.h"
 #include "Core/Memory/SharedMemory.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/Usercopy/Usercopy.h"
 #include "Core/Timer/Timer.h"
 #include "Core/Sync/Spinlock.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 #include <stddef.h>
 #include <stdint.h>

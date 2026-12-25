@@ -1,14 +1,14 @@
-#include "Syscall_Main.h"
+#include "Syscall.h"
 #include "Syscall_Epoll.h"
-#include "Kernel/config.h"
-#include "Kernel/status.h"
+#include "Kernel/Config.h"
+#include "Kernel/Status.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"
 #include "Poll_Wait.h"
 #include "IPC/UnixSocket.h"
 #include "Syscall_Socket.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 #include <stddef.h>
 #include <stdint.h>

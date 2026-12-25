@@ -1,9 +1,9 @@
 #include "LAPIC.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 #include <stddef.h>
 
 #include <stddef.h>
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 
 #define IA32_APIC_BASE_MSR    0x1B
 #define IA32_APIC_BASE_ENABLE (1ULL << 11)

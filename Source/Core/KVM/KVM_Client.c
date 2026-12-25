@@ -3,8 +3,8 @@
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Usercopy/Usercopy.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "MMU/Paging_Main.h"
+#include "MemoryManagement/Memory.h"
+#include "MMU/Paging.h"
 #include <string.h>
 
 #define KVM_MAX_VMS   4

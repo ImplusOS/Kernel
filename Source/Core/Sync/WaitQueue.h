@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Core/Sync/Spinlock.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 #include <stdint.h>
 
 typedef struct {

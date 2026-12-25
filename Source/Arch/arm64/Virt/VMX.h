@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include "Kernel/status.h"
+#include "Kernel/Status.h"
 
 #define KVM_MAX_VCPUS 4
 #define VMX_MAX_MEM_SLOTS 16

@@ -6,8 +6,8 @@
 #include "Core/Sync/Spinlock.h"
 #include "Core/Memory/SharedMemory.h"
 #include "Core/VFS/VFS.h"
-#include "Kernel/config.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "Kernel/Config.h"
+#include "MemoryManagement/Memory.h"
 
 #define TMPFS_MAX_FILES 16384u
 

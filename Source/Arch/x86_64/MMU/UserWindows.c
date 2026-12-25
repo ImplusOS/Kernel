@@ -1,9 +1,9 @@
 #include "MMU/UserWindows.h"
 
-#include "MMU/Paging_Main.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "MMU/Paging.h"
+#include "MemoryManagement/Memory.h"
 #include "Debug/Serial/Serial.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 /* Low fixed addresses that programs may map: executables linked there, i386
    programs, and data at agreed places just below 2 GiB. The RAM with the same

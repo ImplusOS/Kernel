@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 typedef struct {
     volatile uint32_t value;

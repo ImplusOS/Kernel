@@ -1,10 +1,10 @@
 #pragma once
-#ifndef PAGING_MAIN_H
-#define PAGING_MAIN_H
+#ifndef PAGING_H
+#define PAGING_H
 
 #include <stdint.h>
 #include <stddef.h>
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 #define PAGE_PRESENT (1ULL << 0)
 #define PAGE_RW      (1ULL << 1)

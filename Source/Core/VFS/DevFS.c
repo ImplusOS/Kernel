@@ -9,7 +9,7 @@
 #include "Debug/Serial/Serial.h"
 #include "Core/DRM/DRM_Kms.h"
 #include "Core/TTY/Pty.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 #include "Core/Usercopy/Usercopy.h"
 #include "Drivers/Module/Evdev_Client.h"
 

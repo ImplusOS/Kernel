@@ -1,18 +1,18 @@
-#include "SMP_Main.h"
-#include "CPU/GDT_Main.h"
-#include "CPU/IDT_Main.h"
-#include "MMU/Paging_Main.h"
-#include "Interfaces/hal_cpu.h"
+#include "SMP.h"
+#include "CPU/GDT.h"
+#include "CPU/IDT.h"
+#include "MMU/Paging.h"
+#include "Interfaces/HAL_CPU.h"
 
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 #include "Platform/ACPI/ACPI.h"
 #include "Platform/Interrupt/LAPIC.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "MemoryManagement/Memory.h"
 #include "Core/Timer/Timer.h"
 #include "Core/Process/ProcessManager.h"
-#include "CPU/IDT_Main.h"
-#include "CPU/GDT_Main.h"
-#include "Core/Syscall/Syscall_Main.h"
+#include "CPU/IDT.h"
+#include "CPU/GDT.h"
+#include "Core/Syscall/Syscall.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/Timer/Timer.h"
 #include <string.h>
@@ -73,7 +73,7 @@ static volatile uint32_t g_tlb_inflight;
 extern uint8_t smp_trampoline_start[];
 extern uint8_t smp_trampoline_end[];
 
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 static inline uint32_t read_lapic_id(void)
 {

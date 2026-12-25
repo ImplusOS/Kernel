@@ -5,7 +5,7 @@
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"
 #include "Crypto/Crypto.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 static spinlock_t g_random_lock;
 static uint8_t g_random_ready;

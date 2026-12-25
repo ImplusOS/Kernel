@@ -5,8 +5,8 @@
 #include "Core/Sync/Spinlock.h"
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/VFS/VFS.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "MMU/Paging_Main.h"
+#include "MemoryManagement/Memory.h"
+#include "MMU/Paging.h"
 
 #include <stdbool.h>
 #include <stddef.h>

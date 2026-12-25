@@ -9,8 +9,8 @@
 #include "Core/Sync/Spinlock.h"
 #include "DMA_Memory.h"
 #include "MemoryManagement/KernelImage.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "MMU/Paging_Main.h"
+#include "MemoryManagement/Memory.h"
+#include "MMU/Paging.h"
 
 #ifndef DMA_POOL_SIZE
 #define DMA_POOL_SIZE   (2u * 1024u * 1024u)

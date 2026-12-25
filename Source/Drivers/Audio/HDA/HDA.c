@@ -1,5 +1,5 @@
 #include "Drivers/Module/DriverBinary.h"
-#include "Interfaces/mmio.h"
+#include "Interfaces/MMIO.h"
 
 #include <stdbool.h>
 #include <stddef.h>

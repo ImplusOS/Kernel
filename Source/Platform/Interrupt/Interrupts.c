@@ -1,9 +1,9 @@
 #include "Interrupts.h"
 
-#include "Platform/IO/IO_Main.h"
+#include "Platform/IO/IO.h"
 #include "Platform/Interrupt/LAPIC.h"
 #include "Platform/Interrupt/IOAPIC.h"
-#include "Interfaces/interrupt_ops.h"
+#include "Interfaces/InterruptOps.h"
 
 static int g_use_lapic = 0;
 

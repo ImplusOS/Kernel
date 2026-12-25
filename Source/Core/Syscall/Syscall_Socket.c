@@ -2,14 +2,14 @@
 
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
-#include "Network/ipv4.h"
-#include "Network/network_main.h"
+#include "Network/IPv4.h"
+#include "Network/Network.h"
 #include "Network/TCP/TCP.h"
 #include "Network/UDP/UDP.h"
 #include "Core/Timer/Timer.h"
 #include "Debug/Serial/Serial.h"
-#include "Kernel/config.h"
-#include "Kernel/status.h"
+#include "Kernel/Config.h"
+#include "Kernel/Status.h"
 
 #include <stddef.h>
 #include <stdio.h>

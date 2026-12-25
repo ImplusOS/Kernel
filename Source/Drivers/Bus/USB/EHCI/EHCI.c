@@ -1,7 +1,7 @@
 #include "EHCI.h"
 #include "Drivers/Module/DriverBinary.h"
-#include "Drivers/Module/PCI_Main.h"
-#include "../USB_Main.h"
+#include "Drivers/Module/PCI.h"
+#include "../USB.h"
 
 extern const driver_binary_t *g_api;
 

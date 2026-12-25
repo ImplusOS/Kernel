@@ -5,9 +5,9 @@
 #include <stddef.h>
 
 #include "Core/Sync/Mutex.h"
-#include "Kernel/Interfaces/vfs_file.h"
-#include "Kernel/Interfaces/vfs_dirent.h"
-#include "Kernel/Interfaces/vfs_times.h"
+#include "Kernel/Interfaces/VFS_File.h"
+#include "Kernel/Interfaces/VFS_Dirent.h"
+#include "Kernel/Interfaces/VFS_Times.h"
 
 struct vfs_driver;
 

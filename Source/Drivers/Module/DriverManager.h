@@ -3,10 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "Kernel/Interfaces/device.h"
+#include "Kernel/Interfaces/Device.h"
 #include "DriverBinary.h"
 #include "Core/VFS/VFS.h"
-#include "Drivers/Module/PCI_Main.h"
+#include "Drivers/Module/PCI.h"
 
 typedef device_type_t driver_manager_kind_t;
 

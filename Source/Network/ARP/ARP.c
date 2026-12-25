@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "Network/Ethernet/Ethernet.h"
-#include "Network/network_utils.h"
+#include "Network/NetworkUtils.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"
 #include "Debug/Serial/Serial.h"

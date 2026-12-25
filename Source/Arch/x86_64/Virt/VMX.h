@@ -462,7 +462,7 @@ static inline uint64_t vmx_vmread(uint64_t field)
     return value;
 }
 
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 static inline uint64_t vmx_rdmsr(uint32_t msr)
 {

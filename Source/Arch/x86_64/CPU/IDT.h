@@ -1,5 +1,5 @@
-#ifndef IDT_MAIN_H
-#define IDT_MAIN_H
+#ifndef IDT_H
+#define IDT_H
 
 #include <stdint.h>
 

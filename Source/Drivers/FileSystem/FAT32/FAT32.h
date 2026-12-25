@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include "Kernel/Interfaces/fs_module_ops.h"
+#include "Kernel/Interfaces/FS_ModuleOps.h"
 
 #define FAT32_MAX_SECTOR_SIZE       4096u
 #define FAT32_CLUSTER_BUFFER_SIZE   65536u

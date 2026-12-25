@@ -1,8 +1,8 @@
 #include "XHCI.h"
 #include "Drivers/Module/DriverBinary.h"
-#include "../USB_Main.h"
+#include "../USB.h"
 #ifndef IMPLUS_DRIVER_MODULE
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 #endif
 #include <stddef.h>
 

@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdarg.h>
-#include "Kernel/boot_info.h"
+#include "Kernel/BootInfo.h"
 
 void debugger_init(BOOT_INFO *boot_info);
 bool debugger_display_init(void);

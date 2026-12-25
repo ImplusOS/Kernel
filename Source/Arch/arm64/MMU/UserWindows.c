@@ -1,10 +1,10 @@
 #include "MMU/UserWindows.h"
 
-#include "MMU/Paging_Main.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "Drivers/Module/PCI_Main.h"
+#include "MMU/Paging.h"
+#include "MemoryManagement/Memory.h"
+#include "Drivers/Module/PCI.h"
 #include "Debug/Serial/Serial.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 #include <stdio.h>
 

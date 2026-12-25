@@ -2,13 +2,13 @@
 
 #include <string.h>
 
-#include "Display_Main.h"
+#include "Display.h"
 #include "Drivers/Module/DriverBinary.h"
 #include "Drivers/Module/DeviceRegistry.h"
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/DriverSelect.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "Interfaces/hal_cpu.h"
+#include "MemoryManagement/Memory.h"
+#include "Interfaces/HAL_CPU.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/SysInfo/GpuStats.h"
 #include "Core/Timer/Timer.h"

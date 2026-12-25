@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "Kernel/Interfaces/vfs_file.h"
+#include "Kernel/Interfaces/VFS_File.h"
 
 #define ALSA_WOULD_BLOCK (-512)
 

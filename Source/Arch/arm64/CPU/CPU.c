@@ -1,6 +1,6 @@
 #include "CPU.h"
 #include "Exception.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 uint64_t arm64_current_el(void)
 {
@@ -12,7 +12,7 @@ void arm64_set_exception_vector(void *vector_base)
     hal_cpu_set_vbar(vector_base);
 }
 
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 void arm64_disable_interrupts(void)
 {

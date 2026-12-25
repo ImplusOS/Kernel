@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "Interfaces/timer_hal.h"
+#include "Interfaces/Timer_HAL.h"
 
 typedef struct {
     void (*early_init)(void);

@@ -7,8 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "Network/ipv4.h"
-#include "Network/network_utils.h"
+#include "Network/IPv4.h"
+#include "Network/NetworkUtils.h"
 #include "Core/Random/Random.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"

@@ -4,9 +4,9 @@
 #include <string.h>
 
 #include "DevFS.h"
-#include "Drivers/Module/PCI_Main.h"
+#include "Drivers/Module/PCI.h"
 #include "Drivers/Module/DisplayManager.h"
-#include "Drivers/Module/Display_Main.h"
+#include "Drivers/Module/Display.h"
 
 #define SYSFS_PATH_MAX 96u
 #define SYSFS_TEXT_MAX 320u

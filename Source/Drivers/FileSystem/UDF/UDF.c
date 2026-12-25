@@ -1,8 +1,8 @@
-#include "Drivers/FileSystem/UDF/UDF_Main.h"
-#include "Kernel/config.h"
-#include "Platform/IO/IO_Main.h"
+#include "Drivers/FileSystem/UDF/UDF.h"
+#include "Kernel/Config.h"
+#include "Platform/IO/IO.h"
 #ifndef IMPLUS_DRIVER_MODULE
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 #endif
 #include <string.h>
 #include <stddef.h>

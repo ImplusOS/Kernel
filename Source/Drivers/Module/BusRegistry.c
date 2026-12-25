@@ -2,7 +2,7 @@
 #include "DriverModule.h"
 #include "DriverDB.h"
 
-#include "Kernel/pnp.h"
+#include "Kernel/PnP.h"
 #include "IPC/PnP_Notifications.h"
 
 #include <stddef.h>

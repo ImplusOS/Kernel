@@ -1,6 +1,6 @@
-#include "Interfaces/mmu_ops.h"
+#include "Interfaces/MMU_Ops.h"
 
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 
 static const mmu_ops_t g_x86_64_mmu_ops = {
     .init = init_paging,

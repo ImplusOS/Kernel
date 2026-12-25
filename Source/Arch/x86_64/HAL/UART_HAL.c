@@ -1,10 +1,10 @@
-#include "Interfaces/uart_hal.h"
+#include "Interfaces/UART_HAL.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "Interfaces/hal_io.h"
-#include "Kernel/config.h"
+#include "Interfaces/HAL_IO.h"
+#include "Kernel/Config.h"
 
 #define COM1_BASE 0x3F8u
 

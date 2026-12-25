@@ -1,15 +1,15 @@
 #include "PS2_Input.h"
 
-#include "Platform/IO/IO_Main.h"
-#include "Kernel/platform.h"
+#include "Platform/IO/IO.h"
+#include "Kernel/Platform.h"
 #ifdef IMPLUS_DRIVER_MODULE
 #include "Drivers/Module/DriverBinary.h"
 #endif
 
 #include <stddef.h>
 #include <stdint.h>
-#include "Kernel/keycodes.h"
-#include "Kernel/input_utils.h"
+#include "Kernel/KeyCodes.h"
+#include "Kernel/InputUtils.h"
 
 static const driver_binary_t *g_driver_api = NULL;
 
@@ -88,7 +88,7 @@ static bool ps2_deadline_passed(uint32_t start_ms, uint32_t budget_ms)
     return (uint32_t)(ps2_now_ms() - start_ms) >= budget_ms;
 }
 
-#include "Drivers/Module/Display_Main.h"
+#include "Drivers/Module/Display.h"
 
 static uint8_t g_input_initialized = 0;
 static uint8_t g_keyboard_available = 0;

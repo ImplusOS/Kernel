@@ -1,12 +1,12 @@
-#include "Interfaces/arch_ops.h"
+#include "Interfaces/ArchOps.h"
 
-#include "CPU/GDT_Main.h"
-#include "CPU/IDT_Main.h"
+#include "CPU/GDT.h"
+#include "CPU/IDT.h"
 #include "Core/Sync/Spinlock.h"
 #include "Virt/VMX.h"
 #include "MMU/UserWindows.h"
 
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 static void x86_64_early_init(void)
 {

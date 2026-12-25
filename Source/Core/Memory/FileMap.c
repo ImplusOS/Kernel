@@ -2,9 +2,9 @@
 
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/Sync/Spinlock.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "MMU/Paging_Main.h"
-#include "Interfaces/hal_cpu.h"
+#include "MemoryManagement/Memory.h"
+#include "MMU/Paging.h"
+#include "Interfaces/HAL_CPU.h"
 #include "Core/Process/ProcessManager.h"
 #include "Debug/Serial/Serial.h"
 #include "Core/Timer/Timer.h"

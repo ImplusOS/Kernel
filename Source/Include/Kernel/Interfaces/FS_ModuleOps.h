@@ -4,8 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "Kernel/Interfaces/vfs_dirent.h"
-#include "Kernel/Interfaces/vfs_times.h"
+#include "Kernel/Interfaces/VFS_Dirent.h"
+#include "Kernel/Interfaces/VFS_Times.h"
 
 typedef struct fs_module_ops {
     const char      *fs_type;

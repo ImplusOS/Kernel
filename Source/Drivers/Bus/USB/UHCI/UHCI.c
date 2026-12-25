@@ -1,6 +1,6 @@
 #include "UHCI.h"
 #include "Drivers/Module/DriverBinary.h"
-#include "../USB_Main.h"
+#include "../USB.h"
 #include <stddef.h>
 
 extern const driver_binary_t *g_api;

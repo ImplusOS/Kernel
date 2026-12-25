@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Drivers/Module/DriverBinary.h"
-#include "Kernel/Interfaces/vfs_file.h"
+#include "Kernel/Interfaces/VFS_File.h"
 
 #include "AIC8800_Protocol.h"
 #include "AIC8800_Wpa.h"

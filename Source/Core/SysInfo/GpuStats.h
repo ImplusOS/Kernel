@@ -3,8 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "Kernel/status.h"
-#include "Kernel/system_info.h"
+#include "Kernel/Status.h"
+#include "Kernel/SystemInfo.h"
 
 void gpu_stats_note_present(int32_t pid, uint64_t start_ns, uint64_t end_ns,
                             uint64_t bytes);

@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/Syscall/Poll_Wait.h"

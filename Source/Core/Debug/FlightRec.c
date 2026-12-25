@@ -3,8 +3,8 @@
 #if FLIGHT_REC
 
 #include "Debug/Serial/Serial.h"
-#include "SMP/SMP_Main.h"
-#include "Kernel/config.h"
+#include "SMP/SMP.h"
+#include "Kernel/Config.h"
 
 #define FR_PHYS   0xA000ULL
 #define FR_MAGIC  0x52464D49u

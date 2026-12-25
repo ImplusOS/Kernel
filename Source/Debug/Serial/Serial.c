@@ -4,11 +4,11 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "Interfaces/uart_hal.h"
+#include "Interfaces/UART_HAL.h"
 #include "Core/VFS/VFS.h"
 #include "Core/Sync/Spinlock.h"
-#include "SMP/SMP_Main.h"
-#include "Kernel/config.h"
+#include "SMP/SMP.h"
+#include "Kernel/Config.h"
 
 #define LOG_BUF_SIZE 65536
 

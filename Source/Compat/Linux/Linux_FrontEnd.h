@@ -5,9 +5,9 @@
 
 #include "Compat/Linux/Linux_CompatCore.h"
 #include "Core/Process/ProcessManager.h"
-#include "Core/Syscall/Syscall_Main.h"
+#include "Core/Syscall/Syscall.h"
 #include "Core/Usercopy/Usercopy.h"
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 
 #define LX_EPERM      (-1)
 #define LX_ENOENT     (-2)

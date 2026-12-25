@@ -1,7 +1,7 @@
 #include "AHCI_Protocol.h"
 #include "Drivers/Module/DriverManager.h"
 #include "MemoryManagement/DMA_Memory.h"
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 #include <string.h>
 
 #define AHCI_GHC   0x04u

@@ -2,7 +2,7 @@
 #include <stddef.h>
 
 #include <stddef.h>
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 
 #define IOAPIC_REG_ID     0x00
 #define IOAPIC_REG_VER    0x01

@@ -10,8 +10,8 @@
 #include "Core/Usercopy/Usercopy.h"
 #include "Drivers/Module/AudioManager.h"
 #include "Core/Process/ProcessManager.h"
-#include "Kernel/config.h"
-#include "SMP/SMP_Main.h"
+#include "Kernel/Config.h"
+#include "SMP/SMP.h"
 
 #define SND_VER(a, b, c) (((a) << 16) | ((b) << 8) | (c))
 #define ALSA_PCM_VERSION SND_VER(2u, 0u, 15u)

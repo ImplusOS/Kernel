@@ -4,7 +4,7 @@
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/DeviceRegistry.h"
 #include "Core/VFS/VFS.h"
-#include "Kernel/Interfaces/fs_module_ops.h"
+#include "Kernel/Interfaces/FS_ModuleOps.h"
 #include "Debug/Serial/Serial.h"
 
 #include <stddef.h>

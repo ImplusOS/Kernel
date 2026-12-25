@@ -1,14 +1,14 @@
 #include "Core/Sync/Spinlock.h"
-#include "Interfaces/timer_hal.h"
+#include "Interfaces/Timer_HAL.h"
 #include <stdint.h>
 #include <stddef.h>
 
-#include "CPU/IDT_Main.h"
-#include "Platform/IO/IO_Main.h"
+#include "CPU/IDT.h"
+#include "Platform/IO/IO.h"
 #include "Platform/Interrupt/LAPIC.h"
 #include "Platform/Interrupt/Interrupts.h"
-#include "Arch/x86_64/SMP/SMP_Main.h"
-#include "Interfaces/hal_cpu.h"
+#include "Arch/x86_64/SMP/SMP.h"
+#include "Interfaces/HAL_CPU.h"
 #include "Platform/Timer/HPET.h"
 #include "Core/Timer/Timer.h"
 

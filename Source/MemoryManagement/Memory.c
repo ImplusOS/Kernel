@@ -1,9 +1,9 @@
-#include "Memory_Main.h"
+#include "Memory.h"
 #include "KernelImage.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Debug/Serial/Serial.h"
-#include "SMP/SMP_Main.h"
+#include "SMP/SMP.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>

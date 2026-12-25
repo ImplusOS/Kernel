@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
-#include "Compat/compat_types.h"
+#include "Compat/CompatTypes.h"
 
 uint64_t linux_syscall_dispatch(uint64_t saved_rsp,
                                 uint64_t num,

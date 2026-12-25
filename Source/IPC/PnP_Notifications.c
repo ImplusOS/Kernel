@@ -3,7 +3,7 @@
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"
-#include "IPC/IPC_Main.h"
+#include "IPC/IPC.h"
 
 #include <string.h>
 

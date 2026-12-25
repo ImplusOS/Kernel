@@ -1,8 +1,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "Interfaces/hal_io.h"
-#include "Kernel/system_info.h"
+#include "Interfaces/HAL_IO.h"
+#include "Kernel/SystemInfo.h"
 
 static inline void outsw(uint16_t port, const void *addr, int count) {
     hal_io_outsw(port, addr, (uint32_t)count);

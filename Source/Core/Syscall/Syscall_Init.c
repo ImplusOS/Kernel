@@ -1,11 +1,11 @@
-#include "Syscall_Main.h"
-#include "CPU/GDT_Main.h"
+#include "Syscall.h"
+#include "CPU/GDT.h"
 #include "CPU/EntryData.h"
-#include "Kernel/config.h"
-#include "SMP/SMP_Main.h"
-#include "Compat/compat_registry.h"
+#include "Kernel/Config.h"
+#include "SMP/SMP.h"
+#include "Compat/CompatRegistry.h"
 #include "Compat/Linux/Syscall_LinuxCompat.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 #include <stdint.h>
 
 #define SYSCALL_MAX_CPUS OS_CONFIG_SMP_MAX_CPUS

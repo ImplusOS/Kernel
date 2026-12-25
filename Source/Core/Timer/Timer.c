@@ -5,15 +5,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "Interfaces/timer_hal.h"
+#include "Interfaces/Timer_HAL.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Syscall/Syscall_Futex.h"
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/InputManager.h"
-#include "Network/network_main.h"
-#include "SMP/SMP_Main.h"
+#include "Network/Network.h"
+#include "SMP/SMP.h"
 #include "Platform/Timer/HPET.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 static const timer_hal_t* g_timer_hal = NULL;
 static volatile uint64_t g_tick_count = 0;

@@ -1,6 +1,6 @@
 #pragma once
-#ifndef ARM64_PAGING_MAIN_H
-#define ARM64_PAGING_MAIN_H
+#ifndef ARM64_PAGING_H
+#define ARM64_PAGING_H
 
 #include <stddef.h>
 #include <stdint.h>

@@ -1,5 +1,5 @@
 #include <string.h>
-#include "Drivers/Module/PCI_Main.h"
+#include "Drivers/Module/PCI.h"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -10,7 +10,7 @@
 #ifdef IMPLUS_DRIVER_MODULE
 #include "Drivers/Module/DriverBinary.h"
 #else
-#include "Platform/IO/IO_Main.h"
+#include "Platform/IO/IO.h"
 #include "Core/Sync/Spinlock.h"
 #endif
 
@@ -37,7 +37,7 @@ static inline uint64_t irq_save_disable(void) { return hal_cpu_save_interrupts()
 static inline void irq_restore(uint64_t flags) { hal_cpu_restore_interrupts(flags); }
 #endif
 
-#include "Interfaces/mmio.h"
+#include "Interfaces/MMIO.h"
 
 #if defined(__aarch64__)
 #define ARM64_QEMU_VIRT_PCI_ECAM_BASE 0x4010000000ULL

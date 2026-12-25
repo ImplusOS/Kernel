@@ -5,11 +5,11 @@
 #include <stddef.h>
 
 #include "Platform/ACPI/ACPI.h"
-#include "Drivers/Module/Display_Main.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "MMU/Paging_Main.h"
+#include "Drivers/Module/Display.h"
+#include "MemoryManagement/Memory.h"
+#include "MMU/Paging.h"
 #include "../../../BootManager/Source/Bgrt.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 #define BGRT_LOGO_BUFFER_BYTES (64u * 1024u)
 

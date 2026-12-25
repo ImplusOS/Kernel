@@ -1,18 +1,18 @@
-#include "Paging_Main.h"
+#include "Paging.h"
 
 #include <string.h>
 
 #include "Core/Sync/Spinlock.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "MemoryManagement/Memory.h"
 #include "MemoryManagement/KernelImage.h"
 #include "Arch/arm64/MMU/BootMMU.h"
 #include "Arch/arm64/CPU/EntryData.h"
 #include "Arch/arm64/CPU/Exception.h"
 #include "Debug/Serial/Serial.h"
-#include "Arch/arm64/SMP/SMP_Main.h"
-#include "Interfaces/hal_cpu.h"
-#include "Interfaces/mmu_ops.h"
-#include "Kernel/config.h"
+#include "Arch/arm64/SMP/SMP.h"
+#include "Interfaces/HAL_CPU.h"
+#include "Interfaces/MMU_Ops.h"
+#include "Kernel/Config.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Memory/FileMap.h"
 

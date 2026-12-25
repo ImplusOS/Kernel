@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "Kernel/boot_info.h"
+#include "Kernel/BootInfo.h"
 
 #define ACPI_MAX_CPUS 32
 

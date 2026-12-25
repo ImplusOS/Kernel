@@ -8,7 +8,7 @@
 #include "Core/Usercopy/Usercopy.h"
 #include "IPC/UnixSocket.h"
 #include "Network/Ethernet/Ethernet.h"
-#include "Network/ipv4.h"
+#include "Network/IPv4.h"
 #include "Network/TCP/TCP.h"
 
 #define LX_EFAULT          (-14)

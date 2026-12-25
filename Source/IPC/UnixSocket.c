@@ -7,7 +7,7 @@
 #include "Core/Timer/Timer.h"
 #include "Core/Syscall/Poll_Wait.h"
 #include "Core/Usercopy/Usercopy.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>

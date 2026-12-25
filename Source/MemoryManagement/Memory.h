@@ -1,5 +1,5 @@
-#ifndef MEMORY_MAIN_H
-#define MEMORY_MAIN_H
+#ifndef MEMORY_H
+#define MEMORY_H
 
 #include <stdint.h>
 #include <stddef.h>

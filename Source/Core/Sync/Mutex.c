@@ -1,7 +1,7 @@
 #include "Mutex.h"
 
 #include "Core/Process/ProcessManager.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 void mutex_init(mutex_t *mutex)
 {

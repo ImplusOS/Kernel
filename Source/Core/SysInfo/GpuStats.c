@@ -3,7 +3,7 @@
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"
-#include "Drivers/Module/Display_Main.h"
+#include "Drivers/Module/Display.h"
 #include "Drivers/Module/DriverBinary.h"
 
 #include <stddef.h>

@@ -1,4 +1,4 @@
-#include "compat_registry.h"
+#include "CompatRegistry.h"
 #include <stddef.h>
 
 #define COMPAT_REGISTRY_MAX 4u

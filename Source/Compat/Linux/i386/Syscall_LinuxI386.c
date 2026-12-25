@@ -1,10 +1,10 @@
 #include "Compat/Linux/Linux_FrontEnd.h"
-#include "Compat/compat_registry.h"
+#include "Compat/CompatRegistry.h"
 #include "Debug/Serial/Serial.h"
 #include <string.h>
 
 #if defined(__x86_64__)
-#include "CPU/GDT_Main.h"
+#include "CPU/GDT.h"
 
 #define SX(v) ((uint64_t)(int64_t)(int32_t)(uint32_t)(v))
 

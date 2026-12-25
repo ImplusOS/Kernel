@@ -3,17 +3,17 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "Platform/IO/IO_Main.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "Platform/IO/IO.h"
+#include "MemoryManagement/Memory.h"
 #include <string.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <math.h>
 #include <assert.h>
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 #include "../Display_Driver.h"
 #include "Drivers/Module/DriverBinary.h"
-#include "Drivers/Module/PCI_Main.h"
+#include "Drivers/Module/PCI.h"
 
 #ifndef CPU_RELAX_INSN
 #if defined(__aarch64__)

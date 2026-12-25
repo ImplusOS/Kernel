@@ -8,10 +8,10 @@
 #ifdef IMPLUS_DRIVER_MODULE
 #include "Drivers/Module/DriverBinary.h"
 #else
-#include "Drivers/Module/PCI_Main.h"
+#include "Drivers/Module/PCI.h"
 #include "MemoryManagement/DMA_Memory.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "MMU/Paging_Main.h"
+#include "MemoryManagement/Memory.h"
+#include "MMU/Paging.h"
 #include "Core/Sync/Spinlock.h"
 #endif
 

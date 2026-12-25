@@ -4,8 +4,8 @@
 #include <string.h>
 
 #include "Core/Sync/Spinlock.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "Kernel/config.h"
+#include "MemoryManagement/Memory.h"
+#include "Kernel/Config.h"
 
 #define BLOCK_CACHE_WAYS      4u
 #define BLOCK_CACHE_MIN_LINES 512u

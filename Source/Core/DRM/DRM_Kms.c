@@ -1,7 +1,7 @@
 #include "DRM_Kms.h"
 
-#include "Drivers/Module/Display_Main.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "Drivers/Module/Display.h"
+#include "MemoryManagement/Memory.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Usercopy/Usercopy.h"
@@ -11,7 +11,7 @@
 #include "Core/VFS/SysFS.h"
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/Syscall/Poll_Wait.h"
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 
 #include <stddef.h>
 #include <string.h>

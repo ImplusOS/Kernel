@@ -3,7 +3,7 @@
 #include <stddef.h>
 
 #include "Debug/Serial/Serial.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 extern char _kernel_start[];
 extern char _kernel_end[];

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include "Kernel/keycodes.h"
+#include "Kernel/KeyCodes.h"
 #include "Drivers/Module/DriverBinary.h"
 
 static inline char keycode_to_ascii(uint16_t keycode, uint8_t modifiers) {

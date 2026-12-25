@@ -4,14 +4,14 @@
 #include <math.h>
 #include <assert.h>
 
-#include "Paging_Main.h"
-#include "MemoryManagement/Memory_Main.h"
+#include "Paging.h"
+#include "MemoryManagement/Memory.h"
 #include "MemoryManagement/KernelImage.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "CPU/EntryData.h"
 #include "Debug/Serial/Serial.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -61,7 +61,7 @@ ENTRY_DATA uint64_t g_kpti_noflush;
    .entry.data only, at their normal image addresses. */
 static uint64_t *g_user_image_pdpt;
 
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 
 static inline uint64_t read_cr3(void)
 {
@@ -89,7 +89,7 @@ static inline void invlpg_addr(uint64_t addr)
     hal_mmu_invalidate_tlb(addr);
 }
 
-#include "SMP/SMP_Main.h"
+#include "SMP/SMP.h"
 
 static void copy_page_entries(uint64_t *dst, const uint64_t *src)
 {
@@ -909,7 +909,7 @@ static void map_kernel_image(void)
     const uint64_t virt = kernel_image_virt_base();
     const uint64_t phys = kernel_image_phys_base();
 
-    /* linker.ld keeps everything that is not plain data in the first 2 MiB. */
+    /* Linker.ld keeps everything that is not plain data in the first 2 MiB. */
     for (uint64_t i = 0; i < 512; ++i) {
         const uint64_t off = i * PAGE_SIZE_BYTES;
         g_image_pt[i] = (phys + off) | image_page_rights(virt + off);

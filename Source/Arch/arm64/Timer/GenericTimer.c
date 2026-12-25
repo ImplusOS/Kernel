@@ -2,13 +2,13 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-#include "Interfaces/timer_hal.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/Timer_HAL.h"
+#include "Interfaces/HAL_CPU.h"
 #include "Arch/arm64/Interrupt/GIC.h"
-#include "Arch/arm64/CPU/IDT_Main.h"
+#include "Arch/arm64/CPU/IDT.h"
 #include "Debug/Serial/Serial.h"
-#include "SMP/SMP_Main.h"
-#include "Kernel/config.h"
+#include "SMP/SMP.h"
+#include "Kernel/Config.h"
 
 #define CNT_CTL_ENABLE  (1u << 0)
 #define CNT_CTL_IMASK   (1u << 1)

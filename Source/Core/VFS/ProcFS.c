@@ -12,9 +12,9 @@
 #include "Core/Timer/Timer.h"
 #include "Core/Random/Random.h"
 #include "Core/Sync/Spinlock.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "MMU/Paging_Main.h"
-#include "Kernel/config.h"
+#include "MemoryManagement/Memory.h"
+#include "MMU/Paging.h"
+#include "Kernel/Config.h"
 #include "Core/VFS/VFS.h"
 
 #define PROCFS_BUFFER_CAP 4096u

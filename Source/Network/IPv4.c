@@ -1,4 +1,4 @@
-#include "ipv4.h"
+#include "IPv4.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -7,7 +7,7 @@
 
 #include "Network/ARP/ARP.h"
 #include "Network/Ethernet/Ethernet.h"
-#include "network_utils.h"
+#include "NetworkUtils.h"
 #include "Core/Sync/Spinlock.h"
 
 #define IPV4_HEADER_BYTES_MIN 20u

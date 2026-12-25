@@ -1,7 +1,7 @@
-#include "GDT_Main.h"
+#include "GDT.h"
 #include "EntryData.h"
 #include <string.h>
-#include "SMP/SMP_Main.h"
+#include "SMP/SMP.h"
 #include "Core/Sync/Spinlock.h"
 #include "Debug/Serial/Serial.h"
 

@@ -1,6 +1,6 @@
 #include "VMX.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "MMU/Paging_Main.h"
+#include "MemoryManagement/Memory.h"
+#include "MMU/Paging.h"
 #include "Debug/Serial/Serial.h"
 #include "Core/Sync/Spinlock.h"
 #include <string.h>

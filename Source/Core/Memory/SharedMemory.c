@@ -2,9 +2,9 @@
 
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
-#include "MemoryManagement/Memory_Main.h"
-#include "Kernel/status.h"
-#include "MMU/Paging_Main.h"
+#include "MemoryManagement/Memory.h"
+#include "Kernel/Status.h"
+#include "MMU/Paging.h"
 #include "Debug/Serial/Serial.h"
 
 #include <stddef.h>

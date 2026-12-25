@@ -1,6 +1,6 @@
 #include "PlatformBuiltinDrivers.h"
 #include "DriverManager.h"
-#include "Kernel/Interfaces/device.h"
+#include "Kernel/Interfaces/Device.h"
 
 #ifdef PLATFORM_X86_64
 #include "Platform/Interrupt/LAPIC.h"

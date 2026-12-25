@@ -4,7 +4,7 @@
 
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
-#include "Kernel/config.h"
+#include "Kernel/Config.h"
 
 #define POLL_WAIT_MASK_WORDS ((OS_CONFIG_PROCESS_MAX_COUNT + 63) / 64)
 

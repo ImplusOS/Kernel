@@ -1,5 +1,5 @@
 #include "USB_HID.h"
-#include "../USB_Main.h"
+#include "../USB.h"
 #include "Drivers/Module/DriverBinary.h"
 
 extern const driver_binary_t *g_api;
@@ -22,11 +22,11 @@ static inline uint64_t irq_save_disable(void) { return hal_cpu_save_interrupts()
 static inline void irq_restore(uint64_t flags) { hal_cpu_restore_interrupts(flags); }
 #else
 #include "Core/Sync/Spinlock.h"
-#include "Interfaces/hal_cpu.h"
+#include "Interfaces/HAL_CPU.h"
 #endif
 
-#include "Kernel/keycodes.h"
-#include "Kernel/input_utils.h"
+#include "Kernel/KeyCodes.h"
+#include "Kernel/InputUtils.h"
 
 #define USB_HID_QUEUE_SIZE 64
 

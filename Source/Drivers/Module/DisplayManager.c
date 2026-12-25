@@ -1,6 +1,6 @@
 #include "DisplayManager.h"
 
-#include "Drivers/Module/Display_Main.h"
+#include "Drivers/Module/Display.h"
 
 bool display_manager_init(void)
 {

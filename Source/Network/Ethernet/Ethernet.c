@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "Drivers/Module/DriverManager.h"
-#include "Network/network_utils.h"
+#include "Network/NetworkUtils.h"
 #include "Core/Sync/Spinlock.h"
 #include "Debug/Serial/Serial.h"
 

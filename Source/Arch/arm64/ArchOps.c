@@ -1,8 +1,8 @@
-#include "Interfaces/arch_ops.h"
+#include "Interfaces/ArchOps.h"
 
 #include "CPU/CPU.h"
 #include "CPU/Exception.h"
-#include "MMU/Paging_Main.h"
+#include "MMU/Paging.h"
 #include "MMU/UserWindows.h"
 
 static void arm64_init_cpu_tables(void)

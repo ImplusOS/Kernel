@@ -2,8 +2,8 @@
 
 #include <stdint.h>
 
-#include "Kernel/pnp.h"
-#include "Kernel/status.h"
+#include "Kernel/PnP.h"
+#include "Kernel/Status.h"
 
 void pnp_notifications_publish(const pnp_event_t *event);
 int pnp_notifications_is_endpoint_pid(int32_t pid);
