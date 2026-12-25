@@ -9,12 +9,7 @@
 #include "MemoryManagement/Memory_Main.h"
 #include "mmu/Paging_Main.h"
 #include "../../../BootManager/Source/Bgrt.h"
-
-#if defined(PLATFORM_ARM64)
-#define BGRT_LOGO_MAP_GRANULE (1024ULL * 1024ULL)
-#else
-#define BGRT_LOGO_MAP_GRANULE (2ULL * 1024ULL * 1024ULL)
-#endif
+#include "interfaces/hal_cpu.h"
 
 #define BGRT_LOGO_BUFFER_BYTES (64u * 1024u)
 
@@ -27,22 +22,25 @@ static uint8_t *bgrt_map_phys_range(uint64_t phys_addr, uint64_t size)
         return NULL;
     }
 
-    uint64_t base = phys_addr & ~(BGRT_LOGO_MAP_GRANULE - 1ULL);
+    const uint64_t granule = hal_arch_get_mmio_mapping_granule();
+    if (granule == 0u || (granule & (granule - 1u)) != 0u) {
+        return NULL;
+    }
+    uint64_t base = phys_addr & ~(granule - 1ULL);
     uint64_t offset = phys_addr - base;
     uint64_t span = offset + size;
     if (span < offset) {
         return NULL;
     }
 
-    uint64_t chunks = (span + BGRT_LOGO_MAP_GRANULE - 1ULL) /
-                      BGRT_LOGO_MAP_GRANULE;
+    uint64_t chunks = (span + granule - 1ULL) / granule;
     if (chunks == 0 || chunks > 256ULL) {
         return NULL;
     }
 
     uint8_t *first = NULL;
     for (uint64_t i = 0; i < chunks; ++i) {
-        uint64_t chunk_phys = base + i * BGRT_LOGO_MAP_GRANULE;
+        uint64_t chunk_phys = base + i * granule;
         uint8_t *mapped = (uint8_t *)map_mmio_virt(chunk_phys);
         if (mapped == NULL) {
             return NULL;

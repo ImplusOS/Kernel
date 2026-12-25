@@ -14,6 +14,7 @@
 #include "MemoryManagement/Memory_Main.h"
 #include "Core/sync/Spinlock.h"
 #include "Core/vfs/VFS.h"
+#include "interfaces/hal_cpu.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -327,17 +328,9 @@ static bool elf_validate_ehdr_arch(const Elf64_Ehdr *ehdr,
         return false;
     }
 
-#if defined(PLATFORM_ARM64)
-    if (ehdr->e_machine != EM_AARCH64) {
+    if (ehdr->e_machine != hal_arch_get_elf_machine()) {
         return false;
     }
-#elif defined(PLATFORM_X86_64)
-    if (ehdr->e_machine != EM_X86_64) {
-        return false;
-    }
-#else
-#error "PLATFORM_ARM64 or PLATFORM_X86_64 must be defined"
-#endif
 
     if (ehdr->e_type == ET_DYN) {
     } else if (allow_exec && ehdr->e_type == ET_EXEC) {
@@ -368,30 +361,7 @@ static void safe_memcpy(void *dest, const void *src, size_t n) {
 
 static void sync_instruction_cache_range(uintptr_t start, uintptr_t end)
 {
-#if defined(PLATFORM_ARM64)
-    if (end <= start) {
-        return;
-    }
-
-    uint64_t ctr;
-    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-    uint64_t dcache_line = 4ULL << ((ctr >> 16) & 0xFULL);
-    uint64_t icache_line = 4ULL << (ctr & 0xFULL);
-    uintptr_t dstart = start & ~(uintptr_t)(dcache_line - 1ULL);
-    uintptr_t istart = start & ~(uintptr_t)(icache_line - 1ULL);
-
-    for (uintptr_t p = dstart; p < end; p += dcache_line) {
-        __asm__ volatile("dc cvau, %0" :: "r"(p) : "memory");
-    }
-    __asm__ volatile("dsb ish" ::: "memory");
-    for (uintptr_t p = istart; p < end; p += icache_line) {
-        __asm__ volatile("ic ivau, %0" :: "r"(p) : "memory");
-    }
-    __asm__ volatile("dsb ish; isb" ::: "memory");
-#else
-    (void)start;
-    (void)end;
-#endif
+    hal_arch_sync_instruction_cache(start, end);
 }
 
 static bool copy_to_address_space(uint64_t target_cr3,
@@ -1296,11 +1266,9 @@ static bool elf_load_image_biased(uint64_t target_cr3,
          ehdr.e_entry < ELFOSABI_LINUX_ENTRY_HINT);
     uint8_t image_abi = PROCESS_ABI_IMPLUS;
     if (linux_image) {
-#if defined(PLATFORM_ARM64)
-        image_abi = PROCESS_ABI_LINUX_ARM64;
-#else
-        image_abi = elf32 ? PROCESS_ABI_LINUX_I386 : PROCESS_ABI_LINUX;
-#endif
+        image_abi = hal_arch_get_elf_machine() == EM_AARCH64
+                        ? PROCESS_ABI_LINUX_ARM64
+                        : (elf32 ? PROCESS_ABI_LINUX_I386 : PROCESS_ABI_LINUX);
     }
 
     elf_load_policy_t eff_policy = *policy;
@@ -1382,14 +1350,12 @@ static bool elf_load_image_biased(uint64_t target_cr3,
 
         uint64_t seg_vaddr = bias + ph->p_vaddr;
 
-#if defined(PLATFORM_ARM64)
-
-        if (seg_vaddr < USER_CODE_BASE) {
+        if (hal_arch_get_elf_machine() == EM_AARCH64 &&
+            seg_vaddr < USER_CODE_BASE) {
             ELF_SET_ERROR("segment below 0x4000000000 (arm64 runs Linux PIE "
                           "images only; relink with -pie or -static-pie)");
             goto fail;
         }
-#endif
 
         if (!in_vaddr_range(seg_vaddr, ph->p_memsz,
                             policy->min_vaddr, policy->max_vaddr)) {
@@ -1814,13 +1780,9 @@ bool elf_loader_load_from_memory(uint64_t target_cr3,
         (ehdr->e_ident[EI_OSABI] == ELFOSABI_LINUX) ||
         (ehdr->e_ident[EI_OSABI] == 0 &&
          ehdr->e_entry >= 0x1000 && ehdr->e_entry < ELFOSABI_LINUX_ENTRY_HINT) ? 1u : 0u;
-#if defined(PLATFORM_ARM64)
-    image_out->abi_mode = image_out->linux_abi ? PROCESS_ABI_LINUX_ARM64
-                                               : PROCESS_ABI_IMPLUS;
-#else
-    image_out->abi_mode = image_out->linux_abi ? PROCESS_ABI_LINUX
-                                               : PROCESS_ABI_IMPLUS;
-#endif
+    image_out->abi_mode = !image_out->linux_abi ? PROCESS_ABI_IMPLUS :
+        (hal_arch_get_elf_machine() == EM_AARCH64 ? PROCESS_ABI_LINUX_ARM64
+                                                  : PROCESS_ABI_LINUX);
     return true;
 }
 

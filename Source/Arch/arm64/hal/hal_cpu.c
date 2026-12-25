@@ -159,6 +159,35 @@ void hal_cpu_restore_fpu(uint8_t *state)
 
 #elif defined(PLATFORM_ARM64)
 
+uint16_t hal_arch_get_elf_machine(void) { return 183u; }
+uint64_t hal_arch_get_mmio_mapping_granule(void) { return 1024ULL * 1024ULL; }
+void hal_arch_sync_instruction_cache(uintptr_t start, uintptr_t end)
+{
+    if (end <= start) {
+        return;
+    }
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uint64_t dcache_line = 4ULL << ((ctr >> 16) & 0xFULL);
+    uint64_t icache_line = 4ULL << (ctr & 0xFULL);
+    uintptr_t dstart = start & ~(uintptr_t)(dcache_line - 1ULL);
+    uintptr_t istart = start & ~(uintptr_t)(icache_line - 1ULL);
+    for (uintptr_t p = dstart; p < end; p += dcache_line) {
+        __asm__ volatile("dc cvau, %0" :: "r"(p) : "memory");
+    }
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (uintptr_t p = istart; p < end; p += icache_line) {
+        __asm__ volatile("ic ivau, %0" :: "r"(p) : "memory");
+    }
+    __asm__ volatile("dsb ish; isb" ::: "memory");
+}
+uint64_t hal_cpu_read_cycles(void)
+{
+    uint64_t value;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(value));
+    return value;
+}
+
 void hal_cpu_halt(void)
 {
     __asm__ volatile("wfi");

@@ -47,11 +47,10 @@ static void *driver_map_mmio_range(uint64_t phys_addr, size_t size)
     if (size == 0u) {
         return NULL;
     }
-#if defined(PLATFORM_ARM64)
-    const uint64_t chunk_size = 1024ULL * 1024ULL;
-#else
-    const uint64_t chunk_size = 2ULL * 1024ULL * 1024ULL;
-#endif
+    const uint64_t chunk_size = hal_arch_get_mmio_mapping_granule();
+    if (chunk_size == 0u || (chunk_size & (chunk_size - 1u)) != 0u) {
+        return NULL;
+    }
     uint64_t first_base = phys_addr & ~(chunk_size - 1u);
     uint64_t last_addr = phys_addr + (uint64_t)size - 1u;
     if (last_addr < phys_addr) {
@@ -80,11 +79,10 @@ static void *driver_map_mmio_wc_range(uint64_t phys_addr, size_t size)
     if (size == 0u) {
         return NULL;
     }
-#if defined(PLATFORM_ARM64)
-    const uint64_t chunk_size = 1024ULL * 1024ULL;
-#else
-    const uint64_t chunk_size = 2ULL * 1024ULL * 1024ULL;
-#endif
+    const uint64_t chunk_size = hal_arch_get_mmio_mapping_granule();
+    if (chunk_size == 0u || (chunk_size & (chunk_size - 1u)) != 0u) {
+        return NULL;
+    }
     uint64_t first_base = phys_addr & ~(chunk_size - 1u);
     uint64_t last_addr = phys_addr + (uint64_t)size - 1u;
     if (last_addr < phys_addr) {

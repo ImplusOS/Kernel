@@ -3,11 +3,6 @@
 #include "MemoryManagement/Memory_Main.h"
 #include "mmu/Paging_Main.h"
 #include "smp/SMP_Main.h"
-#ifdef PLATFORM_X86_64
-#include "cpu/IDT_Main.h"
-#include "cpu/GDT_Main.h"
-#include "virt/VMX.h"
-#endif
 #include "Platform/io/IO_Main.h"
 #include "Drivers/Module/DriverModule.h"
 #include "Drivers/Module/BlockManager.h"
@@ -45,6 +40,7 @@
 #include <stdio.h>
 #include "interfaces/arch_ops.h"
 #include "interfaces/timer_hal.h"
+#include "interfaces/hal_cpu.h"
 #include "Core/debug/FlightRec.h"
 
 static BOOT_INFO g_boot_info_copy;
@@ -499,15 +495,7 @@ void kernel_main(BOOT_INFO *boot_info)
     uintptr_t sp = (uintptr_t)(kernel_stack + sizeof(kernel_stack));
     sp &= ~0xFULL;
 
-    #ifdef PLATFORM_X86_64
-    {
-        hal_arch_switch_stack_and_jump(sp, kernel_main_after_stack_switch, boot_info);
-    }
-    #elif defined(PLATFORM_ARM64)
-        {
-            hal_arch_switch_stack_and_jump(sp, kernel_main_after_stack_switch, boot_info);
-        }
-    #endif
+    hal_arch_switch_stack_and_jump(sp, kernel_main_after_stack_switch, boot_info);
 
     __builtin_unreachable();
 }

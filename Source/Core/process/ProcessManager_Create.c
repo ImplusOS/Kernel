@@ -2410,13 +2410,17 @@ static bool process_foreign_translator(const char *path, char *out,
         return false;
     }
     const uint16_t machine = (uint16_t)(h[18] | (h[19] << 8));
-#if defined(PLATFORM_ARM64)
-    const char *isa = machine == 62u   ? "x86_64" : NULL;
-    const char *lib = OS_CONFIG_LINUX_RUNTIME_LIB_PATH;
-#else
-    const char *isa = machine == 183u   ? "aarch64" : NULL;
-    const char *lib = OS_CONFIG_LINUX_RUNTIME_LIB_PATH_ARM64;
-#endif
+    const char *isa = NULL;
+    const char *lib = NULL;
+    if (machine != hal_arch_get_elf_machine()) {
+        if (machine == 62u) {
+            isa = "x86_64";
+            lib = OS_CONFIG_LINUX_RUNTIME_LIB_PATH;
+        } else if (machine == 183u) {
+            isa = "aarch64";
+            lib = OS_CONFIG_LINUX_RUNTIME_LIB_PATH_ARM64;
+        }
+    }
     if (isa == NULL) {
         return false;
     }
@@ -4768,12 +4772,9 @@ int32_t process_spawn_user_elf_with_env(const char *path,
 
         const char *family_ld_path = NULL;
         if (translated) {
-
-#if defined(PLATFORM_ARM64)
-            family_ld_path = linux_envp_ld_path_x86_64;
-#else
-            family_ld_path = linux_envp_ld_path_arm64;
-#endif
+            family_ld_path = hal_arch_get_elf_machine() == 183u
+                                 ? linux_envp_ld_path_x86_64
+                                 : linux_envp_ld_path_arm64;
         } else {
             const char *ip = image_info.interp_path;
             for (uint32_t i = 0; i + 2 < sizeof(image_info.interp_path) &&

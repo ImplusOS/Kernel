@@ -1,6 +1,21 @@
 #include "interfaces/hal_cpu.h"
 #include <stdint.h>
 
+uint16_t hal_arch_get_elf_machine(void) { return 62u; }
+uint64_t hal_arch_get_mmio_mapping_granule(void) { return 2ULL * 1024ULL * 1024ULL; }
+void hal_arch_sync_instruction_cache(uintptr_t start, uintptr_t end)
+{
+    (void)start;
+    (void)end;
+    __asm__ volatile("mfence" ::: "memory");
+}
+uint64_t hal_cpu_read_cycles(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
 void hal_cpu_halt(void)
 {
     __asm__ volatile("hlt");
