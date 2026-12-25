@@ -1,4 +1,4 @@
-#include "BgrtLogo.h"
+#include "BGRTLogo.h"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -8,7 +8,7 @@
 #include "Drivers/Module/Display.h"
 #include "MemoryManagement/Memory.h"
 #include "MMU/Paging.h"
-#include "../../../BootManager/Source/Bgrt.h"
+#include "../../../BootManager/Source/BGRT.h"
 #include "Interfaces/HAL_CPU.h"
 
 #define BGRT_LOGO_BUFFER_BYTES (64u * 1024u)

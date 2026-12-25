@@ -26,7 +26,7 @@
 #include "Core/Hardening/StackProtector.h"
 #include "Boot/LoadBar.h"
 #include "Boot/BootAnim.h"
-#include "Boot/BgrtLogo.h"
+#include "Boot/BGRTLogo.h"
 #include "Platform/ACPI/ACPI.h"
 #include "Platform/Interrupt/Interrupts.h"
 #include "Core/VFS/VFS.h"
