@@ -42,6 +42,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "Core/drm/DRM_Kms.h"
+#include "Core/drm/DRM_Client.h"
+#include "Core/kvm/KVM_Client.h"
 #include "Core/tty/Pty.h"
 
 #define PROCESS_RFLAGS_DEFAULT 0x202ULL
@@ -2333,6 +2335,14 @@ static void activate_process_context(process_t *proc)
 #endif
 }
 
+void process_activate_boot_process(void)
+{
+    const int32_t pid = current_pid_get();
+    if (is_valid_pid(pid)) {
+        activate_process_context(&g_processes[pid]);
+    }
+}
+
 static void mark_process_runnable(process_t *proc, uint64_t entry, int32_t parent_pid)
 {
     if (proc == NULL) {
@@ -2975,10 +2985,10 @@ static int process_map_sigpage(process_t *proc)
         return -1;
     }
 
-    memcpy((void *)(uintptr_t)(phys & ~0xFFFULL), code, sizeof(code));
+    char *page = (char *)user_page_ptr(phys & ~0xFFFULL);
+    memcpy(page, code, sizeof(code));
 #if defined(__aarch64__)
-    __builtin___clear_cache((char *)(uintptr_t)(phys & ~0xFFFULL),
-                            (char *)(uintptr_t)(phys & ~0xFFFULL) + sizeof(code));
+    __builtin___clear_cache(page, page + sizeof(code));
 #endif
 
     return paging_protect_user_range(proc->cr3, va, PAGE_SIZE, PAGE_USER) < 0 ? -1 : 0;
@@ -4871,9 +4881,9 @@ int32_t process_spawn_user_elf(const char *path)
 static int process_copy_user_page(uint64_t child_cr3, uint64_t vaddr,
                                    uint64_t parent_phys)
 {
-    void *child_page = pmm_alloc_pages(1);
+    void *child_page = alloc_user_page();
     if (!child_page) return -1;
-    memcpy(child_page, (void *)(uintptr_t)parent_phys, PAGE_SIZE);
+    memcpy(user_page_ptr((uint64_t)(uintptr_t)child_page), user_page_ptr(parent_phys), PAGE_SIZE);
     int ret = paging_map_user_page(child_cr3, vaddr,
                                     (uint64_t)(uintptr_t)child_page,
                                     PAGE_PRESENT | PAGE_RW | PAGE_USER);
@@ -5058,7 +5068,7 @@ static int process_poke_user_u32(uint64_t cr3, uint64_t addr, uint32_t value)
     if (phys == 0u) {
         return -1;
     }
-    *(volatile uint32_t *)(uintptr_t)phys = value;
+    *(volatile uint32_t *)user_page_ptr(phys) = value;
     return 0;
 }
 
@@ -5551,7 +5561,6 @@ int32_t process_execve(const char *path, const char *const *argv,
     shared_memory_cleanup_process(proc_pid);
     shared_file_unmapped();
     linux_sysv_shm_cleanup_process(proc_pid);
-    drm_kms_notify_process_exit(proc_pid);
 
     for (uint32_t sig = 0; sig < PROCESS_SIGNAL_MAX; ++sig) {
         if (proc->signal_handlers[sig] > 1u) {
@@ -5586,6 +5595,9 @@ int32_t process_execve(const char *path, const char *const *argv,
 
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
+    drm_kms_notify_process_exit(proc_pid);
+    drm_client_notify_process_exit(proc_pid);
+    kvm_client_notify_process_exit(proc_pid);
 
     int old_space_deferred = 0;
     if (exec_siblings) {
@@ -6138,6 +6150,8 @@ static void process_teardown(int32_t pid_to_exit)
     shared_file_unmapped();
     linux_sysv_shm_cleanup_process(pid_to_exit);
     drm_kms_notify_process_exit(pid_to_exit);
+    drm_client_notify_process_exit(pid_to_exit);
+    kvm_client_notify_process_exit(pid_to_exit);
     filemap_release_pid(pid_to_exit);
 
     pty_forget_process(pid_to_exit);
@@ -9144,7 +9158,7 @@ void process_debug_task_report(void)
             uint64_t va = p->dbg_sys[1];
             uint64_t ph = paging_virt_to_phys(p->cr3, va & ~0xFFFull);
             if (ph != 0u && (va & 0xFFFull) <= 0xFF0ull) {
-                const uint32_t *w = (const uint32_t *)(uintptr_t)((ph & ~0xFFFull) + (va & 0xFFFull));
+                const uint32_t *w = (const uint32_t *)user_page_ptr((ph & ~0xFFFull) + (va & 0xFFFull));
                 memreport_line("[task]   futex@%llx: %08x %08x %08x %08x\n", (unsigned long long)va,
                                w[0], w[1], w[2], w[3]);
             }

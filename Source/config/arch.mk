@@ -38,13 +38,14 @@ KERNEL_CFLAGS := \
 	-ffreestanding -fstack-protector-strong -fPIE -fno-plt -fno-builtin \
 	-nostdlib -nostartfiles -nodefaultlibs \
 	-Wall -Wextra -Wtype-limits -Wconversion -Wsign-conversion -Wshadow \
+	-Werror=trampolines \
 	-MMD -MP -DKERNEL \
 	-O2 -g0 -ffunction-sections -fdata-sections \
 	$(ARCH_CFLAGS)
 
 KERNEL_CFLAGS += $(EXTRA_KERNEL_CFLAGS)
 
-KERNEL_LDFLAGS := -nostdlib --build-id=none -e $(KERNEL_ENTRY) -T $(KERNEL_LDSCRIPT) -pie --no-dynamic-linker -z max-page-size=0x1000 --gc-sections
+KERNEL_LDFLAGS := -nostdlib --build-id=none -e $(KERNEL_ENTRY) -T $(KERNEL_LDSCRIPT) -pie --no-dynamic-linker -z max-page-size=0x1000 -z noexecstack --gc-sections
 
 ifeq ($(CI),1)
 KERNEL_CFLAGS += -Werror

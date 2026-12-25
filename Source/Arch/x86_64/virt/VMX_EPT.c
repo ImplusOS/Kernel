@@ -67,6 +67,8 @@ static void ept_free_level(uint64_t *table, int level)
             uint64_t subtable_phys = entry & 0x000FFFFFFFFFF000ULL;
             uint64_t *subtable_virt = (uint64_t *)ept_phys_to_virt(subtable_phys);
             ept_free_level(subtable_virt, level - 1);
+        } else {
+            free_page((void *)(uintptr_t)(entry & 0x000FFFFFFFFFF000ULL));
         }
     }
 
@@ -117,22 +119,12 @@ int ept_map_page(vmx_vcpu_t *vcpu, uint64_t gpa, uint64_t hpa, uint64_t flags)
     uint64_t *pt = (uint64_t *)ept_phys_to_virt(pd[pd_idx] & 0x000FFFFFFFFFF000ULL);
 
     uint32_t pt_idx = (uint32_t)((gpa >> 12) & 0x1FF);
+    if ((pt[pt_idx] & EPT_READ) != 0) {
+        return -1;
+    }
+    pmm_page_ref_inc(hpa & 0x000FFFFFFFFFF000ULL);
     pt[pt_idx] = (hpa & 0x000FFFFFFFFFF000ULL) | flags;
 
-    return 0;
-}
-
-int ept_map_range(vmx_vcpu_t *vcpu, uint64_t gpa, uint64_t hpa,
-                  uint64_t size, uint64_t flags)
-{
-    uint64_t offset = 0;
-    while (offset < size) {
-        int rc = ept_map_page(vcpu, gpa + offset, hpa + offset, flags);
-        if (rc < 0) {
-            return rc;
-        }
-        offset += 4096;
-    }
     return 0;
 }
 

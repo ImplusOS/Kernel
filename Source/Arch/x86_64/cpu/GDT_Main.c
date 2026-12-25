@@ -1,4 +1,5 @@
 #include "GDT_Main.h"
+#include "EntryData.h"
 #include <string.h>
 #include "smp/SMP_Main.h"
 #include "Core/sync/Spinlock.h"
@@ -22,13 +23,20 @@ typedef struct {
 _Static_assert(__builtin_offsetof(GDT_Table, tls) == GDT_TLS_ENTRY_MIN * 8,
                "GDT TLS entries must start at entry GDT_TLS_ENTRY_MIN");
 
-static GDT_Table g_gdt[GDT_MAX_CPUS];
+static ENTRY_DATA GDT_Table g_gdt[GDT_MAX_CPUS];
 static struct GDTR g_gdtr[GDT_MAX_CPUS];
-static struct TSS g_tss[GDT_MAX_CPUS];
+static ENTRY_DATA struct TSS g_tss[GDT_MAX_CPUS];
 
-static uint8_t kernel_stack[GDT_MAX_CPUS][64 * 1024];
-static uint8_t df_ist_stack[GDT_MAX_CPUS][64 * 1024];
-static uint8_t nmi_ist_stack[GDT_MAX_CPUS][64 * 1024];
+/* One page per CPU, split into the double-fault, NMI/#MC and user-entry
+   stacks. They only ever hold one exception frame: the stubs move on to the
+   thread's kernel stack or to the fatal stack. */
+static ENTRY_PAGE_DATA uint8_t g_entry_stacks[GDT_MAX_CPUS][ENTRY_STACK_PAGE];
+
+uint64_t gdt_entry_stack_top(uint32_t cpu_id)
+{
+    return (uint64_t)(uintptr_t)&g_entry_stacks[cpu_id][0] + ENTRY_STACK_USER;
+}
+
 extern void gdt_flush(uint64_t);
 extern void tss_flush(uint16_t);
 
@@ -91,10 +99,10 @@ void init_gdt(void) {
     for (int i = 0; i < 7; i++) {
         tss->ist[i] = 0;
     }
-    tss->rsp0 = (uint64_t)(kernel_stack[cpu_id] + sizeof(kernel_stack[cpu_id]));
+    tss->rsp0 = gdt_entry_stack_top(cpu_id);
     uint64_t ist_flags = irq_save_disable();
-    gdt_set_ist(1, (uint64_t)(uintptr_t)(df_ist_stack[cpu_id] + sizeof(df_ist_stack[cpu_id])));
-    gdt_set_ist(2, (uint64_t)(uintptr_t)(nmi_ist_stack[cpu_id] + sizeof(nmi_ist_stack[cpu_id])));
+    gdt_set_ist(1, (uint64_t)(uintptr_t)&g_entry_stacks[cpu_id][ENTRY_STACK_DF]);
+    gdt_set_ist(2, (uint64_t)(uintptr_t)&g_entry_stacks[cpu_id][ENTRY_STACK_NMI]);
     irq_restore(ist_flags);
 
     tss->io_map_base = sizeof(struct TSS);
@@ -108,6 +116,9 @@ void init_gdt(void) {
 
 void gdt_set_kernel_rsp0(uint64_t rsp0)
 {
+    if (g_kpti_user_bits != 0u) {
+        return;
+    }
     uint32_t cpu_id = gdt_current_cpu_id();
     if (cpu_id >= GDT_MAX_CPUS) {
         cpu_id = GDT_MAX_CPUS - 1;

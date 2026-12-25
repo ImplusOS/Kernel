@@ -1,5 +1,6 @@
 #include "Exception.h"
 #include "CPU.h"
+#include "EntryData.h"
 #include "IDT_Main.h"
 #include "Arch/arm64/interrupt/GIC.h"
 #include "Arch/arm64/mmu/Paging_Main.h"
@@ -7,6 +8,7 @@
 #include "Core/process/ProcessManager.h"
 #include "Core/syscall/Syscall_Main.h"
 #include "Debug/panic/Panic.h"
+#include "Core/usercopy/Usercopy.h"
 #include "Debug/serial/Serial.h"
 #include "Drivers/Module/InterruptManager.h"
 #include "interfaces/hal_cpu.h"
@@ -84,7 +86,9 @@ extern void process_record_page_fault(int32_t pid, uint64_t fault_addr,
 
 void arm64_exception_init(void)
 {
-    arm64_set_exception_vector((void *)arm64_exception_vector_table);
+    arm64_set_exception_vector(g_kpti_on != 0u
+                                   ? (void *)arm64_exception_vector_table_kpti
+                                   : (void *)arm64_exception_vector_table);
 }
 
 static void handle_irq(arm64_exception_frame_t *frame)
@@ -254,7 +258,12 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     }
 
     int serviced = 0;
-    if (pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {
+    if (pid >= 0 && !reentrant && !align && from_user && g_kpti_on != 0u &&
+        paging_addr_is_user(far)) {
+        /* Mapped, but the user half of the tables had not heard of it. */
+        serviced = paging_fault_sync(process_get_current_cr3(), far) > 0;
+    }
+    if (!serviced && pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {
         uint64_t space = process_get_current_cr3();
 
         if ((error_code & (PF_ERR_WRITE | PF_ERR_PRESENT)) ==
@@ -286,6 +295,13 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     if (serviced) {
         abort_note_repeat(cpu, pid, far, frame, error_code);
         return;
+    }
+    if (!from_user && !is_instr) {
+        const uint64_t resume = usercopy_fixup(frame->elr_el1);
+        if (resume != 0u) {
+            frame->elr_el1 = resume;
+            return;
+        }
     }
     if (reentrant) {
         serial_write_string("[OS] [PF] nested abort not serviced\n");

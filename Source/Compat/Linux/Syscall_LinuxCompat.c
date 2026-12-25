@@ -2676,7 +2676,7 @@ static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
 
     const uint64_t piece = count < LINUX_MAX_IO_BYTES ? count : LINUX_MAX_IO_BYTES;
     if (unix_socket_fd_in_range((int32_t)fd)) {
-        return unix_socket_recv((int32_t)fd, (void *)(uintptr_t)buf, piece);
+        return unix_socket_recv_user((int32_t)fd, buf, piece);
     }
 
     if (syscall_socket_fd_in_range((int32_t)fd)) {
@@ -4010,8 +4010,7 @@ static int64_t linux_socket_sendto(uint64_t fd, uint64_t buf, uint64_t len,
     }
     if (unix_socket_fd_in_range((int32_t)fd)) {
 
-        int64_t sent = unix_socket_send((int32_t)fd,
-                                        (const void *)(uintptr_t)buf, len);
+        int64_t sent = unix_socket_send_user((int32_t)fd, buf, len);
 
         return sent;
     }
@@ -4061,7 +4060,7 @@ static int64_t linux_socket_recvfrom(uint64_t fd, uint64_t buf, uint64_t len,
         return LINUX_EFAULT;
     }
     if (unix_socket_fd_in_range((int32_t)fd)) {
-        int64_t got = unix_socket_recv((int32_t)fd, (void *)(uintptr_t)buf, len);
+        int64_t got = unix_socket_recv_user((int32_t)fd, buf, len);
 
         if (got < 0) return got;
         if (addr_len_ptr != 0u) {

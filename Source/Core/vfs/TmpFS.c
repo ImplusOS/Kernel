@@ -59,13 +59,23 @@ typedef struct {
 
     uint8_t hashed;
     uint32_t hash_next;
+    uint32_t index;
 
     vfs_times_t times;
 } tmpfs_slot_t;
 
 static const vfs_driver_t g_tmpfs_vfs_driver;
 
-static tmpfs_slot_t g_tmpfs_slots[TMPFS_MAX_FILES];
+/* The table grows by chunks, which stay where they are: a slot's address and
+   index are good for as long as the kernel runs. */
+#define TMPFS_CHUNK_SLOTS 128u
+static tmpfs_slot_t *g_tmpfs_chunks[TMPFS_MAX_FILES / TMPFS_CHUNK_SLOTS];
+static uint32_t g_tmpfs_slot_count;
+
+static inline tmpfs_slot_t *tmpfs_slot_at(uint32_t index)
+{
+    return &g_tmpfs_chunks[index / TMPFS_CHUNK_SLOTS][index % TMPFS_CHUNK_SLOTS];
+}
 
 static spinlock_t g_tmpfs_lock;
 
@@ -99,7 +109,7 @@ static void tmpfs_hash_insert_locked(tmpfs_slot_t *slot)
     tmpfs_hash_init_locked();
     uint32_t b = tmpfs_hash(slot->path);
     slot->hash_next = g_tmpfs_bucket[b];
-    g_tmpfs_bucket[b] = (uint32_t)(slot - g_tmpfs_slots);
+    g_tmpfs_bucket[b] = slot->index;
     slot->hashed = 1u;
 }
 
@@ -108,14 +118,14 @@ static void tmpfs_hash_remove_locked(tmpfs_slot_t *slot)
     if (!slot->hashed) {
         return;
     }
-    uint32_t index = (uint32_t)(slot - g_tmpfs_slots);
+    uint32_t index = slot->index;
     uint32_t *link = &g_tmpfs_bucket[tmpfs_hash(slot->path)];
     while (*link != TMPFS_NO_SLOT) {
         if (*link == index) {
             *link = slot->hash_next;
             break;
         }
-        link = &g_tmpfs_slots[*link].hash_next;
+        link = &tmpfs_slot_at(*link)->hash_next;
     }
     slot->hashed = 0u;
     slot->hash_next = TMPFS_NO_SLOT;
@@ -125,27 +135,44 @@ static tmpfs_slot_t *tmpfs_find_locked(const char *path)
 {
     tmpfs_hash_init_locked();
     for (uint32_t i = g_tmpfs_bucket[tmpfs_hash(path)]; i != TMPFS_NO_SLOT;
-         i = g_tmpfs_slots[i].hash_next) {
-        if (g_tmpfs_slots[i].in_use &&
-            strncmp(g_tmpfs_slots[i].path, path, TMPFS_PATH_MAX) == 0) {
-            return &g_tmpfs_slots[i];
+         i = tmpfs_slot_at(i)->hash_next) {
+        if (tmpfs_slot_at(i)->in_use &&
+            strncmp(tmpfs_slot_at(i)->path, path, TMPFS_PATH_MAX) == 0) {
+            return tmpfs_slot_at(i);
         }
     }
     return NULL;
 }
 
+static tmpfs_slot_t *tmpfs_reset_slot(uint32_t index)
+{
+    tmpfs_slot_t *slot = tmpfs_slot_at(index);
+    memset(slot, 0, sizeof(*slot));
+    slot->index = index;
+    slot->hash_next = TMPFS_NO_SLOT;
+    g_tmpfs_free_hint = index + 1u;
+    return slot;
+}
+
 static tmpfs_slot_t *tmpfs_take_slot_locked(void)
 {
-    for (uint32_t n = 0; n < TMPFS_MAX_FILES; ++n) {
-        uint32_t i = (g_tmpfs_free_hint + n) % TMPFS_MAX_FILES;
-        if (!g_tmpfs_slots[i].in_use) {
-            g_tmpfs_free_hint = (i + 1u) % TMPFS_MAX_FILES;
-            memset(&g_tmpfs_slots[i], 0, sizeof(g_tmpfs_slots[i]));
-            g_tmpfs_slots[i].hash_next = TMPFS_NO_SLOT;
-            return &g_tmpfs_slots[i];
+    const uint32_t count = g_tmpfs_slot_count;
+    for (uint32_t n = 0; n < count; ++n) {
+        const uint32_t i = (g_tmpfs_free_hint + n) % count;
+        if (!tmpfs_slot_at(i)->in_use) {
+            return tmpfs_reset_slot(i);
         }
     }
-    return NULL;
+    if (count >= TMPFS_MAX_FILES) {
+        return NULL;
+    }
+    tmpfs_slot_t *chunk = (tmpfs_slot_t *)calloc(TMPFS_CHUNK_SLOTS, sizeof(*chunk));
+    if (chunk == NULL) {
+        return NULL;
+    }
+    g_tmpfs_chunks[count / TMPFS_CHUNK_SLOTS] = chunk;
+    __atomic_store_n(&g_tmpfs_slot_count, count + TMPFS_CHUNK_SLOTS, __ATOMIC_RELEASE);
+    return tmpfs_reset_slot(count);
 }
 
 #define TMPFS_ROOT_COUNT (sizeof(TMPFS_PREFIXES) / sizeof(TMPFS_PREFIXES[0]))
@@ -382,8 +409,8 @@ uint64_t tmpfs_debug_bytes(uint32_t *files_out, uint64_t *shared_bytes_out)
 {
     uint64_t bytes = 0, shared = 0;
     uint32_t files = 0;
-    for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
-        const tmpfs_slot_t *slot = &g_tmpfs_slots[i];
+    for (uint32_t i = 0; i < g_tmpfs_slot_count; ++i) {
+        const tmpfs_slot_t *slot = tmpfs_slot_at(i);
         if (!slot->in_use || slot->is_dir) continue;
         ++files;
         bytes += slot->capacity;
@@ -745,16 +772,16 @@ static bool tmpfs_is_dir_locked(const char *path)
             return true;
         }
     }
-    for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
-        if (!g_tmpfs_slots[i].in_use) {
+    for (uint32_t i = 0; i < g_tmpfs_slot_count; ++i) {
+        if (!tmpfs_slot_at(i)->in_use) {
             continue;
         }
-        const char *p = g_tmpfs_slots[i].path;
+        const char *p = tmpfs_slot_at(i)->path;
         if (strncmp(p, path, len) != 0) {
             continue;
         }
         if (p[len] == '\0') {
-            return g_tmpfs_slots[i].is_dir != 0u;
+            return tmpfs_slot_at(i)->is_dir != 0u;
         }
         if (p[len] == '/') {
             return true;
@@ -806,11 +833,11 @@ static int32_t tmpfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
     const char *dir = g_tmpfs_dir_path[handle];
     size_t dirlen = strlen(dir);
     uint32_t cursor = g_tmpfs_dir_cursor[handle];
-    for (; cursor < TMPFS_MAX_FILES; ++cursor) {
-        if (!g_tmpfs_slots[cursor].in_use) {
+    for (; cursor < g_tmpfs_slot_count; ++cursor) {
+        if (!tmpfs_slot_at(cursor)->in_use) {
             continue;
         }
-        const char *p = g_tmpfs_slots[cursor].path;
+        const char *p = tmpfs_slot_at(cursor)->path;
 
         if (strncmp(p, dir, dirlen) != 0 || p[dirlen] != '/') {
             continue;
@@ -821,8 +848,8 @@ static int32_t tmpfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
         }
         strncpy(out_entry->name, base_name, sizeof(out_entry->name) - 1u);
         out_entry->name[sizeof(out_entry->name) - 1u] = '\0';
-        out_entry->size = g_tmpfs_slots[cursor].size;
-        out_entry->is_directory = g_tmpfs_slots[cursor].is_dir != 0u;
+        out_entry->size = tmpfs_slot_at(cursor)->size;
+        out_entry->is_directory = tmpfs_slot_at(cursor)->is_dir != 0u;
         g_tmpfs_dir_cursor[handle] = cursor + 1u;
         spinlock_unlock(&g_tmpfs_lock);
         return 1;
@@ -1184,8 +1211,8 @@ static void tmpfs_drop_name_locked(tmpfs_slot_t *slot, const vfs_timespec_t *now
 
 static bool tmpfs_has_children_locked(const char *path, size_t len)
 {
-    for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
-        const tmpfs_slot_t *s = &g_tmpfs_slots[i];
+    for (uint32_t i = 0; i < g_tmpfs_slot_count; ++i) {
+        const tmpfs_slot_t *s = tmpfs_slot_at(i);
         if (s->in_use && s->hashed && strncmp(s->path, path, len) == 0 &&
             s->path[len] == '/') {
             return true;
@@ -1244,8 +1271,8 @@ static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
     }
 
     if (src_dir) {
-        for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
-            const tmpfs_slot_t *s = &g_tmpfs_slots[i];
+        for (uint32_t i = 0; i < g_tmpfs_slot_count; ++i) {
+            const tmpfs_slot_t *s = tmpfs_slot_at(i);
             if (s->in_use && s->hashed &&
                 strncmp(s->path, old_path, old_len) == 0 &&
                 s->path[old_len] == '/' &&
@@ -1267,8 +1294,8 @@ static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
         src->times.ctime = now;
     }
     if (src_dir) {
-        for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
-            tmpfs_slot_t *s = &g_tmpfs_slots[i];
+        for (uint32_t i = 0; i < g_tmpfs_slot_count; ++i) {
+            tmpfs_slot_t *s = tmpfs_slot_at(i);
             if (!s->in_use || !s->hashed || s == src ||
                 strncmp(s->path, old_path, old_len) != 0 ||
                 s->path[old_len] != '/') {
@@ -1337,7 +1364,6 @@ static const vfs_driver_t g_tmpfs_vfs_driver = {
 void tmpfs_init(void)
 {
     spinlock_init(&g_tmpfs_lock);
-    memset(g_tmpfs_slots, 0, sizeof(g_tmpfs_slots));
     memset(g_tmpfs_dir_in_use, 0, sizeof(g_tmpfs_dir_in_use));
     memset(g_tmpfs_dir_cursor, 0, sizeof(g_tmpfs_dir_cursor));
     memset(g_tmpfs_dir_path, 0, sizeof(g_tmpfs_dir_path));

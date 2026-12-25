@@ -10,14 +10,19 @@
  *
  * It maps RAM 1:1 through TTBR0 and the image through TTBR1, turns the MMU on
  * and continues in kernel_main() at the virtual address. init_paging() later
- * replaces the TTBR0 side and keeps arm64_boot_high_l0 for good.
+ * replaces the TTBR0 side and keeps arm64_boot_high_l0 for good. The other CPUs
+ * start on boot_identity_l0 too; smp_init() empties it once they run. Nothing
+ * else ever maps memory both writable and executable.
  */
 
 #define DESC_TABLE        0x3
-/* 1 GiB / 2 MiB blocks: AF, inner shareable, EL1 read-write, never EL0-executable */
-#define BLOCK_NORMAL_LO   0x0705
-#define BLOCK_DEVICE_LO   0x0701
-#define BLOCK_NC_LO       0x0709
+/* 1 GiB / 2 MiB blocks: AF, nG, inner shareable, EL1 read-write, never
+   EL0-executable. nG everywhere: user mode runs under another ASID. */
+#define BLOCK_NORMAL_LO   0x0F05
+#define BLOCK_DEVICE_LO   0x0F01
+#define BLOCK_NC_LO       0x0F09
+#define PAGE_RW_LO        0x0F07
+#define PAGE_RO_LO        0x0F87
 #define BLOCK_UXN_HI      0x0040
 #define BLOCK_UXN_PXN_HI  0x0060
 
@@ -101,16 +106,41 @@ arm64_kernel_entry:
     orr     x10, x6, #DESC_TABLE
     str     x10, [x5, x9, lsl #3]
     ubfx    x9, x21, #21, #9
-    movz    x10, #BLOCK_NORMAL_LO
-    movk    x10, #BLOCK_UXN_HI, lsl #48
-    mov     x12, x20
-3:  orr     x11, x10, x12
-    str     x11, [x6, x9, lsl #3]
-    add     x9, x9, #1
-    add     x12, x12, #0x200000
-    cmp     x12, x22
-    b.lo    3b
+    add     x6, x6, x9, lsl #3
 
+    /* First 2 MiB in pages: text, constants and the start of the data. The
+       linker script keeps everything but data within it. */
+    phys    x7, boot_high_l3
+    orr     x10, x7, #DESC_TABLE
+    str     x10, [x6], #8
+    phys    x13, _text_end
+    phys    x14, _data_start
+    mov     x12, x20
+    mov     x9, #512
+3:  movz    x10, #PAGE_RO_LO
+    movk    x10, #BLOCK_UXN_HI, lsl #48
+    cmp     x12, x13
+    b.lo    4f
+    movk    x10, #BLOCK_UXN_PXN_HI, lsl #48
+    cmp     x12, x14
+    b.lo    4f
+    movk    x10, #PAGE_RW_LO
+4:  orr     x11, x10, x12
+    str     x11, [x7], #8
+    add     x12, x12, #0x1000
+    subs    x9, x9, #1
+    b.ne    3b
+
+    /* The rest is data. */
+    movz    x10, #BLOCK_NORMAL_LO
+    movk    x10, #BLOCK_UXN_PXN_HI, lsl #48
+5:  cmp     x12, x22
+    b.hs    6f
+    orr     x11, x10, x12
+    str     x11, [x6], #8
+    add     x12, x12, #0x200000
+    b       5b
+6:
     phys    x12, boot_tables_end
     flush_range x1, x12
 
@@ -159,10 +189,16 @@ boot_virt_base:
     .section .bss.arm64_kernel_entry, "aw", %nobits
     .balign 4096
     .global arm64_boot_high_l0
+    .global arm64_boot_identity_l0
+arm64_boot_identity_l0:
 boot_identity_l0:    .skip 4096
 boot_identity_l1:    .skip 4096
 boot_identity_l1_fb: .skip 4096
-arm64_boot_high_l0:  .skip 4096
+/* TTBR1 while the kernel runs, TTBR1 while user mode runs under page-table
+   isolation, and an empty table for TTBR0 while the two are exchanged. The
+   vectors step between them by adding a page. */
+arm64_boot_high_l0:  .skip 4096 * 3
 boot_high_l1:        .skip 4096
 boot_high_l2:        .skip 4096
+boot_high_l3:        .skip 4096
 boot_tables_end:

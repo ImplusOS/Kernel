@@ -1,4 +1,5 @@
 #include "IDT_Main.h"
+#include "EntryData.h"
 
 #include "interfaces/hal_cpu.h"
 #include "kernel/config.h"
@@ -15,6 +16,7 @@
 #include "Debug/serial/Serial.h"
 #include "Core/debug/FlightRec.h"
 #include "Debug/panic/Panic.h"
+#include "Core/usercopy/Usercopy.h"
 #include "Drivers/Module/InterruptManager.h"
 
 #include <stdint.h>
@@ -22,7 +24,7 @@
 #define MAX_IRQS 256
 #define PANIC_STACK_DUMP_QWORDS 8
 
-static IDT_Entry idt[IDT_ENTRIES];
+static ENTRY_PAGE_DATA IDT_Entry idt[IDT_ENTRIES];
 static IDT_Ptr idt_ptr;
 static isr_t irq_routines[MAX_IRQS] = {0};
 
@@ -612,7 +614,7 @@ void init_idt(void)
         set_interrupt_handler(19, isr_exc_19);
     }
     set_interrupt_handler(14, isr_page_fault);
-    set_interrupt_handler(18, isr_machine_check);
+    set_interrupt_handler_with_ist(18, isr_machine_check, 2);
     {
 
         extern void isr_int80(void);
@@ -674,6 +676,8 @@ int32_t page_fault_handler(uint64_t error_code,
     int pf_serviced = 0;
     if (pid >= 0 && !pf_reentrant) {
         uint64_t cr3 = process_get_current_cr3();
+        /* The user half may lack a low page the kernel half already has. */
+        (void)paging_fault_sync(cr3, cr2);
 #if KERNEL_COW_FORK
         if ((error_code & PF_WRITE) != 0) {
             extern int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr);
@@ -716,6 +720,13 @@ int32_t page_fault_handler(uint64_t error_code,
     }
     if (pf_serviced) {
         return 0;
+    }
+    if ((error_code & PF_USER) == 0 && frame_rsp != 0) {
+        const uint64_t resume = usercopy_fixup(rip);
+        if (resume != 0) {
+            ((uint64_t *)(uintptr_t)frame_rsp)[1] = resume;
+            return 0;
+        }
     }
 
     serial_write_string("[OS] [PF] Page fault pid=");

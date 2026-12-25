@@ -1,4 +1,5 @@
-section .smp_trampoline progbits alloc exec nowrite
+; Copied to AP_BASE and run there, so the original is plain read-only data.
+section .smp_trampoline progbits alloc noexec nowrite
 
 BITS 16
 
@@ -54,11 +55,11 @@ entry32:
 
     mov ecx, 0xC0000080
     rdmsr
-    or  eax, (1 << 8)
+    or  eax, (1 << 8) | (1 << 11)
     wrmsr
 
     mov eax, cr0
-    or  eax, (1 << 31)
+    or  eax, (1 << 31) | (1 << 16)
     mov cr0, eax
 
     jmp 0x18:(AP_BASE + (entry64 - smp_trampoline_start))
@@ -106,12 +107,13 @@ entry64_kgdt:
     jmp .halt
 
 align 8
+; Accessed bits are preset: the page is read-only, the CPU could not set them.
 gdt16_table:
     dq 0x0000000000000000
-    dq 0x00CF9A000000FFFF
-    dq 0x00CF92000000FFFF
-    dq 0x00AF9A000000FFFF
-    dq 0x00CF92000000FFFF
+    dq 0x00CF9B000000FFFF
+    dq 0x00CF93000000FFFF
+    dq 0x00AF9B000000FFFF
+    dq 0x00CF93000000FFFF
 
 gdt16_ptr:
     dw (gdt16_ptr - gdt16_table - 1)

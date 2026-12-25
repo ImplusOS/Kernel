@@ -369,6 +369,10 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     if (display_ready) {
         (void)bgrt_logo_draw();
     }
+    /* The logo's bitmap was the last thing in there. */
+    physical_memory_reclaim_boot((const void *)boot_info->MemoryMap,
+                                 boot_info->MemoryMapSize,
+                                 boot_info->MemoryMapDescriptorSize);
 
     {
 
@@ -455,6 +459,8 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
         kernel_panic("Failed get RSP and CR3", "kernel_main");
     }
 
+    (void)irq_save_disable();
+    process_activate_boot_process();
     {
         const arch_ops_t *ops = arch_ops_get();
         if (ops) {

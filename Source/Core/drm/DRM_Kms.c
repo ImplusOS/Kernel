@@ -660,7 +660,7 @@ typedef struct {
         uint32_t w, h, pitch;
     } rb_cur, rb_next;
 
-    uint64_t mirror_pages[DRM_MIRROR_MAX_PAGES];
+    uint64_t *mirror_pages;   /* frames, each with a reference */
     uint32_t mirror_page_count;
     uint32_t mirror_w, mirror_h;
     volatile uint32_t mirror_dirty;
@@ -742,10 +742,22 @@ static void vbl_clear_locked(drm_session_t *s)
     s->flip_pending = 0u;
 }
 
+static void mirror_drop_locked(drm_session_t *s)
+{
+    for (uint32_t i = 0; i < s->mirror_page_count; ++i) {
+        free_page((void *)(uintptr_t)s->mirror_pages[i]);
+    }
+    free(s->mirror_pages);
+    s->mirror_pages = NULL;
+    s->mirror_page_count = 0u;
+    s->mirror_w = s->mirror_h = 0u;
+}
+
 static void session_free(drm_session_t *s)
 {
     if (!s || !s->used) return;
     vbl_clear_locked(s);
+    mirror_drop_locked(s);
     uint32_t cap = bo_table_capacity(&s->bos);
     for (uint32_t i = 0u; i < cap; i++) {
         dumb_release_locked(bo_table_at(&s->bos, i));
@@ -1746,35 +1758,56 @@ int drm_kms_set_mirror(uint64_t pixels, uint32_t width, uint32_t height)
 
     if (pixels == 0u) {
         if (!s) return 0;
+        spinlock_lock(&g_lock);
         if (s->mirror_page_count != 0u) s->mirror_released = 1u;
-        s->mirror_page_count = 0u;
-        s->mirror_w = s->mirror_h = 0u;
+        mirror_drop_locked(s);
+        spinlock_unlock(&g_lock);
         return 0;
     }
     if (!s) s = session_alloc(owner);
     if (!s) return E_NOMEM;
-    if (width == 0u || height == 0u) return E_INVAL;
+    if (width == 0u || height == 0u || width > 32768u || height > 32768u) return E_INVAL;
     if ((pixels & (PAGE_SIZE - 1u)) != 0u) return E_INVAL;
 
     uint64_t bytes = (uint64_t)width * (uint64_t)height * 4u;
     uint64_t pages = (bytes + PAGE_SIZE - 1u) / PAGE_SIZE;
-    if (pages > DRM_MIRROR_MAX_PAGES) return E_NOMEM;
+    if (pages > DRM_MIRROR_MAX_PAGES || pixels + bytes < pixels) return E_NOMEM;
 
     uint64_t cr3 = process_get_current_cr3();
     if (cr3 == 0u) return E_INVAL;
 
-    for (uint64_t i = 0; i < pages; ++i) {
-        uint64_t phys = paging_virt_to_phys(cr3, pixels + i * PAGE_SIZE);
-        if (phys == 0u) {
-            s->mirror_page_count = 0u;
-            return E_FAULT;
+    uint64_t *frames = (uint64_t *)malloc(pages * sizeof(*frames));
+    if (frames == NULL) return E_NOMEM;
+
+    /* The kernel writes to these frames later, whatever the owner does with its
+       mapping: they must be the owner's to write, and stay allocated. */
+    uint64_t got = 0;
+    for (; got < pages; ++got) {
+        const uint64_t va = pixels + got * PAGE_SIZE;
+        if (!paging_is_user_range_mapped(cr3, va, PAGE_SIZE) ||
+            paging_user_range_break_cow(cr3, va, PAGE_SIZE) < 0 ||
+            !paging_user_range_is_writable(cr3, va, PAGE_SIZE)) {
+            break;
         }
-        s->mirror_pages[i] = phys & ~((uint64_t)PAGE_SIZE - 1u);
+        const uint64_t phys = paging_virt_to_phys(cr3, va) & ~((uint64_t)PAGE_SIZE - 1u);
+        if (phys == 0u) break;
+        pmm_page_ref_inc(phys);
+        frames[got] = phys;
+    }
+
+    spinlock_lock(&g_lock);
+    mirror_drop_locked(s);
+    s->mirror_pages = frames;
+    s->mirror_page_count = (uint32_t)got;
+    if (got != pages) {
+        mirror_drop_locked(s);
+        spinlock_unlock(&g_lock);
+        return E_FAULT;
     }
     s->mirror_w = width;
     s->mirror_h = height;
-    s->mirror_page_count = (uint32_t)pages;
     s->mirror_released = 0u;
+    spinlock_unlock(&g_lock);
     return 0;
 }
 
@@ -1785,7 +1818,13 @@ void drm_kms_notify_process_exit(int32_t pid)
         drm_session_t *s = &g_sessions[i];
         if (!s->used) continue;
 
-        if (s->owner_pid == pid) { session_free(s); continue; }
+        if (s->owner_pid == pid) {
+            /* Its buffers may be shared with sessions other CPUs are using. */
+            spinlock_lock(&g_lock);
+            session_free(s);
+            spinlock_unlock(&g_lock);
+            continue;
+        }
 
         if (s->client_pid == pid) s->client_pid = -1;
     }

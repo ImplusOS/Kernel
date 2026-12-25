@@ -183,6 +183,7 @@ void ap_entry_c(void)
     }
 
     paging_setup_pat();
+    paging_cpu_init();
 
     __atomic_fetch_add(&g_cpu_online, 1u, __ATOMIC_SEQ_CST);
 
@@ -261,6 +262,13 @@ void smp_init(void)
 
     uint32_t trampoline_size = (uint32_t)(smp_trampoline_end - smp_trampoline_start);
     memcpy((void *)(uintptr_t)SMP_TRAMPOLINE_PHYS, smp_trampoline_start, trampoline_size);
+    /* The APs switch paging on while running this page at its physical address.
+       It is executable (and not writable) only until they are up. */
+    if (paging_map_kernel_range(SMP_TRAMPOLINE_PHYS, PAGE_SIZE, 0u) < 0) {
+        syscall_percpu_bind(0u);
+        g_cpu_id_gs = true;
+        return;
+    }
     hal_cpu_memory_barrier();
     memset((void *)(uintptr_t)SMP_SHARED_PHYS, 0, 4096);
 
@@ -321,6 +329,7 @@ void smp_init(void)
             aps_started++;
         }
     }
+    (void)paging_map_kernel_range(SMP_TRAMPOLINE_PHYS, PAGE_SIZE, PAGE_RW | PAGE_NX);
     g_cpu_id_gs = true;
 }
 

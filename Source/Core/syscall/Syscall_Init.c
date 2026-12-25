@@ -1,5 +1,6 @@
 #include "Syscall_Main.h"
 #include "cpu/GDT_Main.h"
+#include "cpu/EntryData.h"
 #include "kernel/config.h"
 #include "smp/SMP_Main.h"
 #include "Compat/compat_registry.h"
@@ -7,7 +8,6 @@
 #include "interfaces/hal_cpu.h"
 #include <stdint.h>
 
-#define SYSCALL_KERNEL_STACK_SIZE (64 * 1024)
 #define SYSCALL_MAX_CPUS OS_CONFIG_SMP_MAX_CPUS
 
 #define IA32_EFER           0xC0000080
@@ -69,6 +69,13 @@ typedef struct {
     uint64_t user_ss;
 
     uint64_t int80_entry;
+#if defined(__aarch64__)
+    uint64_t entry_ttbr0;
+#else
+    uint64_t user_flush;
+    uint64_t entry_rsp;
+    uint64_t scratch;
+#endif
 } syscall_cpu_state_t;
 
 _Static_assert(__builtin_offsetof(syscall_cpu_state_t, user_cs) == 48,
@@ -78,9 +85,30 @@ _Static_assert(__builtin_offsetof(syscall_cpu_state_t, user_ss) == 56,
 _Static_assert(__builtin_offsetof(syscall_cpu_state_t, int80_entry) == 64,
                "Syscall_Entry.asm PERCPU_INT80");
 
-static syscall_cpu_state_t g_syscall_cpu_state[SYSCALL_MAX_CPUS];
-static uint8_t g_syscall_kernel_stack[SYSCALL_MAX_CPUS][SYSCALL_KERNEL_STACK_SIZE]
-    __attribute__((aligned(16)));
+#if defined(__aarch64__)
+_Static_assert(__builtin_offsetof(syscall_cpu_state_t, entry_ttbr0) ==
+               ARM64_PERCPU_TTBR0, "ExceptionVectors.S ARM64_PERCPU_TTBR0");
+#else
+_Static_assert(__builtin_offsetof(syscall_cpu_state_t, user_flush) ==
+               HAL_PERCPU_USER_FLUSH, "Entry.inc PERCPU_USER_FLUSH");
+_Static_assert(__builtin_offsetof(syscall_cpu_state_t, entry_rsp) == 80,
+               "Entry.inc PERCPU_ENTRY_RSP");
+_Static_assert(__builtin_offsetof(syscall_cpu_state_t, scratch) == 88,
+               "Entry.inc PERCPU_SCRATCH");
+#endif
+
+/* kernel_rsp stays 0 until activate_process_context() names a thread's stack;
+   no CPU enters user mode before that. */
+static ENTRY_DATA syscall_cpu_state_t g_syscall_cpu_state[SYSCALL_MAX_CPUS];
+
+#if defined(__aarch64__)
+void syscall_note_address_space(uint32_t cpu_id, uint64_t ttbr0)
+{
+    if (cpu_id < SYSCALL_MAX_CPUS) {
+        g_syscall_cpu_state[cpu_id].entry_ttbr0 = ttbr0;
+    }
+}
+#endif
 
 static inline uint32_t syscall_current_cpu_id(void)
 {
@@ -102,14 +130,17 @@ static void syscall_init_cpu(uint32_t cpu_id)
         cpu_id = 0;
     }
 
-    uint64_t kernel_rsp = (uint64_t)(g_syscall_kernel_stack[cpu_id] + SYSCALL_KERNEL_STACK_SIZE);
     g_syscall_cpu_state[cpu_id].user_rsp = 0;
-    g_syscall_cpu_state[cpu_id].kernel_rsp = kernel_rsp & ~0xFULL;
+    g_syscall_cpu_state[cpu_id].kernel_rsp = 0;
     g_syscall_cpu_state[cpu_id].full_restore = 0;
     g_syscall_cpu_state[cpu_id].cpu_index_plus1 = (uint64_t)cpu_id + 1u;
     g_syscall_cpu_state[cpu_id].user_cs = (uint64_t)GDT_USER_CODE | 3u;
     g_syscall_cpu_state[cpu_id].user_ss = (uint64_t)GDT_USER_DATA | 3u;
     g_syscall_cpu_state[cpu_id].int80_entry = 0;
+#if !defined(__aarch64__)
+    g_syscall_cpu_state[cpu_id].user_flush = 1;
+    g_syscall_cpu_state[cpu_id].entry_rsp = gdt_entry_stack_top(cpu_id);
+#endif
     syscall_init_fpu_for_cpu();
 }
 
@@ -200,6 +231,9 @@ void syscall_init_per_cpu(void) {
 
 void syscall_init(void) {
     syscall_init_per_cpu();
+#if !defined(__aarch64__)
+    hal_cpu_user_tlb_tracking_start();
+#endif
 
     compat_registry_init();
     linux_compat_layer_register();

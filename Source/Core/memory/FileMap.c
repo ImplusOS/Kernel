@@ -46,11 +46,7 @@ static void filemap_init_once(void)
 }
 
 #ifndef FILEMAP_SHARE_PAGES
-#if defined(PLATFORM_ARM64)
 #define FILEMAP_SHARE_PAGES 1
-#else
-#define FILEMAP_SHARE_PAGES 0
-#endif
 #endif
 
 #define FMC_BITS 18u

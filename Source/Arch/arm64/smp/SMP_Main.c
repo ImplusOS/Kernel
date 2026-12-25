@@ -8,6 +8,7 @@
 #include "interrupt/GIC.h"
 #include "mmu/Paging_Main.h"
 #include "MemoryManagement/KernelImage.h"
+#include "MemoryManagement/Memory_Main.h"
 #include "Platform/acpi/ACPI.h"
 #include "Core/process/ProcessManager.h"
 #include "Core/process/ProcessScheduler.h"
@@ -38,6 +39,7 @@ typedef struct {
 
 extern void arm64_secondary_entry(void);
 extern void generic_timer_ap_init(void);
+extern uint64_t arm64_boot_identity_l0[];
 extern char _kernel_start[];
 extern char _kernel_end[];
 
@@ -47,8 +49,6 @@ static volatile int32_t g_current_pid[SMP_MAX_TRACKED];
 static volatile uint64_t g_cpu_mpidr[SMP_MAX_TRACKED];
 static uint32_t g_cpu_iface[SMP_MAX_TRACKED];
 static arm64_ap_boot_t g_ap_boot[OS_CONFIG_SMP_MAX_CPUS];
-static uint8_t g_ap_stacks[OS_CONFIG_SMP_MAX_CPUS][AP_KERNEL_STACK_SIZE]
-    __attribute__((aligned(16)));
 
 static inline uint64_t read_mpidr(void)
 {
@@ -89,10 +89,11 @@ static void arm64_resched_sgi_handler(void)
 __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot);
 __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot)
 {
-    uint32_t cpu_idx = (uint32_t)boot->cpu_index;
-    (void)cpu_idx;
+    (void)boot;
 
     arm64_cpu_early_init();
+    /* Off the boot identity map, which is writable and executable. */
+    paging_switch_cr3(paging_get_kernel_cr3());
     syscall_init_per_cpu();
     (void)arm64_gic_init_secondary();
 
@@ -109,6 +110,14 @@ __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot)
         process_scheduler_idle_wait();
         process_scheduler_add_idle_ns(timer_monotonic_ns() - idle_start_ns);
     }
+}
+
+/* The map the CPUs start on is writable and executable. */
+static void drop_boot_identity_map(void)
+{
+    arm64_boot_identity_l0[0] = 0;
+    arm64_boot_identity_l0[1] = 0;
+    __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
 }
 
 void smp_init(void)
@@ -154,6 +163,7 @@ void smp_init(void)
     register_interrupt_handler((int)ARM64_SGI_RESCHED, arm64_resched_sgi_handler);
 
     if (possible <= 1u) {
+        drop_boot_identity_map();
         return;
     }
 
@@ -164,11 +174,15 @@ void smp_init(void)
 
     dcache_clean_poc(_kernel_start, _kernel_end);
 
-    uint32_t started = 0;
+    uint32_t started = 0, refused = 0;
     for (uint32_t cpu = 1; cpu < possible; ++cpu) {
         arm64_ap_boot_t *boot = &g_ap_boot[cpu];
-        boot->stack_top = ((uint64_t)(uintptr_t)&g_ap_stacks[cpu][AP_KERNEL_STACK_SIZE]) &
-                          ~0xFULL;
+        void *stack = alloc_contiguous_pages(AP_KERNEL_STACK_SIZE / PAGE_SIZE, 1);
+        if (stack == NULL) {
+            serial_write_string("[SMP] no memory for a CPU's stack\n");
+            break;
+        }
+        boot->stack_top = (uint64_t)(uintptr_t)stack + AP_KERNEL_STACK_SIZE;
         boot->ttbr = ttbr;
         boot->ttbr1 = ttbr1;
         boot->tcr = tcr;
@@ -188,6 +202,8 @@ void smp_init(void)
             serial_write_string("[SMP] PSCI CPU_ON failed for cpu ");
             serial_write_uint32(cpu);
             serial_write_string("\n");
+            free_contiguous_pages(stack, AP_KERNEL_STACK_SIZE / PAGE_SIZE);
+            ++refused;
             continue;
         }
         for (uint32_t spin = 0; spin < 2000u; ++spin) {
@@ -206,7 +222,10 @@ void smp_init(void)
     serial_write_string(" CPU(s) online of ");
     serial_write_uint32(possible);
     serial_write_string("\n");
-    (void)started;
+    if (started + refused + 1u == possible) {
+        /* A CPU that is merely late would still need it. */
+        drop_boot_identity_map();
+    }
 }
 
 uint32_t smp_get_cpu_count(void)

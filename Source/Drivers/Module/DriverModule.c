@@ -897,7 +897,7 @@ bool driver_module_manager_unload_by_name(const char *name)
         state->descriptor->shutdown();
     }
     if (state->load_base != NULL && state->load_page_count != 0u) {
-        free_contiguous_pages(state->load_base, state->load_page_count);
+        elf_loader_free_module_image(state->load_base, state->load_page_count);
     }
 
     state->loaded = 0u;

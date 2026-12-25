@@ -1,33 +1,104 @@
-.section .text.arm64_vectors, "ax"
-.align 11
-.global arm64_exception_vector_table
-.type arm64_exception_vector_table, %function
+#include "Arch/arm64/cpu/EntryData.h"
+
+/* .entry.text is all of the kernel's code that user mode has mapped when
+   page-table isolation is on. */
+.section .entry.text, "ax"
 
 .macro vector_entry label
     .align 7
     b \label
 .endm
 
+/* From EL0 with the user tables loaded. TTBR1 goes back to the kernel table and
+   ASID 0, TTBR0 to the full tables of the running address space. In between
+   TTBR0 is the empty table: a walk cached for one half must never be found by
+   the other. x30 is parked in tpidrro_el0, which user mode otherwise reads 0
+   from. */
+.macro vector_entry_kpti label
+    .align 7
+    msr tpidrro_el0, x30
+    mrs x30, ttbr1_el1
+    add x30, x30, #0x1000
+    msr ttbr0_el1, x30
+    isb
+    sub x30, x30, #0x2000
+    bic x30, x30, #(1 << ARM64_USER_ASID_BIT)
+    msr ttbr1_el1, x30
+    isb
+    mrs x30, tpidr_el1
+    ldr x30, [x30, #ARM64_PERCPU_TTBR0]
+    msr ttbr0_el1, x30
+    isb
+    mrs x30, tpidrro_el0
+    msr tpidrro_el0, xzr
+    b \label
+.endm
+
+.align 11
+.global arm64_exception_vector_table
+.type arm64_exception_vector_table, %function
 arm64_exception_vector_table:
     vector_entry arm64_handler_0
     vector_entry arm64_handler_1
     vector_entry arm64_handler_2
     vector_entry arm64_handler_3
-
     vector_entry arm64_handler_4
     vector_entry arm64_handler_5
     vector_entry arm64_handler_6
     vector_entry arm64_handler_7
-
     vector_entry arm64_handler_8
     vector_entry arm64_handler_9
     vector_entry arm64_handler_10
     vector_entry arm64_handler_11
-
     vector_entry arm64_handler_12
     vector_entry arm64_handler_13
     vector_entry arm64_handler_14
     vector_entry arm64_handler_15
+
+.align 11
+.global arm64_exception_vector_table_kpti
+.type arm64_exception_vector_table_kpti, %function
+arm64_exception_vector_table_kpti:
+    vector_entry arm64_handler_0
+    vector_entry arm64_handler_1
+    vector_entry arm64_handler_2
+    vector_entry arm64_handler_3
+    vector_entry arm64_handler_4
+    vector_entry arm64_handler_5
+    vector_entry arm64_handler_6
+    vector_entry arm64_handler_7
+    vector_entry_kpti arm64_handler_8
+    vector_entry_kpti arm64_handler_9
+    vector_entry_kpti arm64_handler_10
+    vector_entry_kpti arm64_handler_11
+    vector_entry_kpti arm64_handler_12
+    vector_entry_kpti arm64_handler_13
+    vector_entry_kpti arm64_handler_14
+    vector_entry_kpti arm64_handler_15
+
+/* The way back: every register but x30 already holds the user's value. */
+.align 7
+.type arm64_kpti_exit, %function
+arm64_kpti_exit:
+    msr tpidrro_el0, x30
+    mrs x30, ttbr1_el1
+    add x30, x30, #0x2000
+    msr ttbr0_el1, x30
+    isb
+    sub x30, x30, #0x1000
+    orr x30, x30, #(1 << ARM64_USER_ASID_BIT)
+    msr ttbr1_el1, x30
+    isb
+    mrs x30, tpidr_el1
+    ldr x30, [x30, #ARM64_PERCPU_TTBR0]
+    add x30, x30, #0x1000
+    msr ttbr0_el1, x30
+    isb
+    mrs x30, tpidrro_el0
+    msr tpidrro_el0, xzr
+    eret
+
+.section .text
 
 .macro save_all
     sub sp, sp, #(36 * 8)
@@ -61,8 +132,6 @@ arm64_exception_vector_table:
 .endm
 
 .macro restore_all
-    ldr x0, [sp, #(33 * 8)]
-    msr spsr_el1, x0
     ldr x0, [sp, #(32 * 8)]
     msr elr_el1, x0
     ldr x0, [sp, #(31 * 8)]
@@ -85,13 +154,24 @@ arm64_exception_vector_table:
     ldp x28, x29, [sp, #(28 * 8)]
     ldr x30, [sp, #(30 * 8)]
     add sp, sp, #(36 * 8)
-    eret
 .endm
 
 .global arm64_restore_exception_frame
 .type arm64_restore_exception_frame, %function
 arm64_restore_exception_frame:
+    ldr x0, [sp, #(33 * 8)]
+    msr spsr_el1, x0
+    tst x0, #0xf
+    b.ne 1f
+    adrp x1, g_kpti_on
+    ldr w1, [x1, :lo12:g_kpti_on]
+    cbnz w1, 2f
+1:
     restore_all
+    eret
+2:
+    restore_all
+    b arm64_kpti_exit
 
 .global arm64_enter_user_from_frame
 .type arm64_enter_user_from_frame, %function

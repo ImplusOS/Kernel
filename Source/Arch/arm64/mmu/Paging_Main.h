@@ -28,7 +28,6 @@ void paging_destroy_process_space(uint64_t address_space);
 
 int paging_space_active_on_any_cpu(uint64_t address_space);
 #define PAGING_TRACKS_ACTIVE_SPACE 1
-int paging_set_user_access(uint64_t address_space, uint64_t start, uint64_t size, int enable_user);
 int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t size,
                               uint64_t flags);
 int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size);
@@ -41,8 +40,6 @@ int paging_map_user_range_alloc(uint64_t address_space, uint64_t start, uint64_t
 int paging_copy_present_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                                    uint64_t start, uint64_t end);
 int paging_map_kernel_range(uint64_t start, uint64_t size, uint64_t flags);
-void paging_swap_set_enabled(int enable);
-int paging_swap_reclaim_one_page(void);
 int paging_handle_swap_fault(uint64_t address_space, uint64_t fault_addr);
 void *pmm_alloc_pages(size_t num_pages);
 void pmm_free_pages(void *virt, size_t num_pages);
@@ -64,6 +61,18 @@ uint64_t paging_debug_count_user_pages(uint64_t address_space,
                                        uint64_t *shared_out,
                                        uint64_t *tables_out);
 
+/* Page-table isolation: bring the user half of address_space up to date for one
+   page. Returns 1 if that made the page reachable from user mode. */
+int paging_fault_sync(uint64_t address_space, uint64_t virt_addr);
+
+/* Kernel address of any page of RAM. Unlike the physical address itself it is
+   valid in every address space, whatever a process maps at low addresses. */
+#define ARM64_KERNEL_ALIAS 0xFFFF000000000000ULL
+static inline void *user_page_ptr(uint64_t phys)
+{
+    return (void *)(uintptr_t)(ARM64_KERNEL_ALIAS | phys);
+}
+
 int paging_addr_is_user(uint64_t virt_addr);
 void paging_invalidate_page(uint64_t vaddr);
 
@@ -73,43 +82,42 @@ void paging_get_secondary_config(uint64_t *ttbr0, uint64_t *ttbr1,
 int paging_access_is_now_permitted(uint64_t address_space, uint64_t vaddr,
                                    uint64_t error_code);
 
-#define PAGING_WIN_LOW_BASE          0x70000000ULL
-#define PAGING_WIN_SHARED_DATA_BASE  0x7FFE0000ULL
-#define PAGING_WIN_LOW_LIMIT         0x80000000ULL
+#define PAGING_UWIN_LOW_BASE          0x70000000ULL
+#define PAGING_UWIN_LOW_LIMIT         0x80000000ULL
 
-extern volatile uint64_t g_paging_win_low_base;
-void paging_win_low_window_set(uint64_t base);
+extern volatile uint64_t g_paging_uwin_low_base;
+void paging_uwin_low_window_set(uint64_t base);
 
-#define PAGING_WIN_EXE_BASE          0x00010000ULL
-#define PAGING_WIN_EXE_LIMIT         0x08000000ULL
-extern volatile int g_paging_win_exe_window;
-void paging_win_exe_window_set(int enabled);
+#define PAGING_UWIN_EXE_BASE          0x00010000ULL
+#define PAGING_UWIN_EXE_LIMIT         0x08000000ULL
+extern volatile int g_paging_uwin_exe_window;
+void paging_uwin_exe_window_set(int enabled);
 
-#define PAGING_WIN_HOLE_FIRST        0x10000000ULL
-#define PAGING_WIN_HOLE_LIMIT        0x3EFF0000ULL
-extern volatile uint64_t g_paging_win_hole_base;
-extern volatile uint64_t g_paging_win_hole_limit;
-void paging_win_hole_window_set(uint64_t base, uint64_t limit);
+#define PAGING_UWIN_HOLE_FIRST        0x10000000ULL
+#define PAGING_UWIN_HOLE_LIMIT        0x3EFF0000ULL
+extern volatile uint64_t g_paging_uwin_hole_base;
+extern volatile uint64_t g_paging_uwin_hole_limit;
+void paging_uwin_hole_window_set(uint64_t base, uint64_t limit);
 
-#define PAGING_WIN_HIGH_FIRST        0x80000000ULL
-#define PAGING_WIN_HIGH_LIMIT        0x100000000ULL
-extern volatile uint64_t g_paging_win_high_base;
-extern volatile uint64_t g_paging_win_high_limit;
-void paging_win_high_window_set(uint64_t base, uint64_t limit);
+#define PAGING_UWIN_HIGH_FIRST        0x80000000ULL
+#define PAGING_UWIN_HIGH_LIMIT        0x100000000ULL
+extern volatile uint64_t g_paging_uwin_high_base;
+extern volatile uint64_t g_paging_uwin_high_limit;
+void paging_uwin_high_window_set(uint64_t base, uint64_t limit);
 
-#define PAGING_WIN_4G_BASE           0x100000000ULL
-extern volatile uint64_t g_paging_win_4g_limit;
-void paging_win_4g_window_set(uint64_t limit);
+#define PAGING_UWIN_4G_BASE           0x100000000ULL
+extern volatile uint64_t g_paging_uwin_4g_limit;
+void paging_uwin_4g_window_set(uint64_t limit);
 
 static inline int paging_is_user_shadow_window(uint64_t va)
 {
-    const uint64_t base = g_paging_win_low_base;
-    return (base != 0u && va >= base && va < PAGING_WIN_LOW_LIMIT) ||
-           (g_paging_win_exe_window &&
-            va >= PAGING_WIN_EXE_BASE && va < PAGING_WIN_EXE_LIMIT) ||
-           (va >= g_paging_win_hole_base && va < g_paging_win_hole_limit) ||
-           (va >= g_paging_win_high_base && va < g_paging_win_high_limit) ||
-           (va >= PAGING_WIN_4G_BASE && va < g_paging_win_4g_limit);
+    const uint64_t base = g_paging_uwin_low_base;
+    return (base != 0u && va >= base && va < PAGING_UWIN_LOW_LIMIT) ||
+           (g_paging_uwin_exe_window &&
+            va >= PAGING_UWIN_EXE_BASE && va < PAGING_UWIN_EXE_LIMIT) ||
+           (va >= g_paging_uwin_hole_base && va < g_paging_uwin_hole_limit) ||
+           (va >= g_paging_uwin_high_base && va < g_paging_uwin_high_limit) ||
+           (va >= PAGING_UWIN_4G_BASE && va < g_paging_uwin_4g_limit);
 }
 
 int paging_reserve_shadow_range(uint64_t address_space, uint64_t start, uint64_t size,

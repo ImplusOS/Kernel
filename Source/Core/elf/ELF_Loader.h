@@ -57,3 +57,4 @@ bool elf_loader_load_module_image_from_memory(const void *file_data,
                                               uint64_t file_size,
                                               const elf_module_load_policy_t *policy,
                                               elf_loaded_module_t *module_out);
+void elf_loader_free_module_image(void *load_base, uint32_t page_count);

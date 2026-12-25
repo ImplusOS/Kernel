@@ -31,6 +31,9 @@ int64_t unix_socket_connect(int32_t fd, const char *path);
 int unix_socket_path_bound(const char *path);
 int64_t unix_socket_send(int32_t fd, const void *buf, uint64_t len);
 int64_t unix_socket_recv(int32_t fd, void *buf, uint64_t len);
+/* The two above take kernel buffers, these take a program's. */
+int64_t unix_socket_send_user(int32_t fd, uint64_t buf, uint64_t len);
+int64_t unix_socket_recv_user(int32_t fd, uint64_t buf, uint64_t len);
 int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr);
 int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr);
 int64_t unix_socket_close(int32_t fd);

@@ -1,3 +1,4 @@
+#include "Core/sync/Spinlock.h"
 #include "interfaces/timer_hal.h"
 #include <stdint.h>
 #include <stddef.h>
@@ -238,6 +239,9 @@ static void lapic_switch_to_local(void) {
 
 void lapic_timer_ap_init(void) {
     while (__atomic_load_n(&g_lapic_timer_initial, __ATOMIC_ACQUIRE) == 0u) {
+        /* Interrupts are off here and the boot CPU may change kernel mappings
+           meanwhile; it waits for every online CPU to drop its TLB entries. */
+        smp_tlb_poll();
         hal_cpu_pause();
     }
     (void)lapic_timer_start(VECTOR_TIMER, g_lapic_timer_initial, 1, 16u);

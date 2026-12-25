@@ -431,8 +431,6 @@ int  vmx_vcpu_add_mem_slot(vmx_vcpu_t *vcpu, const kvm_userspace_memory_region_t
 int      ept_create(vmx_vcpu_t *vcpu);
 void     ept_destroy(vmx_vcpu_t *vcpu);
 int      ept_map_page(vmx_vcpu_t *vcpu, uint64_t gpa, uint64_t hpa, uint64_t flags);
-int      ept_map_range(vmx_vcpu_t *vcpu, uint64_t gpa, uint64_t hpa,
-                       uint64_t size, uint64_t flags);
 uint64_t ept_translate(vmx_vcpu_t *vcpu, uint64_t gpa);
 
 extern int  vmx_vmlaunch_asm(vmx_regs_t *guest_regs);

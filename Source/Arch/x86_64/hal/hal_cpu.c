@@ -1,5 +1,26 @@
 #include "interfaces/hal_cpu.h"
+#include "cpu/EntryData.h"
 #include <stdint.h>
+
+#define HAL_STR2(x) #x
+#define HAL_STR(x)  HAL_STR2(x)
+
+/* With PCIDs, invlpg and CR3 loads in the kernel leave the translations of the
+   user half alone. Mark them so the next return to user mode drops them. GS has
+   to point at the per-CPU state first. */
+static uint8_t g_user_tlb_tracked;
+
+void hal_cpu_user_tlb_tracking_start(void)
+{
+    g_user_tlb_tracked = g_kpti_noflush != 0u;
+}
+
+static inline void user_tlb_note_flush(void)
+{
+    if (g_user_tlb_tracked) {
+        __asm__ volatile("movq $1, %%gs:" HAL_STR(HAL_PERCPU_USER_FLUSH) ::: "memory");
+    }
+}
 
 uint16_t hal_arch_get_elf_machine(void) { return 62u; }
 uint64_t hal_arch_get_mmio_mapping_granule(void) { return 2ULL * 1024ULL * 1024ULL; }
@@ -53,6 +74,7 @@ void hal_cpu_restore_interrupts(uint64_t state)
 void hal_mmu_invalidate_tlb(uintptr_t addr)
 {
     __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
+    user_tlb_note_flush();
 }
 
 uint64_t hal_cpu_read_cr(int reg)
@@ -72,7 +94,10 @@ void hal_cpu_write_cr(int reg, uint64_t value)
 {
     switch (reg) {
         case 0: __asm__ volatile("mov %0, %%cr0" :: "r"(value) : "memory"); break;
-        case 3: __asm__ volatile("mov %0, %%cr3" :: "r"(value) : "memory"); break;
+        case 3:
+            __asm__ volatile("mov %0, %%cr3" :: "r"(value) : "memory");
+            user_tlb_note_flush();
+            break;
         case 4: __asm__ volatile("mov %0, %%cr4" :: "r"(value) : "memory"); break;
         default: break;
     }

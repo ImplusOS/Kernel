@@ -23,6 +23,18 @@
 #define KERNEL_COW_FORK 1
 #endif
 
+/* Kernel page-table isolation (Meltdown): 0 never, 1 only on CPUs that need it,
+   2 always. */
+#ifndef OS_CONFIG_KPTI
+#define OS_CONFIG_KPTI 1
+#endif
+
+/* x86_64: keep both halves of an isolated address space in the TLB across
+   kernel entries. Off until it has run on a CPU with PCID; QEMU's TCG has none. */
+#ifndef OS_CONFIG_KPTI_PCID
+#define OS_CONFIG_KPTI_PCID 0
+#endif
+
 #ifndef OS_CONFIG_PROCESS_MAX_COUNT
 #ifdef PROCESS_MAX_COUNT_CONFIG
 #define OS_CONFIG_PROCESS_MAX_COUNT PROCESS_MAX_COUNT_CONFIG
@@ -165,15 +177,15 @@
 #define OS_CONFIG_LINUX_I386_WINDOW_SIZE (256ULL * 1024ULL * 1024ULL)
 #endif
 
-#ifndef OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB
-#define OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB 1024u
+#ifndef OS_CONFIG_ARM64_USER_HIGH_WINDOW_MB
+#define OS_CONFIG_ARM64_USER_HIGH_WINDOW_MB 1024u
 #endif
-#ifndef OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MIN_RAM_MB
-#define OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MIN_RAM_MB 6144u
+#ifndef OS_CONFIG_ARM64_USER_WINDOW_MIN_RAM_MB
+#define OS_CONFIG_ARM64_USER_WINDOW_MIN_RAM_MB 6144u
 #endif
 
-#ifndef OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB
-#define OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB 256u
+#ifndef OS_CONFIG_ARM64_USER_4G_WINDOW_MB
+#define OS_CONFIG_ARM64_USER_4G_WINDOW_MB 256u
 #endif
 
 #ifndef OS_CONFIG_USERLAND_INIT_PATH

@@ -1,19 +1,15 @@
 BITS 64
-section .text
+
+%include "Arch/x86_64/cpu/Entry.inc"
+
+section .entry.text progbits alloc exec nowrite align=16
 global syscall_entry
 global syscall_enter_user_from_frame
 global isr_int80
 extern syscall_dispatch
+extern iret_exit
 extern process_scheduler_clear_leaving_pid
 
-%define PERCPU_USER_RSP      0
-%define PERCPU_KERNEL_RSP    8
-%define PERCPU_FULL_RESTORE  16
-%define PERCPU_FULL_RCX      24
-%define PERCPU_FULL_R11      32
-%define PERCPU_USER_CS       48
-%define PERCPU_USER_SS       56
-%define PERCPU_INT80         64
 
 %define USER_CS64   (0x28 | 3)
 %define USER_DS     (0x20 | 3)
@@ -22,6 +18,13 @@ syscall_entry:
     swapgs
 
     mov [gs:PERCPU_USER_RSP], rsp
+    cmp qword [rel g_kpti_user_bits], 0
+    je .kernel_cr3
+    mov rsp, cr3
+    and rsp, CR3_KERNEL_MASK
+    or  rsp, [rel g_kpti_noflush]
+    mov cr3, rsp
+.kernel_cr3:
     mov rsp, [gs:PERCPU_KERNEL_RSP]
 
     push r11
@@ -67,6 +70,13 @@ isr_int80:
     push rax
     mov rax, [rsp + 8 + 24]
     mov [gs:PERCPU_USER_RSP], rax
+    cmp qword [rel g_kpti_user_bits], 0
+    je .kernel_cr3
+    mov rax, cr3
+    and rax, CR3_KERNEL_MASK
+    or  rax, [rel g_kpti_noflush]
+    mov cr3, rax
+.kernel_cr3:
     pop rax
     mov rsp, [gs:PERCPU_KERNEL_RSP]
 
@@ -116,6 +126,18 @@ syscall_exit_common:
     cmp qword [gs:PERCPU_USER_CS], USER_CS64
     jne .full_restore
 
+    ; sysret to a non-canonical rcx faults in ring 0 on the user's stack.
+    ; Leave through iretq, which checks rip.
+    mov rcx, [rsp + 13 * 8]
+    mov r11, [rsp + 14 * 8]
+    mov rax, rcx
+    shr rax, 47
+    jz .sysret_ok
+    mov [gs:PERCPU_FULL_RCX], rcx
+    mov [gs:PERCPU_FULL_R11], r11
+    jmp .full_restore
+.sysret_ok:
+
     pop rax
     pop rdx
     pop rsi
@@ -132,6 +154,18 @@ syscall_exit_common:
     pop rcx
     pop r11
 
+    cli
+    cmp qword [rel g_kpti_user_bits], 0
+    je .user_cr3
+    mov rsp, cr3
+    or  rsp, [rel g_kpti_user_bits]
+    cmp qword [gs:PERCPU_USER_FLUSH], 0
+    mov qword [gs:PERCPU_USER_FLUSH], 0
+    jne .load_user_cr3
+    or  rsp, [rel g_kpti_noflush]
+.load_user_cr3:
+    mov cr3, rsp
+.user_cr3:
     mov rsp, [gs:PERCPU_USER_RSP]
 
     swapgs
@@ -171,8 +205,7 @@ syscall_exit_common:
     mov rcx, [gs:PERCPU_FULL_RCX]
     mov r11, [gs:PERCPU_FULL_R11]
     add rsp, 10 * 8
-    swapgs
-    iretq
+    jmp iret_exit
 
 syscall_enter_user_from_frame:
     cli
@@ -223,8 +256,6 @@ syscall_enter_user_from_frame:
 .enter_plain:
     mov rbx, [rbx + (11 * 8)]
 
-    swapgs
-
-    iretq
+    jmp iret_exit
 
 section .note.GNU-stack noalloc noexec nowrite progbits

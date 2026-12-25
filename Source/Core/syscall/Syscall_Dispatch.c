@@ -2629,36 +2629,12 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
         case SYSCALL_UNIX_SENDMSG: {
             extern int64_t unix_socket_sendmsg(int32_t, uint64_t);
-            if (arg2 == 0 || !user_buffer_ok((const void*)(uintptr_t)arg2, 64)) {
-                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_sendmsg_buffer");
-                break;
-            }
-            uint8_t kmsg[64];
-            if (copy_from_user_trusted(kmsg, (const void*)(uintptr_t)arg2, 64) != 0u) {
-                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_sendmsg_buffer");
-                break;
-            }
-            set_syscall_result(saved_rsp, (uint64_t)unix_socket_sendmsg((int32_t)arg1, (uint64_t)(uintptr_t)kmsg));
+            set_syscall_result(saved_rsp, (uint64_t)unix_socket_sendmsg((int32_t)arg1, arg2));
             break;
         }
         case SYSCALL_UNIX_RECVMSG: {
             extern int64_t unix_socket_recvmsg(int32_t, uint64_t);
-            if (arg2 == 0 || !user_buffer_ok((const void*)(uintptr_t)arg2, 64)) {
-                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_recvmsg_buffer");
-                break;
-            }
-            uint8_t kmsg[64];
-            if (copy_from_user_trusted(kmsg, (const void*)(uintptr_t)arg2, 64) != 0u) {
-                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_recvmsg_buffer");
-                break;
-            }
-            int64_t result = unix_socket_recvmsg((int32_t)arg1, (uint64_t)(uintptr_t)kmsg);
-            if (result >= 0 &&
-                copy_to_user_trusted((void*)(uintptr_t)arg2, kmsg, 64) != 0u) {
-                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_recvmsg_buffer");
-                break;
-            }
-            set_syscall_result(saved_rsp, (uint64_t)result);
+            set_syscall_result(saved_rsp, (uint64_t)unix_socket_recvmsg((int32_t)arg1, arg2));
             break;
         }
         case SYSCALL_UNIX_CLOSE: {
@@ -2685,14 +2661,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_KVM_MMAP: {
             extern void *kvm_client_mmap(int32_t, uint64_t, uint64_t);
             void *p = kvm_client_mmap((int32_t)arg1, arg2, arg3);
-            if (p != NULL) {
-                uint64_t cr3 = process_get_current_cr3();
-                uint64_t start = (uint64_t)(uintptr_t)p;
-                uint64_t aligned_start = start & ~4095ULL;
-                uint64_t aligned_size = (arg3 + 4095ULL) & ~4095ULL;
-                if (aligned_size == 0) aligned_size = 4096;
-                paging_set_user_access(cr3, aligned_start, aligned_size, 1);
-            }
             set_syscall_result(saved_rsp, (uint64_t)(uintptr_t)p);
             break;
         }

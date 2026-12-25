@@ -2,7 +2,7 @@
        address, and x0 is the physical address of an arm64_ap_boot_t. The
        stack and C entry in it are virtual, valid once TTBR1 is live. */
     .section .text
-    .align 12
+    .align 2
     .global arm64_secondary_entry
     .type arm64_secondary_entry, %function
 arm64_secondary_entry:

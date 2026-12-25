@@ -384,7 +384,7 @@ static bool copy_to_address_space(uint64_t target_cr3,
             chunk = page_left;
         }
 
-        uint8_t *dst = (uint8_t *)(uintptr_t)phys;
+        uint8_t *dst = (uint8_t *)user_page_ptr(phys);
         memcpy(dst, src + copied, (size_t)chunk);
         if (executable) {
             sync_instruction_cache_range((uintptr_t)dst,
@@ -414,7 +414,7 @@ static bool zero_address_space(uint64_t target_cr3,
             chunk = page_left;
         }
 
-        uint8_t *dst = (uint8_t *)(uintptr_t)phys;
+        uint8_t *dst = (uint8_t *)user_page_ptr(phys);
         memset(dst, 0, (size_t)chunk);
         if (executable) {
             sync_instruction_cache_range((uintptr_t)dst,
@@ -1800,6 +1800,50 @@ bool elf_loader_load_module_from_memory(const void *file_data,
     return true;
 }
 
+/* The image was written through the read+write, no-execute identity map. Give
+   each segment its own rights. A segment asking for both write and execute is
+   refused, and so are two segments that would share a page. */
+static bool elf_module_seal(const Elf64_Phdr *phdrs, uint16_t phnum,
+                            uint64_t load_bias)
+{
+    uint64_t sealed_end = 0;
+    for (uint16_t i = 0; i < phnum; ++i) {
+        const Elf64_Phdr *ph = &phdrs[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) {
+            continue;
+        }
+        const bool writable = (ph->p_flags & PF_W) != 0;
+        const bool executable = (ph->p_flags & PF_X) != 0;
+        const uint64_t start = align_down_u64(load_bias + ph->p_vaddr, ELF_PAGE_SIZE);
+        const uint64_t end = align_up_u64(load_bias + ph->p_vaddr + ph->p_memsz,
+                                          ELF_PAGE_SIZE);
+        if ((writable && executable) || start < sealed_end) {
+            return false;
+        }
+        sealed_end = end;
+        if (paging_map_kernel_range(start, end - start,
+                                    (writable ? PAGE_RW : 0u) |
+                                    (executable ? 0u : PAGE_NX)) < 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void elf_loader_free_module_image(void *load_base, uint32_t page_count)
+{
+    if (load_base == NULL || page_count == 0u) {
+        return;
+    }
+    if (paging_map_kernel_range((uint64_t)(uintptr_t)load_base,
+                                (uint64_t)page_count * ELF_PAGE_SIZE,
+                                PAGE_RW | PAGE_NX) < 0) {
+        /* Never hand read-only or executable pages back to the allocator. */
+        return;
+    }
+    free_contiguous_pages(load_base, page_count);
+}
+
 bool elf_loader_load_module_image_from_memory(const void *file_data,
                                               uint64_t file_size,
                                               const elf_module_load_policy_t *policy,
@@ -1886,13 +1930,6 @@ bool elf_loader_load_module_image_from_memory(const void *file_data,
     uint64_t runtime_start = (uint64_t)(uintptr_t)load_base_ptr;
     uint64_t load_bias     = runtime_start - aligned_min;
 
-#if defined(PLATFORM_ARM64)
-    if (paging_map_kernel_range(runtime_start, image_span, PAGE_RW) < 0) {
-        free_contiguous_pages(load_base_ptr, page_count);
-        return false;
-    }
-#endif
-
     memset(load_base_ptr, 0, (size_t)image_span);
 
     bool ok     = false;
@@ -1969,12 +2006,12 @@ bool elf_loader_load_module_image_from_memory(const void *file_data,
             module_out->page_count = page_count;
             module_out->image_span = image_span;
             module_out->entry      = entry;
-            ok = true;
+            ok = elf_module_seal(phdrs, ehdr->e_phnum, load_bias);
         }
     }
 
     if (!ok) {
-        free_contiguous_pages(load_base_ptr, page_count);
+        elf_loader_free_module_image(load_base_ptr, page_count);
     }
 
     return ok;

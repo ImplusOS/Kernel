@@ -13,11 +13,11 @@
 #include "mmu/Paging_Main.h"
 
 #ifndef DMA_POOL_SIZE
-#define DMA_POOL_SIZE   (8u * 1024u * 1024u)
+#define DMA_POOL_SIZE   (2u * 1024u * 1024u)
 #endif
 #define DMA_MIN_ALIGN       64u
 #define DMA_MAX_BLOCKS      8192u
-#define DMA_MAX_SEGMENTS    16u
+#define DMA_MAX_SEGMENTS    18u
 #define DMA_GROWTH_CHUNK    (4u * 1024u * 1024u)
 #ifndef VIRT_TO_PHYS_OFFSET
 #define VIRT_TO_PHYS_OFFSET  0ULL
@@ -62,10 +62,7 @@ static bool dma_add_segment_locked(size_t min_bytes)
         return false;
     }
 
-    size_t target_size = DMA_POOL_SIZE;
-    if (target_size < DMA_GROWTH_CHUNK) {
-        target_size = DMA_GROWTH_CHUNK;
-    }
+    size_t target_size = g_pool.segment_count == 0u ? DMA_POOL_SIZE : DMA_GROWTH_CHUNK;
     if (target_size < min_bytes) {
         target_size = dma_align_up(min_bytes, PAGE_SIZE);
     }

@@ -276,6 +276,15 @@ static bool check_fat_signature(const block_device_t *device,
     return false;
 }
 
+/* The module callback takes no context. Probing runs on the boot CPU only, one
+   device at a time. */
+static const block_device_t *g_probe_device;
+
+static bool probe_read_sector(uint64_t lba, uint8_t *buffer)
+{
+    return g_probe_device->read(lba, buffer, 1u);
+}
+
 static bool probe_media_via_fs_modules(const block_device_t *device,
                                        uint64_t              partition_lba,
                                        uint64_t             *out_partition_lba)
@@ -284,9 +293,7 @@ static bool probe_media_via_fs_modules(const block_device_t *device,
         return false;
     }
 
-    auto bool read_sector_cb(uint64_t lba, uint8_t *buffer) {
-        return device->read(lba, buffer, 1u);
-    }
+    g_probe_device = device;
 
     for (uint32_t i = 0;; ++i) {
         const device_t *fs_dev = device_registry_find_by_index(DEVICE_TYPE_FILESYSTEM, i);
@@ -297,7 +304,7 @@ static bool probe_media_via_fs_modules(const block_device_t *device,
         if (ops == NULL || ops->probe_media == NULL) {
             continue;
         }
-        if (ops->probe_media(read_sector_cb, partition_lba)) {
+        if (ops->probe_media(probe_read_sector, partition_lba)) {
             if (out_partition_lba != NULL) {
                 *out_partition_lba = partition_lba;
             }

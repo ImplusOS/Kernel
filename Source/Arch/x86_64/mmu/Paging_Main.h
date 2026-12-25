@@ -16,6 +16,9 @@
 #define PAGE_EXTERNAL (1ULL << 10)
 
 #define PAGE_COW     (1ULL << 11)
+/* Set on every page a process space maps for user mode, also while mprotect()
+   has taken PAGE_USER away. Present entries without it are identity map. */
+#define PAGE_OWNED   (1ULL << 52)
 #define PAGE_NX      (1ULL << 63)
 #define PAGE_SIZE 4096ULL
 #define PAGE_MASK 0xFFFFFFFFFFFFF000ULL
@@ -29,11 +32,19 @@
 #define PAGING_LOW_ET_EXEC_SIZE  0x00200000ULL
 #define PAGING_LOW_ET_EXEC_LIMIT (PAGING_LOW_ET_EXEC_BASE + PAGING_LOW_ET_EXEC_SIZE)
 extern volatile int g_paging_low_et_exec_ready;
+/* Kernel address of any page of RAM. Unlike the physical address itself it is
+   valid in every address space, whatever a process maps at low addresses. */
+#define PAGING_DIRECT_MAP_BASE 0xFFFF808000000000ULL
+static inline void *user_page_ptr(uint64_t phys)
+{
+    return (void *)(uintptr_t)(PAGING_DIRECT_MAP_BASE + phys);
+}
+
 void paging_low_et_exec_window_set_available(int available);
 
-#define PAGING_WIN_SHARED_DATA_BASE  0x7FFE0000ULL
-#define PAGING_WIN_SHARED_DATA_SIZE  0x00020000ULL
-#define PAGING_WIN_SHARED_DATA_LIMIT (PAGING_WIN_SHARED_DATA_BASE + PAGING_WIN_SHARED_DATA_SIZE)
+#define PAGING_TOP_2G_WINDOW_BASE  0x7FFE0000ULL
+#define PAGING_TOP_2G_WINDOW_SIZE  0x00020000ULL
+#define PAGING_TOP_2G_WINDOW_LIMIT (PAGING_TOP_2G_WINDOW_BASE + PAGING_TOP_2G_WINDOW_SIZE)
 
 extern volatile int g_paging_compat32_window_ready;
 int paging_compat32_window_available(void);
@@ -46,7 +57,7 @@ static inline int paging_is_user_shadow_window(uint64_t va)
     return (va >= PAGING_LEGACY_ET_EXEC_BASE && va < PAGING_LEGACY_ET_EXEC_LIMIT) ||
            (g_paging_low_et_exec_ready &&
             va >= PAGING_LOW_ET_EXEC_BASE && va < PAGING_LOW_ET_EXEC_LIMIT) ||
-           (va >= PAGING_WIN_SHARED_DATA_BASE && va < PAGING_WIN_SHARED_DATA_LIMIT) ||
+           (va >= PAGING_TOP_2G_WINDOW_BASE && va < PAGING_TOP_2G_WINDOW_LIMIT) ||
            (g_paging_compat32_window_ready &&
             va >= OS_CONFIG_LINUX_I386_WINDOW_BASE &&
             va < OS_CONFIG_LINUX_I386_WINDOW_BASE + OS_CONFIG_LINUX_I386_WINDOW_SIZE);
@@ -77,6 +88,12 @@ static inline int paging_user_fixed_range_allowed(uint64_t addr, uint64_t len)
 #define PT_INDEX(x)   (((x) >> 12) & 0x1FF)
 
 void init_paging(void);
+
+void paging_cpu_init(void);
+
+int paging_map_kernel_range(uint64_t start, uint64_t size, uint64_t flags);
+
+int paging_fault_sync(uint64_t cr3, uint64_t virt_addr);
 void *map_mmio_virt(uint64_t phys_addr);
 void *map_mmio_wc_virt(uint64_t phys_addr);
 
@@ -96,7 +113,6 @@ static inline int paging_space_active_on_any_cpu(uint64_t cr3)
 
 uint64_t paging_count_user_pages(uint64_t cr3, uint64_t *priv_out,
                                  uint64_t *ext_out);
-int paging_set_user_access(uint64_t cr3, uint64_t start, uint64_t size, int enable_user);
 int paging_protect_user_range(uint64_t cr3, uint64_t start, uint64_t size,
                               uint64_t flags);
 int paging_unmap_range(uint64_t cr3, uint64_t start, uint64_t size);
@@ -121,8 +137,6 @@ int paging_map_user_range_alloc(uint64_t cr3,
                                 uint64_t start,
                                 uint64_t size,
                                 uint64_t flags);
-void paging_swap_set_enabled(int enable);
-int paging_swap_reclaim_one_page(void);
 int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr);
 void *pmm_alloc_pages(size_t num_pages);
 void pmm_free_pages(void *virt, size_t num_pages);

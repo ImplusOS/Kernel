@@ -1,5 +1,7 @@
 BITS 64
 
+%include "Arch/x86_64/cpu/Entry.inc"
+
 global load_idt
 global isr_default
 global isr_irq0
@@ -35,8 +37,6 @@ extern smp_tlb_shootdown_handler
 extern process_preempt_from_user_irq
 extern cpu_exception_handler
 extern resched_ipi_handler
-
-SECTION .text
 
 %macro SAVE_REGS 0
     push rax
@@ -74,35 +74,120 @@ SECTION .text
     pop rax
 %endmacro
 
-%macro SWAPGS_IF_USER_ENTER 1
+; First thing in every handler that can interrupt user mode. %1 is the offset of
+; the saved CS: 8 without an error code, 16 with one, 24 with a vector as well.
+; From user mode with isolation on, the frame arrives on the per-CPU entry stack
+; under the user page tables; it is copied to the thread's kernel stack, where
+; TSS.rsp0 puts it directly when isolation is off.
+%macro ENTER 1
+    cld
     test qword [rsp + %1], 3
-    jz %%skip_swapgs_enter
+    jz %%done
     swapgs
-%%skip_swapgs_enter:
+    cmp qword [rel g_kpti_user_bits], 0
+    je %%done
+    push rax
+    mov rax, cr3
+    and rax, CR3_KERNEL_MASK
+    or  rax, [rel g_kpti_noflush]
+    mov cr3, rax
+    mov rax, rsp
+    mov rsp, [gs:PERCPU_KERNEL_RSP]
+%assign %%i (%1 / 8 + 4)
+%rep (%1 / 8 + 4)
+    push qword [rax + 8 * %%i]
+%assign %%i %%i - 1
+%endrep
+    mov rax, [rax]
+%%done:
 %endmacro
 
-%macro SWAPGS_IF_USER_EXIT 1
-    test qword [rsp + %1], 3
-    jz %%skip_swapgs_exit
+; NMI, double fault and machine check never return. They can hit anywhere, also
+; between a CR3 load and its swapgs, so neither GS nor CR3 can be told from the
+; saved CS. The handlers get one large stack; a second CPU that dies meanwhile
+; just stops.
+%macro FATAL_ENTER 0
+    cli
+    cld
+    mov r8, rdx
+    mov ecx, 0xC0000101
+    rdmsr
+    test edx, edx
+    js %%gs_ok
     swapgs
-%%skip_swapgs_exit:
+%%gs_ok:
+    mov rdx, r8
+    cmp qword [rel g_kpti_user_bits], 0
+    je %%cr3_ok
+    mov rax, cr3
+    and rax, CR3_KERNEL_MASK
+    mov cr3, rax
+%%cr3_ok:
 %endmacro
 
-SECTION .text
+%macro FATAL_STACK 0
+    mov eax, 1
+    xchg eax, [rel fatal_stack_busy]
+    test eax, eax
+    jnz fatal_stop
+    lea rsp, [rel fatal_stack_top]
+%endmacro
+
+SECTION .entry.text progbits alloc exec nowrite align=16
+
+; Common way out for a frame at rsp: rip, cs, rflags, rsp, ss.
+global iret_exit
+iret_exit:
+    cli
+    test qword [rsp + 8], 3
+    jz .iret
+
+    ; iretq to a non-canonical rip faults in ring 0. No such address is
+    ; mappable, so send the thread to 0 and let it fault in user mode.
+    push rax
+    mov rax, [rsp + 8]
+    shr rax, 47
+    jz .rip_ok
+    mov qword [rsp + 8], 0
+.rip_ok:
+    pop rax
+
+    cmp qword [rel g_kpti_user_bits], 0
+    je .swapgs
+    mov [gs:PERCPU_SCRATCH], rax
+    mov rax, [gs:PERCPU_ENTRY_RSP]
+    pop qword [rax - 40]
+    pop qword [rax - 32]
+    pop qword [rax - 24]
+    pop qword [rax - 16]
+    pop qword [rax - 8]
+    lea rsp, [rax - 40]
+    mov rax, cr3
+    or  rax, [rel g_kpti_user_bits]
+    cmp qword [gs:PERCPU_USER_FLUSH], 0
+    mov qword [gs:PERCPU_USER_FLUSH], 0
+    jne .load_user_cr3
+    or  rax, [rel g_kpti_noflush]
+.load_user_cr3:
+    mov cr3, rax
+    mov rax, [gs:PERCPU_SCRATCH]
+.swapgs:
+    swapgs
+.iret:
+    iretq
 
 isr_default:
-    SWAPGS_IF_USER_ENTER 8
+    ENTER 8
     SAVE_REGS
 
     mov al, 0x20
     out 0x20, al
 
     RESTORE_REGS
-    SWAPGS_IF_USER_EXIT 8
-    iretq
+    jmp iret_exit
 
 isr_irq0:
-    SWAPGS_IF_USER_ENTER 8
+    ENTER 8
     SAVE_REGS
 
     mov rdi, 32
@@ -115,27 +200,28 @@ isr_irq0:
 .irq0_no_preempt:
 
     RESTORE_REGS
-    SWAPGS_IF_USER_EXIT 8
-    iretq
-
-%macro DRIVER_ISR 1
-isr_driver_%1:
-    SWAPGS_IF_USER_ENTER 8
-    SAVE_REGS
-
-    mov rdi, %1
-    call irq_handler
-
-    RESTORE_REGS
-    SWAPGS_IF_USER_EXIT 8
-    iretq
-%endmacro
+    jmp iret_exit
 
 %assign driver_vector 64
 %rep 64
-    DRIVER_ISR driver_vector
+isr_driver_%+driver_vector:
+    push qword driver_vector
+    jmp isr_driver_common
 %assign driver_vector driver_vector + 1
 %endrep
+
+isr_driver_common:
+    ENTER 16
+    SAVE_REGS
+
+    mov rdi, [rsp + 15 * 8]
+    sub rsp, 8
+    call irq_handler
+    add rsp, 8
+
+    RESTORE_REGS
+    add rsp, 8
+    jmp iret_exit
 
 %macro EXC_NOERR 1
 isr_exc_%1:
@@ -165,8 +251,7 @@ EXC_ERR 17
 EXC_NOERR 19
 
 isr_exc_common:
-
-    SWAPGS_IF_USER_ENTER 24
+    ENTER 24
     SAVE_REGS
 
     mov rdi, rsp
@@ -174,12 +259,11 @@ isr_exc_common:
     lea rdx, [rsp + 16 * 8]
     call cpu_exception_handler
     RESTORE_REGS
-    SWAPGS_IF_USER_EXIT 24
     add rsp, 16
-    iretq
+    jmp iret_exit
 
 isr_resched:
-    SWAPGS_IF_USER_ENTER 8
+    ENTER 8
     SAVE_REGS
     call resched_ipi_handler
     test qword [rsp + 16 * 8], 3
@@ -188,22 +272,20 @@ isr_resched:
     call process_preempt_from_user_irq
 .resched_kernel:
     RESTORE_REGS
-    SWAPGS_IF_USER_EXIT 8
-    iretq
+    jmp iret_exit
 
 isr_tlb_shootdown:
-    SWAPGS_IF_USER_ENTER 8
+    ENTER 8
     SAVE_REGS
 
     call smp_tlb_shootdown_handler
 
     RESTORE_REGS
-    SWAPGS_IF_USER_EXIT 8
-    iretq
+    jmp iret_exit
 
 isr_page_fault:
     cli
-    SWAPGS_IF_USER_ENTER 16
+    ENTER 16
     SAVE_REGS
     sub rsp, 8
 
@@ -228,39 +310,30 @@ isr_page_fault:
 .pf_resume:
     RESTORE_REGS
     add rsp, 8
-    SWAPGS_IF_USER_EXIT 8
-    iretq
+    jmp iret_exit
 
 isr_double_fault:
-    cli
-    SWAPGS_IF_USER_ENTER 16
+    FATAL_ENTER
     mov rdi, [rsp]
     mov rsi, [rsp + 8]
     mov rdx, rsp
     mov rcx, rbp
-    and rsp, ~0xF
+    FATAL_STACK
     call double_fault_handler
-.df_hang:
-    sti
-    hlt
-    jmp .df_hang
+    jmp fatal_stop
 
 isr_nmi:
-    cli
-    SWAPGS_IF_USER_ENTER 8
+    FATAL_ENTER
     mov rdi, [rsp]
     mov rsi, rsp
     mov rdx, rbp
-    and rsp, ~0xF
+    FATAL_STACK
     call nmi_handler
-.nmi_hang:
-    sti
-    hlt
-    jmp .nmi_hang
+    jmp fatal_stop
 
 isr_general_protection:
     cli
-    SWAPGS_IF_USER_ENTER 16
+    ENTER 16
     SAVE_REGS
     sub rsp, 8
 
@@ -275,22 +348,30 @@ isr_general_protection:
     add rsp, 8
     RESTORE_REGS
     add rsp, 8
-    SWAPGS_IF_USER_EXIT 8
-    iretq
+    jmp iret_exit
 
 isr_machine_check:
-    cli
-    SWAPGS_IF_USER_ENTER 8
+    FATAL_ENTER
     mov rdi, [rsp]
     mov rsi, rsp
     mov rdx, rbp
-    and rsp, ~0xF
+    FATAL_STACK
     call machine_check_handler
-.mce_hang:
-    sti
-    hlt
-    jmp .mce_hang
 
+fatal_stop:
+    cli
+    hlt
+    jmp fatal_stop
+
+SECTION .bss
+align 16
+fatal_stack:
+    resb 64 * 1024
+fatal_stack_top:
+fatal_stack_busy:
+    resd 1
+
+SECTION .text
 load_idt:
     lidt [rdi]
     ret

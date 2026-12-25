@@ -684,10 +684,27 @@ int vmx_vcpu_add_mem_slot(vmx_vcpu_t *vcpu, const kvm_userspace_memory_region_t 
     slot->memory_size = region->memory_size;
     slot->host_virt_addr = region->userspace_addr;
 
+    if (region->memory_size == 0 ||
+        ((region->memory_size | region->userspace_addr |
+          region->guest_phys_addr) & 0xFFFu) != 0 ||
+        region->memory_size > (1ULL << 40) ||
+        region->guest_phys_addr > (1ULL << 47)) {
+        return -1;
+    }
+
+    /* The guest gets full access to these frames, so each has to be a private,
+       writable page of the caller. ept_map_page() takes a reference that lasts
+       until the EPT goes away. */
     uint64_t cr3 = paging_get_active_cr3();
     uint64_t offset = 0;
     while (offset < region->memory_size) {
         uint64_t uva = region->userspace_addr + offset;
+        if (!paging_is_user_range_mapped(cr3, uva, 4096) ||
+            paging_user_range_break_cow(cr3, uva, 4096) < 0 ||
+            !paging_user_range_is_writable(cr3, uva, 4096) ||
+            (paging_debug_leaf_pte(cr3, uva) & PAGE_EXTERNAL) != 0) {
+            return -1;
+        }
         uint64_t hpa = paging_virt_to_phys(cr3, uva);
         if (hpa == 0) {
             return -1;
@@ -715,17 +732,20 @@ int vmx_vcpu_run(vmx_vcpu_t *vcpu)
 
     if (vcpu->launched && vcpu->run->exit_reason == KVM_EXIT_IO &&
         vcpu->run->io.direction == 1) {
+        /* The run page is writable by user mode: read a length once, bound it. */
         uint64_t val = 0;
-        memcpy(&val, vcpu->run->io_data, vcpu->run->io.size);
-        uint64_t mask = (vcpu->run->io.size >= 4) ? 0xFFFFFFFFULL :
-                        ((1ULL << (vcpu->run->io.size * 8)) - 1);
+        uint32_t size = *(volatile __typeof__(vcpu->run->io.size) *)&vcpu->run->io.size;
+        if (size > 4u) size = 4u;
+        memcpy(&val, vcpu->run->io_data, size);
+        uint64_t mask = (size >= 4u) ? 0xFFFFFFFFULL : ((1ULL << (size * 8u)) - 1);
         vcpu->guest_regs.rax = (vcpu->guest_regs.rax & ~mask) | (val & mask);
     }
 
     if (vcpu->launched && vcpu->run->exit_reason == KVM_EXIT_MMIO &&
         !vcpu->run->mmio.is_write) {
         uint64_t val = 0;
-        memcpy(&val, vcpu->run->mmio.data, vcpu->run->mmio.len);
+        uint32_t len = *(volatile __typeof__(vcpu->run->mmio.len) *)&vcpu->run->mmio.len;
+        memcpy(&val, vcpu->run->mmio.data, len > 8u ? 8u : len);
         vcpu->guest_regs.rax = val;
     }
 
@@ -810,7 +830,12 @@ static int vmx_handle_exit(vmx_vcpu_t *vcpu)
 
         uint32_t xcr = (uint32_t)vcpu->guest_regs.rcx;
         uint64_t val = (vcpu->guest_regs.rdx << 32) | (vcpu->guest_regs.rax & 0xFFFFFFFF);
-        if (xcr == 0) {
+        /* xsetbv runs on the host: a value the CPU rejects would fault here. */
+        uint32_t supported = 0;
+        hal_cpu_get_id(0xDu, 0, &supported, NULL, NULL, NULL);
+        if (xcr == 0 && (hal_cpu_read_cr(4) & (1ULL << 18)) != 0 &&
+            (val & ~(uint64_t)(supported & 0x7u)) == 0 && (val & 1u) != 0 &&
+            (val & 6u) != 4u) {
             __asm__ volatile("xsetbv" :: "c"(xcr),
                              "a"((uint32_t)val),
                              "d"((uint32_t)(val >> 32)));

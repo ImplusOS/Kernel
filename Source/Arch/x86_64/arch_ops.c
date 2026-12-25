@@ -30,14 +30,16 @@ static void x86_64_disable_interrupts(void)
 
 static void x86_64_enter_user_mode(uint64_t saved_rsp, uint64_t user_rsp, uint64_t address_space)
 {
+    hal_cpu_disable_interrupts();
+    if (hal_cpu_read_cr(3) != address_space) {
+        hal_cpu_write_cr(3, address_space);
+    }
     __asm__ volatile(
-        "mov %[cr3], %%cr3 \n\t"
         "mov %[frame], %%rsp \n\t"
         "jmp syscall_enter_user_from_frame"
         :
         : [frame] "D"(saved_rsp),
-          [usrsp] "S"(user_rsp),
-          [cr3] "a"(address_space)
+          [usrsp] "S"(user_rsp)
         : "memory"
     );
     __builtin_unreachable();
