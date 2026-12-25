@@ -521,32 +521,6 @@ static module_state_t *driver_module_find_state(const char *name)
     return NULL;
 }
 
-static bool driver_module_has_loaded_dependents(const char *name)
-{
-    for (uint32_t i = 0; i < g_module_count; ++i) {
-        const module_state_t *state = &g_modules[i];
-        if (state->present == 0u ||
-            driver_manager_get_by_module_name(state->name) == NULL) {
-            continue;
-        }
-
-        if (state->descriptor == NULL) {
-            continue;
-        }
-        for (uint32_t dep_index = 0; dep_index < DRIVER_MAX_DEPS; ++dep_index) {
-            const char *dependency = state->descriptor->deps[dep_index];
-            if (dependency == NULL) {
-                break;
-            }
-            if (strcasecmp(dependency, name) == 0) {
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
 bool driver_module_manager_register_from_memory(const char *name, const void *data, uint32_t size)
 {
     if (name == NULL || name[0] == '\0' || data == NULL || size == 0u) {
@@ -778,7 +752,10 @@ static bool driver_module_activate(module_state_t *state)
     state->activating = 1u;
     for (uint32_t i = 0u;
          i < DRIVER_MAX_DEPS && descriptor->deps[i] != NULL; ++i) {
-        if (!driver_module_manager_reload_by_name(descriptor->deps[i])) {
+        module_state_t *dependency = driver_module_find_state(descriptor->deps[i]);
+        if (dependency == NULL ||
+            (driver_manager_get_by_module_name(dependency->name) == NULL &&
+             !driver_module_activate(dependency))) {
             state->activating = 0u;
             return false;
         }
@@ -874,52 +851,6 @@ bool driver_module_init_deferred(void)
 
     g_deferred_init_done = 1u;
     return all_ok;
-}
-
-bool driver_module_manager_unload_by_name(const char *name)
-{
-    module_state_t *state = driver_module_find_state(name);
-    if (state == NULL) {
-        return false;
-    }
-
-    if (state->loaded == 0u) {
-        return driver_manager_detach(name);
-    }
-
-    if (driver_module_has_loaded_dependents(name)) {
-        return false;
-    }
-
-    (void)driver_manager_detach(name);
-
-    if (state->descriptor != NULL && state->descriptor->shutdown != NULL) {
-        state->descriptor->shutdown();
-    }
-    if (state->load_base != NULL && state->load_page_count != 0u) {
-        elf_loader_free_module_image(state->load_base, state->load_page_count);
-    }
-
-    state->loaded = 0u;
-    state->activating = 0u;
-    state->entry = 0u;
-    state->vtable = NULL;
-    state->descriptor = NULL;
-    state->load_base = NULL;
-    state->load_page_count = 0u;
-    return true;
-}
-
-bool driver_module_manager_reload_by_name(const char *name)
-{
-    module_state_t *state = driver_module_find_state(name);
-    if (state == NULL) {
-        return false;
-    }
-    if (driver_manager_get_by_module_name(name) != NULL) {
-        return true;
-    }
-    return driver_module_activate(state);
 }
 
 uint32_t driver_module_manager_count(void)

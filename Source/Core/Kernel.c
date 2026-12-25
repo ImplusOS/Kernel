@@ -300,14 +300,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     boot_profile_end("smp", phase_ns);
 
     {
-
-        const arch_ops_t *ops = arch_ops_get();
-        if (ops && ops->virtualization_init) {
-            (void)ops->virtualization_init();
-        }
-    }
-
-    {
         const arch_ops_t *ops = arch_ops_get();
         if (ops && ops->enable_interrupts) {
             ops->enable_interrupts();

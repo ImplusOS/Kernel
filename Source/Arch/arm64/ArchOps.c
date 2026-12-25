@@ -18,11 +18,6 @@ static void arm64_enter_user_mode(uint64_t saved_rsp, uint64_t user_rsp, uint64_
     __builtin_unreachable();
 }
 
-static int arm64_virtualization_init(void)
-{
-    return -1;
-}
-
 extern const timer_hal_t generic_timer_hal;
 
 static const timer_hal_t *arm64_get_timer_hal(void)
@@ -38,7 +33,6 @@ static const arch_ops_t g_arm64_arch_ops = {
     .irq_save_disable = arm64_irq_save_disable,
     .irq_restore = arm64_irq_restore,
     .enter_user_mode = arm64_enter_user_mode,
-    .virtualization_init = arm64_virtualization_init,
     .get_timer_hal = arm64_get_timer_hal,
     .reserve_user_windows = arm64_reserve_user_windows,
     .user_windows_after_pci = arm64_user_windows_after_pci,

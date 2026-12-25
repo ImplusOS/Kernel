@@ -3,7 +3,6 @@
 #include "CPU/GDT.h"
 #include "CPU/IDT.h"
 #include "Core/Sync/Spinlock.h"
-#include "Virt/VMX.h"
 #include "MMU/UserWindows.h"
 
 #include "Interfaces/HAL_CPU.h"
@@ -45,12 +44,6 @@ static void x86_64_enter_user_mode(uint64_t saved_rsp, uint64_t user_rsp, uint64
     __builtin_unreachable();
 }
 
-static int x86_64_virtualization_init(void)
-{
-    vmx_init();
-    return 0;
-}
-
 extern const timer_hal_t lapic_timer_hal;
 
 static const timer_hal_t *x86_64_get_timer_hal(void)
@@ -66,7 +59,6 @@ static const arch_ops_t g_x86_64_arch_ops = {
     .irq_save_disable = irq_save_disable,
     .irq_restore = irq_restore,
     .enter_user_mode = x86_64_enter_user_mode,
-    .virtualization_init = x86_64_virtualization_init,
     .get_timer_hal = x86_64_get_timer_hal,
     .reserve_user_windows = x86_64_reserve_user_windows,
 };

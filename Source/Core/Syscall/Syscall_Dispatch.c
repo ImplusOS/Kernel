@@ -685,7 +685,6 @@ static process_capability_mask_t syscall_required_capability(uint64_t syscall_nu
         case SYSCALL_SLEEP:
         case SYSCALL_NANOSLEEP:
         case SYSCALL_GET_UPTIME_MS:
-        case SYSCALL_GETCWD:
         case SYSCALL_GET_PROC_COUNT:
         case SYSCALL_GET_PROC_INFO:
         case SYSCALL_GET_PROC_PERF_INFO:
@@ -2640,28 +2639,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_UNIX_CLOSE: {
             extern int64_t unix_socket_close(int32_t);
             set_syscall_result(saved_rsp, (uint64_t)unix_socket_close((int32_t)arg1));
-            break;
-        }
-
-        case SYSCALL_KVM_OPEN: {
-            extern int64_t kvm_client_open(void);
-            set_syscall_result(saved_rsp, (uint64_t)kvm_client_open());
-            break;
-        }
-        case SYSCALL_KVM_IOCTL: {
-            extern int64_t kvm_client_ioctl(int32_t, uint64_t, uint64_t);
-            set_syscall_result(saved_rsp, (uint64_t)kvm_client_ioctl((int32_t)arg1, arg2, arg3));
-            break;
-        }
-        case SYSCALL_KVM_CLOSE: {
-            extern int64_t kvm_client_close(int32_t);
-            set_syscall_result(saved_rsp, (uint64_t)kvm_client_close((int32_t)arg1));
-            break;
-        }
-        case SYSCALL_KVM_MMAP: {
-            extern void *kvm_client_mmap(int32_t, uint64_t, uint64_t);
-            void *p = kvm_client_mmap((int32_t)arg1, arg2, arg3);
-            set_syscall_result(saved_rsp, (uint64_t)(uintptr_t)p);
             break;
         }
 

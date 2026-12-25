@@ -36,28 +36,6 @@ const driver_display_t *driver_manager_get_display_driver(const char *module_nam
 const driver_nic_t *driver_manager_get_nic_driver(void);
 const driver_serial_t *driver_manager_get_serial_driver(void);
 
-bool driver_manager_unload_module(const char *module_name);
-bool driver_manager_reload_module(const char *module_name);
-
-bool driver_manager_fs_init(void);
-bool driver_manager_fs_find_file(const char *path, vfs_file_t *file);
-bool driver_manager_fs_read_file(vfs_file_t *file, uint8_t *buffer);
-bool driver_manager_fs_write_file(vfs_file_t *file, const uint8_t *buffer);
-bool driver_manager_fs_read_at(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size);
-bool driver_manager_fs_write_at(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint32_t size);
-bool driver_manager_fs_truncate(vfs_file_t *file, uint32_t new_size);
-uint32_t driver_manager_fs_get_file_size(vfs_file_t *file);
-bool driver_manager_fs_close_file(vfs_file_t *file);
-void driver_manager_fs_list_root_files(void);
-bool driver_manager_fs_creat(const char *path);
-bool driver_manager_fs_mkdir(const char *path);
-int32_t driver_manager_fs_opendir(const char *path);
-int32_t driver_manager_fs_readdir(int32_t dir_handle, vfs_dirent_t *out_entry);
-int32_t driver_manager_fs_closedir(int32_t dir_handle);
-bool driver_manager_fs_unlink(const char *path);
-void driver_manager_fs_set_case_sensitive_lookup(bool enabled);
-bool driver_manager_fs_get_case_sensitive_lookup(void);
-
 bool driver_manager_display_init(void);
 bool driver_manager_display_is_ready(void);
 uint32_t driver_manager_display_width(void);

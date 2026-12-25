@@ -43,7 +43,6 @@
 #include <stdint.h>
 #include "Core/DRM/DRM_Kms.h"
 #include "Core/DRM/DRM_Client.h"
-#include "Core/KVM/KVM_Client.h"
 #include "Core/TTY/Pty.h"
 
 #define PROCESS_RFLAGS_DEFAULT 0x202ULL
@@ -5597,7 +5596,6 @@ int32_t process_execve(const char *path, const char *const *argv,
     irq_restore(irq_flags);
     drm_kms_notify_process_exit(proc_pid);
     drm_client_notify_process_exit(proc_pid);
-    kvm_client_notify_process_exit(proc_pid);
 
     int old_space_deferred = 0;
     if (exec_siblings) {
@@ -6151,7 +6149,6 @@ static void process_teardown(int32_t pid_to_exit)
     linux_sysv_shm_cleanup_process(pid_to_exit);
     drm_kms_notify_process_exit(pid_to_exit);
     drm_client_notify_process_exit(pid_to_exit);
-    kvm_client_notify_process_exit(pid_to_exit);
     filemap_release_pid(pid_to_exit);
 
     pty_forget_process(pid_to_exit);

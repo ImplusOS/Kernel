@@ -72,7 +72,6 @@
 #define SYSCALL_FILE_PIPE         115
 #define SYSCALL_FILE_DUP          116
 #define SYSCALL_FILE_DUP2         117
-#define SYSCALL_GETCWD            118
 #define SYSCALL_GET_UPTIME_MS     119
 #define SYSCALL_NANOSLEEP         120
 #define SYSCALL_GET_PROC_COUNT    121
@@ -234,11 +233,6 @@
 #define SYSCALL_NET_SET_IPV4           283
 
 #define SYSCALL_UDP_SEND_FROM          284
-
-#define SYSCALL_KVM_OPEN          240
-#define SYSCALL_KVM_IOCTL         241
-#define SYSCALL_KVM_CLOSE         242
-#define SYSCALL_KVM_MMAP          243
 
 #define SYSCALL_SOCKET_CREATE     130
 #define SYSCALL_SOCKET_CONNECT    131
