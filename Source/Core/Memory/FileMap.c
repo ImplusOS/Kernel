@@ -1,14 +1,14 @@
 #include "FileMap.h"
 
-#include "Core/syscall/Syscall_File.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/Syscall/Syscall_File.h"
+#include "Core/Sync/Spinlock.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "mmu/Paging_Main.h"
-#include "interfaces/hal_cpu.h"
-#include "Core/process/ProcessManager.h"
-#include "Debug/serial/Serial.h"
-#include "Core/timer/Timer.h"
-#include "Core/vfs/VFS.h"
+#include "MMU/Paging_Main.h"
+#include "Interfaces/hal_cpu.h"
+#include "Core/Process/ProcessManager.h"
+#include "Debug/Serial/Serial.h"
+#include "Core/Timer/Timer.h"
+#include "Core/VFS/VFS.h"
 
 #include <stddef.h>
 #include <string.h>

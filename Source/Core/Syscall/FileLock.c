@@ -1,6 +1,6 @@
 #include "FileLock.h"
 
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 
 #include <stdbool.h>
 #include <stddef.h>

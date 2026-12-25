@@ -1,8 +1,8 @@
 #include "IO_Stats.h"
 
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/timer/Timer.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
 
 #include <stddef.h>
 #include <string.h>

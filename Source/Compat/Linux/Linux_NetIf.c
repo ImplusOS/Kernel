@@ -4,12 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "Core/process/ProcessManager.h"
-#include "Core/usercopy/Usercopy.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Usercopy/Usercopy.h"
 #include "IPC/UnixSocket.h"
-#include "Network/ethernet/Ethernet.h"
+#include "Network/Ethernet/Ethernet.h"
 #include "Network/ipv4.h"
-#include "Network/tcp/TCP.h"
+#include "Network/TCP/TCP.h"
 
 #define LX_EFAULT          (-14)
 #define LX_ENODEV          (-19)

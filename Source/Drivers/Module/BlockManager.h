@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DriverBinary.h"
-#include "kernel/boot_info.h"
+#include "Kernel/boot_info.h"
 
 #include <stdbool.h>
 #include <stdint.h>

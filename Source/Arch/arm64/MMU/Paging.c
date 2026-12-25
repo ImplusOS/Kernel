@@ -2,19 +2,19 @@
 
 #include <string.h>
 
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 #include "MemoryManagement/Memory_Main.h"
 #include "MemoryManagement/KernelImage.h"
-#include "Arch/arm64/mmu/BootMMU.h"
-#include "Arch/arm64/cpu/EntryData.h"
-#include "Arch/arm64/cpu/Exception.h"
-#include "Debug/serial/Serial.h"
-#include "Arch/arm64/smp/SMP_Main.h"
-#include "interfaces/hal_cpu.h"
-#include "interfaces/mmu_ops.h"
-#include "kernel/config.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/memory/FileMap.h"
+#include "Arch/arm64/MMU/BootMMU.h"
+#include "Arch/arm64/CPU/EntryData.h"
+#include "Arch/arm64/CPU/Exception.h"
+#include "Debug/Serial/Serial.h"
+#include "Arch/arm64/SMP/SMP_Main.h"
+#include "Interfaces/hal_cpu.h"
+#include "Interfaces/mmu_ops.h"
+#include "Kernel/config.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Memory/FileMap.h"
 
 #define ARM64_DESC_VALID            (1ULL << 0)
 #define ARM64_DESC_TABLE_OR_PAGE    (1ULL << 1)

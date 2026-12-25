@@ -1,8 +1,8 @@
 #include "Syscall_Main.h"
 #include "Syscall_VM.h"
-#include "mmu/Paging_Main.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/usercopy/Usercopy.h"
+#include "MMU/Paging_Main.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Usercopy/Usercopy.h"
 
 #include <stddef.h>
 #include <stdint.h>

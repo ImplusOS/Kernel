@@ -1,7 +1,7 @@
 #pragma once
 
-#include "kernel/system_info.h"
-#include "kernel/status.h"
+#include "Kernel/system_info.h"
+#include "Kernel/status.h"
 
 os_status_t sysinfo_get_cpu_info(system_cpu_info_t *out_info);
 os_status_t sysinfo_get_memory_info(system_memory_info_t *out_info);

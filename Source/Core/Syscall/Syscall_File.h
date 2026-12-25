@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include "Core/vfs/VFS.h"
+#include "Core/VFS/VFS.h"
 
 void syscall_file_init(void);
 int32_t syscall_file_open(const char *path, uint64_t flags);

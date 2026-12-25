@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include "kernel/interfaces/fs_module_ops.h"
+#include "Kernel/Interfaces/fs_module_ops.h"
 
 #define UDF_SECTOR_SIZE        2048u
 #define UDF_NAME_MAX           256u

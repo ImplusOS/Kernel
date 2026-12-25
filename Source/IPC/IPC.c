@@ -1,9 +1,9 @@
 #include "IPC_Main.h"
-#include "Core/process/ProcessManager.h"
+#include "Core/Process/ProcessManager.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 #include "IPC/PnP_Notifications.h"
-#include "kernel/config.h"
+#include "Kernel/config.h"
 #include <string.h>
 
 #define MAX_PROCESSES OS_CONFIG_PROCESS_MAX_COUNT

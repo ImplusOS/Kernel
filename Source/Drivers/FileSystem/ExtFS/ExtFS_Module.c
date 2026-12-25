@@ -2,7 +2,7 @@
 #include "ExtFS_Ops.h"
 
 #include "Drivers/Module/DriverBinary.h"
-#include "kernel/interfaces/fs_module_ops.h"
+#include "Kernel/Interfaces/fs_module_ops.h"
 
 static const driver_binary_t *g_api;
 

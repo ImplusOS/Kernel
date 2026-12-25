@@ -6,14 +6,14 @@
 #include "DisplayManager.h"
 #include "InputManager.h"
 #include "NicManager.h"
-#include "kernel/boot_info.h"
+#include "Kernel/boot_info.h"
 #include "DriverModule.h"
-#include "Debug/serial/Serial.h"
+#include "Debug/Serial/Serial.h"
 #include "Drivers/Module/Display_Main.h"
-#include "Core/vfs/VFS.h"
+#include "Core/VFS/VFS.h"
 #include "Drivers/Module/NIC.h"
 #include "IPC/PnP_Notifications.h"
-#include "Core/syscall/Syscall_Clock.h"
+#include "Core/Syscall/Syscall_Clock.h"
 
 #include <stddef.h>
 #include <string.h>

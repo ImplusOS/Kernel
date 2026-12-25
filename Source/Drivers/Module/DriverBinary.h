@@ -4,9 +4,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "kernel/interfaces/device.h"
-#include "kernel/pnp.h"
-#include "kernel/interfaces/vfs_file.h"
+#include "Kernel/Interfaces/device.h"
+#include "Kernel/pnp.h"
+#include "Kernel/Interfaces/vfs_file.h"
 
 #define DRIVER_API_VERSION_MAJOR 2u
 #define DRIVER_API_VERSION_MINOR 8u

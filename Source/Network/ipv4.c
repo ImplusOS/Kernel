@@ -5,10 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "Network/arp/ARP.h"
-#include "Network/ethernet/Ethernet.h"
+#include "Network/ARP/ARP.h"
+#include "Network/Ethernet/Ethernet.h"
 #include "network_utils.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 
 #define IPV4_HEADER_BYTES_MIN 20u
 #define IPV4_VERSION 4u

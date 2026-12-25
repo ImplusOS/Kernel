@@ -4,7 +4,7 @@
 #include <string.h>
 #include <math.h>
 #include <stddef.h>
-#include "Debug/serial/Serial.h"
+#include "Debug/Serial/Serial.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC

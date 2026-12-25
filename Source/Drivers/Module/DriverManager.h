@@ -3,9 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "kernel/interfaces/device.h"
+#include "Kernel/Interfaces/device.h"
 #include "DriverBinary.h"
-#include "Core/vfs/VFS.h"
+#include "Core/VFS/VFS.h"
 #include "Drivers/Module/PCI_Main.h"
 
 typedef device_type_t driver_manager_kind_t;

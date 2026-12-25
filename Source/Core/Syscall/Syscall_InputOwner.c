@@ -1,6 +1,6 @@
 #include "Syscall_InputOwner.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
 
 static spinlock_t g_input_owner_lock;
 static int32_t g_input_owner_pid = -1;

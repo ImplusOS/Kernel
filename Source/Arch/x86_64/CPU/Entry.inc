@@ -1,6 +1,6 @@
 ; Shared by IDT.asm and Syscall_Entry.asm.
 
-; Offsets into syscall_cpu_state_t (Core/syscall/Syscall_Init.c).
+; Offsets into syscall_cpu_state_t (Core/Syscall/Syscall_Init.c).
 %define PERCPU_USER_RSP      0
 %define PERCPU_KERNEL_RSP    8
 %define PERCPU_FULL_RESTORE  16

@@ -4,10 +4,10 @@
 #include <stddef.h>
 
 #include "Compat/Linux/Linux_CompatCore.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/syscall/Syscall_Main.h"
-#include "Core/usercopy/Usercopy.h"
-#include "mmu/Paging_Main.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Syscall/Syscall_Main.h"
+#include "Core/Usercopy/Usercopy.h"
+#include "MMU/Paging_Main.h"
 
 #define LX_EPERM      (-1)
 #define LX_ENOENT     (-2)

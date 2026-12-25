@@ -1,15 +1,15 @@
 #include "Syscall_Socket.h"
 
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
 #include "Network/ipv4.h"
 #include "Network/network_main.h"
-#include "Network/tcp/TCP.h"
-#include "Network/udp/UDP.h"
-#include "Core/timer/Timer.h"
-#include "Debug/serial/Serial.h"
-#include "kernel/config.h"
-#include "kernel/status.h"
+#include "Network/TCP/TCP.h"
+#include "Network/UDP/UDP.h"
+#include "Core/Timer/Timer.h"
+#include "Debug/Serial/Serial.h"
+#include "Kernel/config.h"
+#include "Kernel/status.h"
 
 #include <stddef.h>
 #include <stdio.h>

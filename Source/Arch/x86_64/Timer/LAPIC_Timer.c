@@ -1,16 +1,16 @@
-#include "Core/sync/Spinlock.h"
-#include "interfaces/timer_hal.h"
+#include "Core/Sync/Spinlock.h"
+#include "Interfaces/timer_hal.h"
 #include <stdint.h>
 #include <stddef.h>
 
-#include "cpu/IDT_Main.h"
-#include "Platform/io/IO_Main.h"
-#include "Platform/interrupt/LAPIC.h"
-#include "Platform/interrupt/Interrupts.h"
-#include "Arch/x86_64/smp/SMP_Main.h"
-#include "interfaces/hal_cpu.h"
-#include "Platform/timer/HPET.h"
-#include "Core/timer/Timer.h"
+#include "CPU/IDT_Main.h"
+#include "Platform/IO/IO_Main.h"
+#include "Platform/Interrupt/LAPIC.h"
+#include "Platform/Interrupt/Interrupts.h"
+#include "Arch/x86_64/SMP/SMP_Main.h"
+#include "Interfaces/hal_cpu.h"
+#include "Platform/Timer/HPET.h"
+#include "Core/Timer/Timer.h"
 
 #define PIT_CHANNEL0_DATA 0x40
 #define PIT_COMMAND       0x43

@@ -1,6 +1,6 @@
-#include "interfaces/uart_hal.h"
+#include "Interfaces/uart_hal.h"
 
-#include "interfaces/mmio.h"
+#include "Interfaces/mmio.h"
 
 #include <stdint.h>
 

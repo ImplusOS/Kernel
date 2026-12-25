@@ -1,8 +1,8 @@
 #include "Evdev_Client.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/timer/Timer.h"
-#include "Core/usercopy/Usercopy.h"
-#include "Core/syscall/Poll_Wait.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
+#include "Core/Usercopy/Usercopy.h"
+#include "Core/Syscall/Poll_Wait.h"
 #include <stddef.h>
 #include <string.h>
 

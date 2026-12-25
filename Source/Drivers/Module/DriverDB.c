@@ -1,5 +1,5 @@
 #include "DriverDB.h"
-#include "Core/vfs/VFS.h"
+#include "Core/VFS/VFS.h"
 
 #include <stddef.h>
 #include <string.h>

@@ -1,4 +1,4 @@
-#include "Arch/arm64/mmu/BootMMU.h"
+#include "Arch/arm64/MMU/BootMMU.h"
 
 /*
  * First code of the kernel: x0 = BOOT_INFO *, EL1, a usable stack, and the MMU

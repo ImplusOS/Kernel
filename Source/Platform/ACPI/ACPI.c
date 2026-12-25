@@ -1,8 +1,8 @@
 #include "ACPI.h"
 
 #include <string.h>
-#include "mmu/Paging_Main.h"
-#include "Debug/serial/Serial.h"
+#include "MMU/Paging_Main.h"
+#include "Debug/Serial/Serial.h"
 #include "Drivers/Module/DriverManager.h"
 #include "../../../../BootManager/Source/Bgrt.h"
 
@@ -156,10 +156,10 @@ typedef struct {
 static acpi_info_t g_info;
 static int g_ready = 0;
 
-#include "Platform/io/IO_Main.h"
+#include "Platform/IO/IO_Main.h"
 
 #if defined(__aarch64__)
-#include "Arch/arm64/smp/PSCI.h"
+#include "Arch/arm64/SMP/PSCI.h"
 #endif
 
 void acpi_reboot(void)

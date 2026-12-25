@@ -1,5 +1,5 @@
 #include "LoadBar.h"
-#include "kernel/boot_info.h"
+#include "Kernel/boot_info.h"
 #include <stdint.h>
 #include <stdbool.h>
 

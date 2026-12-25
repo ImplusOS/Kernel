@@ -4,18 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "Core/process/ProcessManager.h"
-#include "Core/process/ProcessScheduler.h"
-#include "Core/syscall/Syscall_File.h"
-#include "Core/syscall/Syscall_Socket.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Process/ProcessScheduler.h"
+#include "Core/Syscall/Syscall_File.h"
+#include "Core/Syscall/Syscall_Socket.h"
 #include "IPC/UnixSocket.h"
-#include "Core/timer/Timer.h"
-#include "Core/random/Random.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
+#include "Core/Random/Random.h"
+#include "Core/Sync/Spinlock.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "mmu/Paging_Main.h"
-#include "kernel/config.h"
-#include "Core/vfs/VFS.h"
+#include "MMU/Paging_Main.h"
+#include "Kernel/config.h"
+#include "Core/VFS/VFS.h"
 
 #define PROCFS_BUFFER_CAP 4096u
 

@@ -1,11 +1,11 @@
-#include "Core/random/Random.h"
+#include "Core/Random/Random.h"
 
 #include <string.h>
 
-#include "Core/sync/Spinlock.h"
-#include "Core/timer/Timer.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
 #include "Crypto/Crypto.h"
-#include "interfaces/hal_cpu.h"
+#include "Interfaces/hal_cpu.h"
 
 static spinlock_t g_random_lock;
 static uint8_t g_random_ready;

@@ -1,5 +1,5 @@
-#include "interfaces/hal_cpu.h"
-#include "cpu/EntryData.h"
+#include "Interfaces/hal_cpu.h"
+#include "CPU/EntryData.h"
 #include <stdint.h>
 
 #define HAL_STR2(x) #x

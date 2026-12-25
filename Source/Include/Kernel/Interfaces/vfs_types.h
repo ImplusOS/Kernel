@@ -4,10 +4,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "Core/sync/Mutex.h"
-#include "kernel/interfaces/vfs_file.h"
-#include "kernel/interfaces/vfs_dirent.h"
-#include "kernel/interfaces/vfs_times.h"
+#include "Core/Sync/Mutex.h"
+#include "Kernel/Interfaces/vfs_file.h"
+#include "Kernel/Interfaces/vfs_dirent.h"
+#include "Kernel/Interfaces/vfs_times.h"
 
 struct vfs_driver;
 

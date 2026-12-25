@@ -3,7 +3,7 @@
 #include <string.h>
 
 #if defined(__aarch64__)
-#include "cpu/Exception.h"
+#include "CPU/Exception.h"
 
 enum {
     A64_fcntl = 25,

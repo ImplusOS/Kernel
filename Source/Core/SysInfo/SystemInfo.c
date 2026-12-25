@@ -2,9 +2,9 @@
 #include "Drivers/Module/PCI_Main.h"
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/Display_Main.h"
-#include "Platform/io/IO_Main.h"
-#include "interfaces/hal_cpu.h"
-#include "kernel/config.h"
+#include "Platform/IO/IO_Main.h"
+#include "Interfaces/hal_cpu.h"
+#include "Kernel/config.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>

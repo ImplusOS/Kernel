@@ -2,8 +2,8 @@
 
 #include <stddef.h>
 
-#include "Debug/serial/Serial.h"
-#include "interfaces/hal_cpu.h"
+#include "Debug/Serial/Serial.h"
+#include "Interfaces/hal_cpu.h"
 
 extern char _kernel_start[];
 extern char _kernel_end[];

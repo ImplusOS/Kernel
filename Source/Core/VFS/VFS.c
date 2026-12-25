@@ -1,10 +1,10 @@
 #include "VFS.h"
 #include <stdlib.h>
 #include <string.h>
-#include "Core/sync/Spinlock.h"
-#include "Core/syscall/Syscall_Clock.h"
-#include "Core/timer/Timer.h"
-#include "Debug/serial/Serial.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Syscall/Syscall_Clock.h"
+#include "Core/Timer/Timer.h"
+#include "Debug/Serial/Serial.h"
 
 static vfs_driver_t g_vfs_drivers[16];
 

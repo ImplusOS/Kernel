@@ -1,16 +1,16 @@
-#include "Core/sound/ALSA.h"
-#include "Core/vfs/DevFS.h"
+#include "Core/Sound/ALSA.h"
+#include "Core/VFS/DevFS.h"
 
 #include <string.h>
 
-#include "Core/process/ProcessManager.h"
-#include "Core/syscall/Syscall_File.h"
-#include "Core/random/Random.h"
-#include "Debug/serial/Serial.h"
-#include "Core/drm/DRM_Kms.h"
-#include "Core/tty/Pty.h"
-#include "kernel/config.h"
-#include "Core/usercopy/Usercopy.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Syscall/Syscall_File.h"
+#include "Core/Random/Random.h"
+#include "Debug/Serial/Serial.h"
+#include "Core/DRM/DRM_Kms.h"
+#include "Core/TTY/Pty.h"
+#include "Kernel/config.h"
+#include "Core/Usercopy/Usercopy.h"
 #include "Drivers/Module/Evdev_Client.h"
 
 typedef enum {

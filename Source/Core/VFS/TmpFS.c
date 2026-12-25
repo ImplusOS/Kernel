@@ -3,10 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "Core/sync/Spinlock.h"
-#include "Core/memory/SharedMemory.h"
-#include "Core/vfs/VFS.h"
-#include "kernel/config.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Memory/SharedMemory.h"
+#include "Core/VFS/VFS.h"
+#include "Kernel/config.h"
 #include "MemoryManagement/Memory_Main.h"
 
 #define TMPFS_MAX_FILES 16384u

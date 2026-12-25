@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include "kernel/interfaces/fs_module_ops.h"
+#include "Kernel/Interfaces/fs_module_ops.h"
 
 #define EXFAT_SECTOR_BUFFER_SIZE   4096u
 #define EXFAT_PATH_MAX             512u

@@ -1,6 +1,6 @@
 #include "Drivers/FileSystem/exFAT/exFAT_Main.h"
-#include "Debug/serial/Serial.h"
-#include "kernel/config.h"
+#include "Debug/Serial/Serial.h"
+#include "Kernel/config.h"
 #include <string.h>
 #include <stddef.h>
 
@@ -44,8 +44,8 @@ void *memset(void *s, int c, size_t n) {
 }
 
 #else
-#include "Core/sync/Spinlock.h"
-#include "Platform/io/IO_Main.h"
+#include "Core/Sync/Spinlock.h"
+#include "Platform/IO/IO_Main.h"
 #endif
 
 #define EXFAT_ENTRY_SIZE               32u

@@ -1,8 +1,8 @@
 #include "Drivers/FileSystem/UDF/UDF_Main.h"
-#include "kernel/config.h"
-#include "Platform/io/IO_Main.h"
+#include "Kernel/config.h"
+#include "Platform/IO/IO_Main.h"
 #ifndef IMPLUS_DRIVER_MODULE
-#include "interfaces/hal_cpu.h"
+#include "Interfaces/hal_cpu.h"
 #endif
 #include <string.h>
 #include <stddef.h>
@@ -50,7 +50,7 @@ int memcmp(const void *s1, const void *s2, size_t n) {
 }
 
 #else
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 #include <stdlib.h>
 #define udf_heap_alloc(sz)          malloc((size_t)(sz))
 #define udf_heap_free(p)            free((p))

@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "kernel/boot_info.h"
+#include "Kernel/boot_info.h"
 
 void hal_cpu_halt(void);
 void hal_cpu_pause(void);

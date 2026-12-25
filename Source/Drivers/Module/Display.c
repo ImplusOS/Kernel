@@ -8,10 +8,10 @@
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/DriverSelect.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "interfaces/hal_cpu.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/sysinfo/GpuStats.h"
-#include "Core/timer/Timer.h"
+#include "Interfaces/hal_cpu.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/SysInfo/GpuStats.h"
+#include "Core/Timer/Timer.h"
 
 const driver_display_t *g_active_display_driver = NULL;
 static const char *g_active_display_module_name = NULL;

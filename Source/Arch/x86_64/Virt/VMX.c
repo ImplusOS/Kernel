@@ -1,10 +1,10 @@
 #include "VMX.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "Debug/serial/Serial.h"
-#include "Core/sync/Spinlock.h"
-#include "mmu/Paging_Main.h"
-#include "kernel/config.h"
-#include "cpu/GDT_Main.h"
+#include "Debug/Serial/Serial.h"
+#include "Core/Sync/Spinlock.h"
+#include "MMU/Paging_Main.h"
+#include "Kernel/config.h"
+#include "CPU/GDT_Main.h"
 #include <string.h>
 #include <stddef.h>
 

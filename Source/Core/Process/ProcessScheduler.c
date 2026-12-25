@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "smp/SMP_Main.h"
+#include "SMP/SMP_Main.h"
 
 static int32_t g_current_pid_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static int32_t g_last_pick_per_cpu[OS_CONFIG_SMP_MAX_CPUS];

@@ -1,12 +1,12 @@
 #include "SharedFile.h"
 
-#include "Core/memory/SharedMemory.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/syscall/Syscall_File.h"
-#include "Core/vfs/VFS.h"
+#include "Core/Memory/SharedMemory.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Syscall/Syscall_File.h"
+#include "Core/VFS/VFS.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "mmu/Paging_Main.h"
+#include "MMU/Paging_Main.h"
 
 #include <stdbool.h>
 #include <stddef.h>

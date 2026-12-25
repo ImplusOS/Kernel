@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "Platform/acpi/ACPI.h"
+#include "Platform/ACPI/ACPI.h"
 
 #define VECTOR_IRQ_BASE 32u
 #define VECTOR_TIMER    (VECTOR_IRQ_BASE + 0u)

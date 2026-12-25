@@ -5,7 +5,7 @@
 
 #include "DriverBinary.h"
 #include "DriverManager.h"
-#include "kernel/boot_info.h"
+#include "Kernel/boot_info.h"
 
 void driver_module_manager_init(const BOOT_INFO *boot_info);
 bool driver_module_manager_register_from_memory(const char *name, const void *data, uint32_t size);

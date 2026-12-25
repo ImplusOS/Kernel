@@ -1,6 +1,6 @@
 #pragma once
 
-#include "kernel/interfaces/device.h"
+#include "Kernel/Interfaces/device.h"
 
 #include <stdbool.h>
 #include <stdint.h>

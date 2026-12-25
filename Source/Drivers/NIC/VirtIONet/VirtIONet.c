@@ -11,8 +11,8 @@
 #include "Drivers/Module/PCI_Main.h"
 #include "MemoryManagement/DMA_Memory.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "mmu/Paging_Main.h"
-#include "Core/sync/Spinlock.h"
+#include "MMU/Paging_Main.h"
+#include "Core/Sync/Spinlock.h"
 #endif
 
 #ifdef IMPLUS_DRIVER_MODULE

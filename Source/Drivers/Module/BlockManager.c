@@ -2,8 +2,8 @@
 
 #include "DeviceRegistry.h"
 #include "MemoryManagement/DMA_Memory.h"
-#include "Debug/serial/Serial.h"
-#include "Core/sync/Spinlock.h"
+#include "Debug/Serial/Serial.h"
+#include "Core/Sync/Spinlock.h"
 
 #include <stddef.h>
 #include <string.h>

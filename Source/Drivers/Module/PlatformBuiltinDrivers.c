@@ -1,12 +1,12 @@
 #include "PlatformBuiltinDrivers.h"
 #include "DriverManager.h"
-#include "kernel/interfaces/device.h"
+#include "Kernel/Interfaces/device.h"
 
 #ifdef PLATFORM_X86_64
-#include "Platform/interrupt/LAPIC.h"
-#include "Platform/interrupt/IOAPIC.h"
+#include "Platform/Interrupt/LAPIC.h"
+#include "Platform/Interrupt/IOAPIC.h"
 #elif defined(PLATFORM_ARM64)
-#include "Arch/arm64/interrupt/GIC.h"
+#include "Arch/arm64/Interrupt/GIC.h"
 #endif
 
 typedef struct {

@@ -8,7 +8,7 @@ int poll_wait_park(uint64_t generation, uint32_t ms);
 
 void poll_wait_notify(void);
 
-#include "kernel/config.h"
+#include "Kernel/config.h"
 typedef struct {
     uint64_t seq;
     uint64_t mask[(OS_CONFIG_PROCESS_MAX_COUNT + 63) / 64];

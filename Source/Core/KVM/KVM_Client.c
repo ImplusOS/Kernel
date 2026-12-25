@@ -1,10 +1,10 @@
 #include "KVM_Client.h"
-#include "virt/VMX.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/usercopy/Usercopy.h"
+#include "Virt/VMX.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Usercopy/Usercopy.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "mmu/Paging_Main.h"
+#include "MMU/Paging_Main.h"
 #include <string.h>
 
 #define KVM_MAX_VMS   4

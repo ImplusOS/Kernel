@@ -1,14 +1,14 @@
 #include "NetworkBuiltinDrivers.h"
 #include "DriverManager.h"
-#include "kernel/config.h"
-#include "kernel/interfaces/device.h"
+#include "Kernel/config.h"
+#include "Kernel/Interfaces/device.h"
 
-#include "Network/ethernet/Ethernet.h"
-#include "Network/arp/ARP.h"
+#include "Network/Ethernet/Ethernet.h"
+#include "Network/ARP/ARP.h"
 #include "Network/ipv4.h"
-#include "Network/icmp/ICMP.h"
-#include "Network/udp/UDP.h"
-#include "Network/tcp/TCP.h"
+#include "Network/ICMP/ICMP.h"
+#include "Network/UDP/UDP.h"
+#include "Network/TCP/TCP.h"
 
 typedef struct {
     bool     (*init)(void);

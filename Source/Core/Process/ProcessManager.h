@@ -2,7 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "kernel/config.h"
+#include "Kernel/config.h"
 
 #define USER_FOREIGN_BASE 0x0000000000001000ULL
 

@@ -1,6 +1,6 @@
 BITS 64
 
-%include "Arch/x86_64/cpu/Entry.inc"
+%include "Arch/x86_64/CPU/Entry.inc"
 
 section .entry.text progbits alloc exec nowrite align=16
 global syscall_entry

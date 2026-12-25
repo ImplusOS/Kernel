@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/sync/WaitQueue.h"
+#include "Core/Sync/WaitQueue.h"
 #include <stdint.h>
 
 typedef struct {

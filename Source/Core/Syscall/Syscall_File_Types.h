@@ -1,8 +1,8 @@
 #pragma once
 
 #include <stdint.h>
-#include "Core/vfs/VFS.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/VFS/VFS.h"
+#include "Core/Sync/Spinlock.h"
 
 #ifndef PROCESS_ABI_IMPLUS
 #define PROCESS_ABI_IMPLUS 0

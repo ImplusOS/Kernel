@@ -1,8 +1,8 @@
 #include "PnP_Notifications.h"
 
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/timer/Timer.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
 #include "IPC/IPC_Main.h"
 
 #include <string.h>

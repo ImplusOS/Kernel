@@ -3,9 +3,9 @@
 #include "Drivers/Module/DriverBinary.h"
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/DeviceRegistry.h"
-#include "Core/vfs/VFS.h"
-#include "kernel/interfaces/fs_module_ops.h"
-#include "Debug/serial/Serial.h"
+#include "Core/VFS/VFS.h"
+#include "Kernel/Interfaces/fs_module_ops.h"
+#include "Debug/Serial/Serial.h"
 
 #include <stddef.h>
 #include <stdint.h>

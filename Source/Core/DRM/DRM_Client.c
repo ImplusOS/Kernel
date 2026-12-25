@@ -1,9 +1,9 @@
 #include "DRM_Client.h"
 #include "Drivers/Module/Display_Main.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/usercopy/Usercopy.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Usercopy/Usercopy.h"
 #include <stddef.h>
 #include <string.h>
 

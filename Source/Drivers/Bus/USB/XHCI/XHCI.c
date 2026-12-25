@@ -2,7 +2,7 @@
 #include "Drivers/Module/DriverBinary.h"
 #include "../USB_Main.h"
 #ifndef IMPLUS_DRIVER_MODULE
-#include "interfaces/hal_cpu.h"
+#include "Interfaces/hal_cpu.h"
 #endif
 #include <stddef.h>
 
@@ -58,7 +58,7 @@ static inline void spinlock_lock(spinlock_t *l) {
 }
 static inline void spinlock_unlock(spinlock_t *l) { __sync_lock_release(&l->value); }
 #else
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 #endif
 
 static spinlock_t g_xhci_lock;

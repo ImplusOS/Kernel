@@ -2,17 +2,17 @@
 #include "Syscall_File.h"
 #include "Syscall_Socket.h"
 #include "Compat/compat_registry.h"
-#include "kernel/boot_info.h"
-#include "kernel/status.h"
-#include "kernel/system_info.h"
+#include "Kernel/boot_info.h"
+#include "Kernel/status.h"
+#include "Kernel/system_info.h"
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/InputManager.h"
 #include "Drivers/Module/AudioManager.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/process/ProcessScheduler.h"
-#include "smp/SMP_Main.h"
-#include "Core/memory/SharedMemory.h"
-#include "Core/sysinfo/SystemInfo.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Process/ProcessScheduler.h"
+#include "SMP/SMP_Main.h"
+#include "Core/Memory/SharedMemory.h"
+#include "Core/SysInfo/SystemInfo.h"
 #include "IPC/IPC_Main.h"
 #include "Syscall_InputOwner.h"
 
@@ -41,30 +41,30 @@ typedef struct {
 } syscall_file_info_t;
 _Static_assert(sizeof(syscall_file_info_t) == 312u,
                "syscall_file_info_t is shared with userland's file_info_t");
-#include "mmu/Paging_Main.h"
+#include "MMU/Paging_Main.h"
 #include "Drivers/Module/DriverBinary.h"
-#include "Debug/serial/Serial.h"
-#include "Core/sync/Spinlock.h"
+#include "Debug/Serial/Serial.h"
+#include "Core/Sync/Spinlock.h"
 #include "Network/network_main.h"
-#include "Network/udp/UDP.h"
+#include "Network/UDP/UDP.h"
 #include "Network/ipv4.h"
-#include "Network/tcp/TCP.h"
-#include "Core/timer/Timer.h"
-#include "Core/syscall/Syscall_Clock.h"
-#include "Core/vfs/VFS.h"
-#include "Core/usercopy/Usercopy.h"
-#include "kernel/config.h"
-#include "Platform/io/IO_Main.h"
+#include "Network/TCP/TCP.h"
+#include "Core/Timer/Timer.h"
+#include "Core/Syscall/Syscall_Clock.h"
+#include "Core/VFS/VFS.h"
+#include "Core/Usercopy/Usercopy.h"
+#include "Kernel/config.h"
+#include "Platform/IO/IO_Main.h"
 
 #if defined(__aarch64__)
-#include "cpu/Exception.h"
+#include "CPU/Exception.h"
 #endif
 
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "Core/drm/DRM_Kms.h"
+#include "Core/DRM/DRM_Kms.h"
 
 #define SYSCALL_MAX_PATH_LEN    512U
 #define SYSCALL_MAX_PUTS_LEN    1024U

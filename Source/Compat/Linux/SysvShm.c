@@ -3,10 +3,10 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "Core/memory/SharedMemory.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/usercopy/Usercopy.h"
+#include "Core/Memory/SharedMemory.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Usercopy/Usercopy.h"
 
 #define SHM_EINVAL   (-22)
 #define SHM_EACCES   (-13)

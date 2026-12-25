@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "interfaces/timer_hal.h"
+#include "Interfaces/timer_hal.h"
 
 typedef void (*timer_callback_t)(uint64_t tick);
 

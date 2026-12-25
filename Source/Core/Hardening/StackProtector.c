@@ -1,6 +1,6 @@
 #include "StackProtector.h"
-#include "Debug/panic/Panic.h"
-#include "interfaces/hal_cpu.h"
+#include "Debug/Panic/Panic.h"
+#include "Interfaces/hal_cpu.h"
 
 uintptr_t __stack_chk_guard = 0x595E9FBD94FDA766ULL;
 

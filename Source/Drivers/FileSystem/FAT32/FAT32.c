@@ -1,5 +1,5 @@
 #include "Drivers/FileSystem/FAT32/FAT32_Main.h"
-#include "kernel/config.h"
+#include "Kernel/config.h"
 #include <string.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -50,9 +50,9 @@ void *memset(void *s, int c, size_t n) {
 }
 
 #else
-#include "Core/sync/Spinlock.h"
-#include "Core/syscall/Syscall_Clock.h"
-#include "Platform/io/IO_Main.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Syscall/Syscall_Clock.h"
+#include "Platform/IO/IO_Main.h"
 #define fat32_realtime_ns() clock_realtime_ns()
 #endif
 

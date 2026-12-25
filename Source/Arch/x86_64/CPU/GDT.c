@@ -1,9 +1,9 @@
 #include "GDT_Main.h"
 #include "EntryData.h"
 #include <string.h>
-#include "smp/SMP_Main.h"
-#include "Core/sync/Spinlock.h"
-#include "Debug/serial/Serial.h"
+#include "SMP/SMP_Main.h"
+#include "Core/Sync/Spinlock.h"
+#include "Debug/Serial/Serial.h"
 
 #define GDT_MAX_CPUS OS_CONFIG_SMP_MAX_CPUS
 

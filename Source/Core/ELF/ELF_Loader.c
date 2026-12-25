@@ -5,16 +5,16 @@
 #include <assert.h>
 
 #include "ELF_Loader.h"
-#include "mmu/Paging_Main.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/memory/FileMap.h"
-#include "Core/syscall/Syscall_File.h"
+#include "MMU/Paging_Main.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Memory/FileMap.h"
+#include "Core/Syscall/Syscall_File.h"
 
 #include "Drivers/Module/DriverManager.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/vfs/VFS.h"
-#include "interfaces/hal_cpu.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/VFS/VFS.h"
+#include "Interfaces/hal_cpu.h"
 
 #include <stddef.h>
 #include <stdint.h>

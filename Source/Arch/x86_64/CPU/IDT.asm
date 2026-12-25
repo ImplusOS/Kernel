@@ -1,6 +1,6 @@
 BITS 64
 
-%include "Arch/x86_64/cpu/Entry.inc"
+%include "Arch/x86_64/CPU/Entry.inc"
 
 global load_idt
 global isr_default

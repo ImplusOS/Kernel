@@ -5,13 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "Core/sync/Spinlock.h"
-#include "Core/timer/Timer.h"
-#include "Core/usercopy/Usercopy.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
+#include "Core/Usercopy/Usercopy.h"
 #include "Drivers/Module/AudioManager.h"
-#include "Core/process/ProcessManager.h"
-#include "kernel/config.h"
-#include "smp/SMP_Main.h"
+#include "Core/Process/ProcessManager.h"
+#include "Kernel/config.h"
+#include "SMP/SMP_Main.h"
 
 #define SND_VER(a, b, c) (((a) << 16) | ((b) << 8) | (c))
 #define ALSA_PCM_VERSION SND_VER(2u, 0u, 15u)

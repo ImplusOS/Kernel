@@ -5,7 +5,7 @@
 #include "TmpFS.h"
 #include "ProcFS.h"
 #include "SysFS.h"
-#include "Core/drm/DRM_Kms.h"
+#include "Core/DRM/DRM_Kms.h"
 
 #include <stdbool.h>
 #include <stddef.h>

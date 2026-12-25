@@ -4,11 +4,11 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "Network/ethernet/Ethernet.h"
+#include "Network/Ethernet/Ethernet.h"
 #include "Network/network_utils.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/timer/Timer.h"
-#include "Debug/serial/Serial.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
+#include "Debug/Serial/Serial.h"
 
 #define ARP_HTYPE_ETHERNET 1u
 #define ARP_PTYPE_IPV4     0x0800u

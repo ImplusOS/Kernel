@@ -1,8 +1,8 @@
 #include "GpuStats.h"
 
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/timer/Timer.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
 #include "Drivers/Module/Display_Main.h"
 #include "Drivers/Module/DriverBinary.h"
 

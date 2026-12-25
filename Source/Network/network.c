@@ -1,13 +1,13 @@
 #include "network_main.h"
 #include "network_utils.h"
 
-#include "kernel/config.h"
+#include "Kernel/config.h"
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/NetworkBuiltinDrivers.h"
-#include "Network/ethernet/Ethernet.h"
+#include "Network/Ethernet/Ethernet.h"
 #include "ipv4.h"
-#include "Network/tcp/TCP.h"
-#include "Core/timer/Timer.h"
+#include "Network/TCP/TCP.h"
+#include "Core/Timer/Timer.h"
 
 #include <string.h>
 

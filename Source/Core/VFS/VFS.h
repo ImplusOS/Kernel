@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "kernel/interfaces/vfs_types.h"
+#include "Kernel/Interfaces/vfs_types.h"
 
 bool vfs_init(void);
 

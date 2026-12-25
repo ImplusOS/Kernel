@@ -6,7 +6,7 @@
 
 #include "Network/ipv4.h"
 #include "Network/network_utils.h"
-#include "Debug/serial/Serial.h"
+#include "Debug/Serial/Serial.h"
 
 typedef struct __attribute__((packed)) {
     uint8_t  type;

@@ -1,13 +1,13 @@
 #include "Syscall_Main.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/usercopy/Usercopy.h"
-#include "Core/timer/Timer.h"
-#include "Platform/timer/HPET.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Usercopy/Usercopy.h"
+#include "Core/Timer/Timer.h"
+#include "Platform/Timer/HPET.h"
 #include "Drivers/Module/DriverBinary.h"
 #include "Drivers/Module/DriverManager.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 #include "Syscall_Clock.h"
-#include "Debug/serial/Serial.h"
+#include "Debug/Serial/Serial.h"
 
 #include <stdbool.h>
 #include <stddef.h>

@@ -6,8 +6,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "Debug/serial/Serial.h"
-#include "Core/vfs/VFS.h"
+#include "Debug/Serial/Serial.h"
+#include "Core/VFS/VFS.h"
 
 #define SERIAL_LOG_BUF_SIZE 8192
 

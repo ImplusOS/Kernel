@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include "kernel/config.h"
+#include "Kernel/config.h"
 #include "ProcessManager.h"
 
 #define PROCESS_KERNEL_STACK_SIZE (128 * 1024)

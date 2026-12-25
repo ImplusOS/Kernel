@@ -6,11 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 #include "DMA_Memory.h"
 #include "MemoryManagement/KernelImage.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "mmu/Paging_Main.h"
+#include "MMU/Paging_Main.h"
 
 #ifndef DMA_POOL_SIZE
 #define DMA_POOL_SIZE   (2u * 1024u * 1024u)

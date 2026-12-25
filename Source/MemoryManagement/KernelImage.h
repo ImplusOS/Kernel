@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#include "kernel/boot_info.h"
+#include "Kernel/boot_info.h"
 
 #define KERNEL_IMAGE_REGION_BASE 0xFFFFFF8000000000ULL
 #define KERNEL_IMAGE_ALIGN       0x200000ULL

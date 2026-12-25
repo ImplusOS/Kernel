@@ -1,5 +1,5 @@
 #include "TCP.h"
-#include "Core/syscall/Poll_Wait.h"
+#include "Core/Syscall/Poll_Wait.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -9,11 +9,11 @@
 
 #include "Network/ipv4.h"
 #include "Network/network_utils.h"
-#include "Core/random/Random.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/timer/Timer.h"
+#include "Core/Random/Random.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
 #include "Crypto/Crypto.h"
-#include "Debug/serial/Serial.h"
+#include "Debug/Serial/Serial.h"
 
 #define TCP_HEADER_BYTES_MIN 20u
 #define TCP_MAX_PAYLOAD      1460u

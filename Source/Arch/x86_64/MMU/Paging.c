@@ -7,11 +7,11 @@
 #include "Paging_Main.h"
 #include "MemoryManagement/Memory_Main.h"
 #include "MemoryManagement/KernelImage.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "cpu/EntryData.h"
-#include "Debug/serial/Serial.h"
-#include "kernel/config.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "CPU/EntryData.h"
+#include "Debug/Serial/Serial.h"
+#include "Kernel/config.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -61,7 +61,7 @@ ENTRY_DATA uint64_t g_kpti_noflush;
    .entry.data only, at their normal image addresses. */
 static uint64_t *g_user_image_pdpt;
 
-#include "interfaces/hal_cpu.h"
+#include "Interfaces/hal_cpu.h"
 
 static inline uint64_t read_cr3(void)
 {
@@ -89,7 +89,7 @@ static inline void invlpg_addr(uint64_t addr)
     hal_mmu_invalidate_tlb(addr);
 }
 
-#include "smp/SMP_Main.h"
+#include "SMP/SMP_Main.h"
 
 static void copy_page_entries(uint64_t *dst, const uint64_t *src)
 {

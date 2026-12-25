@@ -20,7 +20,7 @@ endif
 
 DRIVER_BASE_CFLAGS := \
 	-I$(ROOT_DIR)/Kernel/Source \
-	-I$(ROOT_DIR)/Kernel/Source/include \
+	-I$(ROOT_DIR)/Kernel/Source/Include \
 	-I$(ROOT_DIR)/Kernel/Source/Arch/$(ARCH) \
 	-I$(ROOT_DIR)/Kernel/Source/Core \
 	-I$(ROOT_DIR)/Kernel/Source/Platform \

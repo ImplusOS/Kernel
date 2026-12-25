@@ -1,15 +1,15 @@
 #include "PS2_Input.h"
 
-#include "Platform/io/IO_Main.h"
-#include "kernel/platform.h"
+#include "Platform/IO/IO_Main.h"
+#include "Kernel/platform.h"
 #ifdef IMPLUS_DRIVER_MODULE
 #include "Drivers/Module/DriverBinary.h"
 #endif
 
 #include <stddef.h>
 #include <stdint.h>
-#include "kernel/keycodes.h"
-#include "kernel/input_utils.h"
+#include "Kernel/keycodes.h"
+#include "Kernel/input_utils.h"
 
 static const driver_binary_t *g_driver_api = NULL;
 

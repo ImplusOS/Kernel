@@ -1,10 +1,10 @@
-#include "Core/debug/FlightRec.h"
+#include "Core/Debug/FlightRec.h"
 
 #if FLIGHT_REC
 
-#include "Debug/serial/Serial.h"
-#include "smp/SMP_Main.h"
-#include "kernel/config.h"
+#include "Debug/Serial/Serial.h"
+#include "SMP/SMP_Main.h"
+#include "Kernel/config.h"
 
 #define FR_PHYS   0xA000ULL
 #define FR_MAGIC  0x52464D49u

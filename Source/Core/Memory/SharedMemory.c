@@ -1,11 +1,11 @@
 #include "SharedMemory.h"
 
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
 #include "MemoryManagement/Memory_Main.h"
-#include "kernel/status.h"
-#include "mmu/Paging_Main.h"
-#include "Debug/serial/Serial.h"
+#include "Kernel/status.h"
+#include "MMU/Paging_Main.h"
+#include "Debug/Serial/Serial.h"
 
 #include <stddef.h>
 #include <stdio.h>

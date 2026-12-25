@@ -1,9 +1,9 @@
 #include "GIC.h"
-#include "interfaces/interrupt_ops.h"
-#include "interfaces/mmio.h"
-#include "kernel/config.h"
-#include "Platform/acpi/ACPI.h"
-#include "smp/SMP_Main.h"
+#include "Interfaces/interrupt_ops.h"
+#include "Interfaces/mmio.h"
+#include "Kernel/config.h"
+#include "Platform/ACPI/ACPI.h"
+#include "SMP/SMP_Main.h"
 
 #define GICD_CTLR       0x0000
 #define GICD_TYPER      0x0004

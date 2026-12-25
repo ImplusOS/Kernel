@@ -1,8 +1,8 @@
 #include "Drivers/FileSystem/ISO9660/ISO9660_Main.h"
-#include "kernel/config.h"
-#include "Platform/io/IO_Main.h"
+#include "Kernel/config.h"
+#include "Platform/IO/IO_Main.h"
 #ifndef IMPLUS_DRIVER_MODULE
-#include "interfaces/hal_cpu.h"
+#include "Interfaces/hal_cpu.h"
 #endif
 #include <string.h>
 #include <stddef.h>
@@ -58,7 +58,7 @@ char *strcpy(char *dest, const char *src) {
 }
 
 #else
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 #endif
 
 #define ISO9660_SIGNATURE   "CD001"

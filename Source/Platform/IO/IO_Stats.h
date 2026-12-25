@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "kernel/system_info.h"
+#include "Kernel/system_info.h"
 
 typedef uint64_t io_stats_token_t;
 

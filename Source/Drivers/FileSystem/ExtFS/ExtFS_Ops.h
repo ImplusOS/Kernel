@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include "kernel/interfaces/vfs_dirent.h"
-#include "kernel/interfaces/vfs_times.h"
+#include "Kernel/Interfaces/vfs_dirent.h"
+#include "Kernel/Interfaces/vfs_times.h"
 
 #define EXTFS_HANDLE_MAGIC  0x45585446u
 

@@ -2,13 +2,13 @@
 
 #include <string.h>
 
-#include "kernel/config.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/process/ProcessScheduler.h"
-#include "Core/syscall/Poll_Wait.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/syscall/Syscall_File.h"
-#include "Core/usercopy/Usercopy.h"
+#include "Kernel/config.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Process/ProcessScheduler.h"
+#include "Core/Syscall/Poll_Wait.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Syscall/Syscall_File.h"
+#include "Core/Usercopy/Usercopy.h"
 
 #define PTY_MAX_COUNT    8u
 #define PTY_INPUT_SIZE   4096u

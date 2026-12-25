@@ -3,14 +3,14 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "Platform/io/IO_Main.h"
+#include "Platform/IO/IO_Main.h"
 #include "MemoryManagement/Memory_Main.h"
 #include <string.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <math.h>
 #include <assert.h>
-#include "mmu/Paging_Main.h"
+#include "MMU/Paging_Main.h"
 #include "../Display_Driver.h"
 #include "Drivers/Module/DriverBinary.h"
 #include "Drivers/Module/PCI_Main.h"

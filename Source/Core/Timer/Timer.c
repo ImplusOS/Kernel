@@ -1,19 +1,19 @@
-#include "Core/drm/DRM_Kms.h"
-#include "Core/process/ProcessScheduler.h"
+#include "Core/DRM/DRM_Kms.h"
+#include "Core/Process/ProcessScheduler.h"
 #include "Timer.h"
-#include "Core/sound/ALSA.h"
+#include "Core/Sound/ALSA.h"
 #include <stddef.h>
 #include <stdint.h>
 
-#include "interfaces/timer_hal.h"
-#include "Core/process/ProcessManager.h"
-#include "Core/syscall/Syscall_Futex.h"
+#include "Interfaces/timer_hal.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Syscall/Syscall_Futex.h"
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/InputManager.h"
 #include "Network/network_main.h"
-#include "smp/SMP_Main.h"
-#include "Platform/timer/HPET.h"
-#include "kernel/config.h"
+#include "SMP/SMP_Main.h"
+#include "Platform/Timer/HPET.h"
+#include "Kernel/config.h"
 
 static const timer_hal_t* g_timer_hal = NULL;
 static volatile uint64_t g_tick_count = 0;

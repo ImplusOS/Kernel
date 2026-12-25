@@ -6,8 +6,8 @@
 
 #include "Drivers/Module/DriverManager.h"
 #include "Network/network_utils.h"
-#include "Core/sync/Spinlock.h"
-#include "Debug/serial/Serial.h"
+#include "Core/Sync/Spinlock.h"
+#include "Debug/Serial/Serial.h"
 
 #define ETHERNET_MAX_HANDLERS 8u
 #define ETHERNET_MAX_FRAME_BYTES 1600u

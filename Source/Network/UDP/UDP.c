@@ -1,5 +1,5 @@
 #include "UDP.h"
-#include "Core/syscall/Poll_Wait.h"
+#include "Core/Syscall/Poll_Wait.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -8,8 +8,8 @@
 
 #include "Network/ipv4.h"
 #include "Network/network_utils.h"
-#include "Core/sync/Spinlock.h"
-#include "Core/process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Core/Process/ProcessManager.h"
 
 #define UDP_PROTOCOL_NUMBER 17u
 #define UDP_HEADER_BYTES 8u

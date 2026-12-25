@@ -21,12 +21,12 @@ static inline void spinlock_unlock(spinlock_t *l) { __sync_lock_release(&l->lock
 static inline uint64_t irq_save_disable(void) { return hal_cpu_save_interrupts(); }
 static inline void irq_restore(uint64_t flags) { hal_cpu_restore_interrupts(flags); }
 #else
-#include "Core/sync/Spinlock.h"
-#include "interfaces/hal_cpu.h"
+#include "Core/Sync/Spinlock.h"
+#include "Interfaces/hal_cpu.h"
 #endif
 
-#include "kernel/keycodes.h"
-#include "kernel/input_utils.h"
+#include "Kernel/keycodes.h"
+#include "Kernel/input_utils.h"
 
 #define USB_HID_QUEUE_SIZE 64
 

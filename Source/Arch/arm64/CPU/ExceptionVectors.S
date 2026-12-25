@@ -1,4 +1,4 @@
-#include "Arch/arm64/cpu/EntryData.h"
+#include "Arch/arm64/CPU/EntryData.h"
 
 /* .entry.text is all of the kernel's code that user mode has mapped when
    page-table isolation is on. */

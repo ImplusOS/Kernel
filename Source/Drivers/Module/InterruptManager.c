@@ -1,6 +1,6 @@
 #include "InterruptManager.h"
 
-#include "Core/sync/Spinlock.h"
+#include "Core/Sync/Spinlock.h"
 
 #include <stddef.h>
 

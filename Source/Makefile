@@ -7,7 +7,7 @@ BUILD_DIR ?= $(ROOT_DIR)/Build
 KERNEL_BUILD := $(BUILD_DIR)/Kernel
 KERNEL_ELF := $(KERNEL_BUILD)/Kernel_Main.ELF
 
-include config/arch.mk
+include Config/arch.mk
 
 OBJS :=
 
@@ -48,14 +48,14 @@ $(KERNEL_BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
 
-KERNEL_FP_SOURCES := Debug/panic/Panic.c Debug/printf/printf.c
+KERNEL_FP_SOURCES := Debug/Panic/Panic.c Debug/Printf/printf.c
 KERNEL_FP_OBJS := $(KERNEL_FP_SOURCES:%.c=$(KERNEL_BUILD)/%.o)
 
 $(KERNEL_FP_OBJS): $(KERNEL_BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(filter-out -mgeneral-regs-only,$(KERNEL_CFLAGS)) -c $< -o $@
 
-$(KERNEL_BUILD)/%.o: %.asm
+$(KERNEL_BUILD)/%.asm.o: %.asm
 	@mkdir -p $(dir $@)
 	$(NASM) -f $(ARCH_ASM_FORMAT) $< -o $@
 

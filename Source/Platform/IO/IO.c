@@ -4,10 +4,10 @@
 #include "Drivers/Module/BlockManager.h"
 #include "Drivers/Module/DeviceRegistry.h"
 #include "Drivers/Module/DriverManager.h"
-#include "Core/sync/Spinlock.h"
-#include "Debug/serial/Serial.h"
-#include "Core/timer/Timer.h"
-#include "kernel/interfaces/fs_module_ops.h"
+#include "Core/Sync/Spinlock.h"
+#include "Debug/Serial/Serial.h"
+#include "Core/Timer/Timer.h"
+#include "Kernel/Interfaces/fs_module_ops.h"
 #include <stddef.h>
 #include <string.h>
 

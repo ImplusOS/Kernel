@@ -4,11 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "Core/process/ProcessManager.h"
-#include "Core/sync/Spinlock.h"
-#include "kernel/config.h"
-#include "Core/syscall/Syscall_File.h"
-#include "Debug/serial/Serial.h"
+#include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
+#include "Kernel/config.h"
+#include "Core/Syscall/Syscall_File.h"
+#include "Debug/Serial/Serial.h"
 
 #define LXFD_EMPTY (-1)
 
