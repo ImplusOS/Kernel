@@ -12,20 +12,20 @@
 
 void bus_registry_init(void)
 {
-    /* Nothing to initialize today: matching walks DriverModule.c's module
-     * table directly (driver_module_manager_count/_descriptor_at), which
-     * owns its own state. Kept as an explicit entry point so kernel_main.c
-     * has one obvious place to call, matching device_registry_init()'s
-     * shape, and so Phase 4's manifest reader has a natural place to hook
-     * its own one-time init later. */
+     
+
+
+
+
+
 }
 
-/* ---- devices reported before the VFS was mounted ------------------------
- *
- * See bus_registry_retry_unclaimed() in BusRegistry.h for why these have to
- * be held at all. A pending entry owns a *copy* of the bus context, because
- * the reporting bus driver builds that on its own stack (USB_Main.c does) and
- * it is only valid for the duration of the report_device() call. */
+ 
+
+
+
+
+
 #define BUS_REGISTRY_MAX_PENDING_PER_BUS 16u
 
 typedef struct {
@@ -50,9 +50,9 @@ static bool bus_pending_same_device(const bus_pending_t *slot,
         slot->dev.device_id != dev->device_id) {
         return false;
     }
-    /* One USB device can expose several vendor-specific interfaces and one
-     * PCI id several functions, so the ids alone do not identify a device --
-     * the bus context is what tells them apart. */
+     
+
+
     if (slot->has_ctx && dev->bus_context != NULL) {
         if (dev->bus_type == DEVICE_TYPE_USB) {
             const usb_device_context_t *b =
@@ -74,7 +74,7 @@ static bool bus_pending_same_device(const bus_pending_t *slot,
 static void bus_registry_remember_unclaimed(const bus_device_t *dev)
 {
     if (g_vfs_ready) {
-        return; /* the manifest is readable now -- nothing left to replay */
+        return;  
     }
 
     const uint32_t count = (uint32_t)(sizeof(g_pending) / sizeof(g_pending[0]));
@@ -83,7 +83,7 @@ static void bus_registry_remember_unclaimed(const bus_device_t *dev)
 
     for (uint32_t i = 0u; i < count; ++i) {
         if (bus_pending_same_device(&g_pending[i], dev)) {
-            slot = &g_pending[i]; /* already held: refresh it in place */
+            slot = &g_pending[i];  
             break;
         }
         if (g_pending[i].in_use && g_pending[i].dev.bus_type == dev->bus_type) {
@@ -92,9 +92,9 @@ static void bus_registry_remember_unclaimed(const bus_device_t *dev)
     }
 
     if (slot == NULL) {
-        /* Per-bus quota, not one shared pool: a real machine enumerates far
-         * more PCI functions than there are slots here, and none of them may
-         * crowd out the USB device this exists for (or the reverse). */
+         
+
+
         if (used_on_bus >= BUS_REGISTRY_MAX_PENDING_PER_BUS) {
             return;
         }
@@ -111,7 +111,7 @@ static void bus_registry_remember_unclaimed(const bus_device_t *dev)
 
     memset(slot, 0, sizeof(*slot));
     slot->dev = *dev;
-    slot->dev.bus_context = NULL; /* re-pointed at our copy on replay */
+    slot->dev.bus_context = NULL;  
     if (dev->bus_context != NULL) {
         if (dev->bus_type == DEVICE_TYPE_USB) {
             memcpy(&slot->ctx.usb, dev->bus_context, sizeof(slot->ctx.usb));
@@ -214,11 +214,11 @@ static bool bus_registry_dispatch(const bus_device_t *dev)
         return true;
     }
 
-    /* No already-loaded module claimed it -- consult the on-demand
-     * manifest (DriverDB.c) for a driver .ELF that isn't loaded yet. A
-     * miss here (no manifest, no matching entry, or the named file missing
-     * under Kernel/Driver/OnDemand/) is not an error: most devices simply
-     * have no driver at all, dynamically loadable or otherwise. */
+     
+
+
+
+
     char module_name[DRIVER_DB_MODULE_NAME_MAX];
     if (!driver_db_lookup(dev, module_name, (uint32_t)sizeof(module_name))) {
         return false;
@@ -234,10 +234,10 @@ static bool bus_registry_dispatch(const bus_device_t *dev)
         return false;
     }
 
-    /* Loaded (and activated -- driver_module_manager_load_from_vfs()
-     * already ran driver_module_prepare()/_activate()) for the first time
-     * just now; its bus_matches[] is only known after that, so retry the
-     * match now that it's a "loaded module" too. */
+     
+
+
+
     if (bus_registry_try_loaded_modules(dev)) {
         bus_registry_publish(PNP_EVENT_DEVICE_ADDED, dev);
         return true;
@@ -255,18 +255,18 @@ bool bus_registry_report_device(const bus_device_t *dev)
         return true;
     }
 
-    /* Unclaimed. While the VFS is still down that verdict is not final: the
-     * on-demand half of bus_registry_dispatch() could not read the manifest,
-     * so hold the device for one replay once the filesystems are up. */
+     
+
+
     bus_registry_remember_unclaimed(dev);
     return false;
 }
 
 void bus_registry_retry_unclaimed(void)
 {
-    /* Before the loop: from here on report_device() can read the manifest
-     * itself, so nothing new needs holding (and a device claimed below must
-     * not re-enter the pending table). */
+     
+
+
     g_vfs_ready = true;
 
     const uint32_t count = (uint32_t)(sizeof(g_pending) / sizeof(g_pending[0]));
@@ -284,8 +284,8 @@ void bus_registry_retry_unclaimed(void)
         }
 
         (void)bus_registry_dispatch(&dev);
-        /* Claimed or not, this was its one replay: a device that still has no
-         * driver now is one that has none at all. */
+         
+
         slot->in_use = false;
     }
 }
@@ -296,8 +296,8 @@ void bus_registry_report_device_removed(const bus_device_t *dev)
         return;
     }
 
-    /* Gone before it was ever replayed: drop it, so a dongle unplugged during
-     * boot is not probed after the fact. */
+     
+
     const uint32_t pending_count =
         (uint32_t)(sizeof(g_pending) / sizeof(g_pending[0]));
     for (uint32_t i = 0u; i < pending_count; ++i) {

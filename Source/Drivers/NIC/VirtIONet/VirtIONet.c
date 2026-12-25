@@ -71,13 +71,13 @@ static inline bool dma_init(void) { return true; }
 
 #define VIRTQ_DESC_F_NEXT             1u
 #define VIRTQ_DESC_F_WRITE            2u
-/* used->flags: the device does not need to be told about new buffers (it
- * is still working through the ring and will look again by itself). */
+ 
+
 #define VIRTQ_USED_F_NO_NOTIFY        1u
 
-/* Frames virtio_net_poll() hands up per call. ethernet_poll() queues them
- * (its queue is 64 deep), runs them through the stack and calls again for
- * as long as frames keep coming, so this bounds a batch, not a poll. */
+ 
+
+
 #define VIRTIO_NET_POLL_BATCH         16u
 
 #define VIRTIO_NET_RX_QUEUE_INDEX     0u
@@ -437,13 +437,13 @@ static void virtqueue_notify(const virtqueue_t *vq)
     *vq->notify_addr = vq->queue_index;
 }
 
-/* Whether the device has to be told about buffers just made available: not
- * when it said it does not need to hear (VIRTQ_USED_F_NO_NOTIFY). A notify is a write to
- * the device's notify register: a VM exit into QEMU each time, which used
- * to happen for every frame received and every frame sent. The fence orders
- * the avail->idx store before the flags load (virtio 1.x 2.7.13: otherwise
- * the device can turn notifications back on, find the ring empty, and wait
- * for a notify this driver decided to skip). */
+ 
+
+
+
+
+
+
 static int virtqueue_needs_kick(const virtqueue_t *vq)
 {
     if (vq == NULL || vq->used == NULL) {
@@ -902,9 +902,9 @@ bool virtio_net_send(const uint8_t *frame, uint16_t frame_len)
     g_tx_queue.avail_idx = (uint16_t)(g_tx_queue.avail_idx + 1u);
     g_tx_queue.avail->idx = g_tx_queue.avail_idx;
 
-    /* Decided under the lock, after this frame's avail->idx store (see
-     * virtqueue_needs_kick); the notify itself, a VM exit, is made after
-     * the lock is dropped. */
+     
+
+
     should_notify = virtqueue_needs_kick(&g_tx_queue);
 
     spinlock_unlock(&g_virtio_net_lock);
@@ -922,10 +922,10 @@ void virtio_net_poll(void)
     uint8_t frame_buffer[VIRTIO_NET_MAX_FRAME_BYTES];
     uint32_t processed = 0u;
 
-    /* Each frame taken gives its buffer straight back to the device
-     * (virtio_net_pop_rx_locked); the device is notified once, after the
-     * batch, and only if it asked to be. It used to be notified after every
-     * frame -- a VM exit per received frame. */
+     
+
+
+
     while (processed < VIRTIO_NET_POLL_BATCH) {
         uint16_t frame_len = 0u;
         virtio_net_rx_callback_t cb = NULL;
@@ -998,22 +998,22 @@ static void virtio_net_shutdown(void)
     g_api = NULL;
 }
 
-/*
- * Worked example of the declarative bus_matches[]/probe() model
- * (Kernel/Drivers/Module/BusRegistry.h, DriverBinary.h) added alongside
- * this driver's pre-existing self-scan (find_virtio_net(), used by
- * virtio_net_init() above) -- both paths call the same idempotent
- * virtio_net_init() (it no-ops once g_virtio_net_ready is set), so this is
- * purely additive: probe() just gives PCI_Main.c's bus scan a way to
- * trigger bring-up as soon as a matching device is enumerated, instead of
- * only lazily via nic_init() (Drivers/Module/NIC.c) trying this
- * driver's driver_nic_t.init later. `dev` (a driver_pci_device_t via
- * bus_context) isn't consulted -- virtio_net_init() re-scans PCI itself
- * rather than trusting it, since that scan is what the pre-existing
- * self-contained design already relies on; threading bus_context through
- * instead of re-scanning is a reasonable follow-up, not needed for
- * correctness here.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static const driver_bus_match_t g_virtio_net_bus_matches[] = {
     {
         .bus_type = DEVICE_TYPE_PCI,
@@ -1029,10 +1029,10 @@ static bool virtio_net_probe(const bus_device_t *dev)
     return virtio_net_init();
 }
 
-/* No per-device teardown exists separate from the whole module's
- * shutdown() above -- virtio-net over PCI isn't exercised hot-removed in
- * practice (tied to the VM's lifetime in QEMU). Honest no-op rather than
- * fabricating a reset sequence. */
+ 
+
+
+
 static void virtio_net_remove(const bus_device_t *dev)
 {
     (void)dev;

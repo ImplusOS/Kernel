@@ -28,12 +28,12 @@ typedef struct __attribute__((packed)) {
     uint16_t y;
     uint8_t buttons;
     int8_t wheel;
-    uint8_t flags;          /* DRIVER_MOUSE_FLAG_* */
+    uint8_t flags;           
     uint8_t reserved;
 } driver_mouse_event_t;
 
-/* x/y are an absolute position, 0..DRIVER_MOUSE_ABS_MAX across the screen,
- * instead of signed relative deltas (USB tablets, QEMU usb-tablet). */
+ 
+
 #define DRIVER_MOUSE_FLAG_ABSOLUTE 0x01u
 #define DRIVER_MOUSE_ABS_MAX       32767u
 
@@ -42,9 +42,9 @@ typedef struct {
     uint32_t (*hz)(void);
     uint64_t (*ticks)(void);
     uint64_t (*monotonic_ns)(void);
-    /* API 2.4: CLOCK_REALTIME, nanoseconds since the Unix epoch -- what a
-     * filesystem stamps a file it changes with (FAT32's directory-entry
-     * times). */
+     
+
+
     int64_t (*realtime_ns)(void);
 } driver_api_timer_t;
 
@@ -77,22 +77,22 @@ typedef struct {
     void (*pci_write_config)(uint8_t bus, uint8_t device, uint8_t func, uint8_t offset, uint32_t value);
     void *(*map_mmio_virt)(uint64_t phys_addr);
     void *(*map_mmio_range)(uint64_t phys_addr, size_t size);
-    /* Write-combining mapping for linear scanout framebuffers. */
+     
     void *(*map_mmio_wc_range)(uint64_t phys_addr, size_t size);
 } driver_api_hw_t;
 
-/*
- * Filesystem access, added in API 2.2. A thin 1:1 mirror of Core/vfs/VFS.h's
- * find_file/read_at/get_file_size/close_file. Safe to call from any point in
- * a driver module's life EXCEPT its own driver_module_init() entry point:
- * VFS is not mounted yet that early in boot (kernel_main.c initializes
- * drivers before it initializes filesystems), so find_file() will simply
- * return false there. From any later callback (poll(), is_ready(), a
- * probe(), ...) it works normally. Intended use: loading firmware blobs by
- * path (see Kernel/Drivers/Wi-Fi/AIC8800/AIC8800_Fw.c for a worked
- * example), not general-purpose file access -- there is deliberately no write/creat/
- * mkdir surface here.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
 typedef struct {
     bool (*find_file)(const char *path, vfs_file_t *out_file);
     bool (*read_at)(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size);
@@ -100,16 +100,16 @@ typedef struct {
     bool (*close_file)(vfs_file_t *file);
 } driver_api_fs_t;
 
-/*
- * One bus-enumerated device, reported to BusRegistry
- * (Kernel/Drivers/Module/BusRegistry.h) by a bus driver (PCI_Main.c,
- * USB_Main.c) and handed to a matched device driver's probe()/remove() (see
- * driver_bus_match_t / driver_module_descriptor_t further down). Added in
- * API 2.2. `bus_context` is bus-specific and opaque to BusRegistry itself --
- * only the reporting bus driver and a device driver that understands that
- * bus's convention dereference it (e.g. a `driver_pci_device_t *` for PCI,
- * or a small addr/interface/endpoints struct for USB).
- */
+ 
+
+
+
+
+
+
+
+
+
 typedef struct {
     device_type_t bus_type;
     uint16_t vendor_id;
@@ -198,24 +198,24 @@ typedef struct {
     uint32_t (*current_cpu)(void);
 } driver_api_system_t;
 
-/*
- * BusRegistry access, added in API 2.2 alongside driver_bus_match_t /
- * bus_device_t above. A bus driver module (PCI_Main.c, USB_Main.c) calls
- * report_device() once per device/interface it enumerates instead of
- * hand-rolling dispatch to specific device driver modules itself -- see
- * Kernel/Drivers/Module/BusRegistry.h for the matching rules.
- *
- * register_device()/unregister_device() are the *dynamic* counterpart to
- * the one-shot registration a module's own driver_module_descriptor_t
- * already gets at boot/load time (driver_manager_attach(), called
- * automatically by DriverModule.c): they let an *already-loaded* module
- * register a device into DeviceRegistry from any callback, at any time --
- * e.g. a USB Wi-Fi driver that only knows it should present itself as a
- * DEVICE_TYPE_NIC once it has actually associated to a network, well after
- * its own module load. Same underlying registry as the automatic path
- * (wired to driver_manager_attach()/_detach() in DriverModule.c), so it
- * also publishes the same PNP_EVENT_DRIVER_READY notification.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 typedef struct {
     bool (*report_device)(const bus_device_t *dev);
     void (*report_device_removed)(const bus_device_t *dev);
@@ -263,18 +263,18 @@ typedef struct {
     void (*io_outsw)(uint16_t port, const void *addr, uint32_t count);
 } driver_api_hal_t;
 
-/*
- * Every disk, added in API 2.7. hw.disk_read/disk_write only reach the boot
- * disk; these take a disk index -- the numbering of disk_get_info() and of
- * the disk list userland sees (0 .. count()-1) -- and go through the same
- * block cache and disk lock as the boot disk's I/O. lba and sectors are in
- * 512-byte units whatever the medium's sector size (the block layer splits
- * and bounces for 4Kn disks). Used by the ext2/3/4 driver, which mounts
- * volumes on any disk under /mnt.
- *   count : how many disks there are (the first call probes every transport)
- *   info  : the disk's logical sector size, size in bytes and
- *           DRIVER_DISK_FLAG_* bits; false past the last disk
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
 #define DRIVER_DISK_FLAG_BOOT     0x1u
 #define DRIVER_DISK_FLAG_WRITABLE 0x2u
 
@@ -329,22 +329,22 @@ typedef struct {
     void (*serial_write_uint32)(uint32_t val);
     void (*pnp_notify)(const pnp_event_t *event);
 
-    /* API 2.7 (appended so older modules' offsets stay put). */
+     
     driver_api_disk_t disk;
 } driver_binary_t;
 
-/*
- * Find the first PCI function of the given class through the kernel's
- * enumerated device list instead of sweeping configuration space. A sweep is
- * 65536 (bus, device, function) probes and, under a hypervisor, every probe
- * is two port-I/O exits: ruling out a controller that is not present costs
- * ~1.8 s that way (measured for the EHCI probe on a machine with only xHCI),
- * and every driver module that scans this way pays it again. The kernel's
- * list is built once, on first use, by pci_scan_bus().
- *
- * Returns true and fills out_bus/out_dev/out_func on the first match, false
- * when no function of that class exists.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
 static inline bool driver_pci_find_class(const driver_binary_t *api,
                                          uint8_t class_code,
                                          uint8_t subclass,
@@ -437,10 +437,10 @@ typedef struct {
                          uint32_t block_count);
     bool (*flush)(uint32_t device_index);
 
-    /* Optional; DRIVER_BLOCK_TRANSPORT_UNKNOWN when the provider does not say.
-     * BlockManager probes the boot medium's transport first (and can defer the
-     * others to a lazy scan) instead of paying every failing probe's timeouts
-     * on every boot. */
+     
+
+
+
     driver_block_transport_t transport;
 } driver_storage_t;
 
@@ -465,19 +465,19 @@ typedef struct {
     bool (*drain)(uint32_t timeout_ms);
     void (*close)(void);
 
-    /* Optional continuous-playback interface (NULL when the driver only has
-     * the blocking write above). The device plays a ring of its native
-     * format (get_info) with no gaps; these never block, and may be called
-     * from the timer interrupt, so an implementation must not sleep.
-     *   stream_write  : copy up to `bytes` into the ring; returns bytes
-     *                   taken (0 when full).
-     *   stream_queued : bytes written but not yet played. Also where the
-     *                   driver notices the hardware's progress: played
-     *                   regions are silenced here so an underrun plays
-     *                   silence rather than the previous lap of the ring.
-     *   stream_space  : bytes stream_write would accept right now.
-     *   stream_start / stream_stop : run or halt the DMA engine. stop also
-     *                   discards whatever is queued. */
+     
+
+
+
+
+
+
+
+
+
+
+
+
     uint64_t (*stream_write)(const void *pcm, uint64_t bytes);
     uint64_t (*stream_queued)(void);
     uint64_t (*stream_space)(void);
@@ -497,17 +497,17 @@ typedef struct {
     bool (*poll_hotplug)(void);
 } driver_usb_t;
 
-/*
- * bus_device_t.bus_context for a DEVICE_TYPE_USB bus_device_t (added in
- * API 2.2, alongside BusRegistry). USB_Main.c builds one of these on its
- * stack per enumerated interface and passes it (via bus_device_t) into
- * bus_registry_report_device() -> a matched device driver's probe(); the
- * driver copies out what it needs (submit_bulk included, since a
- * standalone USB device driver module is a separate .ELF from USB_Main.c
- * and cannot call its usb_submit_bulk() directly the way code compiled
- * into the same USB_Driver.ELF can) before probe() returns -- the pointer
- * itself is only valid for the duration of that call.
- */
+ 
+
+
+
+
+
+
+
+
+
+
 typedef struct {
     uint8_t  addr;
     uint8_t  interface;
@@ -515,52 +515,52 @@ typedef struct {
     uint8_t  ep_out;
     uint16_t ep_in_mps;
     uint16_t ep_out_mps;
-    /* Some vendor-specific USB NICs expose separate bulk IN/OUT pipes for
-     * control messages and data frames (AIC8800D80 is one example).  The
-     * historical ep_in/ep_out fields remain the control (message) pipe;
-     * ep_in_data/ep_out_data are the first bulk pair and fall back to
-     * ep_in/ep_out when the interface has only one pair.
-     *
-     * AIC8800D80 is asymmetric across its two lives: the ROM loader answers
-     * its TASK_DBG commands on the *first* pair only, while the firmware
-     * stage answers commands on the *second* pair and carries 802.11 frames
-     * on the first (see aicwf_usb.c in the vendor's aic_load_fw and
-     * aic8800_fdrv).  Both pairs therefore have to be reported. */
+     
+
+
+
+
+
+
+
+
+
+
     uint8_t  ep_in_data;
     uint16_t ep_in_data_mps;
     uint8_t  ep_out_data;
     uint16_t ep_out_data_mps;
     bool (*submit_bulk)(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                         uint8_t pid, void *data, uint32_t length);
-    /* submit_bulk with the caller's own deadline (0 = the controller default).
-     * submit_bulk alone gives xHCI 30 s per transfer, which is fine for a
-     * command that must complete and ruinous for a driver polling an endpoint
-     * to ask whether anything arrived -- a device that only NAKs turns every
-     * such poll into a 30 s stall. Drivers that poll must use this one.
-     * May be NULL on an older bus driver; fall back to submit_bulk. */
+     
+
+
+
+
+
     bool (*submit_bulk_timeout)(uint8_t addr, uint8_t endpoint,
                                 uint16_t max_packet_size, uint8_t pid,
                                 void *data, uint32_t length,
                                 uint32_t timeout_ms);
-    /* Non-blocking IN, for a driver that has to look at an endpoint on
-     * every poll: post one transfer into a caller-allocated DMA buffer and
-     * later ask check_interrupt_event() whether it has completed, instead
-     * of blocking for a timeout on each visit. An idle (NAKing) endpoint
-     * then costs one flag test per poll rather than the timeout.
-     *
-     * The endpoint's transfer ring is created by the controller on the
-     * first *sync* transfer, so a driver must run one submit_bulk(_timeout)
-     * on the endpoint before this pair starts working; afterwards the two
-     * paths share the ring and may not be mixed on the same endpoint while
-     * one of these is posted.
-     *
-     *   submit: true when the transfer was posted. On completion the data
-     *           lands in dma_buf (there is no length report).
-     *   check : 1  completed, data in dma_buf
-     *           0  still in flight
-     *          <0  the endpoint failed and was reset internally; the
-     *              transfer is gone, so post a new one.
-     * May be NULL on an older bus driver. */
+     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     bool (*submit_interrupt_in_async)(uint8_t addr, uint8_t ep_num,
                                       uint16_t max_packet_size,
                                       void *dma_buf, uint64_t dma_phys,
@@ -664,18 +664,18 @@ typedef struct __attribute__((packed)) {
     uint32_t h;
 } display_rect_t;
 
-/*
- * Engine accounting a display driver may offer (driver_display_t.
- * gpu_get_stats). An engine is busy while the device holds a request of its
- * kind -- submitted, not yet completed -- so busy_ns is wall-clock time and
- * never exceeds the time elapsed, however many requests overlap. Everything
- * is cumulative since the driver came up; busy_ns includes a request still
- * outstanding when the stats are read.
- *
- *   3D    render commands (virgl SUBMIT_3D, 3D transfers, contexts, 3D
- *         resources)
- *   COPY  2D transfers and flushes that feed scanout
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
 #define DRIVER_GPU_ENGINE_3D    0u
 #define DRIVER_GPU_ENGINE_COPY  1u
 #define DRIVER_GPU_ENGINE_COUNT 2u
@@ -683,17 +683,17 @@ typedef struct __attribute__((packed)) {
 typedef struct {
     uint64_t busy_ns[DRIVER_GPU_ENGINE_COUNT];
     uint64_t commands[DRIVER_GPU_ENGINE_COUNT];
-    uint64_t command_bytes;            /* 3D command-stream bytes queued */
-    uint64_t dedicated_memory_bytes;   /* device-local memory, 0 if none */
+    uint64_t command_bytes;             
+    uint64_t dedicated_memory_bytes;    
 } driver_gpu_stats_t;
 
-/*
- * API 2.6: what a render engine offers userland, in its own words
- * (driver_display_t.gpu_get_render_info). `api` is a short name for the
- * command-stream protocol Mesa speaks to it ("virgl", ...), and the capset
- * is the one its contexts are created with. The kernel passes both through
- * to the system-information call without interpreting them.
- */
+ 
+
+
+
+
+
+
 #define DRIVER_GPU_RENDER_API_MAX 16u
 
 typedef struct {
@@ -702,23 +702,23 @@ typedef struct {
     uint32_t capset_version;
 } driver_gpu_render_info_t;
 
-/*
- * API 2.6: DRM core services for a render engine's driver-private ioctls.
- *
- * As on Linux, the kernel's DRM layer owns the generic part of a DRM file --
- * GEM handles, PRIME, sync_file, modesetting -- and hands every
- * driver-private command (DRM_COMMAND_BASE .. DRM_COMMAND_END) to the render
- * engine's driver (driver_display_t.gpu_drm_ioctl), which decodes its own
- * UAPI structures. The driver reaches back into the core through this
- * table; each call does its own locking, so the driver never sees the
- * core's lock or its buffer objects.
- *
- * `file` names the open DRM file the ioctl arrived on (a render node, or
- * card0 when it is served by the render engine). Return values are 0 or a
- * negated Linux errno, except where noted.
- */
-#define DRIVER_DRM_WOULD_BLOCK (-513)  /* park the caller, re-run the ioctl
-                                          when a fence retires */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#define DRIVER_DRM_WOULD_BLOCK (-513)   
+
 
 typedef struct driver_drm_file driver_drm_file_t;
 
@@ -726,7 +726,7 @@ typedef struct {
     uint32_t target, format, bind, width, height, depth;
     uint32_t array_size, last_level, nr_samples, flags;
     uint32_t stride;
-    uint32_t size;        /* bytes of guest backing wanted (0: one page) */
+    uint32_t size;         
 } driver_drm_resource_desc_t;
 
 typedef struct {
@@ -734,28 +734,28 @@ typedef struct {
 } driver_drm_box_t;
 
 typedef struct {
-    /* The calling process's memory. 0 on success. */
+     
     uint64_t (*copy_from_user)(void *dst, const void *user_src, uint64_t len);
     uint64_t (*copy_to_user)(void *user_dst, const void *src, uint64_t len);
-    /* NUL-terminated string into dst[cap]; < 0 on a fault. */
+     
     int64_t (*copy_user_string)(char *dst, uint64_t cap, const char *user_src);
     void *(*malloc)(uint64_t size);
     void (*free)(void *ptr);
 
-    /* The file's render context (one per file, as Linux's drm_file).
-     * context_init() creates it with the given capset and debug name (NULL:
-     * the calling process's name) and fails with -EEXIST when there is one
-     * already; context_ensure() creates the default one if none exists. */
+     
+
+
+
     bool (*context_exists)(driver_drm_file_t *file);
     int64_t (*context_init)(driver_drm_file_t *file, uint32_t capset_id,
                             const char *debug_name);
     int64_t (*context_ensure)(driver_drm_file_t *file);
 
-    /* GEM objects with an engine resource behind them. bo_create()
-     * allocates the guest backing, creates the resource from `desc` and
-     * attaches the two; bo_query() resolves a handle (an imported PRIME
-     * handle resolves to the exporter's resource). Out-pointers may be
-     * NULL. */
+     
+
+
+
+
     int64_t (*bo_create)(driver_drm_file_t *file,
                          const driver_drm_resource_desc_t *desc,
                          uint32_t *out_handle, uint32_t *out_resource,
@@ -764,13 +764,13 @@ typedef struct {
     int64_t (*bo_query)(driver_drm_file_t *file, uint32_t handle,
                         uint32_t *out_resource, uint64_t *out_size,
                         uint64_t *out_map_offset);
-    /* 0 when the last work on the buffer has retired; -EBUSY (nowait) or
-     * DRIVER_DRM_WOULD_BLOCK while it is still in flight. */
+     
+
     int64_t (*bo_wait)(driver_drm_file_t *file, uint32_t handle, bool nowait);
 
-    /* Engine work on the file's context. Each attaches the named buffers to
-     * the context first and marks them busy until the work's fence retires.
-     * *out_fence is the fence (0: the work completed synchronously). */
+     
+
+
     int64_t (*submit)(driver_drm_file_t *file, const void *commands,
                       uint32_t command_bytes, const uint32_t *handles,
                       uint32_t handle_count, uint64_t *out_fence);
@@ -779,8 +779,8 @@ typedef struct {
                         uint64_t offset, uint32_t level, uint32_t stride,
                         uint32_t layer_stride, uint64_t *out_fence);
 
-    /* sync_file descriptors: create one for a fence (returns the fd, or < 0),
-     * or read the fence back from one (fails for a foreign descriptor). */
+     
+
     int32_t (*sync_file_create)(uint64_t fence);
     int64_t (*sync_file_fence)(int32_t fd, uint64_t *out_fence);
 } driver_drm_services_t;
@@ -809,15 +809,15 @@ typedef struct {
                           display_mode_info_t *out_info);
     bool (*set_mode)(uint32_t monitor_index, uint32_t mode_index);
 
-    /* Optional render-engine interface. Display drivers without a 3D engine
-     * leave these callbacks NULL. The kernel's Linux DRM render node uses this
-     * table instead of reaching into a loadable module's private symbols. */
+     
+
+
     bool (*gpu_has_3d)(void);
     bool (*gpu_has_context_init)(void);
     uint32_t (*gpu_resource_id_alloc)(void);
-    /* Unused since API 2.6 and left NULL: capability sets are the driver's
-     * own UAPI (gpu_drm_ioctl, gpu_get_render_info). The slots stay so the
-     * table keeps its layout. */
+     
+
+
     bool (*gpu_get_capset_info)(uint32_t index, uint32_t *out_id,
                                 uint32_t *out_version, uint32_t *out_size);
     bool (*gpu_get_capset)(uint32_t capset_id, uint32_t version,
@@ -847,12 +847,12 @@ typedef struct {
                             uint64_t offset, uint32_t level,
                             uint32_t stride, uint32_t layer_stride);
 
-    /* Optional fenced (asynchronous) submission. Each returns the fence id
-     * of the queued request, or 0 when it could not be queued; the call
-     * does not wait for the host. gpu_fence_completed() returns the largest
-     * fence id at or below which every fence has retired, and must be safe
-     * to call from the timer interrupt. Drivers without them leave NULL and
-     * the synchronous calls above are used. */
+     
+
+
+
+
+
     uint64_t (*gpu_submit_3d_async)(uint32_t context_id, const void *commands,
                                     uint32_t command_bytes);
     uint64_t (*gpu_transfer_3d_async)(uint32_t context_id,
@@ -863,79 +863,79 @@ typedef struct {
                                       uint32_t level, uint32_t stride,
                                       uint32_t layer_stride);
     uint64_t (*gpu_fence_completed)(void);
-    /* Optional: `callback` is invoked -- possibly from an interrupt -- when
-     * gpu_fence_completed() advances, so waiters can be woken at once. */
+     
+
     void (*gpu_set_fence_callback)(void (*callback)(void));
 
-    /* Optional direct scanout of a 3D render target (GPU compositing).
-     * gpu_scanout_set() points every monitor at its viewport of
-     * `resource_id`, a desktop-sized (width x height) 3D resource the caller
-     * renders into; resource_id 0 hands the monitors back to the driver's
-     * own framebuffer resources and repaints them from it. Any layout or
-     * mode change also drops the external resource. gpu_scanout_flush()
-     * shows the given desktop rectangle of the current external resource,
-     * and fails once that resource is no longer the one on scanout -- the
-     * caller's cue to re-query the topology and set it again. */
+     
+
+
+
+
+
+
+
+
     bool (*gpu_scanout_set)(uint32_t resource_id, uint32_t width,
                             uint32_t height);
     bool (*gpu_scanout_flush)(uint32_t resource_id, int32_t x, int32_t y,
                               uint32_t width, uint32_t height);
 
-    /* Optional engine accounting for the task manager (see
-     * driver_gpu_stats_t). Called from process context, never from an
-     * interrupt. NULL: the kernel times presents itself and reports the
-     * display as having no engine of its own. */
+     
+
+
+
     bool (*gpu_get_stats)(driver_gpu_stats_t *out_stats);
 
-    /* API 2.5 (optional): the render engine's identity as Linux userland
-     * sees it, so the DRM layer and sysfs name no particular hardware.
-     * gpu_drm_name is the DRM driver name drmGetVersion() returns and the
-     * module sysfs links .../device/driver to -- Mesa picks its Gallium
-     * driver by it -- and also names its sync files; gpu_drm_desc is
-     * drmGetVersion()'s description. gpu_get_pci_location() gives the PCI
-     * function behind the engine, whose IDs sysfs reports for the render
-     * node (and for card0, which a render engine also serves). NULL keeps
-     * the DRM layer's generic identity. */
+     
+
+
+
+
+
+
+
+
     const char *gpu_drm_name;
     const char *gpu_drm_desc;
     bool (*gpu_get_pci_location)(uint8_t *out_bus, uint8_t *out_device,
                                  uint8_t *out_function);
 
-    /* API 2.6 (optional): the driver-private half of the DRM UAPI.
-     * gpu_drm_ioctl() serves every command in DRM_COMMAND_BASE ..
-     * DRM_COMMAND_END that the DRM core does not own itself; `nr` is the
-     * ioctl's command number, `arg_size` its encoded _IOC_SIZE and `user_arg`
-     * the caller's argument. Returns 0, a negated errno or
-     * DRIVER_DRM_WOULD_BLOCK (see driver_drm_services_t). gpu_drm_version()
-     * fills DRM_IOCTL_VERSION's numbers. NULL: driver-private commands fail
-     * with -ENOTTY and the version is 0.0.0. */
+     
+
+
+
+
+
+
+
     int64_t (*gpu_drm_ioctl)(const driver_drm_services_t *drm,
                              driver_drm_file_t *file, uint32_t nr,
                              uint32_t arg_size, void *user_arg);
     void (*gpu_drm_version)(int32_t *out_major, int32_t *out_minor,
                             int32_t *out_patchlevel);
-    /* API 2.6 (optional): see driver_gpu_render_info_t. */
+     
     bool (*gpu_get_render_info)(driver_gpu_render_info_t *out_info);
 
-    /* API 2.8 (optional): copy an opaque block of `w` x `h` 0xFFRRGGBB
-     * pixels from `pixels` (rows `src_stride` pixels apart) to (x, y).
-     * Coordinates are non-negative and already clipped by the kernel; the
-     * driver clips defensively. NULL: the kernel falls back to draw_pixel. */
+     
+
+
+
     void (*blit)(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                  const uint32_t *pixels, uint32_t src_stride);
 } driver_display_t;
 
-/*
- * API 2.6: a real-time clock (DEVICE_TYPE_RTC). read_time() returns the
- * clock's current reading in UTC, false when the clock could not be read.
- * The kernel's wall clock takes its base from the first RTC that registers
- * (Core/syscall/Syscall_Clock.c); without one it uses the time the boot
- * firmware reported (BOOT_INFO.BootWallClock).
- */
+ 
+
+
+
+
+
+
 typedef struct {
-    uint16_t year;     /* e.g. 2026 */
-    uint8_t  month;    /* 1..12 */
-    uint8_t  day;      /* 1..31 */
+    uint16_t year;      
+    uint8_t  month;     
+    uint8_t  day;       
     uint8_t  hour;
     uint8_t  minute;
     uint8_t  second;
@@ -954,49 +954,49 @@ typedef struct {
 
 typedef void (*driver_nic_rx_callback_t)(const uint8_t *frame, uint16_t frame_len);
 
-/*
- * Wi-Fi management plane (added alongside the first driver module that
- * needed it). Deliberately kept optional/additive on
- * driver_nic_t rather than a separate descriptor kind: a NIC that only
- * does the generic send/recv/poll surface (VirtIONet, I219V, ...) simply
- * leaves these fields NULL, and NicManager/DriverManager below guard every
- * call with a NULL check exactly the way the rest of driver_nic_t already
- * does. This is what lets a wifi_* syscall reach a specific driver module
- * (its own .ELF/address space) through the same DeviceRegistry ->
- * DriverManager -> NicManager -> NIC.c chain the generic NIC calls use.
- */
+ 
+
+
+
+
+
+
+
+
+
+
 typedef enum {
     DRIVER_WIFI_SECURITY_UNKNOWN = 0,
     DRIVER_WIFI_SECURITY_OPEN,
-    DRIVER_WIFI_SECURITY_WPA_PSK,   /* WPA/WPA2/WPA3-personal, RSN or WPA1 IE seen */
+    DRIVER_WIFI_SECURITY_WPA_PSK,    
 } driver_wifi_security_t;
 
 #define DRIVER_WIFI_SSID_MAX 32u
-/* Longest firmware/bring-up failure step copied into
- * driver_wifi_status_t.detail ("patch table write", "rf calibration", ...).
- * Kept short enough for one line of the Wi-Fi panel. */
+ 
+
+
 #define DRIVER_WIFI_DETAIL_MAX 63u
 
-/* __attribute__((packed)) + a plain uint32_t (rather than the enum type
- * above) for `security`/`state` below: these two structs cross the
- * kernel/userland boundary as a raw byte copy (SYSCALL_WIFI_*, see
- * Syscall_Dispatch.c and Userland/API/WiFi.h's mirrored definitions) --
- * pinning the layout removes any dependence on the two independently
- * built freestanding binaries happening to choose the same enum
- * underlying type or struct padding. */
+ 
+
+
+
+
+
+
 typedef struct __attribute__((packed)) {
     char ssid[DRIVER_WIFI_SSID_MAX + 1u];
     uint8_t bssid[6];
     int8_t  rssi_dbm;
-    uint32_t security; /* driver_wifi_security_t */
+    uint32_t security;  
 } driver_wifi_scan_result_t;
 
 typedef enum {
     DRIVER_WIFI_STATE_NO_ADAPTER = 0,
-    DRIVER_WIFI_STATE_ADAPTER_ATTACHED,   /* USB device present, firmware not loaded yet */
+    DRIVER_WIFI_STATE_ADAPTER_ATTACHED,    
     DRIVER_WIFI_STATE_FIRMWARE_LOADING,
-    DRIVER_WIFI_STATE_FIRMWARE_FAILED,    /* fw files missing/rejected -- see AIC8800.c */
-    DRIVER_WIFI_STATE_READY,              /* firmware up, idle */
+    DRIVER_WIFI_STATE_FIRMWARE_FAILED,     
+    DRIVER_WIFI_STATE_READY,               
     DRIVER_WIFI_STATE_SCANNING,
     DRIVER_WIFI_STATE_CONNECTING,
     DRIVER_WIFI_STATE_ASSOCIATED,
@@ -1004,13 +1004,13 @@ typedef enum {
 } driver_wifi_state_t;
 
 typedef struct __attribute__((packed)) {
-    uint32_t state; /* driver_wifi_state_t */
-    char ssid[DRIVER_WIFI_SSID_MAX + 1u]; /* valid when state >= CONNECTING */
+    uint32_t state;  
+    char ssid[DRIVER_WIFI_SSID_MAX + 1u];  
     uint8_t mac[6];
-    /* Human-readable failing step while state == FIRMWARE_FAILED (empty
-     * otherwise), e.g. "chip configuration" or "add interface". The panel
-     * shows it next to the generic failure line so a real-hardware report
-     * carries the step without a serial console. */
+     
+
+
+
     char detail[DRIVER_WIFI_DETAIL_MAX + 1u];
 } driver_wifi_status_t;
 
@@ -1023,7 +1023,7 @@ typedef struct {
     void (*poll)(void);
     void (*set_rx_callback)(driver_nic_rx_callback_t cb);
 
-    /* ---- Optional Wi-Fi management plane (NULL on wired NICs) ---- */
+     
     bool (*wifi_scan_start)(void);
     uint32_t (*wifi_get_scan_results)(driver_wifi_scan_result_t *out, uint32_t max_count);
     bool (*wifi_connect)(const char *ssid, const char *psk);
@@ -1031,14 +1031,14 @@ typedef struct {
     void (*wifi_get_status)(driver_wifi_status_t *out_status);
 } driver_nic_t;
 
-/*
- * Declarative bus-device binding, added in API 2.2 alongside
- * Kernel/Drivers/Module/BusRegistry.h. Lets a device driver module say "I
- * handle this bus device" instead of scanning its bus itself the way
- * VirtIONet.c/I219V.c still do -- see driver_module_descriptor_t.bus_matches
- * below. Entirely optional/additive: a descriptor with bus_match_count == 0
- * behaves exactly as before this field existed.
- */
+ 
+
+
+
+
+
+
+
 #define DRIVER_BUS_MATCH_VENDOR   (1u << 0)
 #define DRIVER_BUS_MATCH_DEVICE   (1u << 1)
 #define DRIVER_BUS_MATCH_CLASS    (1u << 2)
@@ -1046,13 +1046,13 @@ typedef struct {
 #define DRIVER_BUS_MATCH_PROTOCOL (1u << 4)
 
 typedef struct {
-    device_type_t bus_type;    /* DEVICE_TYPE_PCI or DEVICE_TYPE_USB */
+    device_type_t bus_type;     
     uint16_t vendor_id;
-    uint16_t device_id;        /* PCI device id, or USB PID */
-    uint8_t  class_code;       /* PCI class, or USB interface class */
+    uint16_t device_id;         
+    uint8_t  class_code;        
     uint8_t  subclass;
     uint8_t  protocol;
-    uint8_t  match_flags;      /* DRIVER_BUS_MATCH_* bitmask: which fields above must match */
+    uint8_t  match_flags;       
 } driver_bus_match_t;
 
 typedef struct {
@@ -1065,9 +1065,9 @@ typedef struct {
     const void *driver_api;
     void (*shutdown)(void);
 
-    /* Optional (API 2.2): see driver_bus_match_t above. All-zero
-     * (bus_match_count == 0, probe == NULL) means "not using this" --
-     * existing drivers that scan their bus themselves are unaffected. */
+     
+
+
     const driver_bus_match_t *bus_matches;
     uint32_t bus_match_count;
     bool (*probe)(const bus_device_t *dev);

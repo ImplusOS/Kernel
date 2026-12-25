@@ -31,8 +31,8 @@ enum {
 
 #define FILE_IO_CHUNK_SIZE   (128U * 1024U)
 #define FILE_READ_CACHE_SIZE 4096U
-/* Descriptor numbers the table never hands out: the inet and AF_UNIX socket
- * ranges (see OS_CONFIG_FILE_MAX_FD in kernel/config.h). */
+ 
+
 #define FILE_FD_HOLE_START 512U
 #define FILE_FD_HOLE_END   1024U
 #define FILE_READ_DIRECT_THRESHOLD FILE_READ_CACHE_SIZE
@@ -47,7 +47,7 @@ enum {
 #define FILE_O_NONBLOCK      0x0800u
 #define FILE_O_CLOEXEC       0x80000u
 
-/* memfd seals (linux/fcntl.h). */
+ 
 #define FILE_SEAL_SEAL         0x0001u
 #define FILE_SEAL_SHRINK       0x0002u
 #define FILE_SEAL_GROW         0x0004u
@@ -56,51 +56,51 @@ enum {
 #define FILE_SEAL_ALL          0x001Fu
 #define FILE_FD_CLOEXEC      0x0001u
 
-/* System-wide pipes, not per-process: every pipe() in the machine takes one
- * slot and gives it back when both ends close.
- *
- * 16 was enough for one GUI process plus a shell, and it is not enough for a
- * browser. Firefox gives each of its processes a GLib main loop (a wakeup pipe
- * apiece), wraps GTK's init pipe in a GIOChannel, and runs Breakpad on top --
- * the parent alone held ten slots, and when a freshly spawned Socket process
- * asked for one it got EMFILE back. That is not an errno its caller can
- * handle: the pipe goes into
- *
- *   MOZ_RELEASE_ASSERT(!NS_FAILED(rv))
- *
- * inside libxul's GTK init, so a full table turned into an assertion in a
- * foreign binary with no way to report it.
- *
- * 256 was then too few for Wine: every Wine thread has two pipes of its own
- * (wineserver's reply to it and its wakeups), so the whole machine could run
- * about 128 Wine threads. The Steam client has ~100 by itself, and once its
- * web helper (Chromium) started its processes, each new thread and process
- * died on "wine client error: pipe: Too many open files" -- the GPU process
- * three times over, and the client shut down. A slot is ~100 bytes; the
- * PIPE_BUF_SIZE buffer comes from the heap only while the pipe exists. The
- * descriptor table (OS_CONFIG_FILE_MAX_FD) is the bound past this: two
- * descriptors a pipe. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #define PIPE_MAX_COUNT       2048
-/* Linux's default pipe capacity. It was 4 KiB, and a blocking write larger
- * than the free space came back short -- legal for a pipe only past
- * PIPE_BUF, but Wine sends every wineserver request with one write() and
- * treats a short one as fatal ("wine client error:24: partial write 4096"),
- * and requests carrying a process's startup environment are well over 4 KiB.
- * The buffer is allocated per pipe (see syscall_pipe_create) rather than
- * kept in BSS. */
+ 
+
+
+
+
+
+
 #define PIPE_BUF_SIZE        65536u
 
-/* Extra owners of a descriptor slot, beyond `owner_pid`.
- *
- * fd numbers are global in this table, so a forked child cannot be given its
- * own copy at the same number -- yet POSIX requires it to see exactly the same
- * fds. Instead the slot records every process that holds it: fork sets the
- * child's bit, close/exit clears one bit, and the backing object is torn down
- * only when the last owner lets go. Parent and child therefore share the open
- * file description (offset included), which is what POSIX specifies anyway.
- *
- * The bitmap is empty for every descriptor that was never inherited, so the
- * behaviour of everything that does not fork is bit-for-bit unchanged. */
+ 
+
+
+
+
+
+
+
+
+
+
 #define FD_OWNER_WORDS ((OS_CONFIG_PROCESS_MAX_COUNT + 63) / 64)
 
 typedef struct {
@@ -109,9 +109,9 @@ typedef struct {
     int32_t open_index;
     uint32_t status_flags;
     uint32_t descriptor_flags;
-    /* SCM_RIGHTS messages that carry this slot and have not been received
-     * yet (syscall_file_pass_hold()). While any are queued the slot outlives
-     * its last owner, with owner_pid -1 meaning "held by no process". */
+     
+
+
     uint32_t inflight;
     uint64_t extra_owners[FD_OWNER_WORDS];
 } kernel_file_t;
@@ -123,19 +123,19 @@ typedef struct {
     uint32_t offset;
     uint32_t refcount;
     uint8_t cache_valid;
-    uint32_t cache_generation; /* vfs_content_generation() when it was read */
+    uint32_t cache_generation;  
     uint32_t cache_offset;
     uint32_t cache_size;
-    /* Serialises offset, read cache and write-extension of one open file.
-     * Threads of a process share the description, and Chromium does pread/
-     * pwrite on one fd from several threads at once (disk cache, parkable-
-     * image store); unserialised, one thread's refill of cache_data ran under
-     * another's memcpy out of it. Never held across anything that blocks. */
+     
+
+
+
+
     spinlock_t io_lock;
-    /* FILE_READ_CACHE_SIZE bytes, allocated on the first cached read and
-     * freed with the open file: most descriptors (shared memory, sockets'
-     * backing files, devices) never read through it, and 4 KiB inline in
-     * every slot of the enlarged table would be 8 MiB of kernel image. */
+     
+
+
+
     uint8_t *cache_data;
 } kernel_open_file_t;
 
@@ -145,34 +145,34 @@ typedef struct {
     uint8_t used;
     int32_t owner_pid;
     int32_t vfs_handle;
-    /* The directory this handle was opened on. Kept so the Linux compat layer
-     * can resolve a relative path against a real dirfd -- openat/unlinkat/
-     * fstatat with anything other than AT_FDCWD had to answer ENOTSUP without
-     * it, which is how base::DeleteFile's directory walk failed in Chromium. */
+     
+
+
+
     char path[FILE_DIR_PATH_MAX];
-    /* One entry read from the VFS and handed back unconsumed
-     * (syscall_file_unget_dir_dirent): getdents64 reads an entry before it
-     * knows whether it fits the caller's buffer, and must not lose it. */
+     
+
+
     uint8_t has_pending;
     vfs_dirent_t pending;
 } kernel_dir_t;
 
 typedef struct {
     uint8_t  in_use;
-    uint8_t *data;       /* PIPE_BUF_SIZE bytes, heap */
+    uint8_t *data;        
     uint32_t read_pos;
     uint32_t write_pos;
     uint32_t count;
     uint16_t reader_count;
     uint16_t writer_count;
     spinlock_t lock;
-    /* Threads blocked in read() (rchan) or write() (wchan) on this pipe:
-     * only this pipe's writes and drains wake them, not every event in the
-     * system (Poll_Wait.h). */
+     
+
+
     poll_wait_chan_t rchan;
     poll_wait_chan_t wchan;
-    /* Writes so far: edge-triggered epoll's arrival counter for the read end
-     * (syscall_file_ready_seq()). */
+     
+
     uint32_t write_seq;
 } kernel_pipe_t;
 
@@ -191,41 +191,41 @@ typedef struct {
     int32_t owner_pid;
     uint64_t next_deadline_ms;
     uint64_t interval_ms;
-    /* Armed separately from interval_ms: a one-shot timer (it_interval == 0)
-     * is armed but never repeats. Using `interval_ms != 0` as the armed flag
-     * -- as this file originally did -- meant a one-shot timer was never
-     * readable and its read() always reported EAGAIN, which is not a corner
-     * case: it is how Chromium (and anything else driving delayed work off a
-     * timerfd) arms every single timer. Cleared when a one-shot expires. */
+     
+
+
+
+
+
     uint8_t armed;
-    /* Counts CLOCK_REALTIME: only matters for an absolute deadline. */
+     
     uint8_t realtime;
 } kernel_timerfd_t;
 
 typedef struct {
     uint8_t used;
-    uint8_t *data;         /* legacy heap backing (only if shm_handle < 0) */
+    uint8_t *data;          
     uint32_t size;
     uint32_t capacity;
     uint32_t offset;
-    /* When >= 0 the memfd is backed by a cross-process shared-memory object
-     * (Kernel/Core/memory/SharedMemory.c) instead of `data`. This is what
-     * makes mmap(MAP_SHARED) coherent between processes and lets the fd be
-     * handed to another process via SCM_RIGHTS - the path Wayland's wl_shm
-     * needs. Promoted on the first non-zero ftruncate(). The object holds
-     * one shared_memory reference for as long as any descriptor names it
-     * (released when the last one closes). */
+     
+
+
+
+
+
+
     int32_t shm_handle;
-    /* F_ADD_SEALS state (F_SEAL_SEAL/SHRINK/GROW/WRITE/FUTURE_WRITE). Chromium
-     * seals every shared-memory region right after ftruncate() and treats a
-     * failure as "this kernel has no usable memfd", falling back to a temp
-     * file. Only SEAL_SEAL and SHRINK/GROW are enforced here; the WRITE seals
-     * are recorded and reported so callers see what they set. */
+     
+
+
+
+
     uint32_t seals;
-    /* Descriptors currently naming this object. One memfd is one Linux
-     * inode: memfd_create(), a /proc/self/fd read-only reopen of it and any
-     * dup all share size, seals and the shm promotion, so the state lives
-     * here rather than being copied per descriptor. */
+     
+
+
+
     uint32_t refs;
 } kernel_memfd_t;
 
@@ -235,39 +235,39 @@ typedef struct {
     uint64_t mask;
 } kernel_signalfd_t;
 
-/* Which of fds 0/1/2 a process has explicitly close()d, one bit each.
- *
- * This table has no entries for the standard descriptors: an unallocated 0/1/2
- * means "the console" (write() falls back to the serial port), which is what
- * every process starts with. That convention collides with POSIX in exactly
- * one place, and it is the place a terminal emulator lives in: the child of a
- * fork does
- *
- *     for (i = 0; i <= 2; i++) { close(i); dup(ttyfd); }
- *
- * to put the tty on its stdin/stdout/stderr, and that only works because dup()
- * returns the LOWEST free descriptor. Allocating from 3 unconditionally handed
- * the child fds 3,4,5 instead and left its stdio pointing at the console, so
- * the shell xterm started wrote its prompt to the serial port and read EOF
- * immediately (see Docs/Others/TODO_Terminal_xterm.md).
- *
- * Handing out 0/1/2 to any dup() would be worse -- every process has them
- * "free" by that test. So a standard descriptor becomes allocatable only for
- * the process that closed it, which is precisely the POSIX rule. Inherited
- * across fork and exec (close-on-exec is about open descriptors, not closed
- * ones), cleared when the process exits or the descriptor is bound again. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static uint8_t g_std_closed[OS_CONFIG_PROCESS_MAX_COUNT];
 
 static kernel_file_t g_files[FILE_MAX_FD];
 static kernel_open_file_t g_open_files[FILE_MAX_FD];
 static kernel_dir_t g_dirs[FILE_MAX_DIR_HANDLE];
-/* g_dirs[].used: a native directory handle (opendir syscall) belongs to the
- * process that opened it and goes when that process exits. A handle behind a
- * directory *descriptor* (open(dir), O_DIRECTORY) lives exactly as long as
- * the descriptor, which fork() shares between processes and
- * release_fd_locked() frees with the last owner. Sweeping those by creator
- * pid closed them under a forked child: wineserver daemonizes, its parent
- * exits, and the daemon's fchdir(config_dir_fd) failed with EBADF. */
+ 
+
+
+
+
+
+
 #define DIR_USED_BY_HANDLE 1u
 #define DIR_USED_BY_FD     2u
 static kernel_pipe_t g_pipes[PIPE_MAX_COUNT];
@@ -275,10 +275,10 @@ static kernel_timerfd_t g_timerfds[FILE_MAX_FD];
 static kernel_memfd_t *g_memfds[FILE_MAX_FD];
 static kernel_signalfd_t g_signalfds[FILE_MAX_FD];
 
-/* A fresh memfd object: one Linux inode's worth of state, owned jointly by
- * every descriptor that names it. Allocating outside the file-table lock
- * (the callers are in irq-disabled sections) and failing cleanly when the
- * heap cannot give us one. */
+ 
+
+
+
 static kernel_memfd_t *memfd_new(void)
 {
     kernel_memfd_t *m = (kernel_memfd_t *)malloc(sizeof(*m));
@@ -292,8 +292,8 @@ static kernel_memfd_t *memfd_new(void)
     return m;
 }
 
-/* Bind `m` to another descriptor (dup, /proc/self/fd reopen). Returns it, so
- * a caller can write `g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);`. */
+ 
+
 static kernel_memfd_t *memfd_alias(kernel_memfd_t *m)
 {
     if (m != NULL) {
@@ -302,10 +302,10 @@ static kernel_memfd_t *memfd_alias(kernel_memfd_t *m)
     return m;
 }
 
-/* Drop one descriptor's claim. The object -- and with it the heap buffer or
- * the shared-memory reference, whichever backs it -- goes away with the last
- * descriptor that names it, which is what makes a promotion survive every
- * alias taken around it. */
+ 
+
+
+
 static void memfd_release_obj(kernel_memfd_t *m)
 {
     if (m == NULL) {
@@ -335,9 +335,9 @@ static int  fd_promote_owner_locked(kernel_file_t *f);
 static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len);
 static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t len);
 
-/* Same monotonic base as Syscall_Clock.c's CLOCK_MONOTONIC, so a timerfd
- * armed with TFD_TIMER_ABSTIME from a clock_gettime() reading fires when the
- * caller meant it to. */
+ 
+
+
 static uint64_t timer_ms_now(void)
 {
     return timer_monotonic_ns() / 1000000ULL;
@@ -378,11 +378,11 @@ static void open_file_cache_invalidate(kernel_open_file_t *file)
     file->cache_size = 0;
 }
 
-/* An open file's size is a copy taken at open(); another descriptor of the
- * same file may have changed it since. Bring the copy up to date before it is
- * used as the file's size. (On FAT32 it stayed what it was at open(): a
- * process that had a file open while another one extended it saw it end where
- * it used to.) */
+ 
+
+
+
+
 static void open_file_sync_size(kernel_open_file_t *file)
 {
     if (file == NULL || file->file.fs_driver == NULL) {
@@ -458,13 +458,13 @@ static void std_fd_mark_open(int32_t fd, int32_t pid)
     }
 }
 
-/* Whether `pid` may hold number `fd` of this table. The socket ranges (inet
- * 512.., AF_UNIX 768..1023) sit inside its numeric span and are never files:
- * close() routes a number in there to the socket. (A memfd numbered like a
- * socket was once a second name for it, and closing it tore Chromium's X
- * connection down.) Past them only Linux-ABI processes: they see per-process
- * numbers (Linux_FdTable.c), whereas native programs see these global ones
- * and the POSIX layer indexes 1024-entry tables by them. */
+ 
+
+
+
+
+
+
 static int fd_in_unix_hole_for(int32_t pid, int32_t fd)
 {
     if (fd >= (int32_t)FILE_FD_HOLE_START && fd < (int32_t)FILE_FD_HOLE_END) {
@@ -484,12 +484,12 @@ static int fd_in_unix_hole(int32_t fd)
 
 static kernel_open_file_t *fd_open_file(int32_t fd);
 
-/* The table is system-wide, so "Too many open files" in one process is
- * usually another process's doing. Say who holds the slots: the three
- * biggest holders (main owner; a slot shared by fork or SCM_RIGHTS counts
- * once, for its main owner), and the slots no process holds but a queued
- * AF_UNIX message still carries. Rate-limited -- a full table fails every
- * allocation until something closes. Caller holds g_file_table_lock. */
+ 
+
+
+
+
+
 static void report_table_full_locked(int high_range)
 {
     static uint32_t failures;
@@ -535,18 +535,18 @@ static void report_table_full_locked(int high_range)
     serial_write_string(line);
 }
 
-/* The one place that picks a free number of this table, at or above
- * `minimum`, for the calling process `pid`. Returns -1 when there is none.
- * Caller holds g_file_table_lock.
- *
- * A Linux-ABI process gets one past the socket ranges, always: it never sees
- * the number, and the low ones are all that native programs can use. They
- * used to share the low ones, lowest first, until those ran out. The Steam
- * client alone holds about 1800 descriptors, and with it open no native
- * program could open a file any more -- the desktop started nothing.
- *
- * A native process gets a low one. 0..2 only if it closed that standard
- * descriptor itself (see g_std_closed); they are the console otherwise. */
+ 
+
+
+
+
+
+
+
+
+
+
+
 static int32_t allocate_fd_locked(int32_t minimum, int32_t pid)
 {
     const int high = FILE_MAX_FD > (int32_t)FILE_FD_HOLE_END &&
@@ -593,7 +593,7 @@ static int32_t allocate_open_file_locked(void)
     return -1;
 }
 
-/* One reference to an open file description less; the last one closes it. */
+ 
 static void put_open_file_locked(int32_t open_index)
 {
     kernel_open_file_t *open_file = &g_open_files[open_index];
@@ -609,8 +609,8 @@ static void put_open_file_locked(int32_t open_index)
     memset(open_file, 0, sizeof(*open_file));
 }
 
-/* POSIX: a process that closes any descriptor of a file loses its record
- * locks on that file, whichever descriptor they were taken through. */
+ 
+
 static void drop_record_locks_locked(int32_t fd, int32_t pid)
 {
     const kernel_open_file_t *open_file = fd_open_file(fd);
@@ -632,9 +632,9 @@ void syscall_file_drop_record_locks(int32_t fd)
     irq_restore(irq_flags);
 }
 
-/* Drop one owner's claim on `fd`. The backing object is released only when
- * nobody else holds the slot -- after fork both parent and child own it, and
- * either closing must not pull it out from under the other. */
+ 
+
+
 static void release_fd_locked_for(int32_t fd, int32_t pid)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used == 0) {
@@ -643,15 +643,15 @@ static void release_fd_locked_for(int32_t fd, int32_t pid)
     drop_record_locks_locked(fd, pid);
     if (g_files[fd].owner_pid == pid) {
         if (fd_promote_owner_locked(&g_files[fd])) {
-            return; /* another process still holds this descriptor */
+            return;  
         }
     } else if (fd_extra_owner_test(&g_files[fd], pid)) {
         fd_extra_owner_clear(&g_files[fd], pid);
         return;
     }
     if (g_files[fd].inflight != 0u) {
-        /* The last process let go, but a message on an AF_UNIX socket still
-         * carries it: the receiver becomes its owner. */
+         
+
         g_files[fd].owner_pid = -1;
         return;
     }
@@ -723,8 +723,8 @@ static void fd_extra_owner_clear(kernel_file_t *f, int32_t pid)
     f->extra_owners[pid >> 6] &= ~(1ULL << (pid & 63));
 }
 
-/* Hands `owner_pid` over to one of the extra owners, clearing that bit.
- * Returns 1 if a successor was found, 0 if this was the last owner. */
+ 
+
 static int fd_promote_owner_locked(kernel_file_t *f)
 {
     for (int32_t pid = 0; pid < OS_CONFIG_PROCESS_MAX_COUNT; ++pid) {
@@ -769,26 +769,26 @@ void syscall_file_init(void)
     }
 }
 
-/*
- * Reopen a descriptor this process already holds under a fresh fd, which is
- * what open() on /proc/self/fd/<n> means on Linux.
- *
- * Chromium's shared memory needs exactly this and nothing else works: a region
- * is a memfd, created O_RDWR, and the read-only half of a
- * ReadOnlySharedMemoryRegion is open("/proc/self/fd/<n>", O_RDONLY|O_CLOEXEC)
- * on that same memfd (base::subtle::CreateAnonymousRegion). The two fds have
- * to name one object -- a copy would leave the reader looking at a snapshot --
- * and PlatformSharedMemoryRegion::TakeOrFail() then checks the reopened one
- * with fcntl(F_GETFL) and CHECK-fails the browser if it does not read back as
- * O_RDONLY. So: alias the same object, record the caller's access mode.
- *
- * Unlike Linux this shares the open file description with the source fd rather
- * than making a new one, so the two fds share a file offset. That is invisible
- * for the memfd case (mapping goes through the shm handle, not the offset) and
- * keeps the single owner of the underlying vfs_file_t, so there is no
- * double-close to get wrong. `writable` also stays as the description has it:
- * a read-only reopen is reported as read-only but not enforced on write().
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
 {
     if (oldfd < 0 || oldfd >= FILE_MAX_FD) {
@@ -824,11 +824,11 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
     }
 
     memcpy(&g_files[newfd], &g_files[oldfd], sizeof(g_files[newfd]));
-    g_files[newfd].inflight = 0u; /* the queued messages name oldfd */
+    g_files[newfd].inflight = 0u;  
     g_files[newfd].owner_pid = self_pid;
     memset(g_files[newfd].extra_owners, 0, sizeof(g_files[newfd].extra_owners));
-    /* A reopen is an open(): the caller's flags decide the access mode and
-     * whether the descriptor is close-on-exec, not the source fd's. */
+     
+
     g_files[newfd].status_flags = (uint32_t)flags;
     g_files[newfd].descriptor_flags =
         ((flags & FILE_O_CLOEXEC) != 0u) ? FILE_FD_CLOEXEC : 0u;
@@ -837,10 +837,10 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
     if (g_files[newfd].used == FILE_USED_TIMERFD) {
         g_timerfds[newfd] = g_timerfds[oldfd];
     } else if (g_files[newfd].used == FILE_USED_MEMFD) {
-        /* Same object, not a copy of it: a reopen taken before the first
-         * ftruncate must still see the promotion afterwards (this is the
-         * read-only half of Firefox's SharedStringMap, which is frozen
-         * before it is sized -- on Linux all of these are one inode). */
+         
+
+
+
         g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     } else if (g_files[newfd].used == FILE_USED_SIGNALFD) {
         g_signalfds[newfd] = g_signalfds[oldfd];
@@ -870,9 +870,9 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
 
-    /* /proc/self/fd/<n> is a descriptor, not a file: reopen rather than read.
-     * Ahead of the VFS lookup because procfs generates its files at open()
-     * time and has no content to generate for one of these. */
+     
+
+
     {
         int32_t procfs_fd = procfs_parse_fd_path(path);
         if (procfs_fd >= 0) {
@@ -883,17 +883,17 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
     if (!vfs_find_file(path, &file)) {
         return (int32_t)OS_STATUS_NOT_FOUND;
     }
-    /* Deliberately before the table lock: a driver's open hook may allocate
-     * (a pty pair does) and must not run with interrupts off. Everything that
-     * fails after this point has to vfs_close_file() to unwind it. */
+     
+
+
     if (!vfs_open_file(&file, flags)) {
         return (int32_t)OS_STATUS_IO_ERROR;
     }
 
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
-    /* fd 0/1/2 are console fds unless this process closed them; see
-     * g_std_closed. Everything else allocates from 3 as before. */
+     
+
     {
         int32_t fd = allocate_fd_locked(0, current_pid);
         if (fd >= 0) {
@@ -925,13 +925,13 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
                                g_open_files[open_index].file.size != 0u);
             spinlock_unlock(&g_file_table_lock);
             irq_restore(irq_flags);
-            /* O_TRUNC was accepted and then ignored, so fopen(path, "w") over
-             * an existing file kept whatever the old contents were past the
-             * end of the new ones. Xorg retries its keymap compile, and the
-             * second xkbcomp run rewriting /var/lib/xkb/server-0.xkm left the
-             * longer first attempt's tail glued on -- an .xkm the server then
-             * could not load. Done outside the table lock: vfs_truncate() can
-             * reach a filesystem driver that blocks. */
+             
+
+
+
+
+
+
             if (do_truncate) {
                 (void)syscall_file_truncate(fd, 0u);
             }
@@ -952,19 +952,19 @@ int32_t syscall_file_creat_ex(const char *path, uint64_t flags)
     if (!vfs_creat(path)) {
         return (int32_t)OS_STATUS_IO_ERROR;
     }
-    /* Open with the flags the caller asked for, not a hardcoded O_WRONLY.
-     * open(path, O_RDWR|O_CREAT) that happened to create the file used to come
-     * back reporting O_WRONLY, and Chromium CHECK-fails the browser over
-     * exactly that: PlatformSharedMemoryRegion::TakeOrFail() reads the access
-     * mode back with fcntl(F_GETFL) and requires O_RDWR on a writable shared
-     * memory region. */
+     
+
+
+
+
+
     return syscall_file_open(path, flags);
 }
 
-/* open(O_CREAT|O_EXCL): create `path` only if nothing is there, then open
- * it. The check and the creation are one step (vfs_creat_excl()); separately
- * they let two processes both "create" the file -- Xorg's temp lock file,
- * whose loser then wrote its pid over the winner's. */
+ 
+
+
+
 int32_t syscall_file_creat_excl(const char *path, uint64_t flags)
 {
     if (path == NULL || path[0] == '\0' || process_get_current_pid() < 0) {
@@ -982,20 +982,20 @@ int32_t syscall_file_creat_excl(const char *path, uint64_t flags)
 
 int32_t syscall_file_creat(const char *path)
 {
-    /* POSIX creat(): open(path, O_WRONLY|O_CREAT|O_TRUNC). */
+     
     return syscall_file_creat_ex(path, 1ULL);
 }
 
-/* Install a driver-supplied vfs_file_t as a descriptor: syscall_file_open()
- * without the lookup. Used for objects that have no path -- a PRIME dma-buf
- * fd is one, and routing it through open() would mean inventing a /dev node
- * that anybody could open and steal another process's buffer out of.
- *
- * Deliberately does NOT call the open_file hook: the caller has already built
- * the node up (there is nothing to set up -- the prime table entry exists
- * before this is called), and running DevFS's open switch on a kind that is
- * not in the node table would only confuse it. close_file() runs as usual,
- * once, from release_fd_locked_for(). */
+ 
+
+
+
+
+
+
+
+
+
 int32_t syscall_file_install_dev(const vfs_file_t *file)
 {
     int32_t current_pid = process_get_current_pid();
@@ -1039,8 +1039,8 @@ int32_t syscall_file_install_dev(const vfs_file_t *file)
     return fd;
 }
 
-/* Regular-file read at `position` through the open file's read cache.
- * Caller holds file->io_lock. *end_out receives the position after the read. */
+ 
+
 static int64_t open_file_read_at_locked(kernel_open_file_t *file,
                                         uint32_t position, uint8_t *buffer,
                                         uint64_t len, uint32_t *end_out)
@@ -1048,9 +1048,9 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
     *end_out = position;
     uint32_t live_size;
     if (tmpfs_file_size_now(&file->file, &live_size)) {
-        /* tmpfs: the contents are memory already, and another descriptor of
-         * the file can rewrite them at any time -- a cached copy here would
-         * go stale without notice. Read the file itself, to its size now. */
+         
+
+
         file->file.size = live_size;
         open_file_cache_invalidate(file);
         if (position >= live_size) {
@@ -1061,8 +1061,8 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
             to_read = len;
         }
         if (to_read < FILE_READ_DIRECT_THRESHOLD) {
-            /* Through the cache buffer, as before: the caller's memory is
-             * touched outside the filesystem's lock. Kept only for this read. */
+             
+
             if (file->cache_data == NULL) {
                 file->cache_data = malloc(FILE_READ_CACHE_SIZE);
                 if (file->cache_data == NULL) {
@@ -1085,7 +1085,7 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
             }
             if (!vfs_read_at(&file->file, position + (uint32_t)done,
                              buffer + (size_t)done, (uint32_t)chunk)) {
-                break; /* truncated meanwhile: what was read stands */
+                break;  
             }
             done += chunk;
         }
@@ -1096,8 +1096,8 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
         return (int64_t)done;
     }
     open_file_sync_size(file);
-    /* What an earlier read left in the cache, if nobody changed the file
-     * since: through this descriptor, another one or a mapping. */
+     
+
     const uint32_t generation = vfs_content_generation(&file->file);
     if (generation == 0u || generation != file->cache_generation) {
         open_file_cache_invalidate(file);
@@ -1198,8 +1198,8 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
 
-    /* Character devices (/dev/dri/card0, /dev/input/event*) manage their own
-     * variable-length record streams; the size/EOF model below does not fit. */
+     
+
     if (file->file.fs_driver != NULL && file->file.fs_driver->dev_read != NULL) {
         uint32_t nonblock =
             (g_files[fd].status_flags & FILE_O_NONBLOCK) ? 1u : 0u;
@@ -1216,7 +1216,7 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
     return rc;
 }
 
-/* pread(): read at `position` without touching the descriptor's offset. */
+ 
 int64_t syscall_file_pread(int32_t fd, uint8_t *buffer, uint64_t len,
                            uint64_t position)
 {
@@ -1251,13 +1251,13 @@ int64_t syscall_file_pread(int32_t fd, uint8_t *buffer, uint64_t len,
     return rc;
 }
 
-/* Write data used to come in from user memory through a 512-byte (Linux
- * write()) or 4 KiB stack chunk, one syscall_file_write() per chunk. On
- * FAT32 a 512-byte write is a read-modify-write of a whole 4 KiB cluster,
- * so every Linux program's file writes cost eight times the data written
- * plus a read for each write (~5 MB/s; a Wine prefix took over ten
- * minutes). A small pool of 64 KiB buffers lets each write go down in
- * large pieces without allocating on every call. */
+ 
+
+
+
+
+
+
 #define IO_BOUNCE_SLOTS 16u
 #define IO_BOUNCE_BYTES (64u * 1024u)
 
@@ -1283,7 +1283,7 @@ uint8_t *syscall_io_bounce_get(uint64_t *bytes_out)
         return NULL;
     }
     if (g_io_bounce[slot] == NULL) {
-        /* Only the slot's owner touches the pointer while it is busy. */
+         
         g_io_bounce[slot] = malloc(IO_BOUNCE_BYTES);
         if (g_io_bounce[slot] == NULL) {
             irq_flags = irq_save_disable();
@@ -1336,9 +1336,9 @@ uint64_t syscall_file_identity(int32_t fd)
     return (uint64_t)(uintptr_t)file->file.driver_data;
 }
 
-/* Why growing `file` by up to `bytes` failed: the filesystems only say that
- * it did. An installer told EIO takes the disk for broken; ENOSPC it can
- * explain (Discord's, with Steam on the same disk). */
+ 
+
+
 static os_status_t open_file_write_error(kernel_open_file_t *file, uint64_t bytes)
 {
     uint64_t total = 0, available = 0;
@@ -1348,8 +1348,8 @@ static os_status_t open_file_write_error(kernel_open_file_t *file, uint64_t byte
     return OS_STATUS_IO_ERROR;
 }
 
-/* Regular-file write at `position`. Caller holds file->io_lock. What went in
- * before an error counts as written; the next call meets the error again. */
+ 
+
 static int64_t open_file_write_at_locked(kernel_open_file_t *file,
                                          uint32_t position,
                                          const uint8_t *buffer, uint64_t len)
@@ -1410,9 +1410,9 @@ int64_t syscall_file_write(int32_t fd, const uint8_t *buffer, uint64_t len)
         return 0;
     }
 
-    /* Character devices with their own write path (a pty) take short writes
-     * and manage their own back-pressure; the offset/size model below does not
-     * apply to them. */
+     
+
+
     if (vfs_file_has_dev_write(&file->file)) {
         uint32_t nonblock =
             (g_files[fd].status_flags & FILE_O_NONBLOCK) ? 1u : 0u;
@@ -1439,7 +1439,7 @@ int64_t syscall_file_write(int32_t fd, const uint8_t *buffer, uint64_t len)
     return rc;
 }
 
-/* pwrite(): write at `position` without touching the descriptor's offset. */
+ 
 int64_t syscall_file_pwrite(int32_t fd, const uint8_t *buffer, uint64_t len,
                             uint64_t position)
 {
@@ -1540,13 +1540,13 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
             return (int64_t)OS_STATUS_INVALID_ARG;
     }
 
-    /* Seeking past the end is legal, as on Linux: a read there returns 0 and
-     * a write fills the gap with zeros. Refusing it broke every SQLite
-     * database Chromium creates -- SQLite reads the header of a new, empty
-     * file at offset 24 and a journal at its page size, both past the end,
-     * pread() came back EINVAL instead of 0, and the database failed to open
-     * ("Failed to load tokens (invalid SQL statement)", "Something went
-     * wrong when opening your profile"). */
+     
+
+
+
+
+
+
     int64_t next = base + offset;
     if (next < 0 || (uint64_t)next > 0xFFFFFFFFull) {
         spinlock_unlock(&file->io_lock);
@@ -1558,16 +1558,16 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
     return next;
 }
 
-/* SCM_RIGHTS keeps what it carries alive by itself, the way a file
- * reference in a queued skb does on Linux. Without that, a descriptor in
- * flight lived only as long as some process still owned its slot: the sender
- * closes its copy as soon as sendmsg() returns, and a receiver that held the
- * same slot by inheritance can drop it before the message arrives -- an
- * Electron renderer started with --no-zygote is forked from the browser
- * holding all of the browser's descriptors and closes the close-on-exec ones
- * at exec. The slot was then freed, the receiver was handed a dead number,
- * and every /dev/shm region the browser sent it failed fcntl(F_GETFL) with
- * EBADF (Discord's main window never rendered). */
+ 
+
+
+
+
+
+
+
+
+
 int32_t syscall_file_pass_hold(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD) {
@@ -1585,11 +1585,11 @@ int32_t syscall_file_pass_hold(int32_t fd)
     return rc;
 }
 
-/* The message carrying `fd` was received by the calling process, `pid`: its
- * hold becomes one of pid's claims on the slot. Returns the number pid knows
- * the file by: the same slot, unless pid is a native program and cannot use
- * it (a Linux client's wl_shm pool arriving at the window manager). Then it
- * is a duplicate in the native range. */
+ 
+
+
+
+
 int32_t syscall_file_pass_adopt(int32_t fd, int32_t pid)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || pid < 0) {
@@ -1621,8 +1621,8 @@ int32_t syscall_file_pass_adopt(int32_t fd, int32_t pid)
     return own;
 }
 
-/* The message carrying `fd` is gone unreceived (its socket was destroyed, or
- * the receiver had no room for it). */
+ 
+
 void syscall_file_pass_drop(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD) {
@@ -1640,8 +1640,8 @@ void syscall_file_pass_drop(int32_t fd)
     irq_restore(irq_flags);
 }
 
-/* Let `pid` use a file-table descriptor it did not open. Same mechanism
- * fork() uses to share a descriptor. */
+ 
+
 int32_t syscall_file_grant(int32_t fd, int32_t pid)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || pid < 0) {
@@ -1668,9 +1668,9 @@ int32_t syscall_file_close(int32_t fd)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     if (g_files[fd].used == 0) {
-        /* Closing a standard descriptor that has no table entry is closing the
-         * console, and it has to succeed: the caller is about to dup() a tty
-         * onto it. Remembering it is what makes that dup() land on fd 0. */
+         
+
+
         if (fd <= 2) {
             int32_t pid = process_get_current_pid();
             std_fd_mark_closed(fd, pid);
@@ -1691,14 +1691,14 @@ int32_t syscall_file_close(int32_t fd)
     return 0;
 }
 
-/* Walk this process's open file descriptors in ascending order: pass -1 to
- * start, then the previous result, until -1 comes back. /proc/<pid>/fd is the
- * only caller, and it is not optional -- Crashpad's StartHandler() enumerates
- * that directory to decide which descriptors to close in the handler it is
- * about to exec, and treats a directory it cannot read as a hard failure
- * ("opendir /proc/self/fd", then CHECK(client.StartHandler(...))).
- * Descriptors shared with the caller through fork() count as open here, the
- * same way they do on Linux. */
+ 
+
+
+
+
+
+
+
 int32_t syscall_file_next_open_fd(int32_t pid, int32_t after)
 {
     int32_t fd = (after < 0) ? 0 : after + 1;
@@ -1733,13 +1733,13 @@ int32_t syscall_file_mkdir(const char *path)
     if (vfs_mkdir(path)) {
         return 0;
     }
-    /* Why not, as mkdir(2) has to say. EEXIST for a name that is taken -- a
-     * directory an earlier run or another process made -- is what lets
-     * every "create unless present" caller go on: mkdir -p, and Chromium's
-     * crashpad, which CHECK()-aborts the browser when "Crash Reports/new"
-     * cannot be made. Every failure used to be EIO; nobody noticed while
-     * the boot medium was read-only, because programs then kept their files
-     * in tmpfs, where mkdir always succeeds. */
+     
+
+
+
+
+
+
     vfs_file_t file;
     if (vfs_find_file(path, &file)) {
         (void)vfs_close_file(&file);
@@ -1750,7 +1750,7 @@ int32_t syscall_file_mkdir(const char *path)
         (void)vfs_closedir(dir);
         return (int32_t)OS_STATUS_ALREADY_EXISTS;
     }
-    /* ENOENT when the parent is missing, which mkdir -p relies on too. */
+     
     char parent[256];
     size_t len = strlen(path);
     if (len < sizeof(parent)) {
@@ -1846,15 +1846,15 @@ int32_t syscall_file_rename(const char *old_path, const char *new_path)
         process_get_current_pid() < 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    /* A negative errno, which is what os_status_t codes are. */
+     
     return vfs_rename(old_path, new_path);
 }
 
-/* link(2): no true hard links in the pseudo filesystems, so implement it as a
- * content copy. Sufficient for the one real consumer -- the X server's
- * LockServer() (os/utils.c) writes /tmp/.tXn-lock then link()s it to
- * /tmp/.Xn-lock and re-reads the pid. Fails with EXDEV for anything the VFS
- * cannot both read and (re)create. */
+ 
+
+
+
+
 #define SYSCALL_LINK_MAX_BYTES 65536u
 
 int32_t syscall_file_link(const char *old_path, const char *new_path)
@@ -1872,7 +1872,7 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
     uint32_t size = src.size;
     if (size > SYSCALL_LINK_MAX_BYTES) {
         vfs_release_lookup(&src);
-        return (int32_t)OS_STATUS_IO_ERROR; /* -EXDEV-ish: too big to fake */
+        return (int32_t)OS_STATUS_IO_ERROR;  
     }
 
     uint8_t *buf = NULL;
@@ -1889,23 +1889,23 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
         }
     }
 
-    /* The new name appears with its content, and only if it was free, in
-     * one step. EEXIST, not EINVAL, when it is taken: Xorg's LockServer()
-     * links its temp file onto /tmp/.Xn-lock and only goes on to check
-     * whether the lock is stale -- and take it over -- when link() fails
-     * with EEXIST; anything else is fatal, so a lock left by a killed server
-     * made that display number unusable until reboot. As a check, a create
-     * and a write, two servers started together could both link, or one
-     * could read the other's lock while it was still empty, take it for a
-     * corrupt lock and delete it -- two servers on one display. */
+     
+
+
+
+
+
+
+
+
     int32_t rc = vfs_creat_excl(new_path, buf, size);
     free(buf);
     if (rc == -17) {
         return (int32_t)OS_STATUS_ALREADY_EXISTS;
     }
     if (rc == 0) {
-        /* A hard link is the same inode, so the new name shows the same
-         * access and modification times. */
+         
+
         vfs_times_t times;
         if (vfs_get_times(old_path, &src, &times)) {
             (void)vfs_set_times(new_path, NULL, &times.atime, &times.mtime);
@@ -1918,7 +1918,7 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
 void syscall_file_close_all_for_pid(int32_t pid, uint32_t *closed_fds_out, uint32_t *closed_dirs_out)
 {
     if (pid >= 0 && pid < OS_CONFIG_PROCESS_MAX_COUNT) {
-        g_std_closed[pid] = 0u; /* the pid is about to be reused */
+        g_std_closed[pid] = 0u;  
     }
     if (closed_fds_out != NULL) {
         *closed_fds_out = 0;
@@ -2005,21 +2005,21 @@ int32_t syscall_file_pipe(int32_t fds_out[2])
         return (int32_t)OS_STATUS_FAULT;
     }
 
-    /* The ring first, outside the lock. */
+     
     uint8_t *data = (uint8_t *)malloc(PIPE_BUF_SIZE);
     if (data == NULL) {
         return (int32_t)OS_STATUS_LIMIT_REACHED;
     }
 
-    /* The pipe slot is chosen and claimed under the same lock that frees
-     * one (release_fd_locked). It used to be picked with no lock at all and
-     * marked in use only after both descriptors were set up, so two pipe()
-     * calls at the same moment could take the same slot. Their descriptors
-     * then shared one pipe, and when the first process closed its ends the
-     * slot was freed under the other one's open descriptors: every read and
-     * write on them failed with EIO. Two explorer.exe starting together hit
-     * this ("wine client error: wakeup read: Input/output error"), and the
-     * Wine session never got a desktop. */
+     
+
+
+
+
+
+
+
+
     int32_t read_fd = -1, write_fd = -1, pipe_idx = -1;
     int32_t current_pid = process_get_current_pid();
 
@@ -2087,14 +2087,14 @@ static kernel_pipe_t *find_pipe_for_fd(int32_t fd, int *is_read_end)
     return &g_pipes[index];
 }
 
-/* Longest a blocking pipe read waits for a writer before giving up. Only a
- * backstop against wedging the caller forever if the writer dies without
- * closing; real transfers complete in milliseconds. */
-/* Deadlock escape hatch only -- a blocking pipe end has no business timing
- * out, and EAGAIN on a blocking fd is a lie every caller mishandles. It has to
- * outlast the slowest legitimate peer: under TCG, xkbcomp spends ~20-30 s just
- * dynamic-linking before it reads its first byte of the keymap Xorg is feeding
- * it through a 4 KiB pipe, and 30 s was close enough to that to trip. */
+ 
+
+
+ 
+
+
+
+
 #define PIPE_READ_WAIT_MAX_MS 180000u
 
 static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
@@ -2105,8 +2105,8 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
 
     uint64_t waited_ms = 0;
     for (;;) {
-        /* Read before looking at the ring, so a write that lands during this
-         * iteration cancels the sleep below rather than being missed. */
+         
+
         uint64_t generation = poll_wait_generation();
         const uint64_t rseq = poll_wait_chan_seq(&pipe->rchan);
         uint64_t irq_flags = irq_save_disable();
@@ -2125,78 +2125,78 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
         irq_restore(irq_flags);
 
         if (bytes_read > 0u) {
-            /* Draining makes room: wake a writer blocked on this pipe. A
-             * poller waiting for POLLOUT can only be parked on a pipe that
-             * was full when it looked, so the global notify is needed only
-             * then -- every read of a Wine server reply used to wake every
-             * parked thread in the system. */
+             
+
+
+
+
             poll_wait_notify_chan(&pipe->wchan);
             if (was_full) {
                 poll_wait_notify();
             }
             return (int64_t)bytes_read;
         }
-        /* An empty pipe is only end-of-file once every writer has closed.
-         * Returning 0 regardless meant a reader that got there first saw EOF
-         * on a pipe that was about to be filled -- which is how xkbcomp, run
-         * by Xorg through Popen(), read an "empty" stdin and reported
-         * "syntax error: line 1 of stdin". */
+         
+
+
+
+
         if (writers == 0u) {
             return 0;
         }
         if ((g_files[fd].status_flags & FILE_O_NONBLOCK) != 0u) {
-            return -11; /* EAGAIN */
+            return -11;  
         }
         if (waited_ms >= PIPE_READ_WAIT_MAX_MS) {
             return -11;
         }
-        /* A Linux task waits by being parked once and re-running the
-         * syscall (linux_unix_block_retry() turns this EAGAIN on a blocking
-         * pipe into sleep-and-restart). poll_wait_park() only marks the task
-         * blocked -- the sleep itself happens on the way out of the syscall
-         * -- so looping here never slept at all: it was a busy loop of up to
-         * PIPE_READ_WAIT_MAX_MS iterations, and a thread parked on a pipe for
-         * good (Chromium's shutdown detector, every glib/libevent wakeup
-         * pipe) kept a CPU spinning. The registration made here is what lets
-         * the writer's poll_wait_notify() cut the sleep short. */
+         
+
+
+
+
+
+
+
+
         if (PROCESS_ABI_IS_LINUX(process_get_current_abi_mode())) {
             (void)generation;
             (void)poll_wait_park_chan(&pipe->rchan, rseq, 20u);
             return -11;
         }
-        /* Cut short by syscall_pipe_write()'s poll_wait_notify(), so the 1 ms
-         * is a ceiling rather than a per-round-trip cost. Xorg pipes a whole
-         * keymap (tens of KB) to xkbcomp through a 4 KiB pipe, which is
-         * hundreds of round trips for one keyboard. */
+         
+
+
+
         (void)poll_wait_park(generation, 1u);
         waited_ms += 1u;
     }
 }
 
-/* Blocks until the pipe has room for at least one byte, then writes what
- * fits. Returns EAGAIN for a non-blocking fd, or if the reader never drains
- * within PIPE_READ_WAIT_MAX_MS, or once every reader has gone (SIGPIPE). */
+ 
+
+
 static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
                                        const uint8_t *buffer, uint64_t len)
 {
     if ((g_files[fd].status_flags & FILE_O_NONBLOCK) != 0u) {
-        return -11; /* EAGAIN */
+        return -11;  
     }
 
     uint64_t waited_ms = 0;
     for (;;) {
         if (waited_ms >= PIPE_READ_WAIT_MAX_MS) {
-            return -11; /* EAGAIN */
+            return -11;  
         }
-        /* Cut short by the reader's poll_wait_notify() the moment it drains a
-         * byte: for a 4 KiB pipe carrying tens of KB this is the difference
-         * between one round trip per millisecond and one per read. */
+         
+
+
         uint64_t generation = poll_wait_generation();
         const uint64_t wseq = poll_wait_chan_seq(&pipe->wchan);
         if (waited_ms != 0u &&
             PROCESS_ABI_IS_LINUX(process_get_current_abi_mode())) {
-            /* Same as the read side: park once (on this pipe), then let the
-             * Linux layer sleep and restart the write rather than spin. */
+             
+
             (void)poll_wait_park_chan(&pipe->wchan, wseq, 20u);
             return -11;
         }
@@ -2211,7 +2211,7 @@ static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
             irq_restore(irq_flags);
             int32_t self = process_get_current_pid();
             if (self >= 0) {
-                (void)process_signal_deliver(self, 13 /* SIGPIPE */);
+                (void)process_signal_deliver(self, 13  );
             }
             return (int64_t)OS_STATUS_BROKEN_PIPE;
         }
@@ -2245,15 +2245,15 @@ static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t le
     spinlock_lock(&pipe->lock);
 
     if (pipe->reader_count == 0u) {
-        /* POSIX: write to a pipe with no readers raises SIGPIPE (default
-         * action terminates; if caught or ignored the write fails with
-         * EPIPE). Post the signal to the current process and return EPIPE -
-         * the pending-signal path applies the correct disposition. */
+         
+
+
+
         spinlock_unlock(&pipe->lock);
         irq_restore(irq_flags);
         int32_t self = process_get_current_pid();
         if (self >= 0) {
-            (void)process_signal_deliver(self, 13 /* SIGPIPE */);
+            (void)process_signal_deliver(self, 13  );
         }
         return (int64_t)OS_STATUS_BROKEN_PIPE;
     }
@@ -2270,20 +2270,20 @@ static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t le
     irq_restore(irq_flags);
 
     if (bytes_written > 0u) {
-        /* The read end is now readable: wake a reader blocked on this pipe,
-         * and pollers (poll/epoll/select park globally). */
+         
+
         poll_wait_notify_chan(&pipe->rchan);
         poll_wait_notify();
         return (int64_t)bytes_written;
     }
 
-    /* The buffer was full, so not one byte went in. Returning 0 is not an
-     * option: a blocking write(2) never reports 0 for a non-empty request, and
-     * glibc's _IO_new_file_write loops `while (to_do > 0)` on the result --
-     * a 0 leaves to_do unchanged and spins the caller forever. Wait for the
-     * reader to make room, exactly as syscall_pipe_read() waits for a writer.
-     * Xorg hits this every time it feeds a keymap (tens of KB) to xkbcomp
-     * through a 4 KiB pipe. */
+     
+
+
+
+
+
+
     return syscall_pipe_write_wait(fd, pipe, buffer, len);
 }
 
@@ -2293,19 +2293,19 @@ int syscall_file_is_pipe(int32_t fd)
     return (g_files[fd].used == 2 || g_files[fd].used == 3);
 }
 
-/* ---- mmap(2) references on the open file description -------------------
- * A mapping outlives the fd it was made from (glibc's loader closes the fd as
- * soon as the shared object is mapped), so demand-paged file mappings hold a
- * reference on the kernel_open_file_t rather than on the fd. See
- * Core/memory/FileMap.c. */
+ 
 
-/* A file whose bytes can be published as shared pages, so that every mapping
- * of them -- in this process or another -- sees the same content. The
- * capability is the filesystem's, declared by providing vfs_driver_t::
- * share_map; nothing in this layer names a filesystem. A MAP_SHARED mapping
- * of such a file without it falls back to a private snapshot, which silently
- * breaks whoever was meant to share it (Compat/Linux/Syscall_LinuxCompat.c
- * says so when it happens). */
+
+
+
+
+ 
+
+
+
+
+
+
 int syscall_file_is_shareable(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_FILE) {
@@ -2330,8 +2330,8 @@ int32_t syscall_file_share_pages(int32_t fd, uint64_t length)
     int32_t handle = open_file->file.fs_driver->share_map(&open_file->file,
                                                           length);
     if (handle > 0) {
-        /* Reads now go through the shared pages; a cached copy would be stale
-         * the moment anything writes through a mapping. */
+         
+
         open_file_cache_invalidate(open_file);
     }
     return handle;
@@ -2385,9 +2385,9 @@ const vfs_file_t *syscall_file_mmap_file(int32_t handle)
 int64_t syscall_file_mmap_read(int32_t handle, uint64_t offset,
                                uint8_t *kernel_buffer, uint32_t length)
 {
-    /* Deliberately lock-free: this is called from the #PF handler, and the
-     * only fields touched are the immutable `file` descriptor of an entry the
-     * caller holds a reference on. */
+     
+
+
     if (handle < 0 || handle >= FILE_MAX_FD || kernel_buffer == NULL) {
         return -1;
     }
@@ -2395,13 +2395,13 @@ int64_t syscall_file_mmap_read(int32_t handle, uint64_t offset,
     if (open_file->used == 0) {
         return -1;
     }
-    /* Its size now, on a disk: the copy is as old as the open(). */
+     
     const struct vfs_driver *fs = open_file->file.fs_driver;
     const uint64_t size = fs != NULL && fs->media_kind == VFS_MEDIA_KIND_DISK &&
                           fs->get_file_size != NULL ?
         vfs_get_file_size(&open_file->file) : open_file->file.size;
     if (offset >= size) {
-        return 0; /* wholly past EOF: caller keeps the zero-filled page */
+        return 0;  
     }
     uint64_t remaining = size - offset;
     if ((uint64_t)length > remaining) {
@@ -2480,11 +2480,11 @@ int syscall_file_is_dir(int32_t fd)
             fd_is_owned_by_current_process(fd)) ? 1 : 0;
 }
 
-/* An arrival counter for edge-triggered epoll: Linux wakes a pipe's
- * EPOLLET waiters on every write, not only when the pipe goes from empty to
- * readable, and event loops that wake each other through a pipe they do not
- * drain at once depend on it (see epoll_fd_ready_seq()). The write count of
- * a pipe's read end; 0 for anything else. */
+ 
+
+
+
+
 uint32_t syscall_file_ready_seq(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used == 0 ||
@@ -2575,16 +2575,16 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
         ready |= POLL_IN;
     if (!is_read_end && (events & POLL_OUT) != 0u && pipe->count < PIPE_BUF_SIZE)
         ready |= POLL_OUT;
-    /* The other end is gone: Linux reports POLLHUP on a read end whose
-     * writers have all closed (read() then returns 0), and POLLERR on a
-     * write end with no readers -- whether or not they were asked for.
-     * Neither was reported, so a poller only learnt of a closed pipe by
-     * reading it. wineserver learns that a client process has died exactly
-     * this way (its request pipe hangs up); without it a dead process stayed
-     * alive in the server and everything waiting for it -- wineboot for the
-     * rundll32 that installs the prefix -- waited forever. */
+     
+
+
+
+
+
+
+
     if (is_read_end && pipe->writer_count == 0u)
-        ready |= 0x0010u; /* POLLHUP */
+        ready |= 0x0010u;  
     if (!is_read_end && pipe->reader_count == 0u)
         ready |= POLL_ERROR;
     spinlock_unlock(&pipe->lock);
@@ -2627,17 +2627,17 @@ int32_t syscall_file_dup(int32_t oldfd)
     }
 
     memcpy(&g_files[newfd], &g_files[oldfd], sizeof(g_files[newfd]));
-    g_files[newfd].inflight = 0u; /* the queued messages name oldfd */
-    /* A dup is a new descriptor in the CALLING process, so it starts with
-     * exactly one owner. Carrying the source's inherited-owner set over would
-     * leave the copy attributed to whoever else held the original -- after
-     * which the caller's own close could not release it, and the next process
-     * to want the slot would be refused it. */
+    g_files[newfd].inflight = 0u;  
+     
+
+
+
+
     g_files[newfd].owner_pid = self_pid;
     memset(g_files[newfd].extra_owners, 0, sizeof(g_files[newfd].extra_owners));
-    /* POSIX: the copy never inherits FD_CLOEXEC. Carrying it over is how a
-     * child that dup()s a close-on-exec fd onto its stdio loses that stdio at
-     * the exec it was setting it up for. */
+     
+
+
     g_files[newfd].descriptor_flags &= ~(uint32_t)FILE_FD_CLOEXEC;
     std_fd_mark_open(newfd, self_pid);
     if (g_files[newfd].used == 5) g_timerfds[newfd] = g_timerfds[oldfd];
@@ -2686,18 +2686,18 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
         return (int32_t)OS_STATUS_FAULT;
     }
     
-    /* Owners of the slot we are about to rebind. A forked child inherits its
-     * parent's descriptors as extra owners, so `owner_pid` alone is the wrong
-     * test: it rejected the one case dup2 exists for, the Popen()/fork() child
-     * doing dup2(pipe, 0) before exec, with EACCES. Test the full owner set.
-     *
-     * fd numbers are global in this table, so a rebind is visible to every
-     * co-owner -- the slot cannot hold two bindings at once. That is accepted
-     * rather than worked around: the reference counts below are per-slot, so
-     * carrying the co-owners onto the new binding keeps the accounting exact,
-     * and fds 0/1/2 (the only realistic targets, and the only ones open() and
-     * pipe() never hand out) are console descriptors with no table entry to
-     * lose. Anything not owned by the caller is still refused outright. */
+     
+
+
+
+
+
+
+
+
+
+
+
     int32_t self_pid = process_get_current_pid();
     uint64_t inherited_owners[FD_OWNER_WORDS];
     int32_t inherited_primary = -1;
@@ -2706,8 +2706,8 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
     if (g_files[newfd].used != 0) {
         if (!fd_is_owned_by_current_process(newfd) ||
             g_files[newfd].inflight != 0u) {
-            /* A slot a queued SCM_RIGHTS message names cannot be rebound
-             * under it: the receiver would get the new binding. */
+             
+
             spinlock_unlock(&g_file_table_lock);
             irq_restore(irq_flags);
             return (int32_t)OS_STATUS_ACCESS_DENIED;
@@ -2715,22 +2715,22 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
         memcpy(inherited_owners, g_files[newfd].extra_owners,
                sizeof(inherited_owners));
         inherited_primary = g_files[newfd].owner_pid;
-        /* Drops the slot's claim on the old backing object for all of them. */
+         
         drop_record_locks_locked(newfd, self_pid);
         release_fd_locked(newfd);
     }
 
     memcpy(&g_files[newfd], &g_files[oldfd], sizeof(g_files[newfd]));
-    g_files[newfd].inflight = 0u; /* the queued messages name oldfd */
-    /* A dup is a new descriptor in the CALLING process, so it starts with
-     * exactly one owner. Carrying the source's inherited-owner set over would
-     * leave the copy attributed to whoever else held the original -- after
-     * which the caller's own close could not release it, and the next process
-     * to want the slot would be refused it. */
+    g_files[newfd].inflight = 0u;  
+     
+
+
+
+
     g_files[newfd].owner_pid = self_pid;
     memcpy(g_files[newfd].extra_owners, inherited_owners,
            sizeof(g_files[newfd].extra_owners));
-    /* POSIX: dup2() clears FD_CLOEXEC on the target. */
+     
     g_files[newfd].descriptor_flags &= ~(uint32_t)FILE_FD_CLOEXEC;
     std_fd_mark_open(newfd, self_pid);
     fd_extra_owner_clear(&g_files[newfd], self_pid);
@@ -2771,14 +2771,14 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
         return (int32_t)OS_STATUS_FAULT;
     }
 
-    /* Descriptors 0/1/2 are stdin/stdout/stderr and are handled outside this
-     * table, so its first three slots look free -- but handing one out to a
-     * process that never closed them is wrong, and a foreign program has no
-     * way to know. libwayland asks for fcntl(fd, F_DUPFD_CLOEXEC, 0) before
-     * passing a wl_shm pool over SCM_RIGHTS; getting 0 back, it sent the
-     * compositor "fd 0" and every pool arrived without a file at all. That is
-     * exactly the case allocate_fd_locked() excludes: only a standard
-     * descriptor this process closed itself is a candidate. */
+     
+
+
+
+
+
+
+
     int32_t self_pid = process_get_current_pid();
     int32_t newfd = allocate_fd_locked(minimum_fd, self_pid);
     if (newfd < 0) {
@@ -2788,16 +2788,16 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
     }
 
     memcpy(&g_files[newfd], &g_files[oldfd], sizeof(g_files[newfd]));
-    g_files[newfd].inflight = 0u; /* the queued messages name oldfd */
-    /* A dup is a new descriptor in the CALLING process, so it starts with
-     * exactly one owner. Carrying the source's inherited-owner set over would
-     * leave the copy attributed to whoever else held the original -- after
-     * which the caller's own close could not release it, and the next process
-     * to want the slot would be refused it. */
+    g_files[newfd].inflight = 0u;  
+     
+
+
+
+
     g_files[newfd].owner_pid = self_pid;
     memset(g_files[newfd].extra_owners, 0, sizeof(g_files[newfd].extra_owners));
-    /* POSIX: F_DUPFD clears FD_CLOEXEC on the copy. F_DUPFD_CLOEXEC sets it
-     * again in the compat layer. */
+     
+
     g_files[newfd].descriptor_flags &= ~(uint32_t)FILE_FD_CLOEXEC;
     std_fd_mark_open(newfd, self_pid);
     if (g_files[newfd].used == 1) {
@@ -2811,12 +2811,12 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
         }
         ++open_file->refcount;
     } else if (g_files[newfd].used == FILE_USED_MEMFD) {
-        /* A memfd keeps its state in a parallel table, so the copy above
-         * duplicated the descriptor and left the duplicate with no file
-         * behind it. Bind the same object: either descriptor's close()
-         * drops one reference and the last one frees it. Without this the
-         * dup that libwayland passes over SCM_RIGHTS was not recognisable
-         * as shm-backed at the far end. */
+         
+
+
+
+
+
         g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     } else {
         kernel_pipe_t *pipe = find_pipe_for_fd(newfd, NULL);
@@ -2845,20 +2845,20 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
         uint32_t new_size = (uint32_t)length;
         if ((new_size < memfd->size && (memfd->seals & FILE_SEAL_SHRINK) != 0u) ||
             (new_size > memfd->size && (memfd->seals & FILE_SEAL_GROW) != 0u)) {
-            return (int32_t)OS_STATUS_ACCESS_DENIED; /* EPERM in Linux terms */
+            return (int32_t)OS_STATUS_ACCESS_DENIED;  
         }
         if (memfd->shm_handle >= 0) {
-            /* Backed by a shared-memory object. The object itself cannot be
-             * resized once other processes may have it mapped, so growth is
-             * served out of the headroom reserved when the memfd was promoted
-             * (see below). Within that, growing is just a bookkeeping change:
-             * the pages are already there and every existing mapping already
-             * covers them. Beyond it there is nothing honest to do.
-             *
-             * A wl_shm pool is grown, not recreated: libwayland-cursor and
-             * GDK both call posix_fallocate() on the same fd and then send
-             * wl_shm_pool.resize, so refusing to grow left every Wayland
-             * client without buffers. */
+             
+
+
+
+
+
+
+
+
+
+
             uint32_t capacity = shared_memory_size(memfd->shm_handle);
             if (new_size > capacity) {
                 return (int32_t)OS_STATUS_NOT_SUPPORTED;
@@ -2871,13 +2871,13 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
             memfd->offset = 0u;
             return 0;
         }
-        /* First non-zero size: promote to a shared-memory backing so the
-         * mapping is cross-process coherent and the fd is SCM_RIGHTS-able.
-         * Reserve headroom while we still can -- the object is unmapped and
-         * unshared at this instant, and it is the last moment at which its
-         * size can change (see the grow path above). Round up to a power of
-         * two, at least 1 MiB: a wl_shm pool starts at one buffer and grows
-         * as the surface does, and every doubling then costs nothing. */
+         
+
+
+
+
+
+
         uint32_t reservation = 1u << 20;
         while (reservation < new_size) {
             if (reservation > (UINT32_MAX >> 1)) { reservation = new_size; break; }
@@ -2888,9 +2888,9 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
             return (int32_t)OS_STATUS_LIMIT_REACHED;
         }
         if (memfd->data != NULL) {
-            /* Anything written before the promotion is dropped here: a memfd
-             * is sized (ftruncate/fallocate) before it is filled on every
-             * path that reaches us, and shared pages start zeroed. */
+             
+
+
             free(memfd->data);
             memfd->data = NULL;
             memfd->capacity = 0u;
@@ -2918,9 +2918,9 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
     return 0;
 }
 
-/* fcntl(F_ADD_SEALS). Seals only exist on memfds; everything else is EINVAL,
- * which is what Linux says too. Adding to an already-F_SEAL_SEAL'd memfd is
- * refused. Returns 0, or a negative os_status_t. */
+ 
+
+
 int32_t syscall_memfd_add_seals(int32_t fd, uint32_t seals)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_MEMFD ||
@@ -2943,7 +2943,7 @@ int32_t syscall_memfd_add_seals(int32_t fd, uint32_t seals)
     return rc;
 }
 
-/* fcntl(F_GET_SEALS). Returns the seal mask, or a negative os_status_t. */
+ 
 int32_t syscall_memfd_get_seals(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_MEMFD ||
@@ -2953,8 +2953,8 @@ int32_t syscall_memfd_get_seals(int32_t fd)
     return (int32_t)g_memfds[fd]->seals;
 }
 
-/* 1 when `fd` is one of 0/1/2 still naming the console for the calling
- * process (no table entry, and not closed by it) -- see g_std_closed. */
+ 
+
 int syscall_file_std_is_console(int32_t fd)
 {
     if (fd < 0 || fd > 2 || g_files[fd].used != 0) {
@@ -3021,7 +3021,7 @@ int64_t syscall_file_available(int32_t fd)
         uint64_t now_ms = timer_ms_now();
         if (timerfd->armed != 0u && timerfd->next_deadline_ms <= now_ms) {
             if (timerfd->interval_ms == 0u) {
-                return 1; /* one-shot: exactly one expiration pending */
+                return 1;  
             }
             uint64_t extra = (now_ms - timerfd->next_deadline_ms) / timerfd->interval_ms + 1u;
             return (int64_t)extra;
@@ -3062,9 +3062,9 @@ int64_t syscall_timerfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
 
     if (timerfd->armed != 0u && timerfd->next_deadline_ms <= now_ms) {
         if (timerfd->interval_ms == 0u) {
-            /* One-shot: fires once, then disarms. Re-arming is
-             * timerfd_settime()'s job, and the caller will do exactly that
-             * after reading the expiration - that is the whole pattern. */
+             
+
+
             expirations = 1u;
             timerfd->armed = 0u;
             timerfd->next_deadline_ms = 0u;
@@ -3093,8 +3093,8 @@ int64_t syscall_memfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
     if (memfd->shm_handle >= 0) {
-        /* shm-backed memfds are meant to be mmap'd, not read()/write()'n.
-         * No consumer does this today (Wayland's wl_shm always mmaps). */
+         
+
         return (int64_t)OS_STATUS_NOT_SUPPORTED;
     }
     if (memfd->offset >= memfd->size) {
@@ -3109,9 +3109,9 @@ int64_t syscall_memfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
 
 int64_t syscall_memfd_write(int32_t fd, const uint8_t *buffer, uint64_t len)
 {
-    /* A memfd sealed against writes must refuse them. Linux answers EPERM, and
-     * Mojo depends on it: mojo::core::CreateSealedMemFD() seals the buffer and
-     * then CHECKs that the seal actually bites (channel_linux.cc:947). */
+     
+
+
     if (fd >= 0 && fd < FILE_MAX_FD && g_memfds[fd] != NULL &&
         (g_memfds[fd]->seals & (FILE_SEAL_WRITE | FILE_SEAL_FUTURE_WRITE)) != 0u) {
         return (int64_t)OS_STATUS_ACCESS_DENIED;
@@ -3247,7 +3247,7 @@ int32_t syscall_file_register_dir(const char *path)
         spinlock_lock(&g_dir_table_lock);
         for (int32_t i = 0; i < FILE_MAX_DIR_HANDLE; ++i) {
             if (g_dirs[i].used == 0) {
-                /* 2 = owned by a descriptor (see DIR_USED_BY_FD). */
+                 
                 g_dirs[i].used = DIR_USED_BY_FD;
                 g_dirs[i].owner_pid = current_pid;
                 g_dirs[i].vfs_handle = vfs_handle;
@@ -3385,10 +3385,10 @@ int32_t syscall_file_create_timerfd(bool realtime)
     return result;
 }
 
-/* Whole milliseconds, rounded up: a timer may expire late (this one counts
- * in ms) but never early. Rounding down made a 16.6 ms frame timer fire at
- * 16 ms, and a loop that then re-armed it for the 0.6 ms left got a
- * deadline of "now" -- a spin until the real deadline passed. */
+ 
+
+
+
 static uint64_t timerfd_ms_ceil(uint64_t sec, uint64_t nsec)
 {
     return sec * 1000u + (nsec + 999999u) / 1000000u;
@@ -3416,10 +3416,10 @@ int32_t syscall_file_timerfd_settime(int32_t fd,
     uint64_t now_ms = timer_ms_now();
     uint64_t value_ms = timerfd_ms_ceil(it_value_sec, it_value_nsec);
     if ((flags & SYSCALL_FILE_TIMERFD_ABSTIME) != 0u) {
-        /* An absolute time on the timer's clock: the monotonic clock is
-         * timer_ms_now() itself; a realtime one is converted through the
-         * current offset between the two. A deadline already past expires
-         * at once, as on Linux. */
+         
+
+
+
         uint64_t clock_now_ms = now_ms;
         if (timerfd->realtime != 0u) {
             int64_t real_ns = clock_realtime_ns();
@@ -3435,15 +3435,15 @@ int32_t syscall_file_timerfd_settime(int32_t fd,
     return 0;
 }
 
-/* True when `fd` is a timerfd with an armed deadline; *deadline_ms_out (when
- * not NULL) receives the absolute ms time of its next expiration.
- *
- * The wait paths (epoll_wait/ppoll/select) use this to cap their park: a
- * timerfd is the one readiness source that cannot call poll_wait_notify() --
- * it becomes readable when its deadline passes, and nothing runs at that
- * instant to say so. Every other source either notifies or is readable by
- * inspection, so capping at the nearest armed deadline costs nothing and
- * lets the idle backoff sleep through everything else. */
+ 
+
+
+
+
+
+
+
+
 bool syscall_timerfd_deadline_ms(int32_t fd, uint64_t *deadline_ms_out)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_TIMERFD) {
@@ -3487,8 +3487,8 @@ int32_t syscall_file_timerfd_gettime(int32_t fd,
 int32_t syscall_file_create_memfd(const char *name)
 {
     (void)name;
-    /* Allocated outside the table lock: this call arrives with interrupts
-     * off, and the kernel heap has no business being reached from there. */
+     
+
     kernel_memfd_t *obj = memfd_new();
     if (obj == NULL) {
         return (int32_t)OS_STATUS_LIMIT_REACHED;
@@ -3510,15 +3510,15 @@ int32_t syscall_file_create_memfd(const char *name)
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
     if (result < 0) {
-        memfd_release_obj(obj); /* no descriptor took it */
+        memfd_release_obj(obj);  
     }
     return result;
 }
 
-/* True when `fd` names a memfd, promoted to shared memory or not. */
-/* For diagnostics only: what kind of object global fd `fd` is, as a letter --
- * 'f' file (tmpfs 't'), 'd' directory, 'r'/'w' pipe end, 'T' timerfd,
- * 'm' memfd, 's' signalfd, '?' anything else in this table, 0 unused. */
+ 
+ 
+
+
 char syscall_file_debug_kind(int32_t fd, const char **prefix_out, uint32_t *size_out)
 {
     if (prefix_out != NULL) *prefix_out = NULL;
@@ -3532,8 +3532,8 @@ char syscall_file_debug_kind(int32_t fd, const char **prefix_out, uint32_t *size
     switch (g_files[fd].used) {
     case 0: k = 0; break;
     case FILE_USED_FILE: {
-        /* tmpfs by its share_map hook: a mounted driver is a copy, so its
-         * address never matches tmpfs_vfs_get_driver() (TmpFS.c). */
+         
+
         kernel_open_file_t *of = fd_open_file(fd);
         const vfs_driver_t *drv = of != NULL ? of->file.fs_driver : NULL;
         k = (drv != NULL && drv->share_map == tmpfs_share_mapping) ? 't' : 'f';
@@ -3559,8 +3559,8 @@ int syscall_file_is_memfd(int32_t fd)
     return fd >= 0 && fd < FILE_MAX_FD && g_files[fd].used == FILE_USED_MEMFD;
 }
 
-/* Handle of the shared-memory object backing memfd `fd` (owned by the
- * caller), or -1 if `fd` is not an shm-backed memfd. */
+ 
+
 int32_t syscall_memfd_shm_handle(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD) {
@@ -3569,11 +3569,11 @@ int32_t syscall_memfd_shm_handle(int32_t fd)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     int32_t handle = -1;
-    /* Ownership has to be the same test every other fd operation uses: a
-     * descriptor belongs to a process, and this kernel gives each thread its
-     * own pid, so a raw owner_pid comparison refused the very handoff this
-     * function exists for -- GTK creates the wl_shm memfd on one thread and
-     * passes it over AF_UNIX from another. */
+     
+
+
+
+
     if (g_files[fd].used == FILE_USED_MEMFD &&
         fd_is_owned_by_current_process(fd)) {
         handle = g_memfds[fd]->shm_handle;
@@ -3589,7 +3589,7 @@ int32_t syscall_memfd_install_shm(int32_t handle, uint32_t status_flags)
     if (obj == NULL) {
         return (int32_t)OS_STATUS_LIMIT_REACHED;
     }
-    /* Already shm-backed from birth: there is no promotion to wait for. */
+     
     obj->shm_handle = handle;
     obj->size = shared_memory_size(handle);
     int32_t current_pid = process_get_current_pid();
@@ -3601,7 +3601,7 @@ int32_t syscall_memfd_install_shm(int32_t handle, uint32_t status_flags)
         g_files[fd].used = FILE_USED_MEMFD;
         g_files[fd].owner_pid = current_pid;
         g_files[fd].open_index = -1;
-        /* As given: O_RDONLY is 0 and must survive (see UnixSocket.c). */
+         
         g_files[fd].status_flags = status_flags;
         g_files[fd].descriptor_flags = 0;
         g_memfds[fd] = obj;
@@ -3610,18 +3610,18 @@ int32_t syscall_memfd_install_shm(int32_t handle, uint32_t status_flags)
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
     if (result < 0) {
-        /* The shared-memory reference this object adopted is the caller's
-         * to hand over, so drop it here -- and let go of the object. */
+         
+
         obj->shm_handle = -1;
         memfd_release_obj(obj);
     }
     return result;
 }
 
-/* Send-side counterpart of syscall_memfd_shm_handle(): wrap a shared-memory
- * object the caller owns in a fresh memfd so it can be passed to another
- * process over SCM_RIGHTS. Takes its own reference, so closing the fd (or the
- * process dying) leaves the caller's original handle intact. */
+ 
+
+
+
 int32_t syscall_memfd_from_shm(int32_t handle)
 {
     if (handle < 0 || shared_memory_size(handle) == 0u) {
@@ -3671,12 +3671,12 @@ int32_t syscall_file_signalfd_set_mask(int32_t fd, uint64_t mask)
     return 0;
 }
 
-/* ---- character-device fds (/dev/dri/card0, /dev/input/event*) ------------ */
+ 
 
-/* A pty fd has to be recognised before the Linux compat layer's blanket
- * "no fd here is a real tty" answer for TCGETS/TIOCGWINSZ/... -- that answer
- * is right for a serial console fd and wrong for the one thing in the system
- * that IS a terminal. */
+ 
+
+
+
 int32_t syscall_file_is_pty(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != 1 ||
@@ -3739,9 +3739,9 @@ void syscall_file_fork_inherit(int32_t parent_pid, int32_t child_pid)
         }
         fd_extra_owner_set(&g_files[fd], child_pid);
     }
-    /* A closed descriptor stays closed across fork, like an open one stays
-     * open: the child of xterm's fork closes 0/1/2 *after* forking, but a
-     * child that inherits an already-closed stdio must see it closed too. */
+     
+
+
     if (parent_pid < OS_CONFIG_PROCESS_MAX_COUNT &&
         child_pid < OS_CONFIG_PROCESS_MAX_COUNT) {
         g_std_closed[child_pid] = g_std_closed[parent_pid];
@@ -3749,6 +3749,6 @@ void syscall_file_fork_inherit(int32_t parent_pid, int32_t child_pid)
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
 
-    /* Directory handles are per-process and not shared: POSIX opendir() state
-     * is not inherited in a useful way here, and nothing in tree relies on it. */
+     
+
 }

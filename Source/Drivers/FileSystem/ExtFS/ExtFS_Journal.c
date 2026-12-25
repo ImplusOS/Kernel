@@ -1,23 +1,23 @@
 #include "ExtFS.h"
 
-/*
- * JBD2 journal recovery (the job of fs/jbd2/recovery.c), run at mount when
- * the volume says it needs it. The journal is an inode (s_journal_inum);
- * its first block is the journal superblock, the rest a circular log of
- * transactions: descriptor blocks (each followed by the data blocks its
- * tags name), revoke blocks, and a commit block closing the transaction.
- * Everything in it is big-endian.
- *
- * Three passes over the log from s_start: find the last committed
- * transaction, collect the revoke records, then write every logged block
- * of the committed transactions home unless a revoke at the same or a
- * later transaction cancels it. The journal is then marked empty.
- *
- * Checksums inside the log (csum v2/v3) are not verified: without
- * async_commit a commit block is only written after the blocks it covers
- * are on disk, so the sequence numbers alone decide what was committed.
- * Fast-commit journals are not replayed (their records need ext4 itself).
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #define JR_SCAN     0
 #define JR_REVOKE   1
@@ -32,14 +32,14 @@ typedef struct {
 typedef struct {
     extfs_volume_t *v;
     extfs_node_t    jnode;
-    uint32_t        first;      /* first log block */
-    uint32_t        last;       /* one past the last log block */
-    uint32_t        start;      /* oldest block still needed */
-    uint32_t        sequence;   /* its transaction id */
-    uint32_t        end;        /* first transaction id not committed */
+    uint32_t        first;       
+    uint32_t        last;        
+    uint32_t        start;       
+    uint32_t        sequence;    
+    uint32_t        end;         
     uint32_t        incompat;
     uint32_t        tag_bytes;
-    bool            csum_tail;  /* descriptor/revoke blocks end in 4 bytes of checksum */
+    bool            csum_tail;   
     bool            is64;
     jr_revoke_t    *revokes;
     uint32_t        revoke_cap;
@@ -68,7 +68,7 @@ static inline void jr_put_be32(uint8_t *p, uint32_t value)
     memcpy(p, &x, 4u);
 }
 
-/* Transaction ids wrap: a is after b. */
+ 
 static inline bool tid_gt(uint32_t a, uint32_t b)
 {
     return (int32_t)(a - b) > 0;
@@ -110,7 +110,7 @@ static inline uint32_t jr_wrap(const jr_t *j, uint32_t block)
     return block >= j->last ? block - (j->last - j->first) : block;
 }
 
-/* ---- revoke table: open addressing on the block number ---- */
+ 
 
 static uint32_t jr_hash(uint64_t block, uint32_t cap)
 {
@@ -179,7 +179,7 @@ static bool jr_is_revoked(jr_t *j, uint64_t block, uint32_t seq)
     return r != NULL && !tid_gt(seq, r->seq);
 }
 
-/* ---- the passes ---- */
+ 
 
 static int jr_revoke_block(jr_t *j, const uint8_t *buf, uint32_t seq)
 {
@@ -208,8 +208,8 @@ static int jr_pass(jr_t *j, int pass, uint8_t *buf, uint8_t *data)
     const uint32_t bs = v->block_size;
     uint32_t next_commit = j->sequence;
     uint32_t next_block = j->start;
-    /* No transaction can span more blocks than the log has: a bound
-     * against a log that loops on itself. */
+     
+
     uint64_t budget = (uint64_t)(j->last - j->first) * 4u + 16u;
 
     for (;;) {
@@ -291,7 +291,7 @@ static int jr_pass(jr_t *j, int pass, uint8_t *buf, uint8_t *data)
             }
             continue;
         }
-        break;   /* anything else ends the log */
+        break;    
     }
     if (pass == JR_SCAN) {
         j->end = next_commit;
@@ -359,7 +359,7 @@ int extfs_journal_recover(extfs_volume_t *v)
         goto out;
     }
     if (j.start == 0u) {
-        rc = EXTFS_OK;   /* clean: nothing to replay */
+        rc = EXTFS_OK;    
         goto out;
     }
     if (j.start < j.first || j.start >= j.last) {
@@ -395,7 +395,7 @@ int extfs_journal_recover(extfs_volume_t *v)
     extfs_logf("%s: journal replayed: transactions %u..%u, %u blocks written, %u revoked",
                v->name, j.sequence, j.end, j.replayed, j.revoked);
 
-    /* Mark the journal empty, as e2fsck does after recovery. */
+     
     jsb->s_sequence = extfs_be32(j.end + 1u);
     jsb->s_start = 0;
     if (j.csum_tail) {

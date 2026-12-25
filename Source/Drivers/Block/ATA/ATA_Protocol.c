@@ -1,10 +1,10 @@
-/*
- * Legacy ATA/ATAPI over the IDE task-file registers, in PIO mode.
- *
- * Compiled into ATA_Driver.ELF by ATA_Module.c, which provides the port I/O
- * (outb/inb/outw/inw/outsw), memcpy and ata_find_ide_controller() this file
- * uses -- it reaches nothing of the kernel directly.
- */
+ 
+
+
+
+
+
+
 #include "ATA_Protocol.h"
 
 #define ATA_PRI_DATA     0x1F0u
@@ -123,7 +123,7 @@ static void ide_configure_ports_from_pci(void) {
     uint8_t dev = 0u;
     uint8_t func = 0u;
     if (!ata_find_ide_controller(&bus, &dev, &func)) {
-        return; /* the ISA compatibility ports in g_primary/g_secondary */
+        return;  
     }
 
     uint32_t bar0 = pci_read_config(bus, dev, func, 0x10u);

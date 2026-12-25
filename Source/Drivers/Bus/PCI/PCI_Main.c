@@ -69,9 +69,9 @@ static bool arm64_pci_ensure_bus_mapped(uint8_t bus)
 
     g_arm64_pci_bus_mapped[bus] = 1u;
     if (g_arm64_pci_ecam == NULL) {
-        /* The kernel hands out high MMIO at an upper-half alias, not at its
-         * physical address (Arch/arm64/mmu/Paging_Main.c); the alias is
-         * linear, so one bus's mapping locates the whole ECAM window. */
+         
+
+
         g_arm64_pci_ecam = mapped - ((uint64_t)bus * ARM64_PCI_ECAM_BUS_SIZE);
     }
     return true;
@@ -314,14 +314,14 @@ static void pci_probe_device_with_driver(const pci_device_t *dev, pci_bus_driver
     }
 }
 
-/* Reports `dev` to BusRegistry (Kernel/Drivers/Module/BusRegistry.c) so a
- * *loadable* device driver module (VirtIONet.c, ...) can claim it via a
- * declarative driver_bus_match_t + probe() in its own descriptor -- see
- * DriverBinary.h. This is additive, alongside (not instead of)
- * pci_register_driver()/g_pci_drivers[] above, which is for PCI device
- * drivers compiled into the kernel itself; loadable driver modules can't
- * reach that API (it's declared in a kernel-internal header, not exposed
- * through driver_binary_t), so they need this path instead. */
+ 
+
+
+
+
+
+
+
 static void pci_report_bus_device(const pci_device_t *dev)
 {
 #ifdef IMPLUS_DRIVER_MODULE
@@ -572,12 +572,12 @@ static int32_t pci_find_in_list(const pci_device_t *devices,
     return -1;
 }
 
-/* Reads one present function into *dev. On a rescan, a function that is
- * already known (same slot, same vendor/device) is taken from the table
- * instead of being read again: pci_read_bars() sizes each BAR by writing
- * all-ones to it and restoring it, which briefly turns the BAR off -- doing
- * that once a second to devices other CPUs are driving (virtio-net, xHCI,
- * NVMe) is a way to lose MMIO accesses, and it was two VM exits per dword. */
+ 
+
+
+
+
+
 static void pci_read_function(pci_device_t *dev, uint8_t bus, uint8_t device,
                               uint8_t func, uint32_t vendor_device)
 {
@@ -612,11 +612,11 @@ static void pci_read_function(pci_device_t *dev, uint8_t bus, uint8_t device,
     pci_read_bars(dev);
 }
 
-/* Enumerates every function. The first (boot) scan probes all 256 buses;
- * later ones -- the once-a-second hot-plug poll -- follow the bridges from
- * bus 0 instead, which on a typical machine is one bus rather than 8192
- * vendor-id reads (16384 port I/O exits under a hypervisor, every second,
- * inside some unlucky process's syscall). */
+ 
+
+
+
+
 static uint32_t pci_collect_devices(pci_device_t *devices, uint32_t max_devices)
 {
     uint32_t count = 0u;
@@ -658,7 +658,7 @@ static uint32_t pci_collect_devices(pci_device_t *devices, uint32_t max_devices)
                 pci_read_function(dev, bus, device, func, vendor_device);
 
                 uint32_t header_type = pci_read_config(bus, device, func, 0x0C);
-                /* PCI-to-PCI / CardBus bridge: queue its secondary bus. */
+                 
                 if (!all_buses && ((header_type >> 16) & 0x7Fu) != 0u) {
                     uint32_t buses = pci_read_config(bus, device, func, 0x18);
                     uint8_t secondary = (uint8_t)((buses >> 8) & 0xFFu);

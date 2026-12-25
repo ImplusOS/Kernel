@@ -13,9 +13,9 @@
 #include "kernel/config.h"
 #include "smp/SMP_Main.h"
 
-/* ProcessManager_Create.c: a Linux AArch64 program's own handler for a
- * synchronous fault. */
-/* Serializes the user-fault report (see the data abort handler). */
+ 
+
+ 
 static volatile int g_fault_print_owner = -1;
 
 static int fault_print_enter(uint32_t cpu)
@@ -27,7 +27,7 @@ static int fault_print_enter(uint32_t cpu)
             return 1;
         }
         if (expected == (int)cpu) {
-            return 0; /* this CPU's own report, faulting again */
+            return 0;  
         }
         __asm__ volatile("yield");
     }
@@ -48,7 +48,7 @@ int process_signal_deliver_trap_now_arm64(arm64_exception_frame_t *f,
 #define ESR_EC_SHIFT 26
 #define ESR_EC_MASK  0x3FU
 
-/* Exception classes (ARM DDI 0487, ESR_ELx.EC). */
+ 
 #define ESR_EC_UNKNOWN      0x00U
 #define ESR_EC_FP_ACCESS    0x07U
 #define ESR_EC_ILLEGAL      0x0EU
@@ -67,17 +67,17 @@ int process_signal_deliver_trap_now_arm64(arm64_exception_frame_t *f,
 #define ESR_ISS_WNR         (1ULL << 6)
 #define ESR_ISS_FSC_MASK    0x3FULL
 
-/* Vector table slots (ExceptionVectors.S): 0-3 current EL with SP_EL0,
- * 4-7 current EL with SP_ELx, 8-11 lower EL AArch64, 12-15 lower EL AArch32.
- * Within each group: sync, IRQ, FIQ, SError. */
+ 
+
+
 #define VEC_GROUP(type)     ((type) >> 2)
 #define VEC_KIND(type)      ((type) & 3u)
 #define VEC_KIND_SYNC       0u
 #define VEC_KIND_IRQ        1u
 #define VEC_GROUP_LOWER64   2u
 
-/* The x86 page-fault error-code bits the generic fault helpers take
- * (paging_access_is_now_permitted, process_record_page_fault). */
+ 
+
 #define PF_ERR_PRESENT      (1ULL << 0)
 #define PF_ERR_WRITE        (1ULL << 1)
 #define PF_ERR_USER         (1ULL << 2)
@@ -147,8 +147,8 @@ static void dump_frame(const arm64_exception_frame_t *frame, uint64_t type)
     serial_write_uint64(frame->spsr_el1);
     serial_write_string(" SP_EL0=");
     serial_write_uint64(frame->sp_el0);
-    /* The kernel is PIE and slid by the boot manager: this reference turns
-     * an EL1 ELR back into an address `nm Kernel_Main.ELF.sym` resolves. */
+     
+
     serial_write_string(" ref(serial_write_string)=");
     serial_write_uint64((uint64_t)(uintptr_t)&serial_write_string);
     serial_write_string("\n[OS] [EXC] regs:");
@@ -169,9 +169,9 @@ static void dump_frame(const arm64_exception_frame_t *frame, uint64_t type)
     serial_write_string("\n");
 }
 
-/* The current task is done for: drop it and run something else on this
- * CPU. Does not return while there is anything to run; the caller's stack
- * (the dead task's kernel stack) is abandoned. */
+ 
+
+
 static void terminate_current_and_reschedule(int32_t signum)
 {
     if (process_get_current_pid() >= 0 || process_get_current_tid() >= 0) {
@@ -184,10 +184,10 @@ static void terminate_current_and_reschedule(int32_t signum)
     }
 }
 
-/* An abort that one of the paths below "services" and that comes straight
- * back, again and again, at the same instruction and page is a livelock --
- * the access is not one the page as mapped can satisfy, and every pass maps
- * it (or finds it mapped) anew. Reported once per run on each CPU. */
+ 
+
+
+
 #define ABORT_REPEAT_REPORT 20000u
 static struct {
     int32_t  tid;
@@ -234,9 +234,9 @@ static void abort_note_repeat(uint32_t cpu, int32_t pid, uint64_t far,
     serial_write_string("\n");
 }
 
-/* Data and instruction aborts: the arm64 counterpart of the x86
- * page_fault_handler(). Returns only when the faulting access should be
- * retried. */
+ 
+
+
 static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
                          uint32_t ec)
 {
@@ -246,8 +246,8 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     uint64_t far = frame->far_el1;
 
     uint64_t error_code = 0;
-    /* Translation faults (0b0001LL) are "not present"; access-flag and
-     * permission faults are on a present page. */
+     
+
     if ((fsc & 0x3CULL) != 0x04ULL) {
         error_code |= PF_ERR_PRESENT;
     }
@@ -260,10 +260,10 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     if (is_instr) {
         error_code |= PF_ERR_INSTR;
     }
-    /* An alignment fault (acquire/release and exclusive accesses need an
-     * aligned address): there is no page to fix -- the paths below would
-     * call it "already permitted" and retry it for ever. The program gets
-     * SIGBUS (BUS_ADRALN); the x86 translator, for one, recovers from it. */
+     
+
+
+
     const int align = !is_instr && fsc == 0x21ULL;
     if (align && from_user &&
         process_signal_deliver_trap_now_arm64(frame, 7, 1, far)) {
@@ -280,34 +280,34 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         g_abort_depth[cpu] = (uint8_t)(g_abort_depth[cpu] + 1u);
     }
 
-    /* Same order as x86: a demand-paged file mapping first (it must be filled
-     * from the file, not with zeroes), then "already permitted" (another CPU
-     * mapped it while our TLB held the old entry), then demand-zero. Kernel-
-     * mode faults at user addresses are copy_to/from_user into a lazily
-     * committed buffer and get the same service. */
+     
+
+
+
+
     int serviced = 0;
     if (pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {
         uint64_t space = process_get_current_cr3();
-        /* A write to a page fork shared: copy it. First, as on x86_64: the
-         * file-mapping and demand-zero paths below both take a present
-         * page for something else. */
+         
+
+
         if ((error_code & (PF_ERR_WRITE | PF_ERR_PRESENT)) ==
                 (PF_ERR_WRITE | PF_ERR_PRESENT) &&
             paging_handle_cow_fault(space, far) > 0) {
             serviced = 1;
         }
-        /* A permission fault on a page the process has mapped -- a write to
-         * a read-only page that is not copy-on-write, say -- belongs to the
-         * program: only a TLB entry older than the page's permissions is
-         * the kernel's to fix ("already permitted"). The file-mapping and
-         * demand-zero paths take any page they find mapped for one another
-         * CPU just filled in, so such a write was retried for ever. Wine
-         * writes to pages it has protected itself and lifts the protection
-         * in its SIGSEGV handler; Steam's client hung on that while Wine
-         * applied steamui.dll's relocations, holding the loader lock. In
-         * Wine's low windows a page the process has not mapped translates
-         * to a kernel-only frame and faults as present too: not its own
-         * page, so the file-mapping path still fills it. */
+         
+
+
+
+
+
+
+
+
+
+
+
         const int own_page = (error_code & PF_ERR_PRESENT) != 0 &&
                              paging_is_user_range_mapped(space, far, 1u);
         if (!serviced && !own_page && filemap_handle_fault(pid, space, far) > 0) {
@@ -336,17 +336,17 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         serial_write_string("[OS] [PF] nested abort not serviced\n");
     }
 
-    /* One CPU's report at a time: three threads of one process faulting
-     * together printed one unreadable interleaved line. Bounded, and a CPU
-     * faulting again inside its own report goes straight on. */
+     
+
+
     const int print_lock = fault_print_enter(cpu);
 
-    /* The raw frame first: everything below may take the process table
-     * lock, which a kernel-mode fault can be holding. */
+     
+
     dump_frame(frame, type);
     if (!from_user) {
-        /* A fault inside the kernel at a kernel address is the kernel's own
-         * bug; do not go near locks it may hold. */
+         
+
         if (!paging_addr_is_user(far)) {
             kernel_panic("PAGE_FAULT", "Abort in kernel mode");
         }
@@ -377,10 +377,10 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         }
         process_record_page_fault(pid, far, frame->elr_el1,
                                   (uint32_t)error_code, guard);
-        /* A Linux program's own SIGSEGV handler gets the fault (SEGV_MAPERR
-         * for a missing page, SEGV_ACCERR for a permission fault). An
-         * alignment fault already had its SIGBUS attempt above: it is not
-         * a SIGSEGV. */
+         
+
+
+
         if (!align && process_signal_deliver_trap_now_arm64(
                 frame, 11, (error_code & PF_ERR_PRESENT) ? 2 : 1, far)) {
             fault_print_leave(print_lock);
@@ -391,25 +391,25 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         }
         serial_write_string("[OS] [PF] Terminating process (mode=user)\n");
         fault_print_leave(print_lock);
-        terminate_current_and_reschedule(align ? 7 /* SIGBUS */ : 11 /* SIGSEGV */);
+        terminate_current_and_reschedule(align ? 7   : 11  );
         return;
     }
     fault_print_leave(print_lock);
 
-    /* A refused kernel access to a user buffer belongs to the process whose
-     * buffer it is: kill it, keep the machine. */
+     
+
     if (paging_addr_is_user(far) &&
         (pid >= 0 || process_get_current_tid() >= 0)) {
         serial_write_string("[OS] [PF] refused user buffer -> terminating process\n");
-        terminate_current_and_reschedule(11 /* SIGSEGV */);
+        terminate_current_and_reschedule(11  );
         return;
     }
 
     kernel_panic("PAGE_FAULT", "Abort in kernel mode");
 }
 
-/* A synchronous exception other than svc/abort taken from EL0: the Linux
- * mapping from arch/arm64/kernel/traps.c, then terminate the task. */
+ 
+
 static void handle_user_trap(arm64_exception_frame_t *frame, uint64_t type,
                              uint32_t ec)
 {
@@ -417,16 +417,16 @@ static void handle_user_trap(arm64_exception_frame_t *frame, uint64_t type,
     switch (ec) {
     case ESR_EC_UNKNOWN:
     case ESR_EC_ILLEGAL:
-    case ESR_EC_SYSREG:    signum = 4;  break; /* SIGILL */
+    case ESR_EC_SYSREG:    signum = 4;  break;  
     case ESR_EC_PC_ALIGN:
-    case ESR_EC_SP_ALIGN:  signum = 7;  break; /* SIGBUS */
-    case ESR_EC_FP_EXC64:  signum = 8;  break; /* SIGFPE */
-    case ESR_EC_BRK64:     signum = 5;  break; /* SIGTRAP */
-    default:               signum = 11; break; /* SIGSEGV */
+    case ESR_EC_SP_ALIGN:  signum = 7;  break;  
+    case ESR_EC_FP_EXC64:  signum = 8;  break;  
+    case ESR_EC_BRK64:     signum = 5;  break;  
+    default:               signum = 11; break;  
     }
 
-    /* Delivered to the program when it installed a handler (si_code: ILL_ILLOPC,
-     * BUS_ADRALN, FPE_FLTINV, TRAP_BRKPT, SEGV_MAPERR). */
+     
+
     {
         int32_t si_code = signum == 4 ? 1 : signum == 7 ? 1 :
                           signum == 8 ? 7 : signum == 5 ? 1 : 1;
@@ -461,8 +461,8 @@ arm64_exception_frame_t *arm64_exception_dispatch(arm64_exception_frame_t *frame
     if (kind == VEC_KIND_IRQ) {
         handle_irq(frame);
         if (group == VEC_GROUP_LOWER64) {
-            /* Interrupted user code whose slice is up: switch now. Does not
-             * return when it switches. */
+             
+
             process_preempt_from_user_irq_arm64(frame);
         }
         return frame;

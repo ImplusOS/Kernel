@@ -48,17 +48,17 @@ void *memset(void *s, int c, size_t n) {
 #include "Platform/io/IO_Main.h"
 #endif
 
-/* ---- exFAT on-disk layout constants --------------------------------------
- * "exFAT File System Specification" (Microsoft, 2019-08-28), section 3
- * (Main and Backup Boot Sector) and section 7 (Directory Entries). Offsets
- * below are all relative to the start of a 32-byte directory entry, or the
- * start of the 512-byte boot sector, as noted. */
+ 
+
+
+
+
 
 #define EXFAT_ENTRY_SIZE               32u
 #define EXFAT_ENTRY_TYPE_UNUSED        0x00u
-#define EXFAT_ENTRY_TYPE_FILE          0x85u  /* File Directory Entry */
-#define EXFAT_ENTRY_TYPE_STREAM        0xC0u  /* Stream Extension */
-#define EXFAT_ENTRY_TYPE_FILENAME      0xC1u  /* File Name Entry */
+#define EXFAT_ENTRY_TYPE_FILE          0x85u   
+#define EXFAT_ENTRY_TYPE_STREAM        0xC0u   
+#define EXFAT_ENTRY_TYPE_FILENAME      0xC1u   
 #define EXFAT_ENTRY_INUSE_BIT          0x80u
 
 #define EXFAT_ATTR_DIRECTORY           0x0010u
@@ -70,16 +70,16 @@ void *memset(void *s, int c, size_t n) {
 #define EXFAT_FIRST_DATA_CLUSTER       2u
 
 #define EXFAT_NAME_CHARS_PER_ENTRY     15u
-#define EXFAT_MAX_SECONDARY_ENTRIES    18u  /* 1 stream + up to 17 name entries (255 chars) */
+#define EXFAT_MAX_SECONDARY_ENTRIES    18u   
 
 #define EXFAT_DIR_HANDLE_COUNT         FILE_MAX_DIR_HANDLE_CONFIG
 
 typedef struct {
     uint64_t partition_offset;
     uint64_t volume_length;
-    uint32_t fat_offset;          /* sectors, from start of partition */
-    uint32_t fat_length;          /* sectors */
-    uint32_t cluster_heap_offset; /* sectors, from start of partition */
+    uint32_t fat_offset;           
+    uint32_t fat_length;           
+    uint32_t cluster_heap_offset;  
     uint32_t cluster_count;
     uint32_t root_cluster;
     uint8_t  bytes_per_sector_shift;
@@ -102,15 +102,15 @@ typedef struct {
 
 static exfat_dir_handle_t g_dir_handles[EXFAT_DIR_HANDLE_COUNT];
 
-/* Cursor used to walk one directory's (or file's) 32-byte entries, one at a
- * time, transparently crossing sector and cluster boundaries. Shared by
- * find_file()'s path-component scan and by opendir()/readdir(). */
+ 
+
+
 typedef struct {
     uint32_t first_cluster;
     uint8_t  no_fat_chain;
     uint32_t current_cluster;
     uint32_t entry_in_cluster;
-    uint32_t cached_lba;   /* last sector loaded into g_sector_buffer, or 0xFFFFFFFF */
+    uint32_t cached_lba;    
 } exfat_cursor_t;
 
 static uint16_t read_u16(const uint8_t *p) {
@@ -160,12 +160,12 @@ static uint32_t exfat_cluster_to_lba(uint32_t cluster) {
            (cluster - EXFAT_FIRST_DATA_CLUSTER) * exfat_sectors_per_cluster();
 }
 
-/* Walks the FAT: reads the 32-bit entry for `cluster` and returns the next
- * cluster in its chain, or an EXFAT_FAT_ENTRY_* sentinel. Only used for
- * streams that do NOT have the NoFatChain optimization flag set (see
- * exFAT_FILE.no_fat_chain / EXFAT_STREAM_FLAG_NOFATCHAIN above) -- for a
- * NoFatChain stream the FAT entries are not maintained by the formatter and
- * must never be consulted. */
+ 
+
+
+
+
+
 static uint32_t exfat_fat_get_next_cluster(uint32_t cluster) {
     uint32_t byte_offset = cluster * 4u;
     uint32_t sector = g_sb.fat_offset + (byte_offset / exfat_bytes_per_sector());
@@ -185,8 +185,8 @@ static void exfat_cursor_init(exfat_cursor_t *c, uint32_t first_cluster, bool no
     c->cached_lba       = 0xFFFFFFFFu;
 }
 
-/* Reads the next 32-byte directory entry, advancing the cursor. Returns
- * false once the stream's cluster chain is exhausted (end of directory). */
+ 
+
 static bool exfat_cursor_read_entry(exfat_cursor_t *c, uint8_t out[EXFAT_ENTRY_SIZE]) {
     uint32_t entries_per_cluster = exfat_entries_per_cluster();
     if (entries_per_cluster == 0u || c->current_cluster < EXFAT_FIRST_DATA_CLUSTER) {
@@ -224,10 +224,10 @@ static bool exfat_cursor_read_entry(exfat_cursor_t *c, uint8_t out[EXFAT_ENTRY_S
     return true;
 }
 
-/* UTF-16LE -> best-effort ASCII. exFAT names are always UTF-16LE; ImplusOS
- * paths elsewhere in the tree (FAT32, ISO9660) are plain ASCII, so anything
- * outside 0x20-0x7E is substituted with '?' rather than pulled in as a
- * dependency on a full Unicode codec here. */
+ 
+
+
+
 static void exfat_utf16_to_ascii(const uint16_t *utf16, uint32_t count, char *out, uint32_t out_size) {
     uint32_t n = count < (out_size - 1u) ? count : (out_size - 1u);
     uint32_t i;
@@ -249,11 +249,11 @@ static bool exfat_ascii_ieq(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
-/* Reads one File-Directory-Entry set (the 0x85 primary entry plus its
- * 0xC0 Stream Extension and 0xC1 File Name secondary entries) starting at
- * the cursor's current position, and fills `out`. Skips over unused/deleted
- * (in-use bit clear) and unrecognized entries. Returns false at end of
- * directory. */
+ 
+
+
+
+
 static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
     uint8_t entry[EXFAT_ENTRY_SIZE];
 
@@ -267,10 +267,10 @@ static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
 
         uint8_t entry_type = entry[0];
         if (entry_type == EXFAT_ENTRY_TYPE_UNUSED) {
-            return false; /* first unused entry marks end of directory */
+            return false;  
         }
         if (entry_type != EXFAT_ENTRY_TYPE_FILE) {
-            continue; /* deleted / bitmap / upcase / label / stray secondary */
+            continue;  
         }
 
         uint8_t  secondary_count = entry[1];
@@ -278,7 +278,7 @@ static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
         bool     is_dir          = (file_attrs & EXFAT_ATTR_DIRECTORY) != 0u;
 
         if (secondary_count == 0u || secondary_count > EXFAT_MAX_SECONDARY_ENTRIES) {
-            continue; /* malformed entry set, skip */
+            continue;  
         }
 
         bool     stream_found = false;
@@ -312,7 +312,7 @@ static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
         }
 
         if (truncated || !stream_found) {
-            continue; /* corrupt entry set, skip to whatever follows */
+            continue;  
         }
         if (name_len_expected < name_len) {
             name_len = name_len_expected;
@@ -330,7 +330,7 @@ static bool exfat_scan_next(exfat_cursor_t *c, exFAT_FILE *out) {
     }
 }
 
-/* ---- boot sector parsing / partition detection ---------------------- */
+ 
 
 static bool exfat_parse_boot_sector(const uint8_t *sector, exFAT_SB *out) {
     if (!sector || !out) return false;
@@ -373,11 +373,11 @@ static bool exfat_try_init_at_lba(uint64_t lba) {
     return true;
 }
 
-/* MBR/GPT scan, mirroring FAT32's fat32_detect_partition_start() -- see
- * Kernel/Drivers/FileSystem/FAT32/FAT32_Main.c. exFAT partitions are
- * identified by MBR partition type 0x07 (shared with NTFS -- disambiguated
- * by the "EXFAT   " boot-sector signature) or, in a GPT, by simply trying
- * every entry and accepting the first one whose boot sector parses. */
+ 
+
+
+
+
 static bool exfat_detect_partition_start(uint64_t *out_lba) {
     if (!out_lba) return false;
     if (!disk_read(0, g_sector_buffer, 1)) return false;
@@ -466,7 +466,7 @@ bool exfat_init(void) {
     return ret;
 }
 
-/* ---- path resolution -------------------------------------------------- */
+ 
 
 static bool exfat_next_component(const char **path_ptr, char *out, uint32_t out_size) {
     const char *p = *path_ptr;
@@ -478,14 +478,14 @@ static bool exfat_next_component(const char **path_ptr, char *out, uint32_t out_
         out[n++] = *p++;
     }
     out[n] = '\0';
-    while (*p != '\0' && *p != '/') p++; /* skip any overflow remainder */
+    while (*p != '\0' && *p != '/') p++;  
     *path_ptr = p;
     return true;
 }
 
-/* Walks `path` component by component from the root directory, returning
- * the final component's entry (file or directory) in `out`. `stop_before_last`
- * finds the *containing directory* stream instead (used by opendir()). */
+ 
+
+
 static bool exfat_resolve(const char *path, exFAT_FILE *out, bool want_directory) {
     if (!path) return false;
 
@@ -516,10 +516,10 @@ static bool exfat_resolve(const char *path, exFAT_FILE *out, bool want_directory
         if (!found) return false;
 
         if (!entry.is_directory) {
-            /* Only valid as the final path component. */
+             
             const char *rest = p;
             while (*rest == '/') rest++;
-            if (*rest != '\0') return false; /* file used as a directory in the middle of the path */
+            if (*rest != '\0') return false;  
         }
 
         result          = entry;
@@ -529,7 +529,7 @@ static bool exfat_resolve(const char *path, exFAT_FILE *out, bool want_directory
     }
 
     if (!have_result) {
-        /* path was "" or "/": the root directory itself. */
+         
         if (!want_directory) return false;
         result.first_cluster = g_sb.root_cluster;
         result.no_fat_chain  = false;
@@ -559,13 +559,13 @@ uint64_t exfat_get_file_size(exFAT_FILE *file) {
     return file->size;
 }
 
-/* ---- file data reads ---------------------------------------------------
- * Random-access read: for a NoFatChain stream the cluster holding `offset`
- * is a direct O(1) computation; otherwise the FAT chain is walked from the
- * first cluster (O(cluster index) -- acceptable here since exFAT's own
- * NoFatChain optimization is precisely what lets a real-world formatter
- * avoid this cost for the common case of a freshly-written, unfragmented
- * file). */
+ 
+
+
+
+
+
+
 static bool exfat_cluster_at_index(uint32_t first_cluster, bool no_fat_chain,
                                     uint32_t index, uint32_t *cluster_out) {
     if (no_fat_chain) {
@@ -633,7 +633,7 @@ bool exfat_read_at(exFAT_FILE *file, uint32_t offset, uint8_t *buffer, uint32_t 
 
 static bool _exfat_read_file(exFAT_FILE *file, uint8_t *buffer) {
     if (!file || !buffer) return false;
-    if (file->size > 0xFFFFFFFFu) return false; /* whole-file read API is 32-bit sized */
+    if (file->size > 0xFFFFFFFFu) return false;  
     return _exfat_read_at(file, 0u, buffer, (uint32_t)file->size);
 }
 
@@ -644,7 +644,7 @@ bool exfat_read_file(exFAT_FILE *file, uint8_t *buffer) {
     return ret;
 }
 
-/* ---- directory enumeration --------------------------------------------- */
+ 
 
 static int32_t _exfat_opendir(const char *path) {
     exFAT_FILE dir;
@@ -744,11 +744,11 @@ void exfat_list_root_files(void) {
 
 #ifdef IMPLUS_DRIVER_MODULE
 
-/* ---- fs_module_ops_t shims: opaque void *handle == exFAT_FILE *, and
- * exFAT_DIRENT -> vfs_dirent_t. exFAT_FILE.size is 64-bit (the on-disk
- * format allows > 4 GiB files); vfs_file_t / get_file_size are 32-bit, so
- * sizes are clamped to UINT32_MAX here, at the module boundary. exFAT is
- * read-only for now, so the write side stays NULL. ---- */
+ 
+
+
+
+
 
 static uint32_t exfat_clamp_size(uint64_t size)
 {
@@ -762,11 +762,11 @@ static bool exfat_ops_find_file(const char *path, void *handle,
     if (!exfat_find_file(path, file)) {
         return false;
     }
-    /* Stable per-file identity: where the file's entry set lives on disk
-     * (cluster + byte offset of its 0x85 entry), not the per-open handle
-     * pointer this used to return -- see the matching comment in
-     * FAT32_Main.c's fat32_ops_find_file() for what a recycled handle address
-     * does to glibc's ld.so once it reaches st_ino. */
+     
+
+
+
+
     *out_id = ((uint64_t)file->dir_cluster << 32) |
               (uint64_t)file->dir_entry_offset;
     *out_size = exfat_clamp_size(file->size);
@@ -803,8 +803,8 @@ static int32_t exfat_ops_readdir(int32_t handle, vfs_dirent_t *out_entry)
     return result;
 }
 
-/* Probe for exFAT at the given partition LBA.
- * The read_sector callback reads one 512-byte sector from the device. */
+ 
+
 static bool exfat_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffer),
                               uint64_t partition_lba)
 {
@@ -815,7 +815,7 @@ static bool exfat_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffer)
         return false;
     }
 
-    /* exFAT boot sector has "EXFAT   " at offset 3 (bytes 3-10) */
+     
     if (memcmp(buffer + 3, "EXFAT   ", 8) == 0) return true;
 
     return false;
@@ -850,7 +850,7 @@ static const fs_module_ops_t g_exfat_driver = {
 };
 
 void exfat_unlink(void) {
-    /* Not implemented - exFAT is read-only in this build. */
+     
 }
 
 static void exfat_set_case_sensitive_lookup(bool enabled) {

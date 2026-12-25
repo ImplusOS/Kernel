@@ -51,10 +51,10 @@
 #define SYSCALL_DISPLAY_GET_MONITOR_MODE_INFO 59
 #define SYSCALL_DISPLAY_SET_MONITOR_MODE 60
 #define SYSCALL_DISPLAY_PRESENT_RECTS 61
-/* 62 (SYSCALL_WINDOW_GET_POINTER_STATE) retired: absolute pointer position
- * and screen clamping are now owned entirely by the userland WindowManager
- * (see Userland/Application/com.ImplusOS.windowmanager/Input/WM_Input.c),
- * which derives them from raw SYSCALL_INPUT_READ_MOUSE deltas. */
+ 
+
+
+
 #define SYSCALL_SYSTEM_SHUTDOWN    250
 #define SYSCALL_SYSTEM_REBOOT      251
 #define SYSCALL_SYSTEM_SHUTDOWN_BROADCAST 252
@@ -194,93 +194,93 @@
 #define SYSCALL_WIFI_CONNECT           264
 #define SYSCALL_WIFI_DISCONNECT        265
 #define SYSCALL_WIFI_GET_STATUS        266
-/* 267 was SYSCALL_NET_GET_DHCP_DNS: DHCP is a userland service now
- * (com.ImplusOS.dhcpclient), which publishes /etc/resolv.conf itself. */
+ 
+
 #define SYSCALL_READ_KERNEL_LOG        268
-/* Given a memfd fd, return the shared-memory handle backing it (or <0).
- * Lets a native process map a memfd received via SCM_RIGHTS with
- * os_shared_memory_map(). */
+ 
+
+
 #define SYSCALL_MEMFD_SHM_HANDLE       269
 
-/* Is anything bound+listening on this AF_UNIX path? Lets a native launcher
- * wait for a foreign server (Xorg's /tmp/.X11-unix/X0) to reach its accept
- * loop instead of sleeping a fixed, guessed interval. */
+ 
+
+
 #define SYSCALL_UNIX_LISTENING         270
-/* Redirect KMS scanout into a caller-owned surface -- see DRM_Kms.h. */
+ 
 #define SYSCALL_DISPLAY_KMS_MIRROR     271
-/* Non-zero (and clears) once the mirror has taken a new frame. */
+ 
 #define SYSCALL_DISPLAY_KMS_MIRROR_DIRTY 272
 
-/* Wrap a shared-memory handle the caller owns in a memfd fd, so a native
- * process (which has no memfd_create) can pass the buffer to a foreign
- * client over SCM_RIGHTS -- the Wayland compositor's wl_keyboard.keymap.
- * Inverse of SYSCALL_MEMFD_SHM_HANDLE. */
+ 
+
+
+
 #define SYSCALL_MEMFD_FROM_SHM         273
 
-/* Bytes actually reserved for a shared-memory object. A wl_shm pool is grown
- * by its client (posix_fallocate + wl_shm_pool.resize), so a compositor that
- * has the pool mapped needs to know how far the mapping really reaches
- * before it believes a resize request. */
+ 
+
+
+
 #define SYSCALL_SHARED_MEMORY_SIZE     274
-/* evdev_inject(device, type, code, value): feed a window's keyboard/mouse
- * input to /dev/input/eventN so an X server hosted in that window sees it. */
+ 
+
 #define SYSCALL_EVDEV_INJECT           275
-/* set_credentials(uid, gid): the uid/gid Linux programs spawned by the caller
- * will run as (process_t.uid). (uint32_t)-1 leaves a value unchanged. */
+ 
+
 #define SYSCALL_SET_CREDENTIALS        276
-/* spawn_elf_env(path, argument, envp): SYSCALL_PROCESS_SPAWN_ELF_ARG plus an
- * environment. `envp` is a NULL-terminated array of pointers to "NAME=VALUE"
- * strings in the caller's address space; NULL means "kernel defaults alone".
- * This is how a launcher gives a foreign binary its own variables --
- * application- and service-specific environment lives in userland
- * (Userland/API/Source/LinuxEnv.c), never in the kernel. */
+ 
+
+
+
+
+
 #define SYSCALL_PROCESS_SPAWN_ELF_ENV  277
-/* dev_mmap(fd, offset, length): map a character device's memory (a DRM
- * render-node GEM buffer at the offset DRM_IOCTL_VIRTGPU_MAP returned) into
- * the caller, as Linux mmap() on that fd does. Returns the user address or a
- * negative status. Native processes reach DRM ioctls through
- * SYSCALL_IOCTL_EX; this is the matching mmap. */
+ 
+
+
+
+
 #define SYSCALL_FILE_DEV_MMAP          278
-/* get_disk_stats(index, system_disk_stats_t *): cumulative I/O counters of
- * disk `index` (the SYSCALL_GET_DISK_INFO numbering) -- operations, bytes,
- * latency and busy time. See Platform/io/IO_Stats.h. */
+ 
+
+
 #define SYSCALL_GET_DISK_STATS         279
-/* get_gpu_usage(system_gpu_usage_t *): cumulative per-engine busy time,
- * presents and GPU buffer memory. See Core/sysinfo/GpuStats.h. */
+ 
+
 #define SYSCALL_GET_GPU_USAGE          280
-/* file_get_info(path, syscall_file_info_t *, want): what a file browser
- * shows beside a name readdir already gave -- the four timestamps
- * (vfs_get_times), the permission bits (vfs_get_mode), a symlink's target
- * and, when `want` has SYSCALL_FILE_INFO_WANT_WRITABLE, whether new files
- * can be created inside a directory (SYSCALL_FILE_INFO_WANT_LINKS: whether
- * symlinks can, vfs_dir_takes_symlinks()). Asks no filesystem to look the node
- * up as a file (no vfs_find_file), so it allocates nothing on the
- * filesystems whose lookups do. Returns 0, or OS_STATUS_NOT_FOUND when no
- * filesystem records times for `path` and it is neither a symlink nor a
- * directory (the times are then the boot time, as stat(2) reports). */
+ 
+
+
+
+
+
+
+
+
+
 #define SYSCALL_FILE_GET_INFO          281
 #define SYSCALL_FILE_INFO_WANT_WRITABLE 0x1u
 #define SYSCALL_FILE_INFO_WANT_LINKS   0x2u
-/* syscall_file_info_t.flags */
-#define SYSCALL_FILE_INFO_TIMES_REAL   0x1u  /* a filesystem stored them  */
-#define SYSCALL_FILE_INFO_HAS_BTIME    0x2u  /* btime is a creation time  */
-#define SYSCALL_FILE_INFO_SYMLINK      0x4u  /* link_target is filled     */
-#define SYSCALL_FILE_INFO_WRITABLE     0x8u  /* directory takes new files */
-#define SYSCALL_FILE_INFO_HAS_MODE     0x10u /* mode is the stored one    */
-#define SYSCALL_FILE_INFO_LINKS        0x20u /* directory takes symlinks  */
+ 
+#define SYSCALL_FILE_INFO_TIMES_REAL   0x1u   
+#define SYSCALL_FILE_INFO_HAS_BTIME    0x2u   
+#define SYSCALL_FILE_INFO_SYMLINK      0x4u   
+#define SYSCALL_FILE_INFO_WRITABLE     0x8u   
+#define SYSCALL_FILE_INFO_HAS_MODE     0x10u  
+#define SYSCALL_FILE_INFO_LINKS        0x20u  
 
-/* net_get_link(network_link_info_t *): the active NIC's link state, MAC
- * address and IPv4 configuration, and a count of link-up transitions -- what
- * an address-configuration service (com.ImplusOS.dhcpclient) watches. See
- * Network/network_main.h. */
+ 
+
+
+
 #define SYSCALL_NET_GET_LINK           282
-/* net_set_ipv4(address, netmask, gateway): set the IPv4 configuration, host
- * byte order -- what a DHCP lease (or a static setup) decided. */
+ 
+
 #define SYSCALL_NET_SET_IPV4           283
-/* udp_send_from(src, dst, ports, buf, len): SYSCALL_UDP_SEND with the source
- * address named: the configured address, or 0.0.0.0 -- which the IPv4 layer
- * takes only for the limited broadcast 255.255.255.255, as a DHCP client
- * without a lease sends (RFC 2131 4.1). ports = src_port << 16 | dst_port. */
+ 
+
+
+
 #define SYSCALL_UDP_SEND_FROM          284
 
 #define SYSCALL_KVM_OPEN          240
@@ -330,13 +330,13 @@ void     syscall_set_user_rsp(uint64_t user_rsp);
 uint64_t syscall_get_kernel_rsp(void);
 void     syscall_set_kernel_rsp(uint64_t kernel_rsp);
 void     syscall_set_full_restore(int enabled, uint64_t rcx, uint64_t r11);
-/* x86_64: the user CS/SS the next return to user mode uses on this CPU --
- * 32-bit compatibility-mode code for a Linux i386 task. No-op on arm64. */
+ 
+
 void     syscall_set_user_segments(int compat32);
-/* x86_64: 1 when the syscall now being dispatched on this CPU came in by
- * `int $0x80` (Linux i386 ABI) rather than SYSCALL; clears the flag. */
+ 
+
 int      syscall_consume_int80_entry(void);
-/* Point this CPU's GS base at its per-CPU area for `cpu_id` (x86_64). */
+ 
 void     syscall_percpu_bind(uint32_t cpu_id);
 
 uint64_t syscall_dispatch(uint64_t saved_rsp,

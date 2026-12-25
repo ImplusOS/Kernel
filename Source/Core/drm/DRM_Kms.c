@@ -1,11 +1,11 @@
-/*
- * DRM_Kms.c — see DRM_Kms.h. Minimal Linux DRM/KMS for an unmodified Xorg
- * "modesetting" DDX + Mesa software GL. Single CRTC/connector/encoder, dumb
- * buffers blitted to the ImplusOS framebuffer on PAGE_FLIP / DIRTYFB.
- *
- * NOTE (TODO_Doom_Xorg_MethodA.md): this is written but has NOT been brought
- * up under QEMU. Struct layouts follow linux/drm.h + drm_mode.h for x86-64.
- */
+ 
+
+
+
+
+
+
+
 #include "DRM_Kms.h"
 
 #include "Drivers/Module/Display_Main.h"
@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <string.h>
 
-/* ---- errno (negated) ---------------------------------------------------- */
+ 
 #define E_INVAL   (-22)
 #define E_NOMEM   (-12)
 #define E_FAULT   (-14)
@@ -38,7 +38,7 @@
 #define E_RANGE   (-34)
 #define E_NOTSUPP (-95)
 
-/* ---- Linux _IOC decode ------------------------------------------------- */
+ 
 #define IOC_NR(cmd)   ((uint32_t)((cmd) >> 0) & 0xffu)
 #define IOC_TYPE(cmd) ((uint32_t)((cmd) >> 8) & 0xffu)
 #define IOC_SIZE(cmd) ((uint32_t)((cmd) >> 16) & 0x3fffu)
@@ -46,7 +46,7 @@
 #define DRM_COMMAND_BASE 0x40u
 #define DRM_COMMAND_END  0xA0u
 
-/* command numbers (nr) */
+ 
 #define DRM_NR_VERSION            0x00
 #define DRM_NR_SET_VERSION        0x07
 #define DRM_NR_MODESET_CTL        0x08
@@ -54,7 +54,7 @@
 #define DRM_NR_CRTC_GET_SEQUENCE  0x3B
 #define DRM_NR_CRTC_QUEUE_SEQUENCE 0x3C
 
-/* drm_wait_vblank request.type */
+ 
 #define DRM_VBLANK_RELATIVE      0x00000001u
 #define DRM_VBLANK_EVENT         0x04000000u
 #define DRM_VBLANK_FLIP          0x08000000u
@@ -65,11 +65,11 @@
 #define DRM_VBLANK_TYPES_MASK    (DRM_VBLANK_RELATIVE)
 #define DRM_VBLANK_FLAGS_MASK    (DRM_VBLANK_EVENT | DRM_VBLANK_SIGNAL | \
                                   DRM_VBLANK_SECONDARY | DRM_VBLANK_NEXTONMISS)
-/* drm_crtc_queue_sequence.flags */
+ 
 #define DRM_CRTC_SEQUENCE_RELATIVE     0x00000001u
 #define DRM_CRTC_SEQUENCE_NEXT_ON_MISS 0x00000002u
 #define DRM_NR_GET_MAGIC          0x02
-#define DRM_NR_AUTH_MAGIC         0x11 /* DRM_IOCTL_AUTH_MAGIC, *not* 0x03 */
+#define DRM_NR_AUTH_MAGIC         0x11  
 #define DRM_NR_GET_CAP            0x0c
 #define DRM_NR_SET_CLIENT_CAP     0x0d
 #define DRM_NR_GEM_CLOSE          0x09
@@ -106,26 +106,26 @@
 #define DRM_NR_MODE_ATOMIC        0xBC
 #define DRM_NR_MODE_CREATEPROPBLOB  0xBD
 #define DRM_NR_MODE_DESTROYPROPBLOB 0xBE
-/* Lease enumeration. ImplusOS issues no leases, so the answer is always an
- * empty list -- but it has to *be* an empty list: Xorg's DDX calls
- * drmModeListLessees() while taking master and treats the ENOTTY we used to
- * answer as a failure to establish the lease machinery at all. */
+ 
+
+
+
 #define DRM_NR_MODE_LIST_LESSEES  0xC7
 
-/* PRIME fd sharing (ioctl base 'd', so _IOWR('d', 0x2D, ...) etc.) */
+ 
 #define DRM_NR_PRIME_HANDLE_TO_FD  0x2D
 #define DRM_NR_PRIME_FD_TO_HANDLE  0x2E
 
-/* Driver-private commands (DRM_COMMAND_BASE .. DRM_COMMAND_END) belong to
- * the render engine's driver, which decodes its own UAPI
- * (driver_display_t.gpu_drm_ioctl) -- virtio_gpu's DRM_IOCTL_VIRTGPU_* live in
- * Drivers/Display/VirtIO/VirtIO_Drm.c. */
-/* ImplusOS-private render-node command, served by the core, well clear of
- * the commands drivers use (virtio_gpu's end at +0x0B):
- * scan a GEM render target out directly (the window manager's GPU
- * compositor). Linux has no equivalent on a render node; there the same
- * thing takes a PRIME export to card0 plus ADDFB2/SETCRTC, which this
- * kernel's card0 would turn back into a CPU read-back. */
+ 
+
+
+
+ 
+
+
+
+
+
 #define DRM_NR_IMPLUS_SCANOUT          (DRM_COMMAND_BASE + 0x30u)
 #define DRM_IMPLUS_SCANOUT_SET     (1u << 0)
 #define DRM_IMPLUS_SCANOUT_FLUSH   (1u << 1)
@@ -134,18 +134,18 @@
 struct drm_implus_scanout {
     uint32_t bo_handle;
     uint32_t flags;
-    int32_t  x;          /* FLUSH: desktop rectangle */
+    int32_t  x;           
     int32_t  y;
-    uint32_t width;      /* SET: desktop size the target was made for */
+    uint32_t width;       
     uint32_t height;
 };
 _Static_assert(sizeof(struct drm_implus_scanout) == 24u,
                "drm_implus_scanout ABI mismatch");
 
 
-/* GEM names / open (legacy flink sharing) */
+ 
 
-/* DRM_IOCTL_GET_CAP capabilities */
+ 
 #define DRM_CAP_DUMB_BUFFER              0x1
 #define DRM_CAP_VBLANK_HIGH_CRTC        0x2
 #define DRM_CAP_DUMB_PREFERRED_DEPTH    0x3
@@ -164,57 +164,57 @@ _Static_assert(sizeof(struct drm_implus_scanout) == 24u,
 #define DRM_EVENT_FLIP_COMPLETE  0x02
 #define DRM_EVENT_CRTC_SEQUENCE  0x03
 
-/* Distinct object IDs — atomic mode setting queries OBJ_GETPROPERTIES per
- * object, so CRTC/PLANE/CONNECTOR must not collide. */
+ 
+
 #define DRM_CRTC_ID       1u
 #define DRM_PLANE_ID      2u
 #define DRM_CONNECTOR_ID  3u
 #define DRM_ENCODER_ID    4u
 #define DRM_MODE_CONNECTED 1u
 
-/* ---- Atomic property IDs (must match the ATOMIC handler below) --------- */
-#define DRM_PROP_CRTC_ACTIVE    0x100u  /* bool   */
-#define DRM_PROP_CRTC_MODE_ID   0x101u  /* blob   */
-#define DRM_PROP_CONN_CRTC_ID   0x102u  /* object */
-#define DRM_PROP_PLANE_FB_ID    0x103u  /* object */
-#define DRM_PROP_PLANE_CRTC_ID  0x104u  /* object */
-#define DRM_PROP_PLANE_SRC_X    0x105u  /* range  */
-#define DRM_PROP_PLANE_SRC_Y    0x106u  /* range  */
-#define DRM_PROP_PLANE_SRC_W    0x107u  /* range  */
-#define DRM_PROP_PLANE_SRC_H    0x108u  /* range  */
-#define DRM_PROP_PLANE_CRTC_X   0x109u  /* range  */
-#define DRM_PROP_PLANE_CRTC_Y   0x10Au  /* range  */
-#define DRM_PROP_PLANE_CRTC_W   0x10Bu  /* range  */
-#define DRM_PROP_PLANE_CRTC_H   0x10Cu  /* range  */
-#define DRM_PROP_PLANE_TYPE     0x10Du  /* enum   */
+ 
+#define DRM_PROP_CRTC_ACTIVE    0x100u   
+#define DRM_PROP_CRTC_MODE_ID   0x101u   
+#define DRM_PROP_CONN_CRTC_ID   0x102u   
+#define DRM_PROP_PLANE_FB_ID    0x103u   
+#define DRM_PROP_PLANE_CRTC_ID  0x104u   
+#define DRM_PROP_PLANE_SRC_X    0x105u   
+#define DRM_PROP_PLANE_SRC_Y    0x106u   
+#define DRM_PROP_PLANE_SRC_W    0x107u   
+#define DRM_PROP_PLANE_SRC_H    0x108u   
+#define DRM_PROP_PLANE_CRTC_X   0x109u   
+#define DRM_PROP_PLANE_CRTC_Y   0x10Au   
+#define DRM_PROP_PLANE_CRTC_W   0x10Bu   
+#define DRM_PROP_PLANE_CRTC_H   0x10Cu   
+#define DRM_PROP_PLANE_TYPE     0x10Du   
 
-/* DRM_MODE_PROP_* type bits — drm_mode.h. A wrong type bit makes the DDX
- * mis-read a property (e.g. treat an object ID as a range), so mirror the
- * kernel's values exactly: */
-#define DRM_MODE_PROP_ENUM      0x00000008u /* (1 << 3) */
-#define DRM_MODE_PROP_RANGE     0x00000002u /* (1 << 1) */
-#define DRM_MODE_PROP_BLOB      0x00000010u /* (1 << 4) */
-#define DRM_MODE_PROP_OBJECT    0x00000040u /* DRM_MODE_PROP_TYPE(1) */
+ 
 
-/* drm_plane.type values — must match DRM_PLANE_TYPE_* in drm_mode.h and the
- * names modesetting looks for ("Primary"/"Cursor"/"Overlay"). Without this
- * property the DDX rejects every plane, leaves crtc->plane_id == 0 and then
- * every drmModeAtomicAddProperty() call returns -EINVAL, so no modeset ever
- * reaches the driver. */
+
+#define DRM_MODE_PROP_ENUM      0x00000008u  
+#define DRM_MODE_PROP_RANGE     0x00000002u  
+#define DRM_MODE_PROP_BLOB      0x00000010u  
+#define DRM_MODE_PROP_OBJECT    0x00000040u  
+
+ 
+
+
+
+
 #define DRM_PLANE_TYPE_PRIMARY  0u
 #define DRM_PLANE_TYPE_CURSOR   1u
 #define DRM_PLANE_TYPE_OVERLAY  2u
 
-/* Simple monotonic blob-id allocator for CREATEPROPBLOB. */
+ 
 static uint32_t g_next_blob_id = 1u;
 
-/* ---- Linux struct layouts (x86-64) ----------------------------------- */
+ 
 struct drm_version {
     int32_t  version_major;
     int32_t  version_minor;
     int32_t  version_patchlevel;
     uint32_t _pad;
-    uint64_t name_len;   uint64_t name;   /* char __user * */
+    uint64_t name_len;   uint64_t name;    
     uint64_t date_len;   uint64_t date;
     uint64_t desc_len;   uint64_t desc;
 };
@@ -328,7 +328,7 @@ struct drm_mode_atomic {
 };
 struct drm_gem_close { uint32_t handle, pad; };
 
-/* PRIME fd passing */
+ 
 struct drm_prime_handle {
     uint32_t handle;
     uint32_t flags;
@@ -338,7 +338,7 @@ struct drm_prime_handle {
 #define DRM_PRIME_FLAG_IMPORT (1 << 0)
 #define DRM_PRIME_FLAG_EXPORT (1 << 1)
 
-/* Event structures */
+ 
 struct drm_event { uint32_t type, length; };
 struct drm_event_vblank {
     struct drm_event base;
@@ -346,26 +346,26 @@ struct drm_event_vblank {
     uint32_t tv_sec, tv_usec, sequence, crtc_id;
 };
 
-/* ---- state ---------------------------------------------------------------- */
+ 
 #define DRM_MAX_FB   16
 #define DRM_EVQ_MAX  64
 #define DRM_VPEND_MAX 32
-#define DRM_MMAP_OFFSET_BASE 0x100000000ull  /* fake mmap offset space */
+#define DRM_MMAP_OFFSET_BASE 0x100000000ull   
 
-/* Declared with the rest of the state rather than down by the ioctl switch:
- * the PRIME block below shares both. Serialises every session, framebuffer,
- * dumb buffer and dma-buf block -- one lock, because they reference each
- * other (a framebuffer names a dumb buffer, a dumb buffer may name a prime
- * block) and split locking would let a free run between the two lookups. */
+ 
+
+
+
+
 static spinlock_t g_lock;
 static int g_inited;
 
-/* Vblank clock origin, the earliest time a pending vblank event or wait is
- * due (read lock-free by drm_timer_tick), and how many events are pending. */
+ 
+
 static uint64_t g_vbl_epoch_ns;
 static volatile uint64_t g_vbl_next_due_ns = UINT64_MAX;
 static volatile uint32_t g_vbl_pending_total;
-/* The 3D backend, cached for the timer interrupt (no registry walk there). */
+ 
 static const driver_display_t *volatile g_tick_gpu;
 
 typedef struct {
@@ -374,47 +374,47 @@ typedef struct {
     uint32_t width, height, bpp, pitch;
     uint64_t size;
     uint32_t npages;
-    void    *kva;        /* kernel virtual (pmm_alloc_pages) */
-    uint64_t phys;       /* physical base */
-    uint64_t map_offset; /* token returned by MAP_DUMB */
-    /* >= 0 once this buffer has been exported: the g_primes slot that now
-     * owns the pages, which this handle holds one reference on. < 0 means the
-     * handle owns them itself and freeing means pmm_free_pages() directly.
-     * Must be initialised to -1 on creation -- memset(0) would otherwise make
-     * every buffer look exported into slot 0. */
+    void    *kva;         
+    uint64_t phys;        
+    uint64_t map_offset;  
+     
+
+
+
+
     int32_t  prime;
     uint32_t gpu_resource_id;
     uint32_t gpu_attached_context;
-    /* Fence of the last host command that used this buffer (an EXECBUFFER
-     * naming it, or a transfer). A buffer wait is satisfied once the
-     * driver reports that fence retired. 0 = never used. */
+     
+
+
     uint64_t gpu_fence;
 } drm_dumb_t;
 
-/* ---- GEM handle tables ----------------------------------------------------
- *
- * Every open DRM file -- a card session, a render session -- has its own GEM
- * handle namespace, as on Linux. It used to be a fixed array of 128 buffers,
- * which a GPU client outgrows in render mode: there every GL texture,
- * renderbuffer and buffer object Mesa makes is a host resource with a GEM
- * handle of its own. Chromium's GPU process passes 128 on a YouTube watch
- * page; the 129th RESOURCE_CREATE failed with ENOMEM, ANGLE reported
- * GL_OUT_OF_MEMORY, Skia declared the context lost and the GPU process
- * restarted -- and after the third restart Chromium turned GPU acceleration
- * off for the rest of the browser session (chrome://gpu then reports the
- * features as software only).
- *
- * So a table now grows on demand, in chunks that never move once allocated:
- * a drm_dumb_t pointer stays valid for as long as g_lock is held, exactly as
- * an array element did. DRM_BO_MAX_PER_FILE only bounds the kernel memory one
- * file can pin; each buffer also holds at least a page of guest RAM.
- *
- * A handle names its slot (low DRM_BO_SLOT_BITS bits = index + 1), so a
- * lookup is O(1) instead of a scan of the table per handle of every
- * EXECBUFFER. The bits above carry a per-table serial, so a slot reused right
- * after a close hands out a different handle, as the old ever-increasing
- * counter did: a stale handle (a framebuffer's, a scanout readback's) fails to
- * resolve instead of naming the new buffer. Handles stay below 2^31. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #define DRM_BO_CHUNK         64u
 #define DRM_BO_MAX_PER_FILE  16384u
 #define DRM_BO_MAX_CHUNKS    (DRM_BO_MAX_PER_FILE / DRM_BO_CHUNK)
@@ -431,9 +431,9 @@ _Static_assert(((uint64_t)DRM_BO_SERIAL_MASK << DRM_BO_SLOT_BITS) +
 
 typedef struct {
     drm_dumb_t *chunks[DRM_BO_MAX_CHUNKS];
-    uint32_t    nchunks;  /* slots [0, nchunks * DRM_BO_CHUNK) exist */
-    uint32_t    serial;   /* upper handle bits of the next allocation */
-    uint32_t    cursor;   /* where the next free-slot search starts */
+    uint32_t    nchunks;   
+    uint32_t    serial;    
+    uint32_t    cursor;    
 } drm_bo_table_t;
 
 static uint32_t bo_table_capacity(const drm_bo_table_t *t)
@@ -441,13 +441,13 @@ static uint32_t bo_table_capacity(const drm_bo_table_t *t)
     return t->nchunks * DRM_BO_CHUNK;
 }
 
-/* Slot `i` (< bo_table_capacity()). */
+ 
 static drm_dumb_t *bo_table_at(drm_bo_table_t *t, uint32_t i)
 {
     return &t->chunks[i / DRM_BO_CHUNK][i % DRM_BO_CHUNK];
 }
 
-/* Caller holds g_lock. The live buffer behind `handle`, or NULL. */
+ 
 static drm_dumb_t *bo_table_lookup(drm_bo_table_t *t, uint32_t handle)
 {
     uint32_t low = handle & DRM_BO_SLOT_MASK;
@@ -456,8 +456,8 @@ static drm_dumb_t *bo_table_lookup(drm_bo_table_t *t, uint32_t handle)
     return (bo->used && bo->handle == handle) ? bo : NULL;
 }
 
-/* Caller holds g_lock. Mapping tokens are not slot-coded (they only ever
- * grow, see next_map_off), and mmap is rare next to handle lookups. */
+ 
+
 static drm_dumb_t *bo_table_by_offset(drm_bo_table_t *t, uint64_t off)
 {
     uint32_t cap = bo_table_capacity(t);
@@ -468,13 +468,13 @@ static drm_dumb_t *bo_table_by_offset(drm_bo_table_t *t, uint64_t off)
     return NULL;
 }
 
-/* Caller holds g_lock. Claim a free slot -- next-fit from the previous claim,
- * so a client that keeps thousands of buffers does not rescan its oldest ones
- * on every create; the table grows by a chunk only when every slot is taken
- * -- and give it a fresh handle. Everything else in the slot is zero, except
- * prime = -1 (not exported); the caller fills it in, or hands it back with
- * bo_table_unclaim(). NULL when the table is at DRM_BO_MAX_PER_FILE or the
- * chunk cannot be allocated. */
+ 
+
+
+
+
+
+
 static drm_dumb_t *bo_table_claim_locked(drm_bo_table_t *t)
 {
     uint32_t cap = bo_table_capacity(t);
@@ -502,14 +502,14 @@ static drm_dumb_t *bo_table_claim_locked(drm_bo_table_t *t)
     return bo;
 }
 
-/* Caller holds g_lock. Give back a slot claimed for a buffer that was never
- * completed (its pages or host resource could not be had). */
+ 
+
 static void bo_table_unclaim(drm_dumb_t *bo)
 {
     memset(bo, 0, sizeof(*bo));
 }
 
-/* Free the chunks. Every buffer must have been released already. */
+ 
 static void bo_table_free_chunks(drm_bo_table_t *t)
 {
     for (uint32_t i = 0u; i < t->nchunks; ++i) {
@@ -520,18 +520,18 @@ static void bo_table_free_chunks(drm_bo_table_t *t)
     t->cursor = 0u;
 }
 
-/* ---- PRIME (dma-buf) ----------------------------------------------------
- *
- * The moment a dumb buffer is exported, its pages are no longer private to
- * the session that allocated them: drmPrimeHandleToFD() hands a descriptor to
- * somebody else, who may well outlive the handle -- Mesa exports, then
- * DESTROY_DUMBs, then passes the fd across DRI3 to the X server. So from that
- * point the pages belong to a small refcounted block instead. The handle
- * holds one reference and every exported descriptor another; importing it
- * back into a session adds one per imported handle. The last reference out
- * frees the pages, exactly once -- which is also what stops a close of
- * /dev/dri/card0 from yanking memory out from under a dma-buf fd that is
- * still mapped somewhere. */
+ 
+
+
+
+
+
+
+
+
+
+
+
 #define DRM_MAX_PRIME 128
 
 typedef struct {
@@ -545,36 +545,36 @@ typedef struct {
     uint64_t size;
     uint32_t width, height, bpp, pitch;
     uint32_t gpu_resource_id;
-    /* Latest fence of any handle on this buffer, so a wait through an
-     * imported handle (another process) sees work the exporter queued. */
+     
+
     uint64_t gpu_fence;
 } drm_prime_t;
 
 static drm_prime_t g_primes[DRM_MAX_PRIME];
 
-/* ---- sync_file ------------------------------------------------------------
- *
- * A sync_file is an fd that signals when one GPU fence retires: what
- * EXECBUFFER's FENCE_FD_OUT returns, what DMA_BUF_IOCTL_EXPORT_SYNC_FILE
- * makes, and what Mesa polls (libsync's sync_wait) or hands back as an
- * in-fence. Like a dma-buf it has no path; DevFS builds the descriptor and
- * its slot here is its whole identity. Every fence of this device lives on
- * one in-order timeline, so a merged sync_file is just the later fence. */
+ 
+
+
+
+
+
+
+
 #define DRM_MAX_SYNC 1024
 
 typedef struct {
     uint8_t  used;
-    uint64_t fence;      /* 0 = already signaled */
+    uint64_t fence;       
 } drm_sync_t;
 
 static drm_sync_t g_syncs[DRM_MAX_SYNC];
 static int drm_sync_fence_of_fd(int32_t fd, uint64_t *out_fence);
 
-/* Render-backend lookup is defined below the DRM session tables. */
+ 
 static const driver_display_t *render_gpu_backend(void);
 
-/* Every page DRM holds for a buffer goes through these two, so the task
- * manager can show how much memory GPU buffers take (GpuStats.h). */
+ 
+
 static void *drm_pages_alloc(uint32_t npages)
 {
     void *kva = pmm_alloc_pages(npages);
@@ -590,19 +590,19 @@ static void drm_pages_free(void *kva, uint32_t npages)
     gpu_stats_note_memory(-(int64_t)npages * 4096);
 }
 
-/* Take `bo`'s pages into a dma-buf block and hand the handle its reference.
- * A handle whose `prime` is < 0 owns its pages outright, so there is never an
- * existing block to collide with -- no lookup needed, and none wanted: a
- * match on kva alone could mistake a recycled page frame for a live buffer.
- * Caller holds g_lock. Returns the slot, or -1 when the table is full (in
- * which case nothing changed and export simply fails). */
+ 
+
+
+
+
+
 static int32_t prime_adopt_locked(const drm_dumb_t *bo)
 {
     for (int i = 0; i < DRM_MAX_PRIME; i++) {
         drm_prime_t *p = &g_primes[i];
         if (p->used) continue;
         p->used = 1u;
-        p->refs = 1u;              /* the handle adopting it */
+        p->refs = 1u;               
         p->kva = bo->kva;
         p->npages = bo->npages;
         p->phys = bo->phys;
@@ -617,7 +617,7 @@ static int32_t prime_adopt_locked(const drm_dumb_t *bo)
     return -1;
 }
 
-/* Caller holds g_lock. */
+ 
 static void prime_put_locked(int32_t idx)
 {
     if (idx < 0 || idx >= DRM_MAX_PRIME) return;
@@ -629,9 +629,9 @@ static void prime_put_locked(int32_t idx)
     if (p->gpu_resource_id != 0u) {
         const driver_display_t *gpu = render_gpu_backend();
         if (gpu == NULL) {
-            /* Keep both the GEM backing and resource identity quarantined:
-             * never free guest pages while an unavailable device may retain
-             * a DMA mapping. */
+             
+
+
             p->refs = 1u;
             return;
         }
@@ -648,10 +648,10 @@ static void prime_put_locked(int32_t idx)
     memset(p, 0, sizeof(*p));
 }
 
-/* Drop one reference on the pages `bo` holds -- through the dma-buf block
- * when it has been exported, directly when it has not -- and clear the slot.
- * Caller holds g_lock. The single funnel every DESTROY_DUMB / GEM_CLOSE /
- * session teardown path goes through. */
+ 
+
+
+
 static void dumb_release_locked(drm_dumb_t *bo)
 {
     if (bo == NULL || !bo->used) return;
@@ -663,17 +663,17 @@ static void dumb_release_locked(drm_dumb_t *bo)
     memset(bo, 0, sizeof(*bo));
 }
 
-/* DRM_IOCTL_PRIME_HANDLE_TO_FD -- export a GEM handle as a dma-buf descriptor.
- *
- * Not a stub any more: the descriptor is a real object in the caller's fd
- * table whose mmap/ioctl/close hooks reach back into g_primes. The first
- * export moves the pages into a prime block (the handle keeping a reference),
- * and this descriptor takes one of its own, so the buffer outlives
- * DESTROY_DUMB and the close of /dev/dri/card0 -- which is precisely the
- * window Mesa works in: allocate, export, destroy, hand the fd to the X
- * server over DRI3. Before this it returned -EOPNOTSUPP and every one of
- * those handoffs turned into gbm_wrapper's "Failed to export buffer to
- * dma_buf" plus a slow path. */
+ 
+
+
+
+
+
+
+
+
+
+
 static int64_t prime_handle_to_fd(drm_bo_table_t *bos, void *uarg)
 {
     struct drm_prime_handle p;
@@ -693,13 +693,13 @@ static int64_t prime_handle_to_fd(drm_bo_table_t *bos, void *uarg)
         }
     }
     slot = bo->prime;
-    g_primes[slot].refs++;           /* the descriptor about to be installed */
+    g_primes[slot].refs++;            
     size = (uint32_t)g_primes[slot].size;
     spinlock_unlock(&g_lock);
 
-    /* Deliberately outside g_lock: installing an fd takes the file table lock
-     * with interrupts off, and DRM's lock is not in that ordering. The
-     * reference taken above keeps `slot` alive across the gap. */
+     
+
+
     int32_t fd = devfs_prime_fd(slot, size);
     if (fd < 0) {
         spinlock_lock(&g_lock);
@@ -712,17 +712,17 @@ static int64_t prime_handle_to_fd(drm_bo_table_t *bos, void *uarg)
     return copy_to_user(uarg, &p, sizeof(p)) == 0u ? 0 : E_FAULT;
 }
 
-/* DRM_IOCTL_PRIME_FD_TO_HANDLE -- import a dma-buf descriptor as a GEM handle
- * in this session. Shares the pages rather than copying them; the imported
- * handle takes a reference on the same prime block. */
+ 
+
+
 static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
                                   uint64_t *next_map_off)
 {
     struct drm_prime_handle p;
     if (!uarg || copy_from_user(&p, uarg, sizeof(p)) != 0u) return E_FAULT;
 
-    /* The descriptor belongs to the calling process; resolve it there, before
-     * taking g_lock (syscall_file_get_file_info() takes the file table lock). */
+     
+
     vfs_file_t vf;
     if (syscall_file_get_file_info(p.fd, &vf, NULL) != 0) return E_INVAL;
     int32_t slot = devfs_prime_slot(&vf);
@@ -730,11 +730,11 @@ static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
 
     spinlock_lock(&g_lock);
     if (!g_primes[slot].used) { spinlock_unlock(&g_lock); return E_INVAL; }
-    /* Linux hands back the existing handle when this file already has one
-     * for the same buffer (including the exporter re-importing its own
-     * export). Mesa's virgl winsys keys its BO table by handle and relies on
-     * that: a fresh handle per import gives one dma-buf two winsys objects,
-     * and closing either one releases the other's attachment. */
+     
+
+
+
+
     uint32_t cap = bo_table_capacity(bos);
     for (uint32_t i = 0u; i < cap; i++) {
         drm_dumb_t *mine = bo_table_at(bos, i);
@@ -748,7 +748,7 @@ static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
     if (bo == NULL) { spinlock_unlock(&g_lock); return E_NOMEM; }
 
     drm_prime_t *bp = &g_primes[slot];
-    bp->refs++;                       /* the importing handle */
+    bp->refs++;                        
     bo->width = bp->width;
     bo->height = bp->height;
     bo->bpp = bp->bpp;
@@ -769,45 +769,45 @@ static int64_t prime_fd_to_handle(drm_bo_table_t *bos, void *uarg,
 typedef struct {
     uint8_t  used;
     uint32_t fb_id;
-    uint32_t handle;   /* backing dumb handle */
+    uint32_t handle;    
     uint32_t width, height, pitch;
 } drm_fb_t;
 
-/*
- * One DRM session per X server.
- *
- * Everything below used to be a single set of file-scope globals, which
- * meant exactly one Xorg could ever be alive: a second server opening
- * /dev/dri/card0 would collide with the first on dumb-buffer handles (both
- * start at 1), on the framebuffer table, on the scanout id and on the event
- * queue. That is why a second Linux application had to join the running
- * server and draw inside the first one's window instead of getting a window
- * of its own.
- *
- * A session is claimed by the launcher that registers a redirection surface
- * (drm_kms_set_mirror), and bound to the first DRM client that is a
- * descendant of that launcher -- which is the Xorg it goes on to spawn. Every
- * ioctl is then served out of that server's own state, so N launchers run N
- * servers that never see each other.
- */
-/* 32 MiB of redirection surface. An X server hosted by XSession.c drives a
- * screen twice the display's width (every X top-level gets its own ImplusOS
- * window, cut out of that screen, and the second half is where a program's
- * dialogs go so they do not land on top of its main window): 2x1920x1080x4
- * is 16.6 MB, and 2x2560x1440x4 is 29.5 MB. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 
+
+
+
+
 #define DRM_MIRROR_MAX_PAGES 8192u
 
-/* One per running X server -- XSession.c starts one per launched program. */
+ 
 #define DRM_MAX_SESSIONS 8
 
-/* Each session's mmap tokens live in their own slice of the fake offset
- * space, so an offset identifies a session as well as a buffer. */
+ 
+
 #define DRM_MMAP_OFFSET_STRIDE 0x40000000ull
 
 typedef struct {
     uint8_t  used;
-    int32_t  owner_pid;      /* launcher that registered the mirror, or -1  */
-    int32_t  client_pid;     /* the DRM client (Xorg) bound to it, or -1    */
+    int32_t  owner_pid;       
+    int32_t  client_pid;      
 
     drm_bo_table_t bos;
     drm_fb_t   fbs[DRM_MAX_FB];
@@ -819,73 +819,73 @@ typedef struct {
     struct drm_event_vblank evq[DRM_EVQ_MAX];
     uint32_t evq_head, evq_tail;
 
-    /* Vblank timeline of this session's one CRTC: a virtual scanout clock at
-     * the mode's refresh rate (pixel clock / (htotal * vtotal)), so the
-     * period userspace derives from the mode is exactly the one used here.
-     * Rebased (base_seq, base_ns) whenever the period changes, which keeps
-     * the counter monotonic across a mode change. */
+     
+
+
+
+
     uint64_t vbl_base_seq;
     uint64_t vbl_base_ns;
     uint64_t vbl_period_ns;
-    /* Events waiting for their vblank: WAIT_VBLANK(EVENT), page flips and
-     * CRTC_QUEUE_SEQUENCE. Moved into evq once that vblank has passed. */
+     
+
     struct {
         uint8_t  used;
-        uint8_t  type;          /* DRM_EVENT_* */
+        uint8_t  type;           
         uint64_t seq;
         uint64_t user_data;
     } vpend[DRM_VPEND_MAX];
-    /* A page flip whose completion event has not been delivered yet. */
+     
     uint8_t  flip_pending;
 
-    /* Asynchronous scanout readback (render-engine framebuffers). A frame that has
-     * to reach the window manager's surface is first read back from the
-     * host with a fenced TRANSFER_FROM_HOST; the copy into the surface runs
-     * once that fence retires -- in the launcher's take_dirty poll or the
-     * server's next KMS call -- instead of the X server waiting for it.
-     * rb_cur is the frame in flight; a newer frame that arrives meanwhile is
-     * parked in rb_next and read back as soon as rb_cur lands. */
+     
+
+
+
+
+
+
     uint8_t  rb_inflight;
     uint8_t  rb_again;
     uint64_t rb_fence;
     struct {
-        int32_t  slot;              /* render session holding the BO */
+        int32_t  slot;               
         uint32_t handle;
         uint32_t resource;
         uint32_t w, h, pitch;
     } rb_cur, rb_next;
 
-    /* Scanout redirection, described by physical pages rather than by a
-     * virtual address: the blit runs in whatever process issued the flip
-     * (Xorg), while the buffer belongs to the launcher, and the two do not
-     * share an address space. The pages come from a shared-memory object
-     * whose frames are allocated once and never moved, so caching them is
-     * sound. */
+     
+
+
+
+
+
     uint64_t mirror_pages[DRM_MIRROR_MAX_PAGES];
     uint32_t mirror_page_count;
     uint32_t mirror_w, mirror_h;
     volatile uint32_t mirror_dirty;
-    /* Set once a redirection surface has been withdrawn, cleared when a new
-     * one is registered. While set, flips are dropped instead of falling
-     * back to the panel: the X server behind a closing session does not stop
-     * the instant its mirror is released -- it regenerates when its last
-     * client leaves and keeps presenting until it is killed -- and each of
-     * those frames would otherwise be blitted straight over the window
-     * manager. */
+     
+
+
+
+
+
+
     uint8_t  mirror_released;
-    /* Trailing refresh. The server announces a frame (DIRTYFB / flip) when
-     * it has *submitted* the rendering, and with glamor on llvmpipe the
-     * worker threads may still be writing the buffer when it is copied: the
-     * mirror then holds the frame before, and if nothing else is drawn it
-     * keeps holding it -- the last keystroke's echo never appears, or a
-     * window stays black. So the scanout buffer is copied once more a little
-     * after the last frame (stage 1) and again later (stage 2). */
+     
+
+
+
+
+
+
     uint64_t trail_ns;
     uint8_t  trail_stage;
 } drm_session_t;
 
 static drm_session_t g_sessions[DRM_MAX_SESSIONS];
-/* Set while drm_kms_mirror_take_dirty() re-copies a frame (trail_ns). */
+ 
 static int g_trailing_copy;
 
 void drm_kms_init(void)
@@ -893,25 +893,25 @@ void drm_kms_init(void)
     if (g_inited) return;
     spinlock_init(&g_lock);
     memset(g_sessions, 0, sizeof(g_sessions));
-    /* g_primes holds pages that exported descriptors may still be mapping,
-     * so it is cleared only on the very first init -- a re-entry must not
-     * orphan blocks whose dma-buf fds are alive. BSS already starts it zero. */
+     
+
+
     memset(g_primes, 0, sizeof(g_primes));
     for (int i = 0; i < DRM_MAX_SESSIONS; i++) {
         g_sessions[i].owner_pid = -1;
         g_sessions[i].client_pid = -1;
     }
-    /* The /sys side of both DRM nodes: libdrm rebuilds a device from
-     * /sys/dev/char/<maj>:<min>... and drmGetDevice2() -- which Mesa's
-     * loader_is_device_render_capable() is a wrapper around -- fails outright
-     * without it. Runs here rather than from the sysfs driver so the PCI bus
-     * has definitely been enumerated (fs_init is after driver_module_critical)
-     * and the slot it reports is the machine's real display controller. */
+     
+
+
+
+
+
     sysfs_publish_drm_nodes();
     g_vbl_epoch_ns = timer_monotonic_ns();
     g_tick_gpu = display_get_3d_driver();
-    /* Fence retirement interrupts wake buffer waiters / sync_file pollers
-     * immediately instead of at the next timer tick. */
+     
+
     if (g_tick_gpu != NULL && g_tick_gpu->gpu_set_fence_callback != NULL) {
         g_tick_gpu->gpu_set_fence_callback(poll_wait_notify);
     }
@@ -935,7 +935,7 @@ static drm_fb_t *fb_by_id(drm_session_t *s, uint32_t id)
     return NULL;
 }
 
-/* ---- session lookup ----------------------------------------------------- */
+ 
 
 static drm_session_t *session_alloc(int32_t owner_pid)
 {
@@ -954,7 +954,7 @@ static drm_session_t *session_alloc(int32_t owner_pid)
     return NULL;
 }
 
-/* Caller holds g_lock (or owns `s` exclusively). Drop undelivered events. */
+ 
 static void vbl_clear_locked(drm_session_t *s)
 {
     for (int i = 0; i < DRM_VPEND_MAX; i++) {
@@ -980,9 +980,9 @@ static void session_free(drm_session_t *s)
     s->client_pid = -1;
 }
 
-/* The session an unowned client (no launcher above it) draws through: one
- * shared slot that scans out to the panel, which is what a bare Xorg started
- * outside a launcher used to get and still does. */
+ 
+
+
 static drm_session_t *session_panel(void)
 {
     for (int i = 0; i < DRM_MAX_SESSIONS; i++)
@@ -991,15 +991,15 @@ static drm_session_t *session_panel(void)
     return session_alloc(-1);
 }
 
-/*
- * Which server is calling.
- *
- * A bound client is matched by pid. An unbound one is matched by ancestry:
- * the launcher registered its mirror before it spawned Xorg, so the first
- * DRM client whose parent chain reaches that launcher is that launcher's
- * server, and claims the session. Everything else falls back to the panel
- * session.
- */
+ 
+
+
+
+
+
+
+
+
 static drm_session_t *session_for_current(void)
 {
     int32_t pid = process_get_current_pid();
@@ -1009,8 +1009,8 @@ static drm_session_t *session_for_current(void)
         if (g_sessions[i].used && g_sessions[i].client_pid == pid)
             return &g_sessions[i];
 
-    /* Walk up the process tree, bounded: a cycle in parent pids would
-     * otherwise hang the ioctl path. */
+     
+
     int32_t ancestor = pid;
     for (uint32_t depth = 0u; depth < 16u && ancestor > 0; ++depth) {
         for (int i = 0; i < DRM_MAX_SESSIONS; i++) {
@@ -1025,7 +1025,7 @@ static drm_session_t *session_for_current(void)
     return session_panel();
 }
 
-/* The session a launcher owns, for the calls it makes itself. */
+ 
 static drm_session_t *session_for_owner(int32_t owner_pid)
 {
     for (int i = 0; i < DRM_MAX_SESSIONS; i++)
@@ -1034,25 +1034,25 @@ static drm_session_t *session_for_owner(int32_t owner_pid)
     return NULL;
 }
 
-/* ---- render node (renderD128) ------------------------------------------
- *
- * The render node has NO modesetting capability: it exposes only GEM
- * buffer-object operations, PRIME import/export, and syncobj. Mesa opens
- * this node for GL contexts; Xorg's DDX opens card0 for scanout. Keeping
- * them separate matches Linux and prevents a GPU client from accidentally
- * hijacking the display.
- *
- * Render nodes have their OWN session slot (not shared with card0's scanout
- * session). The session is keyed by client pid only (no launcher binding).
- */
+ 
 
-/* One session per open file of renderD128 (or of card0, whose GEM and
- * driver-private ioctls are served from here in render mode), as Linux has one drm_file per
- * open: each carries its own GEM handle namespace and its own host GL
- * context. Mesa relies on that -- every pipe screen it creates opens (or is
- * handed through DRI3) its own descriptor and issues CONTEXT_INIT on it, and
- * a per-process session answered the second one with EEXIST, which is how
- * Chromium's GPU process fell back to llvmpipe. */
+
+
+
+
+
+
+
+
+
+
+ 
+
+
+
+
+
+
 #define DRM_MAX_RENDER_SESSIONS 64
 #define DRM_RENDER_MMAP_OFFSET_BASE 0x800000000ull
 _Static_assert(DRM_MMAP_OFFSET_BASE +
@@ -1070,11 +1070,11 @@ typedef struct {
     uint32_t   context_capset_id;
 } drm_render_session_t;
 
-/* The host resource a render session put on scanout (DRM_NR_IMPLUS_SCANOUT),
- * and that session. Guarded by g_lock. Released -- monitors handed back to
- * the display driver -- before that resource is destroyed, so a scanout
- * never samples a freed resource, and when the session closes (its owner
- * exited or crashed), so the desktop does not freeze on a stale frame. */
+ 
+
+
+
+
 static uint32_t g_render_scanout_resource;
 static const void *g_render_scanout_session;
 
@@ -1088,8 +1088,8 @@ static drm_render_session_t *render_session_alloc(int32_t pid)
         memset(s, 0, sizeof(*s));
         s->used = 1u;
         s->client_pid = pid;
-        /* Separate mmap-offset space from card sessions (0x100000000 base,
-         * sessions at +0x40000000 stride; render uses 0x80000000000). */
+         
+
         s->next_map_off = DRM_RENDER_MMAP_OFFSET_BASE +
                           (uint64_t)i * DRM_MMAP_OFFSET_STRIDE;
         return s;
@@ -1097,7 +1097,7 @@ static drm_render_session_t *render_session_alloc(int32_t pid)
     return NULL;
 }
 
-/* The session an open file was given by drm_render_open(), or NULL. */
+ 
 static drm_render_session_t *render_session_by_slot(int32_t slot)
 {
     if (slot < 0 || slot >= DRM_MAX_RENDER_SESSIONS) return NULL;
@@ -1116,8 +1116,8 @@ static void render_session_free(drm_render_session_t *s)
         return;
     }
     if (!render_session_release_gpu_locked(s)) {
-        /* Never return guest pages to the allocator while the device may
-         * still DMA to them. Retain this slot as a quarantined session. */
+         
+
         s->client_pid = -1;
         spinlock_unlock(&g_lock);
         return;
@@ -1146,9 +1146,9 @@ static const driver_display_t *render_gpu_backend(void)
     return display_get_3d_driver();
 }
 
-/* The DRM driver name and description reported for a node with no render
- * engine behind it, or one whose driver gives none
- * (driver_display_t.gpu_drm_name / gpu_drm_desc). */
+ 
+
+
 #define DRM_GENERIC_NAME "implusdrm"
 #define DRM_GENERIC_DESC "ImplusOS DRM node"
 
@@ -1158,7 +1158,7 @@ static const char *drm_render_driver_name(const driver_display_t *gpu)
                                                       : DRM_GENERIC_NAME;
 }
 
-/* Copy a NUL-terminated name into a fixed field, always terminated. */
+ 
 static void drm_copy_name(char *dst, uint64_t cap, const char *src)
 {
     uint64_t n = (uint64_t)strlen(src);
@@ -1167,9 +1167,9 @@ static void drm_copy_name(char *dst, uint64_t cap, const char *src)
     dst[n] = '\0';
 }
 
-/* The debug name a GPU context gets when its client names none: the
- * calling process's name, as Linux's virtio_gpu uses the task's comm. Read
- * before g_lock is taken (it takes the process table lock). */
+ 
+
+
 static void render_default_context_name(char *out, uint32_t cap)
 {
     if (process_get_current_name(out, cap) < 0 || out[0] == '\0') {
@@ -1194,9 +1194,9 @@ static int render_ensure_context(drm_render_session_t *sess)
     return rc;
 }
 
-/* Caller holds g_lock. An imported PRIME handle resolves to the same
- * host-side resource id as the original GEM handle; the dma-buf block owns
- * that resource until its final descriptor/handle reference is dropped. */
+ 
+
+
 static uint32_t render_bo_gpu_resource_id_locked(const drm_dumb_t *bo)
 {
     if (bo == NULL || !bo->used) return 0u;
@@ -1208,7 +1208,7 @@ static uint32_t render_bo_gpu_resource_id_locked(const drm_dumb_t *bo)
     return 0u;
 }
 
-/* Caller holds g_lock. */
+ 
 static uint64_t bo_fence_locked(const drm_dumb_t *bo)
 {
     uint64_t f = bo->gpu_fence;
@@ -1219,7 +1219,7 @@ static uint64_t bo_fence_locked(const drm_dumb_t *bo)
     return f;
 }
 
-/* Caller holds g_lock. */
+ 
 static void bo_fence_set_locked(drm_dumb_t *bo, uint64_t fence)
 {
     if (fence > bo->gpu_fence) bo->gpu_fence = fence;
@@ -1235,8 +1235,8 @@ static uint64_t gpu_fence_done(const driver_display_t *gpu)
     return gpu->gpu_fence_completed();
 }
 
-/* Called with g_lock held. */
-/* Caller holds g_lock. */
+ 
+ 
 static void render_scanout_release_locked(const driver_display_t *gpu)
 {
     if (g_render_scanout_resource == 0u) return;
@@ -1266,9 +1266,9 @@ static bool render_release_gpu_bo_locked(drm_render_session_t *sess,
     }
     bo->gpu_attached_context = 0u;
 
-    /* Once exported, g_primes owns the backing pages and host resource. The
-     * per-file GEM handle only owns its context attachment. Do not unref the
-     * host resource until prime_put_locked() drops the final PRIME reference. */
+     
+
+
     if (bo->prime >= 0 && bo->prime < DRM_MAX_PRIME &&
         g_primes[bo->prime].used &&
         g_primes[bo->prime].gpu_resource_id == resource_id) {
@@ -1288,7 +1288,7 @@ static bool render_release_gpu_bo_locked(drm_render_session_t *sess,
     return true;
 }
 
-/* Called with g_lock held. */
+ 
 static bool render_dumb_release_locked(drm_render_session_t *sess,
                                        drm_dumb_t *bo)
 {
@@ -1341,15 +1341,15 @@ static int render_attach_bo_to_context_locked(
     return 0;
 }
 
-/* ---- DRM core services for the render engine's driver -------------------
- *
- * Driver-private commands (DRM_COMMAND_BASE .. DRM_COMMAND_END) are decoded
- * by the render engine's driver (driver_display_t.gpu_drm_ioctl), which owns
- * its UAPI; what it needs from the DRM core -- the file's GEM handles and
- * render context, engine work on them, sync_files -- it asks for through
- * this table (driver_drm_services_t, DriverBinary.h). Each service takes
- * g_lock itself, so buffer lifetime and locking stay here. The opaque file
- * handle a driver is given is the render session. */
+ 
+
+
+
+
+
+
+
+
 _Static_assert(DRIVER_DRM_WOULD_BLOCK == DRM_WOULD_BLOCK,
                "the driver API and the DRM core park callers the same way");
 
@@ -1429,8 +1429,8 @@ static int64_t svc_context_ensure(driver_drm_file_t *file)
     return render_ensure_context(sess);
 }
 
-/* A GEM object with an engine resource behind it: guest pages, the
- * resource, and the two attached. */
+ 
+
 static int64_t svc_bo_create(driver_drm_file_t *file,
                              const driver_drm_resource_desc_t *desc,
                              uint32_t *out_handle, uint32_t *out_resource,
@@ -1507,9 +1507,9 @@ static int64_t svc_bo_create(driver_drm_file_t *file,
 
     if (!resource_created || !backing_attached) {
         if (resource_created) {
-            /* The attach may have timed out after the host consumed it. Route
-             * cleanup through the same detach/unref gate as normal GEM close;
-             * on two failures the BO remains quarantined, not DMA-freed. */
+             
+
+
             slot->gpu_resource_id = resource_id;
             (void)render_dumb_release_locked(sess, slot);
         } else {
@@ -1552,7 +1552,7 @@ static int64_t svc_bo_query(driver_drm_file_t *file, uint32_t handle,
         spinlock_unlock(&g_lock);
         return E_INVAL;
     }
-    /* An imported PRIME handle resolves through the dma-buf block. */
+     
     uint32_t resource = render_bo_gpu_resource_id_locked(bo);
     uint64_t size = bo->size;
     uint64_t map_offset = bo->map_offset;
@@ -1575,9 +1575,9 @@ static int64_t svc_bo_wait(driver_drm_file_t *file, uint32_t handle,
     spinlock_unlock(&g_lock);
     if (bo == NULL) return E_INVAL;
     if (fence == 0u || fence <= gpu_fence_done(gpu)) return 0;
-    /* Still busy on the engine: a blocking wait parks the thread and runs
-     * the ioctl again (DRM_WOULD_BLOCK), woken by drm_timer_tick() or the
-     * driver's fence callback when fences retire. */
+     
+
+
     return nowait ? E_BUSY : DRM_WOULD_BLOCK;
 }
 
@@ -1594,8 +1594,8 @@ static int64_t svc_submit(driver_drm_file_t *file, const void *commands,
     int rc = render_ensure_context(sess);
     if (rc < 0) return rc;
 
-    /* Keep the GEM resources alive across both the attachments and the
-     * submission; the lock can go as soon as the engine has the stream. */
+     
+
     spinlock_lock(&g_lock);
     if (!sess->used || sess->context_id == 0u) {
         rc = E_NODEV;
@@ -1610,8 +1610,8 @@ static int64_t svc_submit(driver_drm_file_t *file, const void *commands,
     }
     if (rc == 0) {
         if (gpu->gpu_submit_3d_async != NULL) {
-            /* Fenced: queue it and return. The buffers it names are busy
-             * until the fence retires (bo_wait). */
+             
+
             uint64_t fence = gpu->gpu_submit_3d_async(sess->context_id,
                                                       commands, command_bytes);
             if (fence == 0u) {
@@ -1693,7 +1693,7 @@ void drm_set_fd_hooks(int32_t (*resolve)(int32_t fd),
     g_drm_fd_install = install;
 }
 
-/* The descriptor numbers a driver sees are the caller's own. */
+ 
 static int32_t svc_sync_file_create(uint64_t fence)
 {
     int32_t global_fd = drm_sync_file_create(fence);
@@ -1737,7 +1737,7 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     void *uarg = (void *)(uintptr_t)arg;
     const driver_display_t *gpu = render_gpu_backend();
 
-    /* Modesetting is intentionally unavailable on renderD128. */
+     
     switch (nr) {
     case DRM_NR_MODE_SETCRTC:
     case DRM_NR_MODE_PAGE_FLIP:
@@ -1750,7 +1750,7 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_MODE_SETPROPERTY:
     case DRM_NR_MODE_OBJ_SETPROP:
     case DRM_NR_MODE_LIST_LESSEES:
-        return -13; /* EACCES */
+        return -13;  
     default:
         break;
     }
@@ -1759,8 +1759,8 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_VERSION: {
         struct drm_version v;
         if (!uarg || copy_from_user(&v, uarg, sizeof(v)) != 0u) return E_FAULT;
-        /* The render engine's driver names itself (Mesa picks its Gallium
-         * driver by this name); without one, the generic identity. */
+         
+
         static const char date[] = "20261101";
         const char *name = drm_render_driver_name(gpu);
         const char *desc = (gpu != NULL && gpu->gpu_drm_desc != NULL)
@@ -1774,8 +1774,8 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             copy_to_user((void *)(uintptr_t)v.date, date, dl) != 0u) return E_FAULT;
         if (v.desc && v.desc_len >= sl &&
             copy_to_user((void *)(uintptr_t)v.desc, desc, sl) != 0u) return E_FAULT;
-        /* The numbers are the driver's UAPI version (virtio_gpu's 0.1 means
-         * sync_file fence fds); 0.0.0 without one. */
+         
+
         int32_t major = 0, minor = 0, patchlevel = 0;
         if (gpu != NULL && gpu->gpu_drm_version != NULL) {
             gpu->gpu_drm_version(&major, &minor, &patchlevel);
@@ -1804,12 +1804,12 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_CAP_DUMB_PREFERRED_DEPTH:  cap.value = 24u; break;
         case DRM_CAP_DUMB_PREFER_SHADOW:    cap.value = 1u; break;
         case DRM_CAP_TIMESTAMP_MONOTONIC:   cap.value = 1u; break;
-        /* DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT: both directions are
-         * implemented, and Mesa only offers dma-buf export (DRI3 buffers,
-         * EGL_MESA_image_dma_buf_export) when the EXPORT bit is set. */
+         
+
+
         case DRM_CAP_PRIME:                 cap.value = 3u; break;
-        /* We do not implement modifier-aware GEM or syncobj semantics yet.
-         * Returning 1 here makes Mesa select unsupported paths. */
+         
+
         case DRM_CAP_ADDFB2_MODIFIERS:      cap.value = 0u; break;
         case DRM_CAP_SYNCOBJ:               cap.value = 0u; break;
         default:                            cap.value = 0u; break;
@@ -1819,8 +1819,8 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_SET_CLIENT_CAP: {
         struct drm_set_client_cap cap;
         if (!uarg || copy_from_user(&cap, uarg, sizeof(cap)) != 0u) return E_FAULT;
-        /* Universal planes / atomic modeset do not grant modesetting on a
-         * render node. Keep the negotiation harmless as Linux does. */
+         
+
         return 0;
     }
     case DRM_NR_SET_MASTER:
@@ -1932,8 +1932,8 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             return E_INVAL;
         }
         if ((so.flags & DRM_IMPLUS_SCANOUT_SET) != 0u) {
-            /* One compositor at a time: a second session may not take the
-             * screen away from a live one. */
+             
+
             if (g_render_scanout_session != NULL &&
                 g_render_scanout_session != (const void *)sess) {
                 spinlock_unlock(&g_lock);
@@ -1955,13 +1955,13 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
                 rc = E_NODEV;
             } else if (!gpu->gpu_scanout_flush(resource_id, so.x, so.y,
                                                so.width, so.height)) {
-                /* The driver dropped it (layout or mode change). */
+                 
                 g_render_scanout_resource = 0u;
                 g_render_scanout_session = NULL;
                 rc = E_NODEV;
             } else {
-                /* A GPU-composited frame reaching the screen: the present
-                 * of this path, as far as GpuStats.h is concerned. */
+                 
+
                 gpu_stats_note_present(current_pid_get(), t0,
                                        timer_monotonic_ns(),
                                        (uint64_t)so.width * so.height * 4u);
@@ -1971,9 +1971,9 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return rc;
     }
     default:
-        /* Every other driver-private command is the render engine driver's
-         * UAPI (virtio_gpu's DRM_IOCTL_VIRTGPU_*, ...): it decodes it and
-         * calls back through g_drm_services. */
+         
+
+
         if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_END &&
             gpu != NULL && gpu->gpu_drm_ioctl != NULL) {
             return gpu->gpu_drm_ioctl(&g_drm_services,
@@ -1987,13 +1987,13 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
 int64_t drm_render_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
 {
     (void)user_buf; (void)len; (void)nonblock;
-    return E_AGAIN; /* render node has no event queue */
+    return E_AGAIN;  
 }
 
 uint32_t drm_render_poll(uint32_t events)
 {
     (void)events;
-    return 0; /* no pollable events on render node */
+    return 0;  
 }
 
 int64_t drm_render_mmap(int32_t slot, uint64_t offset, uint64_t length,
@@ -2020,16 +2020,16 @@ int64_t drm_render_mmap(int32_t slot, uint64_t offset, uint64_t length,
     if (!va) return E_NOMEM;
     uint64_t uva = (uint64_t)(uintptr_t)va;
     for (uint32_t i = 0; i < np; i++) {
-        /* PAGE_EXTERNAL: these frames belong to the dumb buffer, not to this
-         * address space.  Without it the client's munmap -- and, on every
-         * exit, the sweep in paging_destroy_process_space() -- called
-         * free_page() on frames the session still owns, and DESTROY_DUMB /
-         * drm_kms_close() then freed them a second time.  That second free
-         * put a still-in-use frame back on the PMM free list, so the next
-         * two alloc_page() callers were handed the SAME frame and whichever
-         * lost the race had its data overwritten: Xorg died on
-         * "malloc(): corrupted top size" moments after Chromium exited.
-         * The session is the single owner and frees them exactly once. */
+         
+
+
+
+
+
+
+
+
+
         if (paging_map_user_page(cr3, uva + (uint64_t)i * 4096u,
                                  bo_phys + (uint64_t)i * 4096u,
                                  PAGE_PRESENT | PAGE_RW | PAGE_USER |
@@ -2086,9 +2086,9 @@ int drm_kms_set_mirror(uint64_t pixels, uint32_t width, uint32_t height)
     uint64_t cr3 = process_get_current_cr3();
     if (cr3 == 0u) return E_INVAL;
 
-    /* Resolve every page up front. A partially resolved mirror is worse than
-     * none: the blit would write the rows it can and leave the rest holding
-     * an older frame, which reads as corruption rather than as a failure. */
+     
+
+
     for (uint64_t i = 0; i < pages; ++i) {
         uint64_t phys = paging_virt_to_phys(cr3, pixels + i * PAGE_SIZE);
         if (phys == 0u) {
@@ -2110,19 +2110,19 @@ void drm_kms_notify_process_exit(int32_t pid)
     for (int i = 0; i < DRM_MAX_SESSIONS; i++) {
         drm_session_t *s = &g_sessions[i];
         if (!s->used) continue;
-        /* The launcher going away takes the whole session with it: the
-         * surface it registered belongs to a shared-memory object the
-         * window manager frees with the window, and a flip landing in
-         * those pages afterwards would write over whatever now owns them. */
+         
+
+
+
         if (s->owner_pid == pid) { session_free(s); continue; }
-        /* The server going away leaves the session for the next one the
-         * launcher starts, but unbinds it so that one can claim it. */
+         
+
         if (s->client_pid == pid) s->client_pid = -1;
     }
-    /* Render sessions belong to open files, not to processes: exit closes
-     * the process's descriptors first (syscall_file_close_all_for_pid), and
-     * a file that is still shared -- inherited, or in flight over a socket
-     * -- must keep its session. */
+     
+
+
+
 }
 
 static void kms_readback_service_locked(drm_session_t *s);
@@ -2137,9 +2137,9 @@ int drm_kms_mirror_take_dirty(void)
 {
     drm_session_t *s = session_for_owner(process_get_current_pid());
     if (!s) return 0;
-    /* The launcher polls this every frame: it is where a finished
-     * asynchronous readback is copied into its surface, and where the
-     * trailing refresh runs. */
+     
+
+
     spinlock_lock(&g_lock);
     kms_readback_service_locked(s);
     if (s->trail_stage != 0u && s->mirror_page_count != 0u &&
@@ -2163,26 +2163,26 @@ int drm_kms_mirror_take_dirty(void)
     return d != 0u;
 }
 
-/* memcpy into the page-scattered mirror at a byte offset. */
-/* ---- card0 on a render engine ---------------------------------------------
- *
- * On Linux, a GPU driver's card node is the same driver as its render node:
- * a GEM handle its driver-private create ioctl made on card0 can be scanned
- * out with ADDFB. Xorg depends on that -- glamor builds its GBM device on the
- * card fd its modesetting DDX opened, and DRI3Open hands every GL client
- * another open of that same card0. So when a render engine exists, card0
- * forwards the buffer half of the API (GEM, PRIME, every driver-private
- * command) to the render-node code, which keys its handles by process exactly as it does for
- * renderD128, and keeps only modesetting for itself. A framebuffer handle is
- * then looked up in the calling server's render session. */
+ 
+ 
+
+
+
+
+
+
+
+
+
+
 static int kms_render_mode(void)
 {
     return render_gpu_backend() != NULL;
 }
 
-/* Caller holds g_lock. A card session's own dumb buffer, else (render mode)
- * a buffer of the render session behind the card0 file the server is
- * calling through. */
+ 
+
+
 static drm_dumb_t *kms_bo_by_handle_locked(drm_session_t *s,
                                            drm_render_session_t *rs,
                                            uint32_t h)
@@ -2192,9 +2192,9 @@ static drm_dumb_t *kms_bo_by_handle_locked(drm_session_t *s,
     return render_dumb_by_handle(rs, h);
 }
 
-/* Caller holds g_lock. An engine resource is drawn by the engine; its guest
- * backing only holds what was last transferred. Read the frame back before
- * the CPU copies it into the window manager's surface. */
+ 
+
+
 static void kms_bo_sync_from_host_locked(drm_render_session_t *rs,
                                          drm_dumb_t *bo, uint32_t width,
                                          uint32_t height, uint32_t pitch)
@@ -2227,10 +2227,10 @@ static void mirror_write(drm_session_t *s, uint64_t offset,
     }
 }
 
-/* Blit a dumb buffer to the hardware framebuffer (XRGB8888, 32bpp assumed),
- * or into the redirection surface when one is registered. */
-/* Caller holds g_lock. Copy a framebuffer's pixels (already in guest
- * memory) to the window manager's surface, or to the panel. */
+ 
+
+ 
+
 static void kms_copy_bo_locked(drm_session_t *s, const drm_dumb_t *bo,
                                uint32_t width, uint32_t height, uint32_t pitch)
 {
@@ -2248,13 +2248,13 @@ static void kms_copy_bo_locked(drm_session_t *s, const drm_dumb_t *bo,
             s->trail_ns = timer_monotonic_ns();
             s->trail_stage = 1u;
         }
-        /* No display_present(): the window manager owns the panel now and
-         * will composite this surface on its own schedule. */
+         
+
         return;
     }
 
-    /* A server that never had a mirror drives the panel as before; one
-     * whose mirror has been withdrawn draws nowhere. */
+     
+
     if (s->mirror_released) return;
 
     void *hw = display_get_framebuffer();
@@ -2272,7 +2272,7 @@ static void kms_copy_bo_locked(drm_session_t *s, const drm_dumb_t *bo,
     display_present();
 }
 
-/* Caller holds g_lock. Issue a fenced readback of `bo` for the surface. */
+ 
 static bool kms_readback_issue_locked(drm_session_t *s,
                                       drm_render_session_t *rs,
                                       drm_dumb_t *bo, uint32_t width,
@@ -2291,8 +2291,8 @@ static bool kms_readback_issue_locked(drm_session_t *s,
                                                 false, 0u, 0u, 0u, width,
                                                 height, 1u, 0u, 0u, pitch, 0u);
     if (fence == 0u) return false;
-    /* May run from the vblank service, not the client's own ioctl: charge
-     * the readback to the session's client by name. */
+     
+
     gpu_stats_note_submit(s->client_pid >= 0 ? s->client_pid : s->owner_pid,
                           fence);
     bo_fence_set_locked(bo, fence);
@@ -2307,8 +2307,8 @@ static bool kms_readback_issue_locked(drm_session_t *s,
     return true;
 }
 
-/* Caller holds g_lock. Land a readback whose fence has retired, then start
- * the one that was waiting behind it. */
+ 
+
 static void kms_readback_service_locked(drm_session_t *s)
 {
     if (!s->rb_inflight) return;
@@ -2316,8 +2316,8 @@ static void kms_readback_service_locked(drm_session_t *s)
     if (gpu_fence_done(gpu) < s->rb_fence) return;
     s->rb_inflight = 0u;
 
-    /* Re-resolve: the server may have freed the buffer meanwhile, and a
-     * recycled handle must not be read as this frame. */
+     
+
     drm_render_session_t *rs = render_session_by_slot(s->rb_cur.slot);
     drm_dumb_t *bo = rs != NULL ? render_dumb_by_handle(rs, s->rb_cur.handle)
                                 : NULL;
@@ -2348,18 +2348,18 @@ static void blit_fb_to_display(drm_session_t *s, drm_render_session_t *rs,
     if (!fb) return;
     drm_dumb_t *bo = kms_bo_by_handle_locked(s, rs, fb->handle);
     if (!bo || !bo->kva) return;
-    /* A framebuffer only ever reaches this as 32bpp (the copies below are
-     * fixed 4-byte rows). Mesa allocates non-32bpp buffers too -- an 8-bit R8
-     * texture, say -- so check the layout instead of assuming it: every row
-     * copied has to exist inside the buffer, or the last row reads past it. */
+     
+
+
+
     uint32_t src_pitch = fb->pitch ? fb->pitch : (bo->pitch ? bo->pitch : fb->width * 4u);
     if ((uint64_t)src_pitch < (uint64_t)fb->width * 4u ||
         (uint64_t)src_pitch * (uint64_t)fb->height > bo->size) {
         return;
     }
-    /* An engine-rendered frame for the window manager's surface: read it back
-     * asynchronously (see rb_cur). The panel path stays synchronous -- it
-     * has no consumer polling for the result. */
+     
+
+
     if (s->mirror_page_count != 0u && rs != NULL &&
         render_bo_gpu_resource_id_locked(bo) != 0u) {
         kms_readback_service_locked(s);
@@ -2382,7 +2382,7 @@ static void blit_fb_to_display(drm_session_t *s, drm_render_session_t *rs,
 }
 
 
-/* Append decimal `v` to buf at *pos (buf is >= 32); no NUL. */
+ 
 static void append_u32(char *buf, int *pos, uint32_t v)
 {
     char rev[10];
@@ -2399,10 +2399,10 @@ static void append_u32(char *buf, int *pos, uint32_t v)
     }
 }
 
-/* The size the server should drive. With scanout redirected this is the
- * client surface, not the panel: X reads the connector's mode once at
- * startup, so advertising the window size here is what makes it render at
- * exactly that size instead of full-screen and clipped. */
+ 
+
+
+
 static uint32_t mode_width(const drm_session_t *s)
 {
     return s->mirror_page_count != 0u ? s->mirror_w : display_width();
@@ -2412,7 +2412,7 @@ static uint32_t mode_height(const drm_session_t *s)
     return s->mirror_page_count != 0u ? s->mirror_h : display_height();
 }
 
-/* Fill a single 60Hz mode sized to the current display. */
+ 
 static void fill_mode(const drm_session_t *s, struct drm_mode_modeinfo *m)
 {
     uint32_t w = mode_width(s);
@@ -2424,10 +2424,10 @@ static void fill_mode(const drm_session_t *s, struct drm_mode_modeinfo *m)
         h = 768u;
     }
     memset(m, 0, sizeof(*m));
-    /* Pixel clock (kHz) from the *total* timings, so that
-     * clock / (htotal * vtotal) -- the refresh rate userspace derives, and
-     * the vblank period this file uses -- is 60 Hz. Computing it from the
-     * visible size made the refresh 57.5 Hz at 1024x680. */
+     
+
+
+
     m->clock = (uint32_t)((((uint64_t)w + 32u) * ((uint64_t)h + 8u) * 60ull +
                            500ull) / 1000ull);
     m->hdisplay = (uint16_t)w;
@@ -2439,7 +2439,7 @@ static void fill_mode(const drm_session_t *s, struct drm_mode_modeinfo *m)
     m->vsync_end = (uint16_t)(h + 4u);
     m->vtotal = (uint16_t)(h + 8u);
     m->vrefresh = 60u;
-    m->type = 1u << 3; /* DRM_MODE_TYPE_PREFERRED */
+    m->type = 1u << 3;  
     int p = 0;
     append_u32(m->name, &p, w);
     if (p < 30) {
@@ -2449,7 +2449,7 @@ static void fill_mode(const drm_session_t *s, struct drm_mode_modeinfo *m)
     m->name[p] = '\0';
 }
 
-/* Write up to `cap` u32 IDs to user array `uptr`; always return real count. */
+ 
 static int64_t write_id_array(uint64_t uptr, uint32_t cap, const uint32_t *ids,
                               uint32_t count)
 {
@@ -2461,20 +2461,20 @@ static int64_t write_id_array(uint64_t uptr, uint32_t cap, const uint32_t *ids,
     return 0;
 }
 
-/* ---- ioctl ------------------------------------------------------------- */
-/* ---- vblank ------------------------------------------------------------
- *
- * The CRTC is virtual (its frames go to a window manager surface), but its
- * vblank timeline is kept the way a real one behaves: a counter that
- * advances once per refresh period, events that are delivered when the
- * vblank they target has actually passed -- not when they are requested --
- * stamped with that vblank's CLOCK_MONOTONIC time, and waits that block
- * until then. Xorg's Present extension and Mesa's DRI3 swap pacing schedule
- * frames from exactly these numbers.
- *
- * Delivery: an event becomes readable on the next read()/poll() after its
- * vblank; drm_timer_tick() makes sure a parked poller gets that poll by
- * waking it at the earliest due time (g_vbl_next_due_ns). */
+ 
+ 
+
+
+
+
+
+
+
+
+
+
+
+
 
 static uint64_t vbl_mode_period_ns(const drm_session_t *s)
 {
@@ -2486,7 +2486,7 @@ static uint64_t vbl_mode_period_ns(const drm_session_t *s)
     return p != 0u ? p : 16666667ull;
 }
 
-/* Caller holds g_lock. The current vblank count and its timestamp. */
+ 
 static uint64_t vbl_now_locked(drm_session_t *s, uint64_t *out_ns)
 {
     uint64_t now = timer_monotonic_ns();
@@ -2496,8 +2496,8 @@ static uint64_t vbl_now_locked(drm_session_t *s, uint64_t *out_ns)
         s->vbl_base_seq = 0u;
         s->vbl_base_ns = g_vbl_epoch_ns;
     } else if (period != s->vbl_period_ns) {
-        /* Mode changed: continue the count from the last vblank of the old
-         * timing, on the new period. */
+         
+
         uint64_t old = s->vbl_period_ns;
         uint64_t n = now > s->vbl_base_ns ? (now - s->vbl_base_ns) / old : 0u;
         s->vbl_base_seq += n;
@@ -2510,22 +2510,22 @@ static uint64_t vbl_now_locked(drm_session_t *s, uint64_t *out_ns)
     return s->vbl_base_seq + n;
 }
 
-/* Caller holds g_lock (vbl_now_locked() ran). Timestamp of vblank `seq`. */
+ 
 static uint64_t vbl_time_of_locked(const drm_session_t *s, uint64_t seq)
 {
     if (seq <= s->vbl_base_seq) return s->vbl_base_ns;
     return s->vbl_base_ns + (seq - s->vbl_base_seq) * s->vbl_period_ns;
 }
 
-/* Lower the tick's wake-up deadline to `due_ns` (lock-free). */
+ 
 static void vbl_arm_due(uint64_t due_ns)
 {
     uint64_t cur = __atomic_load_n(&g_vbl_next_due_ns, __ATOMIC_RELAXED);
     while (due_ns < cur) {
         if (__atomic_compare_exchange_n(&g_vbl_next_due_ns, &cur, due_ns, 0,
                                         __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-            /* Ask the timer for an interrupt at exactly this time instead
-             * of the next 4 ms tick. */
+             
+
             timer_hires_request(due_ns);
             break;
         }
@@ -2541,14 +2541,14 @@ void drm_hires_service(uint64_t now_ns)
 {
     uint64_t due = __atomic_load_n(&g_vbl_next_due_ns, __ATOMIC_ACQUIRE);
     if (due == UINT64_MAX || now_ns < due) return;
-    /* Only clear what was read: a deadline armed in between stays. */
+     
     if (__atomic_compare_exchange_n(&g_vbl_next_due_ns, &due, UINT64_MAX, 0,
                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
         poll_wait_notify();
     }
 }
 
-/* Caller holds g_lock. Append a delivered event to the read queue. */
+ 
 static void vbl_emit_locked(drm_session_t *s, uint8_t type, uint64_t seq,
                             uint64_t user_data)
 {
@@ -2560,7 +2560,7 @@ static void vbl_emit_locked(drm_session_t *s, uint8_t type, uint64_t seq,
     struct drm_event_vblank *e = &s->evq[s->evq_head];
     memset(e, 0, sizeof(*e));
     if (type == DRM_EVENT_CRTC_SEQUENCE) {
-        /* struct drm_event_crtc_sequence: same 32 bytes, other layout. */
+         
         struct {
             struct drm_event base;
             uint64_t user_data;
@@ -2587,8 +2587,8 @@ static void vbl_emit_locked(drm_session_t *s, uint8_t type, uint64_t seq,
     s->evq_head = next;
 }
 
-/* Caller holds g_lock. Deliver every pending event whose vblank has passed
- * and re-arm the tick for the earliest one that has not. */
+ 
+
 static void vbl_promote_locked(drm_session_t *s)
 {
     uint64_t cur = vbl_now_locked(s, NULL);
@@ -2608,7 +2608,7 @@ static void vbl_promote_locked(drm_session_t *s)
     }
 }
 
-/* Caller holds g_lock. Queue an event for vblank `seq`. */
+ 
 static int vbl_queue_locked(drm_session_t *s, uint8_t type, uint64_t seq,
                             uint64_t user_data)
 {
@@ -2619,18 +2619,18 @@ static int vbl_queue_locked(drm_session_t *s, uint8_t type, uint64_t seq,
         s->vpend[i].seq = seq;
         s->vpend[i].user_data = user_data;
         __atomic_fetch_add(&g_vbl_pending_total, 1u, __ATOMIC_RELAXED);
-        vbl_promote_locked(s);   /* already due? deliver now; else arm */
+        vbl_promote_locked(s);    
         return 0;
     }
     return E_BUSY;
 }
 
-/* Caller holds g_lock. A flip shows its frame at the next vblank, and that
- * is when its completion event arrives. */
+ 
+
 static void queue_flip_event(drm_session_t *s, uint64_t user_data,
                              uint32_t crtc_id)
 {
-    (void)crtc_id; /* one CRTC */
+    (void)crtc_id;  
     uint64_t cur = vbl_now_locked(s, NULL);
     s->flip_seq = (uint32_t)(cur + 1u);
     if (vbl_queue_locked(s, DRM_EVENT_FLIP_COMPLETE, cur + 1u, user_data) == 0) {
@@ -2643,12 +2643,12 @@ void drm_timer_tick(void)
     if (!g_inited) return;
     int wake = 0;
 
-    /* Vblank events and waits (normally already serviced at their exact
-     * time by the high-resolution timer; this is the tick-rate fallback). */
+     
+
     drm_hires_service(timer_monotonic_ns());
 
-    /* GPU fences: wake buffer waiters when the retired fence
-     * advances. The driver hook drains completions with a try-lock. */
+     
+
     static uint64_t last_fence;
     const driver_display_t *gpu = g_tick_gpu;
     if (gpu != NULL && gpu->gpu_fence_completed != NULL) {
@@ -2656,8 +2656,8 @@ void drm_timer_tick(void)
         if (done != last_fence) {
             last_fence = done;
             wake = 1;
-            /* Charge the engine time of what just finished to whoever
-             * submitted it (GpuStats.h). */
+             
+
             gpu_stats_note_retired(done);
         }
     }
@@ -2671,7 +2671,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     if (kms_render_mode() && IOC_TYPE(request) == (uint32_t)DRM_IOCTL_BASE) {
         uint32_t fwd = IOC_NR(request);
         switch (fwd) {
-        case DRM_NR_VERSION:          /* the render driver's name, as on Linux */
+        case DRM_NR_VERSION:           
         case DRM_NR_MODE_CREATE_DUMB:
         case DRM_NR_MODE_MAP_DUMB:
         case DRM_NR_MODE_DESTROY_DUMB:
@@ -2682,8 +2682,8 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_NR_PRIME_FD_TO_HANDLE:
             return drm_render_ioctl(file_slot, request, arg);
         default:
-            /* Driver-private commands only: 0xA0 and up
-             * is the core KMS range again (DRM_COMMAND_END). */
+             
+
             if (fwd >= DRM_COMMAND_BASE && fwd < DRM_COMMAND_END) {
                 return drm_render_ioctl(file_slot, request, arg);
             }
@@ -2692,8 +2692,8 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
     drm_session_t *sess = session_for_current();
     if (!sess) return E_NOMEM;
-    /* The render session behind this card0 file: where a framebuffer's
-     * GEM handle lives in render mode. */
+     
+
     drm_render_session_t *kms_rs = render_session_by_slot(file_slot);
     if (IOC_TYPE(request) != (uint32_t)DRM_IOCTL_BASE) return E_NOTTY;
     uint32_t nr = IOC_NR(request);
@@ -2703,11 +2703,11 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_VERSION: {
         struct drm_version v;
         if (!uarg || copy_from_user(&v, uarg, sizeof(v)) != 0u) return E_FAULT;
-        /* Advertise "kms_swrast" so Mesa's loader maps this device to its
-         * kms_swrast DRI driver (dumb-buffer KMS + software rasterizer).
-         * Mesa's loader tries <kernel-driver-name>_dri.so; without a known
-         * name glamor's eglGetPlatformDisplay(GBM) has no vendor driver to
-         * bind and reports "couldn't get display device". */
+         
+
+
+
+
         static const char nm[] = "kms_swrast";
         static const char dt[] = "20261001";
         static const char ds[] = "ImplusOS KMS shim";
@@ -2729,7 +2729,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return 0;
     }
     case DRM_NR_SET_VERSION: {
-        /* drmSetVersion(): Mesa/libdrm calls this during device init. */
+         
         struct { int32_t di_major, di_minor, dd_major, dd_minor; } sv;
         if (!uarg || copy_from_user(&sv, uarg, sizeof(sv)) != 0u) return E_FAULT;
         sv.di_major = 1; sv.di_minor = 4;
@@ -2752,7 +2752,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_CAP_VBLANK_HIGH_CRTC:       c.value = 1; break;
         case DRM_CAP_CURSOR_WIDTH:
         case DRM_CAP_CURSOR_HEIGHT:          c.value = 64; break;
-        case DRM_CAP_PRIME:                  c.value = 3; break; /* import|export */
+        case DRM_CAP_PRIME:                  c.value = 3; break;  
         case DRM_CAP_ADDFB2_MODIFIERS:       c.value = 1; break;
         case DRM_CAP_SYNCOBJ:                c.value = 1; break;
         default:                             c.value = 0; break;
@@ -2760,18 +2760,18 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return copy_to_user(uarg, &c, sizeof(c)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_SET_CLIENT_CAP: {
-        /* Accept UNIVERSAL_PLANES and ATOMIC caps. The DDX/Mesa will then
-         * attempt atomic modesetting; we implement a simplified atomic path
-         * below (MODE_ATOMIC) that treats the whole state as one blob. */
+         
+
+
         struct drm_set_client_cap cap;
         if (!uarg || copy_from_user(&cap, uarg, sizeof(cap)) != 0u) return E_FAULT;
-        /* DRM_CLIENT_CAP_UNIVERSAL_PLANES = 2
-         * DRM_CLIENT_CAP_ATOMIC = 3
-         * DRM_CLIENT_CAP_ASPECT_RATIO = 4 (accepted, informational) */
+         
+
+
         if (cap.capability == 2 || cap.capability == 3 || cap.capability == 4)
             return 0;
-        /* DRM_CLIENT_CAP_STEREO_3D = 1: not supported. */
-        return -95; /* -EOPNOTSUPP */
+         
+        return -95;  
     }
     case DRM_NR_SET_MASTER:
     case DRM_NR_DROP_MASTER:
@@ -2810,7 +2810,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         c.count_props = 0;
         c.encoder_id = DRM_ENCODER_ID;
         c.connector_id = DRM_CONNECTOR_ID;
-        c.connector_type = 2;      /* DVID-ish; any nonzero */
+        c.connector_type = 2;       
         c.connector_type_id = 1;
         c.connection = DRM_MODE_CONNECTED;
         c.mm_width = 520;
@@ -2853,9 +2853,9 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_MODE_CREATE_DUMB: {
         struct drm_mode_create_dumb d;
         if (!uarg || copy_from_user(&d, uarg, sizeof(d)) != 0u) return E_FAULT;
-        /* Linux accepts any non-zero bpp here and rounds the bytes-per-pixel
-         * up, so an 8-bit (R8) allocation is as valid as a 32-bit scanout one.
-         * Refusing bpp=8 made Mesa's gbm fail its 64x64 luminance buffer. */
+         
+
+
         if (!d.width || !d.height || !d.bpp || d.bpp > 64u) {
             return E_INVAL;
         }
@@ -2960,13 +2960,13 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return copy_to_user(uarg, &f, sizeof(f)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_MODESET_CTL:
-        /* Pre/post-modeset vblank bookkeeping for old DDXes: the virtual
-         * counter never stops, so there is nothing to save or restore. */
+         
+
         return 0;
     case DRM_NR_WAIT_VBLANK: {
-        /* union drm_wait_vblank. One CRTC (pipe 0). Without _DRM_VBLANK_EVENT
-         * this blocks until the target vblank; with it, the event is queued
-         * and arrives (with that vblank's timestamp) once it has passed. */
+         
+
+
         struct {
             uint32_t type;
             uint32_t sequence;
@@ -2995,7 +2995,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             (int32_t)(req - cur32) <= 0) {
             req = cur32 + 1u;
         }
-        /* The ABI counts in 32 bits; widen relative to now. */
+         
         int32_t delta = (int32_t)(req - cur32);
         uint64_t target = delta > 0 ? cur + (uint64_t)delta : cur;
 
@@ -3008,9 +3008,9 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             return copy_to_user(uarg, &wv, sizeof(wv)) == 0u ? 0 : E_FAULT;
         }
         if (delta > 0) {
-            /* Not there yet. Rewrite the request as absolute -- what Linux
-             * does before restarting this ioctl -- so the re-run waits for
-             * the same vblank instead of one further on. */
+             
+
+
             vbl_arm_due(vbl_time_of_locked(sess, target));
             spinlock_unlock(&g_lock);
             wv.type = type & ~(DRM_VBLANK_RELATIVE | DRM_VBLANK_NEXTONMISS);
@@ -3075,8 +3075,8 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         struct drm_mode_crtc_page_flip pf;
         if (!uarg || copy_from_user(&pf, uarg, sizeof(pf)) != 0u) return E_FAULT;
         spinlock_lock(&g_lock);
-        /* As on hardware: one flip in flight per CRTC. The previous one
-         * completes (and its event is delivered) at its vblank. */
+         
+
         vbl_promote_locked(sess);
         if (sess->flip_pending) {
             spinlock_unlock(&g_lock);
@@ -3122,7 +3122,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     case DRM_NR_MODE_OBJ_GETPROPS: {
         struct drm_mode_obj_get_properties o;
         if (!uarg || copy_from_user(&o, uarg, sizeof(o)) != 0u) return E_FAULT;
-        /* Return the property-ID list for the requested object. */
+         
         static const uint32_t crtc_props[] = { DRM_PROP_CRTC_ACTIVE,
                                                DRM_PROP_CRTC_MODE_ID };
         static const uint32_t conn_props[] = { DRM_PROP_CONN_CRTC_ID };
@@ -3143,7 +3143,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         } else if (obj_id == DRM_PLANE_ID) {
             plist = plane_props; pcount = 11;
         }
-        /* Write out property IDs if there is room, always report the count. */
+         
         if (pcount && o.props_ptr && o.count_props >= pcount) {
             if (copy_to_user((void *)(uintptr_t)o.props_ptr, plist,
                              (uint64_t)pcount * sizeof(uint32_t)) != 0u)
@@ -3153,18 +3153,18 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return copy_to_user(uarg, &o, sizeof(o)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_MODE_GETPROPERTY: {
-        /* Return property metadata by property-ID. The DDX looks up names to
-         * map "ACTIVE" / "MODE_ID" / "FB_ID" / ... to numeric IDs.
-         *
-         * uapi struct drm_mode_get_property (x86-64, 64 bytes):
-         *     u64 values_ptr;            u64 enum_blob_ptr;
-         *     u32 prop_id;               u32 flags;
-         *     char name[32];   <-- the name lives INLINE, there is no name_ptr
-         *     u32 count_values;          u32 count_enum_blobs;
-         * An empty name here silently breaks atomic modeset: the DDX finds no
-         * prop_id, crtc_add_prop() returns -1, and the atomic commit is
-         * skipped entirely (leaving "failed to set mode" with a stale errno).
-         */
+         
+
+
+
+
+
+
+
+
+
+
+
         struct {
             uint64_t values_ptr;
             uint64_t enum_blob_ptr;
@@ -3194,10 +3194,10 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         case DRM_PROP_PLANE_TYPE:    pname = "type";     pflags = DRM_MODE_PROP_ENUM;   break;
         default: break;
         }
-        /* Enum properties also carry their enum table (drm_mode_property_enum),
-         * delivered through enum_blob_ptr on a second pass.  modesetting
-         * matches the *names* below against its own table to learn that our
-         * primary plane is DRMMODE_PLANE_TYPE_PRIMARY. */
+         
+
+
+
         static const struct { uint64_t value; char name[32]; } plane_enums[3] = {
             { DRM_PLANE_TYPE_PRIMARY, "Primary" },
             { DRM_PLANE_TYPE_CURSOR,  "Cursor"  },
@@ -3226,10 +3226,10 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return copy_to_user(uarg, &gp, sizeof(gp)) == 0u ? 0 : E_FAULT;
     }
     case DRM_NR_MODE_ATOMIC: {
-        /* Simplified atomic commit: parse the atomic request, find the
-         * framebuffer ID from any ACTIVE CRTC property, and apply it like
-         * a legacy SETCRTC. Real atomic would validate state transitions
-         * across all objects; this handles the common single-CRTC case. */
+         
+
+
+
         struct drm_mode_atomic a;
         if (!uarg || copy_from_user(&a, uarg, sizeof(a)) != 0u) return E_FAULT;
         if (a.count_objs == 0) return 0;
@@ -3242,9 +3242,9 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         }
 
         uint32_t new_fb_id = 0;
-        /* Walk objects: each has obj_id, then count_props entries of
-         * (prop_id, value). We look for FB_ID (prop id 4) on CRTC (id 1)
-         * or plane (id 1 simplified). */
+         
+
+
         uint64_t objs_ptr = a.objs_ptr;
         uint64_t counts_ptr = a.count_props_ptr;
         uint64_t props_ptr = a.props_ptr;
@@ -3268,7 +3268,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
                 if (copy_from_user(&value, (void *)(uintptr_t)(values_ptr + voff), 8) != 0u)
                     return E_FAULT;
 
-                /* Match against the property IDs defined above. */
+                 
                 if (prop_id == DRM_PROP_PLANE_FB_ID) {
                     new_fb_id = (uint32_t)value;
                 } else if (prop_id == DRM_PROP_CRTC_ACTIVE && value == 0) {
@@ -3287,7 +3287,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             if (fb) blit_fb_to_display(sess, kms_rs, fb);
             spinlock_unlock(&g_lock);
 
-            /* Completion event at the next vblank, if requested. */
+             
             if (a.flags & DRM_MODE_PAGE_FLIP_EVENT) {
                 spinlock_lock(&g_lock);
                 queue_flip_event(sess, a.user_data, DRM_CRTC_ID);
@@ -3310,8 +3310,8 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         return 0;
     }
     case DRM_NR_MODE_GETPROPBLOB: {
-        /* Return blob metadata: length=0, data=NULL (mode blob content is
-         * carried in the MODE_ID property value in practice). */
+         
+
         struct { uint64_t blob_id, length, pad; uint64_t data; } gb;
         if (!uarg || copy_from_user(&gb, uarg, sizeof(gb)) != 0u) return E_FAULT;
         gb.length = 0;
@@ -3320,14 +3320,14 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
     case DRM_NR_MODE_CURSOR:
     case DRM_NR_MODE_CURSOR2:
-        /* struct drm_mode_cursor[2] -- no hardware cursor, and the surface is
-         * a plain framebuffer blit anyway, so the pointer is drawn in
-         * software. Accept the call rather than make the DDX retry with the
-         * older CURSOR (0xA3) and log a mode-setting failure. */
+         
+
+
+
         return 0;
     case DRM_NR_MODE_LIST_LESSEES: {
-        /* uint32 pad, uint32 count, uint64 *lessees -- 16 bytes. We create no
-         * leases, so report none rather than ENOTTY. */
+         
+
         struct { uint32_t pad, count; uint64_t lessees; } ll;
         if (!uarg || copy_from_user(&ll, uarg, sizeof(ll)) != 0u) return E_FAULT;
         ll.count = 0;
@@ -3336,12 +3336,12 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
     case DRM_NR_MODE_GETGAMMA:
     case DRM_NR_MODE_SETGAMMA:
-        return 0; /* no gamma LUT; benign no-op */
+        return 0;  
     case DRM_NR_MODE_SETPROPERTY:
     case DRM_NR_MODE_OBJ_SETPROP:
-        return 0; /* legacy property set; accept as no-op */
+        return 0;  
     case DRM_NR_MODE_SETPLANE:
-        return 0; /* single-plane config; no-op */
+        return 0;  
     case DRM_NR_GEM_CLOSE: {
         struct drm_gem_close g;
         if (uarg && copy_from_user(&g, uarg, sizeof(g)) == 0u) {
@@ -3354,7 +3354,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
     case DRM_NR_GEM_FLINK:
     case DRM_NR_GEM_OPEN:
-        return E_INVAL; /* no flink name sharing */
+        return E_INVAL;  
     case DRM_NR_PRIME_HANDLE_TO_FD:
         return prime_handle_to_fd(&sess->bos, uarg);
     case DRM_NR_PRIME_FD_TO_HANDLE:
@@ -3364,7 +3364,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
 }
 
-/* ---- read / poll ----------------------------------------------------- */
+ 
 int64_t drm_kms_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
 {
     ensure_init();
@@ -3376,7 +3376,7 @@ int64_t drm_kms_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
     vbl_promote_locked(sess);
     if (sess->evq_tail == sess->evq_head) {
         spinlock_unlock(&g_lock);
-        return E_AGAIN; /* caller (drmHandleEvent) polls first anyway */
+        return E_AGAIN;  
     }
     uint64_t written = 0;
     while (sess->evq_tail != sess->evq_head) {
@@ -3403,18 +3403,18 @@ uint32_t drm_kms_poll(uint32_t events)
     uint32_t r = 0;
     spinlock_lock(&g_lock);
     vbl_promote_locked(sess);
-    if (sess->evq_tail != sess->evq_head) r |= 0x1u; /* POLLIN */
+    if (sess->evq_tail != sess->evq_head) r |= 0x1u;  
     spinlock_unlock(&g_lock);
     return r & (events | 0x1u);
 }
 
-/* ---- mmap ------------------------------------------------------------- */
+ 
 int64_t drm_kms_mmap(int32_t slot, uint64_t offset, uint64_t length,
                      uint64_t prot, uint64_t flags)
 {
     ensure_init();
-    /* In render mode every buffer card0 hands out lives in this file's
-     * render session (its GEM ioctls are forwarded there). */
+     
+
     if (kms_render_mode()) {
         return drm_render_mmap(slot, offset, length, prot, flags);
     }
@@ -3439,16 +3439,16 @@ int64_t drm_kms_mmap(int32_t slot, uint64_t offset, uint64_t length,
     if (!va) return E_NOMEM;
     uint64_t uva = (uint64_t)(uintptr_t)va;
     for (uint32_t i = 0; i < np; i++) {
-        /* PAGE_EXTERNAL: these frames belong to the dumb buffer, not to this
-         * address space.  Without it the client's munmap -- and, on every
-         * exit, the sweep in paging_destroy_process_space() -- called
-         * free_page() on frames the session still owns, and DESTROY_DUMB /
-         * drm_kms_close() then freed them a second time.  That second free
-         * put a still-in-use frame back on the PMM free list, so the next
-         * two alloc_page() callers were handed the SAME frame and whichever
-         * lost the race had its data overwritten: Xorg died on
-         * "malloc(): corrupted top size" moments after Chromium exited.
-         * The session is the single owner and frees them exactly once. */
+         
+
+
+
+
+
+
+
+
+
         if (paging_map_user_page(cr3, uva + (uint64_t)i * 4096u,
                                  bo_phys + (uint64_t)i * 4096u,
                                  PAGE_PRESENT | PAGE_RW | PAGE_USER |
@@ -3464,10 +3464,10 @@ void drm_kms_close(void)
 {
     ensure_init();
     if (kms_render_mode()) {
-        /* In render mode card0 is also every DRI3 client's GPU device, so a
-         * close from Chromium's GPU process must not reach the panel
-         * session the way an unbound caller's ioctls do. Only the server a
-         * session is bound to resets it. */
+         
+
+
+
         int32_t pid = process_get_current_pid();
         bool bound = false;
         for (int i = 0; i < DRM_MAX_SESSIONS; i++) {
@@ -3480,14 +3480,14 @@ void drm_kms_close(void)
     }
     drm_session_t *sess = session_for_current();
     if (!sess) return ;
-    /* Xorg is the only DRM client; on its exit reclaim everything. */
+     
     ensure_init();
     spinlock_lock(&g_lock);
     uint32_t cap = bo_table_capacity(&sess->bos);
     for (uint32_t i = 0u; i < cap; i++) {
-        /* Releases the handle's reference. A buffer that was exported keeps
-         * its pages -- and its mapping -- alive until the dma-buf fd that
-         * owns them closes too; only an unexported one is freed outright. */
+         
+
+
         dumb_release_locked(bo_table_at(&sess->bos, i));
     }
     bo_table_free_chunks(&sess->bos);
@@ -3501,18 +3501,18 @@ void drm_kms_close(void)
     spinlock_unlock(&g_lock);
 }
 
-/* ---- dma-buf descriptor ------------------------------------------------
- *
- * A PRIME descriptor is not a device node: no path, no minor, no open(2)
- * behind it, so DevFS does nothing but dispatch. Its identity is the prime
- * slot packed into the descriptor's driver_data, exactly the way a pty pair
- * carries its index, and these four are its entire surface. */
+ 
+
+
+
+
+
 int64_t drm_prime_ioctl(int32_t slot, uint64_t request, uint64_t arg)
 {
     ensure_init();
     (void)arg;
     if (slot < 0 || slot >= DRM_MAX_PRIME) return E_INVAL;
-    /* 'b' is DMA_BUF_BASE; anything else is a caller bug. */
+     
     if (IOC_TYPE(request) != 0x62u) return E_NOTTY;
 
     int used;
@@ -3522,11 +3522,11 @@ int64_t drm_prime_ioctl(int32_t slot, uint64_t request, uint64_t arg)
     if (!used) return E_INVAL;
 
     switch (IOC_NR(request)) {
-    case 0:  /* DMA_BUF_IOCTL_SYNC: these mappings are coherent, nothing to
-              * flush; answering 0 is what keeps Mesa's explicit flush quiet. */
-    case 1:  /* DMA_BUF_SET_NAME_A / DMA_BUF_SET_NAME_B: a debug label. */
+    case 0:   
+
+    case 1:   
         return 0;
-    case 2: { /* DMA_BUF_IOCTL_EXPORT_SYNC_FILE: the buffer's implicit fence */
+    case 2: {  
         struct { uint32_t flags; int32_t fd; } ex;
         if (arg == 0u || copy_from_user(&ex, (void *)(uintptr_t)arg,
                                         sizeof(ex)) != 0u) return E_FAULT;
@@ -3540,7 +3540,7 @@ int64_t drm_prime_ioctl(int32_t slot, uint64_t request, uint64_t arg)
         return copy_to_user((void *)(uintptr_t)arg, &ex, sizeof(ex)) == 0u
                    ? 0 : E_FAULT;
     }
-    case 3: { /* DMA_BUF_IOCTL_IMPORT_SYNC_FILE: add a fence to the buffer */
+    case 3: {  
         struct { uint32_t flags; int32_t fd; } im;
         if (arg == 0u || copy_from_user(&im, (void *)(uintptr_t)arg,
                                         sizeof(im)) != 0u) return E_FAULT;
@@ -3586,9 +3586,9 @@ int64_t drm_prime_mmap(int32_t slot, uint64_t offset, uint64_t length,
     if (!va) return E_NOMEM;
     uint64_t uva = (uint64_t)(uintptr_t)va;
     for (uint32_t i = 0; i < np; i++) {
-        /* PAGE_EXTERNAL, for the same reason as drm_kms_mmap(): the frames
-         * belong to the prime block, which frees them once its last
-         * reference goes -- not to the address space being torn down. */
+         
+
+
         if (paging_map_user_page(cr3, uva + (uint64_t)i * 4096u,
                                  bo_phys + (uint64_t)i * 4096u,
                                  PAGE_PRESENT | PAGE_RW | PAGE_USER |
@@ -3609,8 +3609,8 @@ void drm_prime_close(int32_t slot)
     spinlock_unlock(&g_lock);
 }
 
-/* POLLIN/POLLOUT on a dma-buf wait for the implicit fences on the buffer,
- * as on Linux: ready once the last GPU work that touched it has retired. */
+ 
+
 uint32_t drm_prime_poll(int32_t slot, uint32_t events)
 {
     ensure_init();
@@ -3619,7 +3619,7 @@ uint32_t drm_prime_poll(int32_t slot, uint32_t events)
     uint64_t fence = g_primes[slot].used ? g_primes[slot].gpu_fence : 0u;
     spinlock_unlock(&g_lock);
     if (fence != 0u && fence > gpu_fence_done(render_gpu_backend())) return 0u;
-    return events & 0x5u; /* POLLIN | POLLOUT */
+    return events & 0x5u;  
 }
 
 static bool sync_fence_signaled(uint64_t fence)
@@ -3627,8 +3627,8 @@ static bool sync_fence_signaled(uint64_t fence)
     return fence == 0u || fence <= gpu_fence_done(render_gpu_backend());
 }
 
-/* Make a sync_file fd for `fence` (a global fd number, or -errno). Must not
- * be called with g_lock held: installing an fd takes the file table lock. */
+ 
+
 int32_t drm_sync_file_create(uint64_t fence)
 {
     ensure_init();
@@ -3643,7 +3643,7 @@ int32_t drm_sync_file_create(uint64_t fence)
         }
     }
     spinlock_unlock(&g_lock);
-    if (slot < 0) return -24; /* EMFILE */
+    if (slot < 0) return -24;  
     int32_t fd = devfs_sync_fd(slot);
     if (fd < 0) {
         spinlock_lock(&g_lock);
@@ -3653,8 +3653,8 @@ int32_t drm_sync_file_create(uint64_t fence)
     return fd;
 }
 
-/* The fence behind a sync_file descriptor (global fd), or -1 if `fd` is not
- * one. */
+ 
+
 static int drm_sync_fence_of_fd(int32_t fd, uint64_t *out_fence)
 {
     vfs_file_t vf;
@@ -3683,10 +3683,10 @@ uint32_t drm_sync_file_poll(int32_t slot, uint32_t events)
     spinlock_lock(&g_lock);
     uint64_t fence = g_syncs[slot].used ? g_syncs[slot].fence : 0u;
     spinlock_unlock(&g_lock);
-    return sync_fence_signaled(fence) ? (events & 0x1u) : 0u; /* POLLIN */
+    return sync_fence_signaled(fence) ? (events & 0x1u) : 0u;  
 }
 
-#define SYNC_IOC_TYPE       0x3Eu /* '>' */
+#define SYNC_IOC_TYPE       0x3Eu  
 #define SYNC_IOC_MERGE_NR   3u
 #define SYNC_IOC_FILE_INFO_NR 4u
 
@@ -3731,8 +3731,8 @@ int64_t drm_sync_file_ioctl(int32_t slot, uint64_t request, uint64_t arg)
 
     switch (IOC_NR(request)) {
     case SYNC_IOC_MERGE_NR: {
-        /* fd2 arrives as a global descriptor (the Linux ABI layer rewrote
-         * it); the new descriptor goes back the same way. */
+         
+
         struct sync_merge_data m;
         if (!uarg || copy_from_user(&m, uarg, sizeof(m)) != 0u) return E_FAULT;
         if (m.flags != 0u || m.pad != 0u) return E_INVAL;
@@ -3746,7 +3746,7 @@ int64_t drm_sync_file_ioctl(int32_t slot, uint64_t request, uint64_t arg)
     case SYNC_IOC_FILE_INFO_NR: {
         struct sync_file_info info;
         if (!uarg || copy_from_user(&info, uarg, sizeof(info)) != 0u) return E_FAULT;
-        /* Fences are the render engine's; its driver names them. */
+         
         const char *fence_name = drm_render_driver_name(render_gpu_backend());
         if (info.flags != 0u) return E_INVAL;
         int32_t status = sync_fence_signaled(fence) ? 1 : 0;

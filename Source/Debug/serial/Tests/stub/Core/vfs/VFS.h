@@ -1,8 +1,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-/* Host stand-in: the harness exercises the in-RAM log ring only, so file
- * logging is stubbed out to "there is no filesystem". */
+ 
+
 typedef struct { uint64_t internal_id; uint32_t size; void *driver_data;
                  void *fs_driver; } vfs_file_t;
 static inline bool vfs_creat(const char *path) { (void)path; return false; }

@@ -160,19 +160,19 @@ void xhci_init(void);
 
 bool xhci_submit_control(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                          struct usb_device_request *req, void *data);
-/* Same control transfer, with the caller's deadline instead of the 30 s
- * default. timeout_ms == 0 means "use the default". The BOT bring-up path
- * uses this: a 30 s wait per control transfer, multiplied by the reset and
- * clear-halt retries, is what turned one unresponsive mass-storage device
- * into minutes of boot. */
+ 
+
+
+
+
 bool xhci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
                                  uint16_t max_packet_size,
                                  struct usb_device_request *req, void *data,
                                  uint32_t timeout_ms);
 bool xhci_submit_bulk(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                       uint8_t pid, void *data, uint32_t length);
-/* Same transfer, with the caller's deadline instead of the 30 s default.
- * timeout_ms == 0 means "use the default". */
+ 
+
 bool xhci_submit_bulk_timeout(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                               uint8_t pid, void *data, uint32_t length,
                               uint32_t timeout_ms);
@@ -183,9 +183,9 @@ bool     xhci_reset_port(uint32_t port);
 void     xhci_delay_ms(uint32_t ms);
 bool     xhci_is_ready(void);
 bool     xhci_port_connected(uint32_t port);
-/* True (once) when the port latched a connect status change since the last
- * call -- i.e. a device left and/or arrived, possibly so quickly that the
- * current connect status alone looks unchanged. Clears the latch. */
+ 
+
+
 bool     xhci_port_take_connect_change(uint32_t port);
 bool     xhci_port_valid(uint32_t port);
 bool     xhci_evaluate_ep0_mps(uint8_t addr, uint16_t new_mps);

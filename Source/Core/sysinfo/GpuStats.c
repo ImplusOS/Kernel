@@ -1,4 +1,4 @@
-/* GPU usage accounting. See GpuStats.h. */
+ 
 
 #include "GpuStats.h"
 
@@ -11,13 +11,13 @@
 #include <stddef.h>
 #include <string.h>
 
-/* Submissions waiting to retire. Mesa keeps a few frames in flight, so a
- * few hundred is plenty; when it does overflow, the oldest record is
- * dropped (its time goes uncharged), never the accounting as a whole. */
+ 
+
+
 #define GPU_FENCE_LOG 256u
 
-/* Fences retiring together share the batch's engine time; this caps the
- * per-batch scratch list (anything past it is charged to the last entry). */
+ 
+
 #define GPU_RETIRE_BATCH 64u
 
 typedef struct {
@@ -29,7 +29,7 @@ typedef struct {
 static spinlock_t g_gpu_stats_lock;
 
 static gpu_fence_rec_t g_fences[GPU_FENCE_LOG];
-static uint32_t g_fence_head;           /* oldest record */
+static uint32_t g_fence_head;            
 static uint32_t g_fence_count;
 static uint64_t g_last_retire_ns;
 static uint64_t g_fences_submitted;
@@ -37,7 +37,7 @@ static uint64_t g_fences_retired;
 
 static uint64_t g_present_count;
 static uint64_t g_present_bytes;
-static uint64_t g_present_busy_ns;      /* union of present intervals */
+static uint64_t g_present_busy_ns;       
 static uint64_t g_present_busy_until;
 
 static int64_t  g_gpu_memory_bytes;
@@ -52,7 +52,7 @@ void gpu_stats_note_present(int32_t pid, uint64_t start_ns, uint64_t end_ns,
     spinlock_lock(&g_gpu_stats_lock);
     g_present_count++;
     g_present_bytes += bytes;
-    /* Two CPUs presenting at once keep the path busy once, not twice. */
+     
     if (start_ns >= g_present_busy_until) {
         g_present_busy_ns += end_ns - start_ns;
         g_present_busy_until = end_ns;
@@ -103,8 +103,8 @@ void gpu_stats_note_retired(uint64_t done_fence)
     uint64_t flags = irq_save_disable();
     spinlock_lock(&g_gpu_stats_lock);
     if (g_fence_count != 0u && g_fences[g_fence_head].fence <= done_fence) {
-        /* The engine has been on this batch since the later of the first
-         * submission and the previous retirement. */
+         
+
         uint64_t start = g_fences[g_fence_head].submit_ns;
         if (g_last_retire_ns > start) {
             start = g_last_retire_ns;
@@ -126,8 +126,8 @@ void gpu_stats_note_retired(uint64_t done_fence)
     if (n == 0u || span == 0u) {
         return;
     }
-    /* One process's whole batch is the common case (the compositor, or the
-     * one game on screen): charge it in one go. */
+     
+
     uint64_t share = span / n;
     for (uint32_t i = 0u; i < n; ++i) {
         uint64_t part = (i + 1u == n) ? span - share * (n - 1u) : share;
@@ -156,9 +156,9 @@ os_status_t sysinfo_get_gpu_usage(system_gpu_usage_t *out_usage)
     memset(out_usage, 0, sizeof(*out_usage));
     out_usage->engine_count = 2u;
 
-    /* Render and scanout are separate roles (Display_Main.c): a VirtIO GPU
-     * may serve the render node while a firmware framebuffer owns the
-     * panel. Each engine comes from the device that does that job. */
+     
+
+
     const driver_display_t *render = display_get_3d_driver();
     const driver_display_t *scanout = display_get_active_driver();
     driver_gpu_stats_t ds;
@@ -200,7 +200,7 @@ os_status_t sysinfo_get_gpu_usage(system_gpu_usage_t *out_usage)
 
     int64_t mem = __atomic_load_n(&g_gpu_memory_bytes, __ATOMIC_RELAXED);
     out_usage->shared_memory_bytes = mem > 0 ? (uint64_t)mem : 0u;
-    /* Sampled last, so every busy total above is at or before it. */
+     
     out_usage->timestamp_ns = timer_monotonic_ns();
     return OS_STATUS_OK;
 }

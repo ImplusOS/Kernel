@@ -25,9 +25,9 @@ typedef struct {
     uint32_t gicr_length;
     uint8_t  gic_version;
 
-    /* AArch64: MPIDR_EL1 affinity of every enabled GICC (MADT type 11), in
-     * MADT order -- cpu_count counts them -- and the FADT ARM_BOOT_ARCH PSCI
-     * flags (bit 0 PSCI_COMPLIANT, bit 1 PSCI_USE_HVC). */
+     
+
+
     uint64_t cpu_mpidr[ACPI_MAX_CPUS];
     uint8_t  psci_compliant;
     uint8_t  psci_use_hvc;
@@ -36,9 +36,9 @@ typedef struct {
     uint16_t slp_typ_s5;
     bool     has_s5;
 
-    /* ACPI BGRT (Boot Graphics Resource Table). The image address is the
-     * physical address of a BITMAPINFOHEADER-headed DIB; the kernel maps it
-     * when drawing the boot logo. */
+     
+
+
     bool     has_bgrt;
     uint64_t bgrt_image_address;
     uint32_t bgrt_image_offset_x;

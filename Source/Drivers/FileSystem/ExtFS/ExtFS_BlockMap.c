@@ -1,11 +1,11 @@
 #include "ExtFS.h"
 
-/*
- * ext2/ext3 block maps: i_block[0..11] point at data, i_block[12] at a block
- * of pointers, [13] at a block of pointer blocks, [14] one level deeper.
- * Pointers are 32-bit, so a block-mapped file only ever uses blocks below
- * 2^32.
- */
+ 
+
+
+
+
+
 
 #define IND_ROOT_OFFSET offsetof(extfs_inode_t, i_block)
 
@@ -21,9 +21,9 @@ static inline void ind_put(uint8_t *buf, uint32_t i, uint32_t value)
     memcpy(buf + (size_t)i * 4u, &value, 4u);
 }
 
-/* Where logical block `lblk` hangs: the root slot in i_block, how many
- * levels of pointer blocks lie below it (0 = a direct block) and the index
- * at each level. */
+ 
+
+
 typedef struct {
     uint32_t root_slot;
     uint32_t levels;
@@ -77,7 +77,7 @@ int extfs_ind_map(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     *run = 1;
     ind_route_t r;
     if (ind_route(v, lblk, &r) != EXTFS_OK) {
-        return EXTFS_OK;   /* beyond what a block map addresses: a hole */
+        return EXTFS_OK;    
     }
     const uint32_t apb = v->block_size / 4u;
     const uint8_t *root = node->raw + IND_ROOT_OFFSET;
@@ -139,7 +139,7 @@ int extfs_ind_map(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
         }
         block = ind_get(buf, i);
         if (block == 0u) {
-            break;  /* a hole at least to the end of this subtree */
+            break;   
         }
     }
     extfs_plat_free(buf);
@@ -194,8 +194,8 @@ int extfs_ind_alloc(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     const uint64_t goal = extfs_alloc_goal(v, node, lblk);
     uint8_t *root = node->raw + IND_ROOT_OFFSET;
 
-    /* Find or build the chain of pointer blocks down to the one that holds
-     * the data pointers; `leaf` is that block (or i_block for a direct one). */
+     
+
     uint8_t *buf = NULL;
     uint32_t leaf_block = 0;
     uint32_t slot = r.root_slot;
@@ -275,8 +275,8 @@ int extfs_ind_alloc(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return rc;
 }
 
-/* Contiguous runs of blocks to free, gathered so a long file costs one
- * bitmap update per run instead of one per block. */
+ 
+
 typedef struct {
     uint64_t start;
     uint64_t count;
@@ -311,10 +311,10 @@ static void ind_free_add(extfs_volume_t *v, ind_freer_t *f, uint32_t block)
     f->count = 1;
 }
 
-/* Free what *ptr leads to from logical block `first` on. `base` is the
- * first logical block under *ptr and `levels` how many pointer blocks deep
- * it goes (0: *ptr is a data block). *changed when *ptr's block (or *ptr)
- * had to change. */
+ 
+
+
+
 static int ind_trunc(extfs_volume_t *v, ind_freer_t *f, uint32_t *ptr,
                      uint32_t levels, uint64_t base, uint64_t first, bool *changed)
 {

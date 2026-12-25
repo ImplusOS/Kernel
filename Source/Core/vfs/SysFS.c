@@ -12,7 +12,7 @@
 #define SYSFS_TEXT_MAX 320u
 
 typedef enum {
-    SYSFS_EMPTY = 0, /* never written: g_sysfs_count bounds the live range */
+    SYSFS_EMPTY = 0,  
     SYSFS_DIR,
     SYSFS_FILE,
     SYSFS_LINK,
@@ -21,14 +21,14 @@ typedef enum {
 typedef struct {
     sysfs_kind_t kind;
     char path[SYSFS_PATH_MAX];
-    char text[SYSFS_TEXT_MAX]; /* file contents, or the link target */
+    char text[SYSFS_TEXT_MAX];  
 } sysfs_node_t;
 
-/* One GPU, two nodes: 3 skeleton dirs, 13 entries each (uevent, device/,
- * its uevent, vendor, device, subsystem_vendor, subsystem_device, revision,
- * the subsystem link, and device/drm with card0 + renderD128 in it) plus
- * /sys/bus[/pci] so the subsystem symlink is not dangling. 31 of 48 used,
- * with room for a second adapter without touching the layout. */
+ 
+
+
+
+
 #define SYSFS_NODE_MAX 48u
 static sysfs_node_t g_sysfs_nodes[SYSFS_NODE_MAX];
 static uint32_t g_sysfs_count;
@@ -43,9 +43,9 @@ static sysfs_node_t *sysfs_find(const char *path)
     return NULL;
 }
 
-/* Insert (or, on a second boot-time init, re-find) a node. The whole table is
- * built this way so that sysfs_init() and sysfs_publish_drm_nodes() can be
- * called in either order, more than once, and never duplicate an entry. */
+ 
+
+
 static sysfs_node_t *sysfs_add(sysfs_kind_t kind, const char *path,
                                const char *text)
 {
@@ -82,10 +82,10 @@ static void sysfs_add_link(const char *path, const char *target)
     (void)sysfs_add(SYSFS_LINK, path, target);
 }
 
-/* Strip a trailing '/' so "/sys/" and "/sys" name the same node. VFS already
- * normalises before dispatch, but the hooks below are also reached directly
- * from vfs_readlink(), and a strcmp that depends on the caller having
- * normalised is a strcmp waiting to fail. */
+ 
+
+
+
 static bool sysfs_norm(const char *path, char *buf, uint32_t cap)
 {
     if (path == NULL || cap == 0u) {
@@ -103,9 +103,9 @@ static bool sysfs_norm(const char *path, char *buf, uint32_t cap)
     return true;
 }
 
-/* ------------------------------------------------------------------ */
-/* Content                                                            */
-/* ------------------------------------------------------------------ */
+ 
+ 
+ 
 
 typedef struct {
     uint16_t vendor;
@@ -126,7 +126,7 @@ static void sysfs_slot_name(const sysfs_pci_t *pci, char *out, uint32_t cap)
              (uint32_t)pci->dev, (uint32_t)pci->func);
 }
 
-/* A bus-layer PCI function as sysfs reports it. */
+ 
 static void sysfs_fill_pci(const pci_device_t *dev, sysfs_pci_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -137,10 +137,10 @@ static void sysfs_fill_pci(const pci_device_t *dev, sysfs_pci_t *out)
     out->vendor = dev->vendor_id;
     out->device = dev->device_id;
     out->revision = dev->revision;
-    /* subsystem_vendor/device live at 0x2C; the bus layer's scan does not
-     * keep them, and libdrm treats an absent pair as an error only if the
-     * read itself fails -- fall back to the device IDs if the register
-     * reads back blank (some devices do not implement it). */
+     
+
+
+
     uint32_t sub = pci_read_config(dev->bus, dev->device, dev->func, 0x2Cu);
     out->subvendor = (uint16_t)(sub & 0xFFFFu);
     out->subdevice = (uint16_t)((sub >> 16) & 0xFFFFu);
@@ -150,11 +150,11 @@ static void sysfs_fill_pci(const pci_device_t *dev, sysfs_pci_t *out)
     }
 }
 
-/* Walk the PCI devices the bus layer enumerated (driver_module_critical, well
- * before fs_init) and pick the display controller -- base class 0x03, which is
- * what QEMU's virtio-gpu and stdvga both report. Its slot and IDs are what
- * goes into every /sys file below, so the answer is the machine's real GPU
- * rather than a hard-coded fiction. */
+ 
+
+
+
+
 static bool sysfs_locate_display_pci(sysfs_pci_t *out)
 {
     uint32_t count = pci_get_device_count();
@@ -169,8 +169,8 @@ static bool sysfs_locate_display_pci(sysfs_pci_t *out)
     return false;
 }
 
-/* The PCI function behind the render engine, as its driver names it
- * (driver_display_t.gpu_get_pci_location). */
+ 
+
 static bool sysfs_locate_render_pci(const driver_display_t *gpu,
                                     sysfs_pci_t *out)
 {
@@ -191,13 +191,13 @@ static bool sysfs_locate_render_pci(const driver_display_t *gpu,
     return false;
 }
 
-/* Used when the bus layer has not enumerated anything (a build without the
- * PCI module, or a machine with no display class device). The identity is
- * unknown -- zeros so consumers do not mistake it for a real device. */
+ 
+
+
 static void sysfs_default_pci(sysfs_pci_t *out)
 {
     memset(out, 0, sizeof(*out));
-    /* vendor/device = 0 = unknown; bus/dev/func = 0 = unspecified */
+     
 }
 
 static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
@@ -211,8 +211,8 @@ static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
 
     sysfs_slot_name(pci, slot, sizeof(slot));
 
-    /* /sys/dev/char/226:0 -- drmGetDeviceNameFromFd2() reads the uevent here
-     * for DEVNAME= and prefixes "/dev/" to it. */
+     
+
     snprintf(dir, sizeof(dir), "/sys/dev/char/%u:%u",
              (uint32_t)major_num, (uint32_t)minor_num);
     sysfs_add_dir(dir);
@@ -223,10 +223,10 @@ static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
     snprintf(file, sizeof(file), "%s/uevent", dir);
     sysfs_add_file(file, text);
 
-    /* .../device -- realpath() target of get_pci_path(), and the directory
-     * every PCI attribute is read out of. A real directory, not a symlink, so
-     * realpath() resolves it to itself and the literal-path fallback libdrm
-     * keeps for a failed realpath lands on the same place either way. */
+     
+
+
+
     snprintf(file, sizeof(file), "%s/device", dir);
     sysfs_add_dir(file);
 
@@ -241,9 +241,9 @@ static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
     snprintf(file, sizeof(file), "%s/device/uevent", dir);
     sysfs_add_file(file, text);
 
-    /* parse_separate_sysfs_files() fopen()s each of these and fscanf()s "%x",
-     * so "0x1af4\n" and not "1af4". Mesa's loader_get_linux_pci_field() does
-     * strtoll(..., 16) on the same two, which reads the 0x fine. */
+     
+
+
     snprintf(text, sizeof(text), "0x%04X\n", (uint32_t)pci->vendor);
     snprintf(file, sizeof(file), "%s/device/vendor", dir);
     sysfs_add_file(file, text);
@@ -260,25 +260,25 @@ static void sysfs_publish_node(uint32_t major_num, uint32_t minor_num,
     snprintf(file, sizeof(file), "%s/device/subsystem_device", dir);
     sysfs_add_file(file, text);
 
-    /* Only read when DRM_DEVICE_GET_PCI_REVISION is passed; present so that
-     * flag does not drop libdrm into parse_config_sysfs_file(), which wants a
-     * 256-byte binary config space. */
+     
+
+
     snprintf(text, sizeof(text), "0x%02X\n", (uint32_t)pci->revision);
     snprintf(file, sizeof(file), "%s/device/revision", dir);
     sysfs_add_file(file, text);
 
-    /* get_subsystem_type() readlink()s this and matches the last path
-     * component against "/pci". Reporting PCI directly (rather than the
-     * virtio intermediate Linux has, whose realpath fallback libdrm then has
-     * to walk back out of) means drmParseSubsystemType() answers DRM_BUS_PCI
-     * first try, and drmProcessPciDevice() -- which always tags the result
-     * DRM_BUS_PCI -- agrees with it. */
+     
+
+
+
+
+
     snprintf(file, sizeof(file), "%s/device/subsystem", dir);
     sysfs_add_link(file, "../../../../bus/pci");
 
-    /* .../device/drm -- drmNodeIsDRM() only stats it, but
-     * drmGetMinorNameForFD() opendir()s it and looks for a "card"/"renderD"
-     * prefixed entry, so it has to be a directory that lists both nodes. */
+     
+
+
     snprintf(file, sizeof(file), "%s/device/drm", dir);
     sysfs_add_dir(file);
 
@@ -296,7 +296,7 @@ static void sysfs_publish_input_event_node(uint32_t major_num, uint32_t minor_nu
     char file[SYSFS_PATH_MAX];
     char text[SYSFS_TEXT_MAX];
 
-    /* /sys/dev/char/13:64 -- libudev/evdev reads uevent for DEVNAME= */
+     
     snprintf(dir, sizeof(dir), "/sys/dev/char/%u:%u",
              (uint32_t)major_num, (uint32_t)minor_num);
     sysfs_add_dir(dir);
@@ -316,7 +316,7 @@ void sysfs_init(void)
     sysfs_add_dir("/sys/bus");
     sysfs_add_dir("/sys/bus/pci");
 
-    /* Input event devices: event0 (keyboard), event1 (pointer) */
+     
     sysfs_publish_input_event_node(DEVFS_INPUT_MAJOR, DEVFS_INPUT_EVENT0_MINOR, "input/event0");
     sysfs_publish_input_event_node(DEVFS_INPUT_MAJOR, DEVFS_INPUT_EVENT1_MINOR, "input/event1");
 }
@@ -333,10 +333,10 @@ void sysfs_publish_drm_nodes(void)
     const char *display_driver = display_manager_get_active_driver_name();
     if (display_driver == NULL) display_driver = "implus-display";
 
-    /* Mesa chooses its DRI driver from drmGetVersion() and verifies the
-     * PCI identity through sysfs. The render node therefore names the render
-     * engine's own driver and PCI function -- as that driver gives them --
-     * even when another module owns physical scanout. */
+     
+
+
+
     sysfs_pci_t render_pci = display_pci;
     const char *render_driver = display_driver;
     (void)display_init_3d_backend();
@@ -346,11 +346,11 @@ void sysfs_publish_drm_nodes(void)
         render_driver = gpu->gpu_drm_name;
     }
 
-    /* With a render backend card0 speaks its driver too (DRM_Kms.c forwards
-     * its GEM and driver ioctls to the render backend, as Linux's card node
-     * does). It has to say so here as well: Xorg's glamor builds its GBM
-     * device on card0, Mesa picks the driver from this PCI identity, and
-     * glamor's DRI3Open hands that same card0 to every GL client. */
+     
+
+
+
+
     if (render_driver != display_driver) {
         display_pci = render_pci;
         display_driver = render_driver;
@@ -361,9 +361,9 @@ void sysfs_publish_drm_nodes(void)
                        "dri/renderD128", &render_pci, render_driver);
 }
 
-/* ------------------------------------------------------------------ */
-/* vfs_driver_t hooks                                                  */
-/* ------------------------------------------------------------------ */
+ 
+ 
+ 
 
 static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
@@ -372,9 +372,9 @@ static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
         return false;
     }
     sysfs_node_t *node = sysfs_find(norm);
-    /* Links deliberately answer "not a file": stat() on one should fall
-     * through to opendir(), fail, and give ENOENT for the follow-target, and
-     * nothing ever opens .../subsystem for reading -- libdrm readlink()s it. */
+     
+
+
     if (node == NULL || node->kind != SYSFS_FILE) {
         return false;
     }
@@ -462,9 +462,9 @@ static bool sysfs_vfs_unlink(const char *path)
 
 static bool sysfs_vfs_close_file(vfs_file_t *file)
 {
-    /* No per-open state: driver_data points into the static table and is
-     * cleared by vfs_close_file() itself. Must still exist so
-     * vfs_close_file() reports success to its caller. */
+     
+
+
     (void)file;
     return true;
 }
@@ -473,8 +473,8 @@ static bool sysfs_vfs_close_file(vfs_file_t *file)
 
 typedef struct {
     uint8_t in_use;
-    uint32_t dir_index; /* node being enumerated */
-    uint32_t cursor;    /* next table index to consider */
+    uint32_t dir_index;  
+    uint32_t cursor;     
 } sysfs_dir_t;
 
 static sysfs_dir_t g_sysfs_dirs[SYSFS_DIR_HANDLE_MAX];
@@ -522,11 +522,11 @@ static int32_t sysfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
         }
         const char *rel = node->path + prefix_len;
         if (rel[0] != '/') {
-            continue; /* the directory itself */
+            continue;  
         }
         ++rel;
         if (strchr(rel, '/') != NULL) {
-            continue; /* a descendant of a subdirectory, not an entry here */
+            continue;  
         }
         strncpy(out_entry->name, rel, sizeof(out_entry->name) - 1u);
         out_entry->name[sizeof(out_entry->name) - 1u] = '\0';

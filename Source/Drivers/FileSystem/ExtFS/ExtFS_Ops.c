@@ -1,32 +1,32 @@
 #include "ExtFS.h"
 #include "ExtFS_Ops.h"
 
-/*
- * Volumes, the /mnt namespace and the file operations.
- *
- * Disks are scanned the first time anything under /mnt is asked for (late
- * enough that every storage driver module has loaded): a whole-disk volume,
- * GPT partitions, MBR primary and logical partitions. Each ext volume found
- * is mounted (replaying its journal when it needs it) as /mnt/<label>, or
- * /mnt/disk<D>p<P> when the label is empty, unusable or taken.
- *
- * A file deleted while it is open keeps its inode on the volume's orphan
- * list until the last close, as on Linux; a crash meanwhile leaves it to
- * the next mount (here, or Linux's, or e2fsck) to free.
- */
+ 
 
-#define EXTFS_ID_TAG      0xEFull   /* top byte of the ids find_file reports */
+
+
+
+
+
+
+
+
+
+
+
+
+#define EXTFS_ID_TAG      0xEFull    
 
 typedef struct {
     uint32_t ino;
     uint16_t count;
     uint8_t  vol;
-    uint8_t  orphan;    /* unlinked while open: deleted at the last close */
+    uint8_t  orphan;     
 } extfs_open_t;
 
 typedef struct {
     bool             used;
-    bool             is_mnt;    /* the /mnt directory: lists the volumes */
+    bool             is_mnt;     
     uint8_t          vol;
     uint32_t         ino;
     uint32_t         gen;
@@ -41,13 +41,13 @@ static bool           g_scanned;
 static int            g_last_error;
 static uint32_t       g_next_gen;
 
-/* A place a path leads to: the /mnt directory itself, or a node. */
+ 
 typedef struct {
-    extfs_volume_t *v;      /* NULL for /mnt */
+    extfs_volume_t *v;       
     extfs_node_t    node;
 } extfs_loc_t;
 
-/* ---- small string helpers ---- */
+ 
 
 static void str_add(char *out, size_t cap, size_t *pos, const char *s)
 {
@@ -82,7 +82,7 @@ static uint64_t rd64(const uint8_t *p)
     return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32;
 }
 
-/* ---- inode helpers ---- */
+ 
 
 static uint16_t node_links(const extfs_node_t *node)
 {
@@ -94,8 +94,8 @@ static void node_set_links(extfs_node_t *node, uint32_t n)
     EXTFS_I(node)->i_links_count = (uint16_t)n;
 }
 
-/* A directory gained a subdirectory. With dir_nlink a count past the
- * limit becomes 1, "too many to count", as Linux keeps it. */
+ 
+
 static int dir_link_inc(extfs_volume_t *v, extfs_node_t *dir)
 {
     uint32_t n = node_links(dir);
@@ -136,8 +136,8 @@ static extfs_open_t *open_find(uint8_t vol, uint32_t ino)
     return NULL;
 }
 
-/* Free an inode with no names left: its blocks, its xattr block, then the
- * inode itself. */
+ 
+
 static int inode_delete(extfs_volume_t *v, extfs_node_t *node)
 {
     bool dir = extfs_node_is_dir(node);
@@ -163,7 +163,7 @@ static int inode_delete(extfs_volume_t *v, extfs_node_t *node)
     return rc != EXTFS_OK ? rc : wrc;
 }
 
-/* The on-disk orphan list: s_last_orphan, chained through i_dtime. */
+ 
 static void orphan_add(extfs_volume_t *v, extfs_node_t *node)
 {
     EXTFS_I(node)->i_dtime = v->sb.s_last_orphan;
@@ -195,8 +195,8 @@ static int orphan_remove(extfs_volume_t *v, uint32_t ino, uint32_t next)
     return EXTFS_OK;
 }
 
-/* What a crash left on the orphan list: unlinked inodes still open then
- * (freed now) and truncations in progress (finished now). */
+ 
+
 static void volume_orphans(extfs_volume_t *v)
 {
     uint32_t ino = v->sb.s_last_orphan;
@@ -229,7 +229,7 @@ static void volume_orphans(extfs_volume_t *v)
     extfs_logf("%s: %u orphan inode(s) cleaned up", v->name, done);
 }
 
-/* ---- finding volumes ---- */
+ 
 
 static bool volume_name_taken(const char *name)
 {
@@ -323,7 +323,7 @@ static void scan_mbr_logical(uint32_t disk, uint8_t *buf, uint64_t base, uint32_
         uint64_t next = base + rd32(e1 + 8);
         if (e0[4] != 0u && count != 0u && (start + count) * scale <= sectors) {
             volume_try(disk, start * scale, count * scale, writable, part);
-            /* volume_try reads through `buf`'s disk but not into it */
+             
         }
         ++part;
         if (!(next_type == 0x05u || next_type == 0x0Fu || next_type == 0x85u) ||
@@ -355,7 +355,7 @@ static bool scan_gpt(uint32_t disk, uint8_t *buf, uint32_t scale, uint64_t secto
         uint64_t byte = (uint64_t)i * esize;
         uint64_t lba = entries_lba * scale + byte / 512u;
         uint32_t off = (uint32_t)(byte % 512u);
-        /* An entry may straddle two sectors: read it 512 bytes at a time. */
+         
         bool ok = true;
         for (uint32_t got = 0; got < esize && ok;) {
             ok = extfs_plat_disk_read(disk, lba, buf, 1u);
@@ -456,10 +456,10 @@ static void ensure_scanned(void)
                EXTFS_MOUNT_PREFIX);
 }
 
-/* ---- paths ---- */
+ 
 
-/* -1: not under the mount prefix; 0: the prefix itself; 1: *rest is what
- * follows it (no leading slashes). */
+ 
+
 static int path_split_prefix(const char *path, const char **rest)
 {
     static const char prefix[] = EXTFS_MOUNT_PREFIX;
@@ -521,7 +521,7 @@ static int walk(extfs_volume_t *v, const char *p, extfs_node_t *node)
     return rc;
 }
 
-/* EXTFS_EXDEV: the path is not on any volume of this driver. */
+ 
 static int lookup(const char *path, extfs_loc_t *loc)
 {
     const char *rest;
@@ -549,7 +549,7 @@ static int lookup(const char *path, extfs_loc_t *loc)
     return EXTFS_EXDEV;
 }
 
-/* The directory a new name goes in and the name. */
+ 
 static int lookup_parent(const char *path, extfs_loc_t *parent, char *name,
                          uint32_t *name_len)
 {
@@ -586,7 +586,7 @@ static int lookup_parent(const char *path, extfs_loc_t *parent, char *name,
     *name_len = (uint32_t)nlen;
     int rc = lookup(dir, parent);
     if (rc == EXTFS_OK && parent->v == NULL) {
-        return EXTFS_EXDEV;   /* a name directly in /mnt: not a volume's */
+        return EXTFS_EXDEV;    
     }
     if (rc == EXTFS_OK && !extfs_node_is_dir(&parent->node)) {
         return EXTFS_ENOTDIR;
@@ -594,7 +594,7 @@ static int lookup_parent(const char *path, extfs_loc_t *parent, char *name,
     return rc;
 }
 
-/* The node an open handle stands for, if it still exists. */
+ 
 static int handle_node(void *handle, extfs_volume_t **vout, extfs_node_t *node)
 {
     extfs_handle_t *h = (extfs_handle_t *)handle;
@@ -615,7 +615,7 @@ static int handle_node(void *handle, extfs_volume_t **vout, extfs_node_t *node)
     return EXTFS_OK;
 }
 
-/* ---- file data ---- */
+ 
 
 static int file_read(extfs_volume_t *v, extfs_node_t *node, uint64_t off, uint8_t *buf,
                      uint64_t len)
@@ -669,8 +669,8 @@ static int file_read(extfs_volume_t *v, extfs_node_t *node, uint64_t off, uint8_
     return rc;
 }
 
-/* Zero [from, to) inside the block that holds `from` (a file's old tail
- * after EOF, which may hold stale bytes from before a truncate). */
+ 
+
 static int zero_tail(extfs_volume_t *v, extfs_node_t *node, uint64_t from, uint64_t to)
 {
     const uint32_t bs = v->block_size;
@@ -759,7 +759,7 @@ static int file_write(extfs_volume_t *v, extfs_node_t *node, uint64_t off,
         }
     }
     extfs_plat_free(tmp);
-    /* Whatever was written (and allocated) is recorded, even on an error. */
+     
     if (pos > size) {
         extfs_node_set_size(v, node, pos);
     }
@@ -796,7 +796,7 @@ static int file_truncate(extfs_volume_t *v, extfs_node_t *node, uint64_t new_siz
     return rc != EXTFS_OK ? rc : (wrc != EXTFS_OK ? wrc : frc);
 }
 
-/* ---- creating ---- */
+ 
 
 static uint32_t new_generation(void)
 {
@@ -808,8 +808,8 @@ static uint32_t new_generation(void)
     return g_next_gen;
 }
 
-/* Make `path` a new node of type/permissions `mode`. *out holds it on
- * success. A symlink's target is `target`. */
+ 
+
 static int node_create(const char *path, uint16_t mode, const char *target,
                        extfs_volume_t **vout, extfs_node_t *out)
 {
@@ -916,7 +916,7 @@ static int node_create(const char *path, uint16_t mode, const char *target,
         rc = dir_link_inc(v, dir);
     }
     if (rc != EXTFS_OK) {
-        /* Undo: the node never got a name. */
+         
         if (extfs_inode_write_new(v, node) == EXTFS_OK) {
             (void)inode_delete(v, node);
         }
@@ -931,10 +931,10 @@ static int node_create(const char *path, uint16_t mode, const char *target,
     return rc != EXTFS_OK ? rc : frc;
 }
 
-/* ---- removing ---- */
+ 
 
-/* `node` lost a name: delete it when that was its last, unless it is
- * open, then it waits on the orphan list for the last close. */
+ 
+
 static int drop_link(extfs_volume_t *v, extfs_node_t *node)
 {
     if (extfs_node_is_dir(node)) {
@@ -1014,7 +1014,7 @@ static int do_unlink(const char *path)
     return rc != EXTFS_OK ? rc : frc;
 }
 
-/* Is `ancestor` the directory `dir` or one above it? */
+ 
 static int dir_is_under(extfs_volume_t *v, const extfs_node_t *dir, uint32_t ancestor,
                         bool *under)
 {
@@ -1073,7 +1073,7 @@ static int do_rename(const char *old_path, const char *new_path)
     if (np.v != v) {
         return EXTFS_EXDEV;
     }
-    /* One directory renamed within itself: one copy of its inode. */
+     
     extfs_node_t *odir = &op.node;
     extfs_node_t *ndir = np.node.ino == op.node.ino ? &op.node : &np.node;
     extfs_node_t child;
@@ -1103,7 +1103,7 @@ static int do_rename(const char *old_path, const char *new_path)
     rc = extfs_dir_lookup(v, ndir, nname, nlen, &vino, &vtype);
     if (rc == EXTFS_OK) {
         if (vino == ino) {
-            return EXTFS_OK;   /* two names of one file: nothing to do */
+            return EXTFS_OK;    
         }
         rc = extfs_inode_read(v, vino, &victim);
         if (rc != EXTFS_OK) {
@@ -1180,7 +1180,7 @@ static int do_rename(const char *old_path, const char *new_path)
     return rc;
 }
 
-/* ---- operations ---- */
+ 
 
 static bool op_done(int rc)
 {
@@ -1198,7 +1198,7 @@ int extfs_op_last_error(void)
 
 bool extfs_op_init(void)
 {
-    return true;   /* the disks are scanned on first use of /mnt */
+    return true;    
 }
 
 static void handle_fill(extfs_handle_t *h, const extfs_volume_t *v, const extfs_node_t *node)
@@ -1226,8 +1226,8 @@ bool extfs_op_find_file(const char *path, void *handle, uint64_t *out_id,
     }
     if (rc == EXTFS_OK) {
         handle_fill((extfs_handle_t *)handle, loc.v, &loc.node);
-        /* st_ino: unique across volumes and other filesystems, and a
-         * reused inode number is another file. */
+         
+
         *out_id = (EXTFS_ID_TAG << 56) | ((uint64_t)loc.v->id << 48) |
                   ((uint64_t)(EXTFS_I(&loc.node)->i_generation & 0xFFFFu) << 32) |
                   loc.node.ino;
@@ -1391,7 +1391,7 @@ bool extfs_op_creat(const char *path)
     extfs_loc_t loc;
     int rc = lookup(path, &loc);
     if (rc == EXTFS_OK) {
-        /* creat() over an existing file empties it. */
+         
         if (loc.v == NULL || !extfs_node_is_reg(&loc.node)) {
             rc = EXTFS_EISDIR;
         } else if (extfs_node_size(loc.v, &loc.node) != 0u) {
@@ -1550,7 +1550,7 @@ bool extfs_op_get_times(const char *path, void *handle, vfs_times_t *out)
         rc = lookup(path, &loc);
     }
     if (rc == EXTFS_OK && loc.v == NULL) {
-        rc = EXTFS_EINVAL;   /* /mnt itself keeps no times */
+        rc = EXTFS_EINVAL;    
     }
     if (rc == EXTFS_OK) {
         extfs_volume_t *v = loc.v;
@@ -1599,7 +1599,7 @@ bool extfs_op_set_times(const char *path, void *handle, const vfs_timespec_t *at
     return op_done(rc);
 }
 
-/* ---- directories ---- */
+ 
 
 int32_t extfs_op_opendir(const char *path)
 {
@@ -1726,7 +1726,7 @@ bool extfs_op_get_space(const char *path, void *handle,
     int rc = handle != NULL ? handle_node(handle, &loc.v, &loc.node)
                             : lookup(path, &loc);
     if (rc == EXTFS_OK && loc.v == NULL) {
-        rc = EXTFS_EROFS;       /* the directory the volumes are listed in */
+        rc = EXTFS_EROFS;        
     }
     if (rc == EXTFS_OK) {
         *total_bytes = loc.v->blocks_count * loc.v->block_size;

@@ -6,7 +6,7 @@
 
 #include "ELF_Loader.h"
 #include "mmu/Paging_Main.h"
-#include "Core/process/ProcessManager.h" /* USER_CODE_BASE / USER_CODE_LIMIT */
+#include "Core/process/ProcessManager.h"  
 #include "Core/memory/FileMap.h"
 #include "Core/syscall/Syscall_File.h"
 
@@ -128,9 +128,9 @@ typedef struct {
     uint64_t p_align;
 } Elf64_Phdr;
 
-/* ELFCLASS32 headers (Linux i386 programs on the x86_64 kernel). They are
- * widened to the Elf64 forms as soon as they are read, so everything past
- * the header parsing handles one shape. */
+ 
+
+
 typedef struct {
     unsigned char e_ident[16];
     uint16_t e_type;
@@ -1110,10 +1110,10 @@ static bool apply_relocations(const uint8_t     *image,
     return true;
 }
 
-/* An ELFCLASS32 header, widened in place of the Elf64 one. Only Linux i386
- * images are accepted, and only on the x86_64 kernel (32-bit compatibility
- * mode); the program header entries are still 32 bytes each, which
- * e_phentsize keeps saying (AT_PHENT must report the real size). */
+ 
+
+
+
 static bool elf_ehdr32_to_64(const uint8_t *raw, uint64_t file_size,
                              Elf64_Ehdr *out)
 {
@@ -1167,16 +1167,16 @@ static void elf_phdr32_to_64(const Elf32_Phdr *in, Elf64_Phdr *out)
     out->p_align = in->p_align;
 }
 
-/* Window at the very top of the user code region reserved for the dynamic
- * linker (PT_INTERP) when the main image is a PIE. The main executable is
- * loaded at USER_CODE_BASE and must stay below this. */
-#define ELF_INTERP_BIAS_RESERVE 0x08000000ULL /* 128 MiB */
+ 
 
-/* Chromium's main image is large enough that reading every PT_LOAD before
- * its first instruction dominates startup.  Keep demand paging limited to
- * large Linux images: native ImplusOS ELFs and small foreign helpers retain
- * the old eager path, while the fallback below keeps this an optimization,
- * not a new loader requirement. */
+
+#define ELF_INTERP_BIAS_RESERVE 0x08000000ULL  
+
+ 
+
+
+
+
 #define ELF_DEMAND_PAGE_MIN_BYTES (16ULL * 1024ULL * 1024ULL)
 
 static bool elf_load_image_biased(uint64_t target_cr3,
@@ -1241,8 +1241,8 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         goto fail;
     }
 
-    /* ELFCLASS32 is a Linux i386 program: x86_64 kernel only, and only when
-     * the boot reserved its address window (see USER32_WINDOW_*). */
+     
+
     Elf64_Ehdr ehdr;
     const bool elf32 = ehdr_raw[EI_CLASS] == ELFCLASS32;
     if (elf32) {
@@ -1306,9 +1306,9 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         }
     }
 
-    /* Native ImplusOS images are linked at USER_CODE_BASE; a SYSV-ABI image
-     * whose entry lies below it is a Linux one. (A small PIE can have its
-     * entry inside the first page, so any non-zero entry counts.) */
+     
+
+
     bool linux_image = elf32 ||
         (ehdr.e_ident[EI_OSABI] == ELFOSABI_LINUX) ||
         (ehdr.e_ident[EI_OSABI] == 0 &&
@@ -1323,16 +1323,16 @@ static bool elf_load_image_biased(uint64_t target_cr3,
 #endif
     }
 
-    /* A 32-bit image is confined to its window, the interpreter to the
-     * interpreter's slot in it, whatever the caller's policy said. */
+     
+
     elf_load_policy_t eff_policy = *policy;
     if (elf32) {
         eff_policy.min_vaddr = is_interp ? USER32_INTERP_BASE : USER32_WINDOW_BASE;
         eff_policy.max_vaddr = is_interp ? USER32_INTERP_LIMIT : USER32_IMAGE_LIMIT;
         if (!is_interp) {
-            /* Give this address space the window: drop the kernel's identity
-             * entries there so the program's pages (and its demand-zero
-             * faults) are its own. */
+             
+
+
             if (paging_prepare_compat32_window(target_cr3) < 0) {
                 ELF_SET_ERROR("could not prepare the i386 address window");
                 goto fail;
@@ -1344,10 +1344,10 @@ static bool elf_load_image_biased(uint64_t target_cr3,
     bool demand_page_image = !is_interp && target_pid >= 0 && linux_image &&
                              (uint64_t)file.size >= ELF_DEMAND_PAGE_MIN_BYTES;
     if (demand_page_image) {
-        /* The loader is running in the parent during spawn, so acquire the
-         * reference from a short-lived descriptor in the current process.
-         * filemap_register() keeps the mmap reference after this descriptor
-         * is closed and associates the mapping with target_pid. */
+         
+
+
+
         demand_fd = syscall_file_open(path, 0u);
         if (demand_fd < 0) {
             demand_page_image = false;
@@ -1362,14 +1362,14 @@ static bool elf_load_image_biased(uint64_t target_cr3,
     char   interp_path[64];
     interp_path[0] = '\0';
 
-    /*
-     * Load bias. ET_EXEC keeps its absolute p_vaddr (bias 0). A true PIE /
-     * dynamic linker (ET_DYN whose lowest PT_LOAD starts below the user code
-     * region, i.e. it was linked at base 0) is relocated: the main image goes
-     * at USER_CODE_BASE, the interpreter at a caller-chosen base high in the
-     * code region. An ET_DYN that is already linked into the user code region
-     * (the in-tree custom ld / test .so's) keeps its addresses, bias 0.
-     */
+     
+
+
+
+
+
+
+
     uint64_t bias = 0u;
     if (ehdr.e_type == ET_DYN) {
         uint64_t lowest_load = UINT64_MAX;
@@ -1384,7 +1384,7 @@ static bool elf_load_image_biased(uint64_t target_cr3,
                    (elf32 ? USER32_PIE_BIAS : USER_CODE_BASE);
         }
     }
-    uint64_t max_seg_end = 0u; /* highest biased vaddr+memsz seen (for interp fit check) */
+    uint64_t max_seg_end = 0u;  
 
     for (uint16_t i = 0; i < ehdr.e_phnum; ++i) {
         Elf64_Phdr *ph = &phdrs[i];
@@ -1418,10 +1418,10 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         uint64_t seg_vaddr = bias + ph->p_vaddr;
 
 #if defined(PLATFORM_ARM64)
-        /* Below the user windows the arm64 TTBR0 tables are the kernel's
-         * own, shared by every process (Arch/arm64/mmu/Paging_Main.c): a
-         * fixed-address (ET_EXEC) program linked there cannot be given
-         * private pages. PIE and the dynamic linker are relocated above. */
+         
+
+
+
         if (seg_vaddr < USER_CODE_BASE) {
             ELF_SET_ERROR("segment below 0x4000000000 (arm64 runs Linux PIE "
                           "images only; relink with -pie or -static-pie)");
@@ -1488,11 +1488,11 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         bool executable = ((ph->p_flags & PF_X) != 0);
 
         if (segment_demand_paged) {
-            /* Full file-backed pages are now supplied by FileMap on first
-             * fault. The first partial file page, final partial file page and
-             * the BSS tail stay eager so the ELF rule that bytes after
-             * p_filesz are zero is preserved exactly. The first page may
-             * overlap the preceding PT_LOAD, so never replace it wholesale. */
+             
+
+
+
+
             uint64_t seg_page = align_down_u64(seg_vaddr, ELF_PAGE_SIZE);
             uint64_t eager_start = align_up_u64(seg_vaddr, ELF_PAGE_SIZE);
             if (eager_start > seg_page &&
@@ -1595,11 +1595,11 @@ static bool elf_load_image_biased(uint64_t target_cr3,
                 goto fail;
             }
 
-            /*
-             * Stream the segment's file data through a small fixed staging
-             * buffer instead of malloc()'ing the whole p_filesz. Large
-             * binaries would otherwise instantly OOM the kernel heap.
-             */
+             
+
+
+
+
             if (ph->p_filesz > 0) {
             enum { ELF_SEG_CHUNK = 256u * 1024u };
             uint8_t *staging = (uint8_t *)malloc(ELF_SEG_CHUNK);
@@ -1709,10 +1709,10 @@ static bool elf_load_image_biased(uint64_t target_cr3,
     image_out->image_end   = max_seg_end;
 
     if (interp_path[0] != '\0' && !is_interp) {
-        /* Load the dynamic linker high in the code region, clear of the main
-         * image, and hand its (biased) entry back as the process entry. A
-         * 32-bit one goes to its own slot of the i386 window (the policy of
-         * the nested load is recomputed from its ELF class). */
+         
+
+
+
         uint64_t interp_bias = elf32 ? USER32_INTERP_BASE :
             ((policy->max_vaddr - ELF_INTERP_BIAS_RESERVE) & ~0xFFFULL);
         if (max_seg_end > interp_bias) {

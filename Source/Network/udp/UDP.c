@@ -13,21 +13,21 @@
 
 #define UDP_PROTOCOL_NUMBER 17u
 #define UDP_HEADER_BYTES 8u
-/* Every user binding below also takes one of these. */
+ 
 #define UDP_MAX_BINDINGS 320u
 #define UDP_MAX_PAYLOAD 1472u
 
-/* A QUIC connection (Chromium uses HTTP/3 wherever the server offers it --
- * every Google property) is one UDP socket per connection, and a server
- * sends in bursts of tens of datagrams. Eight queued datagrams dropped most
- * of each burst; QUIC's loss recovery then shrank its window to nothing and
- * downloads stalled. A queue is allocated when its slot is bound and freed
- * when it is released.
- *
- * Bindings are system-wide: every DNS lookup in flight (one socket each, in
- * Chromium's resolver and in glibc's) and every HTTP/3 connection of every
- * browser hold one, so 64 was a limit two browsers could reach together --
- * and a failed bind is a failed name lookup. */
+ 
+
+
+
+
+
+
+
+
+
+
 #define UDP_USER_MAX_BINDINGS 256u
 #define UDP_USER_QUEUE_DEPTH  128u
 
@@ -44,8 +44,8 @@ typedef struct {
     uint16_t port;
     uint32_t head;
     uint32_t count;
-    udp_user_pkt_t *queue; /* UDP_USER_QUEUE_DEPTH entries while bound */
-    uint32_t arrivals;     /* datagrams queued so far: udp_user_rx_seq() */
+    udp_user_pkt_t *queue;  
+    uint32_t arrivals;      
 } udp_user_binding_t;
 
 static spinlock_t g_udp_user_lock = {0};
@@ -180,8 +180,8 @@ static void udp_on_ipv4(uint32_t src_ipv4_addr,
         handler(src_ipv4_addr, src_port, dst_ipv4_addr, dst_port, udp_payload, udp_payload_len);
     }
 
-    /* A segment landed: whatever is parked in poll()/select() on this
-     * socket should see it now rather than at the end of its slice. */
+     
+
     poll_wait_notify();
 }
 
@@ -387,8 +387,8 @@ int32_t udp_user_bind(int32_t owner_pid, uint16_t port)
         return -1;
     }
 
-    /* Allocated before taking the lock (the heap may not be used with it
-     * held); handed to a slot that has none yet, freed otherwise. */
+     
+
     udp_user_pkt_t *fresh = (udp_user_pkt_t *)malloc(
         sizeof(udp_user_pkt_t) * UDP_USER_QUEUE_DEPTH);
 
@@ -583,8 +583,8 @@ uint32_t udp_user_rx_seq(int32_t owner_pid, uint16_t port)
 
 void udp_user_release_all(int32_t owner_pid)
 {
-    /* One binding at a time: its queue is freed and its port unbound with
-     * the lock dropped (no per-binding arrays on the stack). */
+     
+
     for (;;) {
         udp_user_pkt_t *queue = NULL;
         uint16_t port = 0u;

@@ -1,53 +1,53 @@
-/*
- * IG9_Regs.h - register offsets, bit fields and command encodings for the
- * Intel Gen9 / Gen9.5 (Skylake, Kaby Lake, Coffee Lake, Whiskey Lake,
- * Comet Lake, Broxton/Apollo Lake, Gemini Lake) integrated GPU.
- *
- * Every value here is cross-checked against the Linux i915 driver
- * (i915_reg.h, intel_engine_regs.h, intel_lrc_reg.h, intel_gpu_commands.h,
- * intel_uncore.c, intel_reset.c) and the Gen9 PRM. Nothing in this header
- * has side effects; it is shared with the host-side simulator test
- * (Tools/IntelGen9Sim), which decodes commands with the same constants.
- */
+ 
+
+
+
+
+
+
+
+
+
+
 #pragma once
 
 #include <stdint.h>
 
-/* ------------------------------------------------------------------ *
- * Masked registers: bits [31:16] select which of bits [15:0] change.
- * ------------------------------------------------------------------ */
+ 
+
+
 #define IG9_MASKED_ENABLE(bits)          ((uint32_t)(((bits) << 16) | (bits)))
 #define IG9_MASKED_DISABLE(bits)         ((uint32_t)((bits) << 16))
 #define IG9_MASKED_FIELD(mask, value)    ((uint32_t)(((mask) << 16) | (value)))
 
-/* ------------------------------------------------------------------ *
- * PCI
- * ------------------------------------------------------------------ */
+ 
+
+
 #define IG9_PCI_VENDOR_INTEL             0x8086u
 #define IG9_PCI_CLASS_DISPLAY            0x03u
 #define IG9_PCI_CLASS_BRIDGE             0x06u
 #define IG9_PCI_SUBCLASS_HOST            0x00u
-#define IG9_PCI_BAR_GTTMMADR             0u      /* 64-bit BAR0: MMIO + GGTT    */
-#define IG9_PCI_BAR_GMADR                2u      /* 64-bit BAR2: CPU aperture   */
-/* SNB_GMCH_CTRL (a.k.a. GGC). i915 reads it from the GPU function itself;
- * the host bridge (00:00.0) carries the same value at the same offset. */
+#define IG9_PCI_BAR_GTTMMADR             0u       
+#define IG9_PCI_BAR_GMADR                2u       
+ 
+
 #define IG9_PCI_GMCH_CTRL                0x50u
-#define IG9_GMCH_GGMS_SHIFT              6u      /* BDW_GMCH_GGMS_SHIFT */
+#define IG9_GMCH_GGMS_SHIFT              6u       
 #define IG9_GMCH_GGMS_MASK               0x3u
 
-/* ------------------------------------------------------------------ *
- * Forcewake (Gen9: intel_uncore.c fw_domain_init for GRAPHICS_VER 9)
- * ------------------------------------------------------------------ */
-#define IG9_FORCEWAKE_GT                 0xA188u   /* FORCEWAKE_GT_GEN9       */
-#define IG9_FORCEWAKE_ACK_GT             0x130044u /* FORCEWAKE_ACK_GT_GEN9   */
-#define IG9_FORCEWAKE_RENDER             0xA278u   /* FORCEWAKE_RENDER_GEN9   */
-#define IG9_FORCEWAKE_ACK_RENDER         0x0D84u   /* FORCEWAKE_ACK_RENDER_GEN9 */
+ 
+
+
+#define IG9_FORCEWAKE_GT                 0xA188u    
+#define IG9_FORCEWAKE_ACK_GT             0x130044u  
+#define IG9_FORCEWAKE_RENDER             0xA278u    
+#define IG9_FORCEWAKE_ACK_RENDER         0x0D84u    
 #define IG9_FORCEWAKE_KERNEL             (1u << 0)
 #define IG9_FORCEWAKE_KERNEL_FALLBACK    (1u << 15)
 
-/* ------------------------------------------------------------------ *
- * Reset (intel_reset.c gen8_engine_reset_prepare / gen6_hw_domain_reset)
- * ------------------------------------------------------------------ */
+ 
+
+
 #define IG9_GEN6_GDRST                   0x941Cu
 #define IG9_GDRST_FULL                   (1u << 0)
 #define IG9_GDRST_RENDER                 (1u << 1)
@@ -56,19 +56,19 @@
 #define IG9_RESET_CTL_REQUEST_RESET      (1u << 0)
 #define IG9_RESET_CTL_READY_TO_RESET     (1u << 1)
 
-/* GGTT invalidate (gen8_ggtt_invalidate -> GFX_FLSH_CNTL_GEN6). */
+ 
 #define IG9_GFX_FLSH_CNTL_GEN6           0x101008u
 #define IG9_GFX_FLSH_CNTL_EN             (1u << 0)
 
-/* Fence (detiling) registers: 32 on Gen9, 64-bit each. */
+ 
 #define IG9_FENCE_REG_GEN6_LO(i)         (0x100000u + (uint32_t)(i) * 8u)
 #define IG9_FENCE_REG_GEN6_HI(i)         (0x100004u + (uint32_t)(i) * 8u)
 #define IG9_FENCE_COUNT                  32u
 #define IG9_FENCE_VALID                  (1u << 0)
 
-/* ------------------------------------------------------------------ *
- * Blitter engine (BCS) registers, relative to the engine base.
- * ------------------------------------------------------------------ */
+ 
+
+
 #define IG9_BCS_BASE                     0x22000u
 #define IG9_RING_TAIL(b)                 ((b) + 0x030u)
 #define IG9_RING_HEAD(b)                 ((b) + 0x034u)
@@ -95,7 +95,7 @@
 #define IG9_RING_CONTEXT_CONTROL(b)      ((b) + 0x244u)
 #define IG9_RING_PDP_LDW(b, n)           ((b) + 0x270u + (uint32_t)(n) * 8u)
 #define IG9_RING_PDP_UDW(b, n)           ((b) + 0x274u + (uint32_t)(n) * 8u)
-#define IG9_RING_MODE(b)                 ((b) + 0x29Cu)   /* RING_MODE_GEN7 */
+#define IG9_RING_MODE(b)                 ((b) + 0x29Cu)    
 #define IG9_RING_CSB_BUF_LO(b, i)        ((b) + 0x370u + (uint32_t)(i) * 8u)
 #define IG9_RING_CSB_BUF_HI(b, i)        ((b) + 0x374u + (uint32_t)(i) * 8u)
 #define IG9_RING_CSB_PTR(b)              ((b) + 0x3A0u)
@@ -113,7 +113,7 @@
 #define IG9_GFX_REPLAY_MODE              (1u << 11)
 #define IG9_GFX_RUN_LIST_ENABLE          (1u << 15)
 
-/* Context status buffer (Gen8-Gen10: 6 entries, 3-bit pointers). */
+ 
 #define IG9_CSB_ENTRIES                  6u
 #define IG9_CSB_PTR_MASK                 0x7u
 #define IG9_CSB_WRITE_PTR(v)             ((v) & IG9_CSB_PTR_MASK)
@@ -125,7 +125,7 @@
 #define IG9_CSB_STATUS_COMPLETE          (1u << 4)
 #define IG9_CSB_STATUS_LITE_RESTORE      (1u << 15)
 
-/* Context descriptor (intel_lrc.c default_desc_template, Gen9). */
+ 
 #define IG9_CTX_VALID                    (1ull << 0)
 #define IG9_CTX_FORCE_PD_RESTORE         (1ull << 1)
 #define IG9_CTX_FORCE_RESTORE            (1ull << 2)
@@ -134,14 +134,14 @@
 #define IG9_CTX_PRIVILEGE                (1ull << 8)
 #define IG9_CTX_ID_SHIFT                 32u
 
-/* CONTEXT_CONTROL bits (masked). */
+ 
 #define IG9_CTX_CTRL_RESTORE_INHIBIT     (1u << 0)
 #define IG9_CTX_CTRL_SAVE_INHIBIT        (1u << 2)
 #define IG9_CTX_CTRL_INHIBIT_SYN_SWITCH  (1u << 3)
 
-/* Logical ring context image, dword offsets inside the register-state page
- * (intel_lrc_reg.h, Gen8/Gen9 non-render engines). Each CTX_* names the
- * register-offset dword; the value lives at CTX_* + 1. */
+ 
+
+
 #define IG9_CTX_LRI_HEADER_0             0x01u
 #define IG9_CTX_CONTEXT_CONTROL          0x02u
 #define IG9_CTX_RING_HEAD                0x04u
@@ -165,28 +165,28 @@
 #define IG9_CTX_PDP0_UDW                 0x30u
 #define IG9_CTX_PDP0_LDW                 0x32u
 #define IG9_CTX_END                      0x34u
-/* Context object layout: page 0 is the per-process HW status page, the
- * register state starts on page 1 (LRC_STATE_PN). Gen9 non-render engines
- * need 2 state pages (GEN8_LR_CONTEXT_OTHER_SIZE); 2 spare pages follow. */
+ 
+
+
 #define IG9_CTX_STATE_PAGE               1u
 #define IG9_CTX_OBJECT_PAGES             5u
 
-/* Gen8 PPGTT entries (legacy 32-bit, 4 PDPs). */
+ 
 #define IG9_PPGTT_PRESENT                (1ull << 0)
 #define IG9_PPGTT_RW                     (1ull << 1)
 
-/* ------------------------------------------------------------------ *
- * GGTT (Gen8+): 8-byte PTEs at BAR0 + (BAR0 size / 2).
- * gen8_ggtt_pte_encode(): addr | _PAGE_PRESENT.
- * ------------------------------------------------------------------ */
+ 
+
+
+
 #define IG9_GGTT_PTE_PRESENT             (1ull << 0)
-#define IG9_GGTT_PTE_ADDR_MASK           0x0000007FFFFFF000ull  /* bits 38:12 */
+#define IG9_GGTT_PTE_ADDR_MASK           0x0000007FFFFFF000ull   
 #define IG9_GGTT_PTE_BYTES               8u
 #define IG9_PAGE_BYTES                   4096u
 
-/* ------------------------------------------------------------------ *
- * Display engine (Skylake+ "universal planes"). Pipe stride 0x1000.
- * ------------------------------------------------------------------ */
+ 
+
+
 #define IG9_PIPE_COUNT                   3u
 #define IG9_PIPE_STRIDE                  0x1000u
 #define IG9_PIPEDSL(p)                   (0x70000u + (uint32_t)(p) * IG9_PIPE_STRIDE)
@@ -195,7 +195,7 @@
 #define IG9_PIPE_FRMCOUNT(p)             (0x70040u + (uint32_t)(p) * IG9_PIPE_STRIDE)
 #define IG9_PIPESRC(p)                   (0x6001Cu + (uint32_t)(p) * IG9_PIPE_STRIDE)
 
-/* Universal planes: plane n (1-based) of pipe p at 0x70180 + (n-1)*0x100. */
+ 
 #define IG9_PLANE_MAX                    4u
 #define IG9_PLANE_REG(p, n, off)         (0x70180u + (uint32_t)(p) * IG9_PIPE_STRIDE + \
                                           ((uint32_t)(n) - 1u) * 0x100u + (off))
@@ -213,7 +213,7 @@
 #define IG9_PLANE_CTL_TILED_X            (0x1u << 10)
 #define IG9_PLANE_SURF_ADDR_MASK         0xFFFFF000u
 
-/* DDI transcoders. */
+ 
 #define IG9_TRANS_DDI_FUNC_CTL(t)        (0x60400u + (uint32_t)(t) * 0x1000u)
 #define IG9_TRANS_DDI_FUNC_CTL_EDP       0x6F400u
 #define IG9_TRANS_DDI_ENABLE             (1u << 31)
@@ -228,27 +228,27 @@
 #define IG9_TRANS_DDI_EDP_INPUT_SHIFT    12u
 #define IG9_TRANS_DDI_EDP_INPUT_MASK     0x7u
 
-/* ------------------------------------------------------------------ *
- * Command encodings (intel_gpu_commands.h)
- * ------------------------------------------------------------------ */
+ 
+
+
 #define IG9_MI_INSTR(op, flags)          (((uint32_t)(op) << 23) | (uint32_t)(flags))
 #define IG9_MI_NOOP                      IG9_MI_INSTR(0x00u, 0u)
 #define IG9_MI_USER_INTERRUPT            IG9_MI_INSTR(0x02u, 0u)
 #define IG9_MI_BATCH_BUFFER_END          IG9_MI_INSTR(0x0Au, 0u)
-#define IG9_MI_STORE_DWORD_IMM_GEN4      IG9_MI_INSTR(0x20u, 2u)   /* 4 dwords */
+#define IG9_MI_STORE_DWORD_IMM_GEN4      IG9_MI_INSTR(0x20u, 2u)    
 #define IG9_MI_USE_GGTT                  (1u << 22)
 #define IG9_MI_FLUSH_DW                  IG9_MI_INSTR(0x26u, 1u)
 #define IG9_MI_FLUSH_DW_OP_STOREDW       (1u << 14)
-#define IG9_MI_FLUSH_DW_USE_GTT          (1u << 2)                 /* in address dword */
-#define IG9_MI_BATCH_BUFFER_START_GEN8   IG9_MI_INSTR(0x31u, 1u)   /* 3 dwords */
-#define IG9_MI_BATCH_PPGTT               (1u << 8)                 /* clear = GGTT batch */
+#define IG9_MI_FLUSH_DW_USE_GTT          (1u << 2)                  
+#define IG9_MI_BATCH_BUFFER_START_GEN8   IG9_MI_INSTR(0x31u, 1u)    
+#define IG9_MI_BATCH_PPGTT               (1u << 8)                  
 #define IG9_MI_LOAD_REGISTER_IMM(n)      IG9_MI_INSTR(0x22u, 2u * (n) - 1u)
 #define IG9_MI_LRI_FORCE_POSTED          (1u << 12)
 #define IG9_MI_OPCODE(dw)                (((dw) >> 23) & 0x3Fu)
 
-/* 2D blitter. On Gen8+ every surface address is 64-bit, which makes
- * XY_COLOR_BLT 7 dwords and XY_SRC_COPY_BLT 10 dwords (Mesa intel_blit.c,
- * xf86-video-intel sna: "gen >= 0100 ? 10 : 8"). */
+ 
+
+
 #define IG9_BLT_CLIENT                   (2u << 29)
 #define IG9_XY_COLOR_BLT_CMD             (IG9_BLT_CLIENT | (0x50u << 22))
 #define IG9_XY_SRC_COPY_BLT_CMD          (IG9_BLT_CLIENT | (0x53u << 22))

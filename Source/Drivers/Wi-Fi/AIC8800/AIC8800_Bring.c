@@ -1,48 +1,48 @@
 #include "AIC8800.h"
 
-/*
- * AIC8800_Bring.c -- the fdrv stage: station bring-up, scanning, connect.
- *
- * Once the loader stage has run the firmware, the chip comes back as
- * a69c:8d81 (or a branded id, see AIC8800.c) speaking the full TASK_MM/
- * ME/SCANU/SM message set. probe() has already classified it and the
- * Wi-Fi entry points call aic_bring_step() until `ready` is set; then the
- * steady state takes over. The ladder is the vendor's, in its order --
- * rwnx_cfg80211_init() followed by rwnx_open() for the first interface:
- *
- *   (reboot)     a unit this boot did not load firmware into is sent back
- *                to its ROM first (aic_load_fw's rwnx_send_reboot()), so
- *                every session starts from firmware this driver configured
- *   MM_SET_STACK_START   start the firmware's UMAC stack; says whether the
- *                        unit has a 5 GHz radio
- *   rf init      MM_SET_TXPWR_IDX_LVL (the vendor's default v3 table) and
- *                MM_SET_RF_CALIB with the D80 calibration values
- *   MM_GET_MAC_ADDR      read the efuse MAC (logged; see AIC8800.c)
- *   MM_RESET, MM_VERSION
- *   ME_CONFIG    the station's capabilities (HT), TX lifetime, power save
- *   ME_CHAN_CONFIG       the channel list the firmware may scan and use --
- *                        without it the UMAC has no channels at all
- *   MM_START     start the LMAC
- *   MM_SET_COEX  Wi-Fi/BT coexistence defaults (vendor CONFIG_COEX)
- *   MM_ADD_IF    add the station interface -> vif index
- *
- *   scan         SCANU_START over every channel; SCANU_RESULT_IND per BSS,
- *                SCANU_START_CFM when the sweep is over
- *   connect      SM_CONNECT_REQ; SM_CONNECT_IND reports the association.
- *                For WPA2 the controlled port stays closed (CONTROL_PORT_HOST)
- *                until AIC8800_Wpa.c has installed the keys and this file
- *                has sent ME_SET_CONTROL_PORT_REQ -- exactly what cfg80211's
- *                "authorized" station flag does in the vendor driver.
- *
- * Every message follows the layouts in AIC8800_Protocol.h, which were
- * checked against the vendor's lmac_msg.h compiled on the host.
- */
+ 
 
-/* ---- constants ---- */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 
 
 #define AIC_TXPWR_LVL_V3_ENABLE     1u
 
-/* MM_SET_RF_CALIB, D81 values (rwnx_send_rf_calib_req()). */
+ 
 #define AIC_RF_CAL_CFG_24G          0x00000F8Fu
 #define AIC_RF_CAL_CFG_5G           0x00000F0Fu
 #define AIC_RF_CAL_PARAM_ALPHA      0x0C34C008u
@@ -51,19 +51,19 @@
 #define AIC_RF_CAL_XTAL_CAP         0u
 #define AIC_RF_CAL_XTAL_CAP_FINE    0u
 
-/* MM_SET_STACK_START for D81 in the vendor's (non-USE_5G) build. */
-#define AIC_STACK_SET_VENDOR_INFO   0x20u /* CO_BIT(5) */
+ 
+#define AIC_STACK_SET_VENDOR_INFO   0x20u  
 
-/* MM_START: the vendor sends a zeroed PHY config with these two settings
- * (mod_params uapsd_timeout / lp_clk_ppm). */
+ 
+
 #define AIC_MM_START_UAPSD_TIMEOUT  300u
 #define AIC_MM_START_LP_CLK_ACC     20u
 
-/* ME_CONFIG. HT only: the D80's single stream at 20/40 MHz with short GI,
- * LDPC and RX STBC, which is what rwnx_set_ht_capa() computes for D81
- * (nss = 1). VHT and HE are left off on purpose: a mis-encoded HE
- * capability makes an 802.11ax AP refuse the association, whereas HT is
- * understood by every AP this driver will meet. */
+ 
+
+
+
+
 #define AIC_HT_CAP_LDPC             0x0001u
 #define AIC_HT_CAP_SUP_WIDTH_20_40  0x0002u
 #define AIC_HT_CAP_SGI_20           0x0020u
@@ -73,25 +73,25 @@
 #define AIC_HT_AMPDU_DENSITY_16US   7u
 #define AIC_HT_RX_HIGHEST_1SS_40SGI 150u
 #define AIC_HT_MCS_TX_DEFINED       0x01u
-#define AIC_ME_TX_LIFETIME_MS       1000u /* RWNX_TX_LIFETIME_MS */
+#define AIC_ME_TX_LIFETIME_MS       1000u  
 #define AIC_PHY_CHNL_BW_40          1u
 
-/* Channel TX power ceiling handed to the firmware (dBm). The vendor uses
- * the regulatory maximum here; 20 dBm is the common 2.4/5 GHz EIRP limit,
- * and the per-rate table from MM_SET_TXPWR_IDX_LVL stays the real cap. */
+ 
+
+
 #define AIC_CHAN_TX_POWER_DBM       20
 
-#define AIC_MM_STA_TYPE             0u /* enum mm_sta_type: MM_STA */
-#define AIC_STA_IDX_INVALID         0xFFu /* INVALID_STA_IDX, for ap_idx */
+#define AIC_MM_STA_TYPE             0u  
+#define AIC_STA_IDX_INVALID         0xFFu  
 #define AIC_REASON_DEAUTH_LEAVING   3u
-#define AIC_UAPSD_QUEUES_VO         1u /* IEEE80211_WMM_IE_STA_QOSINFO_AC_VO */
+#define AIC_UAPSD_QUEUES_VO         1u  
 
-/* How many times the controlled port is asked to open before the link is
- * declared failed. */
+ 
+
 #define AIC_PORT_MAX_ATTEMPTS       5u
 
-/* 2.4 GHz: channels 1..14. 5 GHz: the 28 channels of the vendor's
- * rwnx_channels_5 table (UNII-1/2/2e/3 and 169..177). */
+ 
+
 static const uint16_t g_freq_24[AIC_DOMAIN_CHAN_24G_MAX] = {
     2412u, 2417u, 2422u, 2427u, 2432u, 2437u, 2442u,
     2447u, 2452u, 2457u, 2462u, 2467u, 2472u, 2484u,
@@ -103,28 +103,28 @@ static const uint16_t g_freq_5[AIC_DOMAIN_CHAN_5G_MAX] = {
     5825u, 5845u, 5865u, 5885u,
 };
 
-/* Wait for the reply to a request the firmware answers before it starts
- * the work it describes (the association itself is asynchronous: its
- * result is SM_CONNECT_IND). */
+ 
+
+
 #define AIC_CONNECT_CFM_TIMEOUT_MS  1000u
 
-/* 802.11 information elements. */
+ 
 #define AIC_IE_SSID                 0u
 #define AIC_IE_VENDOR               221u
 #define AIC_IE_RSN                  48u
 
-/* A beacon/probe response: 24-byte MAC header + 12 bytes of fixed fields
- * (timestamp, interval, capability) + IEs. */
+ 
+
 #define AIC_MGMT_HDR_LEN            24u
 #define AIC_BEACON_FIXED_LEN        12u
-#define AIC_BSSID_OFS               16u /* addr3 */
+#define AIC_BSSID_OFS               16u  
 #define AIC_CAPINFO_OFS             34u
 #define AIC_CAPINFO_PRIVACY         0x0010u
 #define AIC_IE_OFS                  (AIC_MGMT_HDR_LEN + AIC_BEACON_FIXED_LEN)
 
-/* ---- helpers ---- */
+ 
 
-/* Walk an IE blob. Returns the element (its id byte) or NULL. */
+ 
 static const uint8_t *ie_find(const uint8_t *ies, uint32_t len, uint8_t id,
                               uint32_t *out_len)
 {
@@ -148,8 +148,8 @@ static const uint8_t *ie_find(const uint8_t *ies, uint32_t len, uint8_t id,
     return NULL;
 }
 
-/* The WPA1 case: a vendor-specific element carrying the Microsoft OUI and
- * type 1. */
+ 
+
 static bool ie_has_wpa1(const uint8_t *ies, uint32_t len)
 {
     uint32_t pos = 0u;
@@ -179,7 +179,7 @@ static void chan_fill(aic_mac_chan_def_t *chan, uint16_t freq)
     chan->tx_power = (int8_t)AIC_CHAN_TX_POWER_DBM;
 }
 
-/* ---- bring-up steps ---- */
+ 
 
 static bool bring_stack_start(void)
 {
@@ -201,19 +201,19 @@ static bool bring_stack_start(void)
     return true;
 }
 
-/* TX power table + RF calibration (rwnx_ic_rf_init() ->
- * aicwf_set_rf_config_8800d80()). The per-rate adjustment and the 2x offset
- * table are only sent when a userconfig file enables them, which the
- * default D80 configuration does not. */
+ 
+
+
+
 static bool bring_rf_init(void)
 {
     aic_mm_set_txpwr_lvl_req_t txpwr;
     aic_mm_set_rf_calib_req_t calib;
     uint8_t cfm[16];
 
-    /* The vendor's built-in userconfig defaults (rwnx_platform.c's
-     * userconfig_info.txpwr_lvl_v3). 0x80 in the 5 GHz 11a entries is the
-     * vendor's "not applicable" marker for the CCK slots. */
+     
+
+
     static const aic_txpwr_lvl_conf_v3_t txpwr_defaults = {
         .enable = AIC_TXPWR_LVL_V3_ENABLE,
         .pwrlvl_11b_11ag_2g4 = { 20, 20, 20, 20, 20, 20, 20, 20,
@@ -249,9 +249,9 @@ static bool bring_rf_init(void)
                    cfm, (uint16_t)sizeof(cfm), AIC_CMD_TIMEOUT_MS);
 }
 
-/* The efuse MAC is only readable once the firmware runs, which is long
- * after the kernel cached the address this driver reported at boot; so
- * read it for the log only (see the note on the MAC in AIC8800.c). */
+ 
+
+
 static bool bring_read_mac(void)
 {
     aic_mm_get_mac_addr_req_t req;
@@ -287,7 +287,7 @@ static bool bring_mm_version(void)
                  AIC_CMD_TIMEOUT_MS)) {
         return false;
     }
-    /* The first word of the reply is the LMAC version. */
+     
     return true;
 }
 
@@ -303,17 +303,17 @@ static bool bring_me_config(void)
     req.ht_cap.ht_capa_info = ht_cap;
     req.ht_cap.a_mpdu_param = (uint8_t)(AIC_HT_AMPDU_FACTOR_64K |
                                         (AIC_HT_AMPDU_DENSITY_16US << 2));
-    /* struct ieee80211_mcs_info: rx_mask[10], le16 rx_highest, tx_params */
-    req.ht_cap.mcs_rate[0] = 0xFFu; /* MCS 0..7 */
-    req.ht_cap.mcs_rate[4] = 0x01u; /* MCS 32 (40 MHz duplicate) */
+     
+    req.ht_cap.mcs_rate[0] = 0xFFu;  
+    req.ht_cap.mcs_rate[4] = 0x01u;  
     aic_wr16(&req.ht_cap.mcs_rate[10], AIC_HT_RX_HIGHEST_1SS_40SGI);
     req.ht_cap.mcs_rate[12] = AIC_HT_MCS_TX_DEFINED;
     req.ht_supp = 1u;
     req.vht_supp = 0u;
     req.he_supp = 0u;
     req.he_ul_on = 0u;
-    /* Power save off: this host keeps no PS state of its own, and an awake
-     * station is what makes DHCP and the handshake reliable. */
+     
+
     req.ps_on = 0u;
     req.dpsm = 0u;
     req.ant_div_on = 0u;
@@ -363,8 +363,8 @@ static bool bring_mm_start(void)
                    AIC_CMD_TIMEOUT_MS);
 }
 
-/* rwnx_send_coex_req(hw, 0, 1) from rwnx_open(). Best effort: a firmware
- * that does not answer it is still usable. */
+ 
+
 static void bring_mm_coex(void)
 {
     aic_mm_set_coex_req_t req;
@@ -413,7 +413,7 @@ static void bring_fail(const char *what)
     if (g_aic.bring_attempts >= AIC_MAX_ATTEMPTS) {
         g_aic.bring_phase = AIC_BRING_FAILED;
     } else {
-        g_aic.bring_phase = AIC_BRING_IDLE; /* retry the ladder later */
+        g_aic.bring_phase = AIC_BRING_IDLE;  
     }
 }
 
@@ -447,9 +447,9 @@ void aic_bring_step(void)
         g_aic.bring_last_attempt = aic_now_ticks();
 
         if (g_aic.bring_attempts == 0u && !aic_fw_loaded_this_boot()) {
-            /* Firmware of unknown provenance (a warm reboot, another OS):
-             * reboot the chip into its ROM so the loader stage configures a
-             * fresh image, as the vendor's aic_load_fw does. */
+             
+
+
             if (aic_fw_send_reboot()) {
                 g_aic.reboot_ticks = aic_now_ticks();
                 g_aic.bring_phase = AIC_BRING_REBOOT_WAIT;
@@ -461,9 +461,9 @@ void aic_bring_step(void)
 
     switch (g_aic.bring_phase) {
     case AIC_BRING_REBOOT_WAIT:
-        /* The re-enumeration as 8d80 arrives as a new probe(), which resets
-         * all of this. Still here after the window: the unit did not
-         * reboot, so bring up whatever is running. */
+         
+
+
         if (aic_ms_since(g_aic.reboot_ticks, AIC_REBOOT_WAIT_MS) >=
             AIC_REBOOT_WAIT_MS) {
             g_aic.bring_phase = AIC_BRING_STACK_START;
@@ -554,7 +554,7 @@ void aic_bring_step(void)
     }
 }
 
-/* ---- scanning ---- */
+ 
 
 bool aic_scan_start(void)
 {
@@ -565,7 +565,7 @@ bool aic_scan_start(void)
         return false;
     }
     if (g_aic.conn == AIC_CONN_CONNECTING || g_aic.conn == AIC_CONN_4WAY) {
-        return false; /* the firmware cannot scan while it associates */
+        return false;  
     }
 
     aic_memset(&req, 0u, sizeof(req));
@@ -578,19 +578,19 @@ bool aic_scan_start(void)
         }
     }
     req.chan_cnt = (uint8_t)n;
-    /* One wildcard (zero-length) SSID: an active scan that reports every
-     * network, which is what cfg80211 asks for. */
+     
+
     req.ssid_cnt = 1u;
     req.ssid[0].length = 0u;
-    /* The BSSID filter must be the broadcast address, or the firmware only
-     * reports a BSS whose BSSID equals it. */
+     
+
     aic_memset(&req.bssid, 0xFFu, sizeof(req.bssid));
     req.vif_idx = g_aic.vif_idx;
     req.no_cck = 0u;
     req.add_ies = 0u;
     req.add_ie_len = 0u;
 
-    /* A new sweep replaces the previous results. */
+     
     aic_memset(g_aic.scan_results, 0u, sizeof(g_aic.scan_results));
     aic_memset(g_aic.scan_freq, 0u, sizeof(g_aic.scan_freq));
     aic_memset(g_aic.scan_rsn_group, 0u, sizeof(g_aic.scan_rsn_group));
@@ -599,11 +599,11 @@ bool aic_scan_start(void)
     g_aic.scanning = true;
     g_aic.scan_deadline = aic_now_ticks();
 
-    /* The vendor waits for SCANU_START_CFM_ADDTIONAL, the firmware's
-     * immediate acknowledgement; SCANU_START_CFM follows when the sweep is
-     * over (aic_handle_scan_done()). Older firmware may skip the early
-     * acknowledgement: the results still arrive, and the window below ends
-     * the scan either way. */
+     
+
+
+
+
     (void)aic_cmd(AIC_SCANU_START_REQ, AIC_SCANU_START_CFM_ADDTIONAL,
                   (uint16_t)AIC_TASK_SCANU, &req, (uint16_t)sizeof(req),
                   NULL, 0u, AIC_CMD_TIMEOUT_MS);
@@ -624,8 +624,8 @@ uint32_t aic_scan_results_copy(driver_wifi_scan_result_t *out, uint32_t max_coun
     if (out == NULL || max_count == 0u) {
         return count;
     }
-    /* Strongest first, so a caller with a smaller table (the panel keeps
-     * 24) gets the networks it can most likely join. */
+     
+
     uint8_t order[AIC_MAX_SCAN_RESULTS];
     for (uint32_t i = 0u; i < count; ++i) {
         uint32_t j = i;
@@ -680,7 +680,7 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
     if (frame_len < AIC_IE_OFS) {
         return;
     }
-    /* Beacon (0x80) or probe response (0x50) only. */
+     
     if (frame[0] != 0x80u && frame[0] != 0x50u) {
         return;
     }
@@ -692,7 +692,7 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
 
     ssid_ie = ie_find(ies, ies_len, AIC_IE_SSID, &ssid_len);
     if (ssid_ie == NULL || ssid_len == 0u || ssid_ie[2] == 0u) {
-        return; /* hidden SSID: nothing the panel could show */
+        return;  
     }
     if (ssid_len > DRIVER_WIFI_SSID_MAX) {
         ssid_len = DRIVER_WIFI_SSID_MAX;
@@ -703,12 +703,12 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
         rsn_ok = aic_wpa_rsn_usable(rsn_ie, rsn_len + 2u, &rsn_group);
     } else if (ie_has_wpa1(ies, ies_len) ||
                (capinfo & AIC_CAPINFO_PRIVACY) != 0u) {
-        /* WPA1-only or WEP: shown as secured, but not joinable here. */
+         
         security = (uint32_t)DRIVER_WIFI_SECURITY_WPA_PSK;
     }
 
-    /* One entry per BSSID: a later report of the same AP only upgrades the
-     * signal strength. */
+     
+
     for (uint32_t i = 0u; i < g_aic.scan_result_count; ++i) {
         if (aic_memequal(g_aic.scan_results[i].bssid, bssid, 6u)) {
             if (rssi > g_aic.scan_results[i].rssi_dbm) {
@@ -721,8 +721,8 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
     if (g_aic.scan_result_count < AIC_MAX_SCAN_RESULTS) {
         slot = g_aic.scan_result_count++;
     } else {
-        /* Full: keep the strongest, replacing the weakest entry if this
-         * one beats it. */
+         
+
         slot = 0u;
         for (uint32_t i = 1u; i < AIC_MAX_SCAN_RESULTS; ++i) {
             if (g_aic.scan_results[i].rssi_dbm <
@@ -746,12 +746,12 @@ void aic_handle_scan_result(const uint8_t *payload, uint16_t len)
     g_aic.scan_rsn_ok[slot] = rsn_ok ? 1u : 0u;
 }
 
-/* ---- connect / disconnect ---- */
+ 
 
-/* Find the AP the caller asked for in the last scan's results: the Wi-Fi
- * panel hands us an SSID, and the connect request needs the BSSID and the
- * channel to aim at. The strongest BSS of that name wins. Returns the
- * result index or -1. */
+ 
+
+
+
 static int32_t scan_find_ssid(const char *ssid, uint32_t ssid_len,
                               bool want_secure)
 {
@@ -785,7 +785,7 @@ bool aic_connect(const char *ssid, const char *psk)
         return false;
     }
     if (psk != NULL && psk[0] == '\0') {
-        psk = NULL; /* an empty passphrase means an open network */
+        psk = NULL;  
     }
     ssid_len = aic_strnlen(ssid, DRIVER_WIFI_SSID_MAX + 1u);
     if (ssid_len == 0u || ssid_len > DRIVER_WIFI_SSID_MAX) {
@@ -806,9 +806,9 @@ bool aic_connect(const char *ssid, const char *psk)
         return false;
     }
 
-    /* A connection that is already up (or still running) is torn down
-     * first: the firmware will not accept a second connect on the same
-     * interface. */
+     
+
+
     if (g_aic.conn != AIC_CONN_NONE && g_aic.conn != AIC_CONN_FAILED) {
         aic_disconnect();
     }
@@ -820,9 +820,9 @@ bool aic_connect(const char *ssid, const char *psk)
     aic_memcpy(req.ssid.array, ssid, ssid_len);
     aic_memcpy(&req.bssid, g_aic.scan_results[index].bssid, 6u);
     chan_fill(&req.chan, g_aic.scan_freq[index]);
-    req.listen_interval = 0u; /* rwnx_mod_params.listen_itv */
-    req.dont_wait_bcmc = 0u;  /* !listen_bcmc */
-    req.auth_type = 0u;       /* WLAN_AUTH_OPEN: WPA2-PSK authenticates in RSN */
+    req.listen_interval = 0u;  
+    req.dont_wait_bcmc = 0u;   
+    req.auth_type = 0u;        
     req.uapsd_queues = AIC_UAPSD_QUEUES_VO;
     req.vif_idx = g_aic.vif_idx;
     req.flags = 0u;
@@ -839,15 +839,15 @@ bool aic_connect(const char *ssid, const char *psk)
         }
         aic_memcpy(req.ie_buf, ie, ie_len);
         req.ie_len = (uint16_t)ie_len;
-        /* The host runs the 802.1X port: the firmware passes EAPOL and
-         * holds everything else until ME_SET_CONTROL_PORT_REQ opens it.
-         * (cfg80211's crypto.control_port for WPA, as the vendor maps it.) */
+         
+
+
         req.flags = AIC_SM_CONTROL_PORT_HOST | AIC_SM_WPA_WPA2_IN_USE;
-        req.ctrl_port_ethertype = 0x8E88u; /* htons(0x888e) */
+        req.ctrl_port_ethertype = 0x8E88u;  
     }
 
-    /* Remember the target *before* the request goes out: the firmware can
-     * report the association (SM_CONNECT_IND) before this call returns. */
+     
+
     aic_memcpy(g_aic.ssid, ssid, ssid_len);
     g_aic.ssid[ssid_len] = '\0';
     if (psk != NULL) {
@@ -900,8 +900,8 @@ void aic_disconnect(void)
     if (!g_aic.ready) {
         return;
     }
-    /* Mark the link down first: the SM_DISCONNECT_IND the request below
-     * triggers then reads as our own. */
+     
+
     aic_conn_state_t was = g_aic.conn;
     g_aic.conn = AIC_CONN_NONE;
     if (was != AIC_CONN_NONE && was != AIC_CONN_FAILED) {
@@ -916,8 +916,8 @@ void aic_disconnect(void)
     g_aic.port_opened = false;
 }
 
-/* ---- key installation (called by the supplicant, never from the RX
- * dispatch -- see the note in AIC8800_Wpa.h) ---- */
+ 
+
 
 bool aic_mm_key_add(uint8_t key_idx, uint8_t sta_idx, const uint8_t *key,
                     uint8_t key_len, uint8_t cipher_suite, bool pairwise)
@@ -931,12 +931,12 @@ bool aic_mm_key_add(uint8_t key_idx, uint8_t sta_idx, const uint8_t *key,
     }
 
     aic_memset(&req, 0u, sizeof(req));
-    /* rwnx_send_key_add(): the key index only matters for a default
-     * (group) key; a pairwise key is addressed by its station. */
+     
+
     req.key_idx = (sta_idx == AIC_STA_IDX_INVALID) ? key_idx : 0u;
     req.sta_idx = sta_idx;
     req.key.length = key_len;
-    aic_memcpy(&req.key.array[0], key, key_len); /* raw key material */
+    aic_memcpy(&req.key.array[0], key, key_len);  
     req.cipher_suite = cipher_suite;
     req.inst_nbr = g_aic.vif_idx;
     req.spp = 0u;
@@ -956,9 +956,9 @@ bool aic_mm_key_add(uint8_t key_idx, uint8_t sta_idx, const uint8_t *key,
     return true;
 }
 
-/* ME_SET_CONTROL_PORT_REQ(open): the vendor sends it when cfg80211 marks
- * the AP's station authorized, i.e. once wpa_supplicant installed the
- * keys. Until then the firmware drops every non-EAPOL data frame. */
+ 
+
+
 static bool aic_open_control_port(void)
 {
     aic_me_set_control_port_req_t req;
@@ -973,7 +973,7 @@ static bool aic_open_control_port(void)
                    cfm, (uint16_t)sizeof(cfm), AIC_CMD_TIMEOUT_MS);
 }
 
-/* ---- asynchronous events ---- */
+ 
 
 void aic_handle_connect_ind(const uint8_t *payload, uint16_t len)
 {
@@ -983,7 +983,7 @@ void aic_handle_connect_ind(const uint8_t *payload, uint16_t len)
         return;
     }
     if (g_aic.conn != AIC_CONN_CONNECTING) {
-        return; /* a stale indication from an earlier attempt */
+        return;  
     }
 
     status = aic_rd16(payload);
@@ -996,8 +996,8 @@ void aic_handle_connect_ind(const uint8_t *payload, uint16_t len)
     g_aic.ap_idx = payload[10u];
 
     if (g_aic.wpa_enabled) {
-        /* The handshake starts now: the EAPOL-Start retry in
-         * aic_wpa_tick() is timed from here, i.e. from association. */
+         
+
         if (!aic_wpa_start(g_aic.psk, (const uint8_t *)g_aic.ssid,
                            aic_strnlen(g_aic.ssid, DRIVER_WIFI_SSID_MAX + 1u),
                            g_aic.bssid, g_aic.mac)) {
@@ -1016,16 +1016,16 @@ void aic_handle_disconnect_ind(const uint8_t *payload, uint16_t len)
         return;
     }
     if (g_aic.conn == AIC_CONN_NONE) {
-        return; /* our own disconnect's indication */
+        return;  
     }
-    /* The link went down (the AP dropped us, or the firmware gave up):
-     * report a failed connection either way -- is_ready() follows. */
+     
+
     aic_wpa_stop();
     g_aic.port_opened = false;
     g_aic.conn = AIC_CONN_FAILED;
 }
 
-/* ---- steady-state bookkeeping ---- */
+ 
 
 void aic_conn_tick(void)
 {
@@ -1033,7 +1033,7 @@ void aic_conn_tick(void)
         return;
     }
 
-    /* SCANU_START_CFM normally ends the scan; the window is the fallback. */
+     
     if (g_aic.scanning &&
         aic_ms_since(g_aic.scan_deadline, AIC_SCAN_WINDOW_MS) >=
             AIC_SCAN_WINDOW_MS * 3u) {
@@ -1054,8 +1054,8 @@ void aic_conn_tick(void)
             g_aic.conn = AIC_CONN_FAILED;
             aic_mm_disconnect();
         } else if (aic_wpa_keys_installed()) {
-            /* Keys are in; open the controlled port, after which (and only
-             * after which) data flows and DHCP may start. */
+             
+
             if (aic_open_control_port()) {
                 g_aic.port_opened = true;
                 g_aic.conn = AIC_CONN_ASSOCIATED;
@@ -1068,7 +1068,7 @@ void aic_conn_tick(void)
 
     case AIC_CONN_ASSOCIATED:
         if (g_aic.wpa_enabled && aic_wpa_state() == AIC_WPA_FAILED) {
-            /* A rekey failed: the AP will drop us anyway. */
+             
             g_aic.conn = AIC_CONN_FAILED;
             aic_mm_disconnect();
         }

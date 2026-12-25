@@ -18,14 +18,14 @@
 #define MAX_PDPT_ENTRIES (((USER_STACK_TOP >> 30) & 0x1FF) + 1)
 #define MMIO_WINDOW_BASE 0xFFFF800000000000ULL
 #define MMIO_WINDOW_SLOTS 512
-/* The low identity map covers the 32-bit MMIO hole and every physical
- * address that holds RAM (see init_paging()); MMIO above that goes through
- * the MMIO window. It used to be a flat 64 GiB, and since process page
- * tables carry it, those 64 GiB of address space were unusable to every
- * Linux program: Wine places each 64-bit DLL "anywhere above 4 GiB" by
- * probing upwards 64 KiB at a time, and on an 8 GiB machine spent ~900,000
- * failed mmap() calls per DLL crossing 55 GiB of identity map with no RAM
- * behind it. */
+ 
+
+
+
+
+
+
+
 #define PAGING_BOOT_IDENTITY_GB 4ULL
 #define SWAP_TRACK_MAX 4096
 #define PAGE_SWAP (1ULL << 9)
@@ -74,19 +74,19 @@ static swap_track_t g_swap_tracks[SWAP_TRACK_MAX];
 static uint8_t g_swap_enabled = 1;
 static spinlock_t g_swap_lock;
 
-/* Swap-out does not exist yet: swap_alloc_slot() has no caller, nothing ever
- * sets PAGE_SWAP on a PTE, and paging_swap_reclaim_one_page() returns 0 -- so
- * a track can never hold a swapped page and the table answers nothing.
- *
- * It was still being consulted on every map, every fault and every unmap, and
- * worst of all once per PTE while an address space is torn down: each of those
- * is a linear walk of all SWAP_TRACK_MAX (4096) entries, ~96 KB, twice for a
- * page that has to be inserted (a miss scans the whole table, then the insert
- * loop scans it again). Measured on QEMU that is ~10-20 us per page, i.e. about
- * half of an ELF load's map phase (1.6-2.2 s of 3.6 s loading Chromium's
- * 333 MB of PT_LOAD), the same again on every page fault, and a second full
- * scan for every page of every process being reaped. Set this when an actual
- * swap-out path lands; until then the walks are pure overhead. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
 static uint8_t g_swap_track_active = 0;
 
 #define SWAP_SLOT_COUNT 128
@@ -137,24 +137,24 @@ static void copy_page_bytes(uint8_t *dst, const uint8_t *src)
     }
 }
 
-/*
- * Serialises structural changes to a page table: installing a PDPT/PD/PT,
- * freeing one, splitting a huge page, and writing leaf entries.
- *
- * Every demand fault ends up here, and the two fault paths that lead to it --
- * filemap_handle_fault() and the demand-zero branch of
- * paging_handle_swap_fault() -- hold different locks from each other, so they
- * were free to walk and edit the same tables at the same time. Two CPUs
- * finding the same PML4 slot empty would each allocate a PDPT and each store
- * it; the loser's table, and every mapping already installed through it, just
- * disappeared. What the process saw afterwards was memory that had quietly
- * reverted to demand-zero -- pointers reading back as NULL, structures full of
- * zeroes -- which is the shape of the corruption Chromium died of under
- * `-smp >1`.
- *
- * Taken with interrupts off, and never while holding it is anything else
- * acquired, so it cannot deadlock against the fault locks above it.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 static spinlock_t g_page_table_lock;
 
@@ -225,22 +225,22 @@ static int pd_table_has_user_pages(const uint64_t *pd_table)
 
 
 
-/*
- * The page directory that maps `virt_addr` in `cr3`, read out of the live
- * tables.
- *
- * This replaces a version that indexed a per-address-space cache
- * (paging_space_t::pd_tables) with bits 30-38 of the address alone, which
- * quietly folded every PML4 slot onto one 512-entry array. That was survivable while every user mapping lived below
- * 512 GiB, and stopped being survivable when the mmap arena moved to
- * USER_MMAP_BASE (1 TiB, PML4 slot 2): an arena address resolved to the page
- * directory of an unrelated address in PML4 slot 0. munmap() in the arena then
- * walked that directory instead -- freeing the frames the executable had
- * mapped there, and finally clearing the PD entry outright, which is why 2 MiB
- * of Chromium's image would disappear and fault back in as demand-zero pages.
- * PartitionAlloc unmaps from the arena continuously, so the damage tracked how
- * far the browser got rather than anything about the addresses involved.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static uint64_t *walk_pd_table(uint64_t cr3, uint64_t virt_addr)
 {
     if (cr3 == 0) {
@@ -259,10 +259,10 @@ static uint64_t *walk_pd_table(uint64_t cr3, uint64_t virt_addr)
     return (uint64_t *)(uintptr_t)(e3 & PAGE_FRAME_MASK);
 }
 
-/* Rewrite the PDPT entry covering `virt_addr` to point at `pd_table`, with the
- * user bit set only if the directory still has user pages under it. The
- * Addressed by virtual address rather than by a bits-30-38 index, for the
- * reason spelled out on walk_pd_table(). */
+ 
+
+
+
 static int refresh_pdpt_entry(uint64_t cr3, uint64_t virt_addr,
                               uint64_t *pd_table)
 {
@@ -375,23 +375,23 @@ static int is_user_virtual_address(uint64_t virt_addr)
             (virt_addr >= USER_MMAP_BASE  && virt_addr < USER_MMAP_LIMIT));
 }
 
-/* The windows above are where a *native* process is laid out. A Linux-ABI
- * image keeps its own link addresses instead: the loader's policy for one
- * accepts anything from USER_FOREIGN_BASE up (process_spawn_user_elf_with_arg
- * / process_execve), and the static busybox behind /bin/sh is non-PIE at
- * 0x400000. fork() shares that whole window copy-on-write, and
- * process_user_buffer_is_valid() accepts pointers into it, so the COW paths
- * have to recognise it too -- without this a forked busybox died on the first
- * write to its own .data (SIGSEGV, error 0x7, PTE COW=1: the break was
- * declined because the address was not "user"), which is what stopped the
- * shell, and with it xterm, from coming up.
- *
- * Deliberately not folded into is_user_virtual_address(): the kernel
- * identity-maps physical memory over the same range, so a low address is NOT
- * user memory by virtue of its value, and the demand-zero handler must go on
- * refusing it. Only callers that then require PAGE_USER (and PAGE_COW) on the
- * leaf may use this -- resolve_fault_leaf_entry() rejects a non-user walk, and
- * the kernel never marks its own mappings COW. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static int is_user_cow_address(uint64_t virt_addr)
 {
     return is_user_virtual_address(virt_addr) ||
@@ -413,18 +413,18 @@ static int copy_present_page(uint64_t child_cr3, uint64_t vaddr,
     return ret;
 }
 
-/* Copy the USER pages present in [start, end) from one address space to
- * another (fork).
- *
- * Every level is filtered on PAGE_USER, not just PAGE_PRESENT. A process's
- * page tables also carry the kernel's own mappings, and the kernel
- * identity-maps all physical memory (PAGING_BOOT_IDENTITY_GB at least) at low
- * virtual addresses -- squarely inside the range fork walks. Without the
- * filter this function walked into those kernel tables and copied physical
- * memory into the child until the machine ran out: a measured fork spent
- * 345 s and died with 94 MB free, and the cost tracked installed RAM rather
- * than anything about the process being forked.
- * (paging_destroy_process_space() has always applied the same filter.) */
+ 
+
+
+
+
+
+
+
+
+
+
+
 int paging_copy_present_user_range(uint64_t child_cr3, uint64_t parent_cr3,
                                    uint64_t start, uint64_t end)
 {
@@ -499,7 +499,7 @@ int paging_copy_present_user_range(uint64_t child_cr3, uint64_t parent_cr3,
     return 0;
 }
 
-/* --- Copy-on-write fork support (TODO_Chromium_LinuxABI.md bucket B) --- */
+ 
 
 static int resolve_fault_leaf_entry(uint64_t cr3, uint64_t virt_addr,
                                     uint64_t **pml4e_out, uint64_t **pdpte_out,
@@ -511,41 +511,41 @@ static int cow_share_one_page(uint64_t child_cr3, uint64_t v,
     uint64_t pte = *parent_pte;
     uint64_t phys = pte & PAGE_FRAME_MASK;
 
-    /* Externally-owned frames (shared memory / MMIO mapped into user space)
-     * have their own lifecycle - never fold them into COW, deep-copy as the
-     * old path did. */
+     
+
+
     if ((pte & PAGE_EXTERNAL) != 0u) {
         return copy_present_page(child_cr3, v, phys);
     }
 
     int was_writable = (pte & PAGE_RW) != 0u;
-    /* A page an *earlier* fork already downgraded is read-only but still
-     * writable as far as the program is concerned -- it is waiting for a
-     * write to trap. Without this, the second fork of a process that has not
-     * written to the page since the first one shared it on as a plain
-     * read-only page, and the new child took an unrecoverable SIGSEGV the
-     * moment it touched it. (Xorg forks xkbcomp twice: the first keymap
-     * compiled, the second died in glibc's post-fork code.) */
+     
+
+
+
+
+
+
     int shared_cow = (pte & PAGE_COW) != 0u;
     uint64_t child_flags = PAGE_PRESENT | PAGE_USER | (pte & PAGE_NX);
     if (was_writable || shared_cow) {
-        child_flags |= PAGE_COW; /* read-only in the child until it writes */
+        child_flags |= PAGE_COW;  
     }
 
-    /* Account for the extra mapping BEFORE publishing it, so a concurrent
-     * free on the parent side can never drop the frame while the child
-     * references it. */
+     
+
+
     pmm_page_ref_inc(phys);
 
     if (paging_map_user_page(child_cr3, v, phys, child_flags) < 0) {
-        /* undo the ref we just took */
+         
         (void)pmm_page_ref_dec(phys);
         return -1;
     }
 
     if (was_writable) {
-        /* Downgrade the parent's mapping to read-only + COW so its next
-         * write also traps into paging_handle_cow_fault(). */
+         
+
         *parent_pte = (pte & ~PAGE_RW) | PAGE_COW;
     }
     return 0;
@@ -587,9 +587,9 @@ int paging_cow_clone_user_range(uint64_t child_cr3, uint64_t parent_cr3,
                 uint64_t region_base = (i << 39) | (j << 30) | (k << 21);
 
                 if ((pde & PAGE_PS) != 0) {
-                    /* 2 MiB huge page: fall back to per-4K deep copy (rare in
-                     * user space here, and splitting it for COW is not worth
-                     * the complexity). */
+                     
+
+
                     for (uint64_t off = 0; off < 0x200000; off += PAGE_SIZE) {
                         uint64_t v = region_base + off;
                         if (v < first || v > last) continue;
@@ -608,15 +608,15 @@ int paging_cow_clone_user_range(uint64_t child_cr3, uint64_t parent_cr3,
                                     k == pd_last) ? PT_INDEX(last) : 511;
 
                 for (uint64_t l = pt_first; l <= pt_last; ++l) {
-                    /* PAGE_USER on the leaf too, as the eager copy does. A
-                     * page table under the low identity map holds a process
-                     * page only where it shadows a reserved window (Wine's
-                     * 0x7FFE0000 shared data, a fixed-address ET_EXEC); its
-                     * other entries are the kernel's own direct-map pages.
-                     * Sharing those failed the fork -- every fork of a Wine
-                     * process came back EAGAIN, so wineserver never
-                     * started -- after already downgrading the parent's
-                     * kernel mappings to read-only COW. */
+                     
+
+
+
+
+
+
+
+
                     if ((pt[l] & (PAGE_PRESENT | PAGE_USER)) !=
                         (PAGE_PRESENT | PAGE_USER)) continue;
                     uint64_t v = region_base + (l << 12);
@@ -629,34 +629,34 @@ int paging_cow_clone_user_range(uint64_t child_cr3, uint64_t parent_cr3,
         }
     }
 
-    /* The parent may be running threads on other CPUs with stale writable
-     * TLB entries for the pages just downgraded - flush every CPU that is on
-     * the parent's address space, and wait for them. */
+     
+
+
     smp_tlb_shootdown_cr3(parent_cr3, 0u, 0u);
     return 0;
 }
 
-/* The leaf PTE for `virt_addr`, or 0 when the walk stops short.
- *
- * For diagnostics only: a kernel-mode fault at a user address says nothing on
- * its own -- "absent" is demand paging, "present but read-only" is a write to
- * a mapping the program asked to be read-only, and the two need opposite
- * responses. The flags are the only way to tell them apart in the report. */
-/* Is `virt_addr` inside one of the user address-space windows? Exposed for the
- * fault handler, which has to tell "a syscall touching a user buffer it may
- * not touch" (the process's problem) from "a wild kernel pointer" (the
- * kernel's), and must not answer the first one with a panic. */
+ 
+
+
+
+
+
+ 
+
+
+
 int paging_addr_is_user(uint64_t virt_addr)
 {
     return is_user_virtual_address(virt_addr);
 }
 
-/* See the header. Unlocked, like its arm64 twin: only allocated frames are
- * followed as tables, so a space torn down meanwhile reads as smaller, not
- * as a wild pointer. */
+ 
+
+
 uint64_t paging_debug_cow_copies(void)
 {
-    return 0;   /* not counted on x86_64 */
+    return 0;    
 }
 
 uint64_t paging_debug_count_user_pages(uint64_t cr3, uint64_t *shared_out,
@@ -708,12 +708,12 @@ uint64_t paging_debug_leaf_pte(uint64_t cr3, uint64_t virt_addr)
     return *pte;
 }
 
-/* Serialises COW breaks. Two threads of one process writing the same shared
- * page at once (a mutex word both are spinning on is the classic case) both
- * fault; without this each copied the page and installed its own copy, so
- * the second PTE store threw away every write the first thread had already
- * made to its copy -- and both dropped a reference to the old frame, which
- * could then be freed while the fork parent still mapped it. */
+ 
+
+
+
+
+
 static spinlock_t g_cow_fault_lock;
 
 int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr)
@@ -738,8 +738,8 @@ int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr)
     uint64_t entry = *pte;
     if ((entry & PAGE_PRESENT) != 0 && (entry & PAGE_USER) != 0 &&
         (entry & PAGE_RW) != 0) {
-        /* Another CPU broke it while we were on our way here: nothing to do
-         * but drop our stale read-only translation and retry the write. */
+         
+
         spinlock_unlock(&g_cow_fault_lock);
         irq_restore(irq);
         if (cr3 == read_cr3()) invlpg_addr(v);
@@ -749,16 +749,16 @@ int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr)
         (entry & PAGE_USER) == 0) {
         spinlock_unlock(&g_cow_fault_lock);
         irq_restore(irq);
-        return 0; /* not a writable-intent COW page we downgraded */
+        return 0;  
     }
 
     uint64_t old_phys = entry & PAGE_FRAME_MASK;
     uint64_t keep_flags = entry & (PAGE_USER | PAGE_NX | PAGE_PWT | PAGE_PCD);
 
     if (pmm_page_ref_get(old_phys) <= 1u) {
-        /* Sole remaining owner: just take write access back, no copy. A peer
-         * CPU's stale read-only entry for the same frame is harmless: its
-         * next write faults and finds the page writable. */
+         
+
+
         *pte = (old_phys | keep_flags | PAGE_PRESENT | PAGE_RW);
         spinlock_unlock(&g_cow_fault_lock);
         irq_restore(irq);
@@ -770,7 +770,7 @@ int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr)
     if (fresh == NULL) {
         spinlock_unlock(&g_cow_fault_lock);
         irq_restore(irq);
-        return 0; /* OOM: let it become a fault/SIGSEGV */
+        return 0;  
     }
     memcpy(fresh, (const void *)(uintptr_t)old_phys, PAGE_SIZE_BYTES);
     *pte = (((uint64_t)(uintptr_t)fresh) & PAGE_FRAME_MASK) |
@@ -778,18 +778,18 @@ int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr)
     spinlock_unlock(&g_cow_fault_lock);
     irq_restore(irq);
 
-    /* The page moved to a new frame. Every CPU running a thread of this
-     * address space may still translate it to the old, shared one -- and
-     * would go on reading (and, being read-only there, re-faulting on) data
-     * this thread's writes no longer reach. That is how a thread came to
-     * see its PI mutex word as 0 while a sibling held the lock, and glibc
-     * aborted on the resulting FUTEX_UNLOCK_PI EPERM. Flush them all before
-     * the old frame can be reused. */
+     
+
+
+
+
+
+
     smp_tlb_shootdown_cr3(cr3, v, 1u);
 
-    /* Drop this address space's reference to the old shared frame. free_page()
-     * consults the refcount: it retains the frame for the other owner(s) and
-     * only releases it when the last reference goes away. */
+     
+
+
     free_page((void *)(uintptr_t)old_phys);
     return 1;
 }
@@ -949,35 +949,35 @@ static void paging_identity_mark_2mb_uncached(uint64_t phys_addr)
     invlpg_addr(base);
 }
 
-/* Program the PAT so the WC MMIO windows below are actually WC (see
- * Paging_Main.h). Must run on every CPU: the PAT MSR is per-CPU, and the
- * kernel page tables (including the MMIO window) are shared -- an AP that
- * never reprogrammed it would resolve the same PTE bits through the
- * power-on WT entry. */
+ 
+
+
+
+
 void paging_setup_pat(void)
 {
     uint64_t pat = hal_cpu_read_msr(IA32_PAT_MSR);
     bool changed = false;
 
-    /* PAT index = (PAT bit << 2) | (PCD bit << 1) | PWT bit.
-     * The WC mappings in this file set PWT=1, PCD=0, PAT=1
-     * (PAGE_PWT | PAGE_PAT), which selects entry 5 -- not entry 1, as the
-     * old helper assumed. With the power-on defaults (entry 1 = entry 5 =
-     * 0x04, WT) the framebuffer therefore came up WRITE-THROUGH: invisible
-     * under QEMU (it ignores PAT for its RAM-backed framebuffer), but on
-     * real hardware every 16-byte non-temporal store in the display blit
-     * became a partial-line write. */
+     
+
+
+
+
+
+
+
     uint64_t entry5 = (pat >> 40) & 0xFFULL;
     if (entry5 != 0x01ULL) {
-        pat = (pat & ~(0xFFULL << 40)) | (0x01ULL << 40); /* entry 5 -> WC */
+        pat = (pat & ~(0xFFULL << 40)) | (0x01ULL << 40);  
         changed = true;
     }
-    /* Entry 1 (PWT=1, PCD=0, PAT=0) is what this file previously declared
-     * WC; nothing selects it today, but a PWT-only mapping would otherwise
-     * silently fall back to the power-on WT. */
+     
+
+
     uint64_t entry1 = (pat >> 8) & 0xFFULL;
     if (entry1 != 0x01ULL) {
-        pat = (pat & ~(0xFFULL << 8)) | (0x01ULL << 8); /* entry 1 -> WC */
+        pat = (pat & ~(0xFFULL << 8)) | (0x01ULL << 8);  
         changed = true;
     }
     if (changed) {
@@ -996,9 +996,9 @@ static void *map_mmio_virt_internal(uint64_t phys_addr, bool write_combining)
         return (void *)(uintptr_t)phys_addr;
     }
 
-    /* PAT has already been programmed per-CPU (init_paging for the BSP,
-     * ap_entry_c for every AP), so the pages can simply carry the
-     * PAGE_PWT | PAGE_PAT bits. */
+     
+
+
 
     uint64_t phys_base = phys_addr & ~(MB2 - 1ULL);
     uint64_t offset = phys_addr - phys_base;
@@ -1057,8 +1057,8 @@ void *map_mmio_wc_virt(uint64_t phys_addr)
 
 void init_paging(void)
 {
-    /* PAT before the first WC/UC mapping exists: BSP programming, mirrored
-     * by ap_entry_c for every AP (the MSR is per-CPU). */
+     
+
     paging_setup_pat();
 
     uint32_t msr = 0xC0000080;
@@ -1090,8 +1090,8 @@ void init_paging(void)
     }
     g_mmio_slots_used = 0;
     g_kernel_identity_entries = PAGING_BOOT_IDENTITY_GB;
-    /* Address bound, not an amount of RAM: the identity map has to cover the
-     * PCI hole too, which get_total_memory_pages() deliberately does not. */
+     
+
     uint64_t total_pages = get_physical_address_pages();
     if (total_pages > 0) {
         uint64_t total_bytes = total_pages * PAGE_SIZE_BYTES;
@@ -1129,56 +1129,56 @@ uint64_t paging_get_active_cr3(void)
     return read_cr3();
 }
 
-/*
- * 1 if the page tables, as they stand right now, already allow the access that
- * just faulted -- in other words the fault was spurious.
- *
- * This is required on SMP, not a nicety. When one CPU makes a page present (or
- * widens its permissions), the other CPUs may still hold a stale TLB entry for
- * that address and fault on it; x86 permits that and expects the OS to notice
- * and resume. Chromium is where it shows: dozens of threads share one address
- * space and hammer the same freshly-mapped PartitionAlloc slots, so what looks
- * like a wild pointer is often a translation from a moment ago. Terminating on
- * one of these is why the browser died only under -smp >1.
- *
- * `error_code` is the #PF error code: bit0 present, bit1 write, bit2 user,
- * bit4 instruction fetch.
- */
-/*
- * 1 if a user-mode write to every page of [start, start+len) would be allowed
- * by the current tables.
- *
- * Pages that are not present pass: they fault in writable through the
- * demand-zero path, so refusing them would break every write into a
- * lazily-committed buffer. Present pages must carry PAGE_RW | PAGE_USER.
- *
- * The kernel needs this because it can write through a read-only user mapping
- * without trapping, and Linux does not: read(2) into a PROT_READ page returns
- * EFAULT. Chromium checks exactly that -- base/memory/protected_memory_posix.cc
- * reads /dev/zero into memory it has just mprotect()ed read-only and CHECKs
- * that the call fails with EFAULT -- and takes the process down when it does
- * not.
- */
-/*
- * Give this address space private copies of every copy-on-write page in a
- * range, before the kernel writes into it.
- *
- * User-mode writes to a COW page trap and are repaired by
- * paging_handle_cow_fault(). Kernel-mode writes do not: CR0.WP is clear here,
- * so a memcpy() into a user buffer goes straight through a read-only mapping
- * -- into the frame the parent and child are still sharing. A read(2) landing
- * in a freshly forked process's buffer would write the parent's memory too.
- *
- * So the sharing is broken up front, at the points where the kernel is about
- * to write (and at the point where it decides whether a buffer is writable at
- * all -- a COW page is writable, it just needs unsharing first, and answering
- * EFAULT there is what made Xorg unable to read back the keymap xkbcomp had
- * just compiled for it).
- *
- * Returns 0, or -1 when a page could not be unshared (no memory for the copy):
- * the caller must not write then -- nothing would stop the write from landing
- * in the shared frame.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 int paging_user_range_break_cow(uint64_t cr3, uint64_t start, uint64_t len)
 {
     if (cr3 == 0 || len == 0) {
@@ -1187,7 +1187,7 @@ int paging_user_range_break_cow(uint64_t cr3, uint64_t start, uint64_t len)
     uint64_t first = start & PAGE_MASK;
     uint64_t last  = (start + len - 1ULL) & PAGE_MASK;
     if (last < first) {
-        return 0; /* wrapped: not a range worth touching */
+        return 0;  
     }
     if (!is_user_cow_address(first)) {
         return 0;
@@ -1241,10 +1241,10 @@ int paging_user_range_is_writable(uint64_t cr3, uint64_t start, uint64_t len)
                 if ((e & PAGE_PRESENT) != 0 && (e & PAGE_PS) == 0) {
                     uint64_t *pt = (uint64_t *)(uintptr_t)(e & PAGE_FRAME_MASK);
                     uint64_t pte = pt[PT_INDEX(page)];
-                    /* Only the leaf, and only its write bit. The upper levels
-                     * carry a user bit this kernel installs lazily (the fault
-                     * handlers repair it on the way past), so folding those in
-                     * would reject writes that are perfectly legal. */
+                     
+
+
+
                     if ((pte & PAGE_PRESENT) != 0 && (pte & PAGE_RW) == 0 &&
                         (pte & PAGE_COW) == 0) {
                         return 0;
@@ -1259,7 +1259,7 @@ int paging_user_range_is_writable(uint64_t cr3, uint64_t start, uint64_t len)
     return 1;
 }
 
-/* Drop this CPU's TLB entry for one page. */
+ 
 void paging_invalidate_page(uint64_t vaddr)
 {
     invlpg_addr(vaddr & PAGE_MASK);
@@ -1296,12 +1296,12 @@ int paging_access_is_now_permitted(uint64_t cr3, uint64_t vaddr,
         }
     }
 
-    /* Permission bits are the AND down the walk, except NX which is the OR. */
+     
     if ((error_code & 0x2ULL) != 0u && (path & PAGE_RW) == 0) return 0;
     if ((error_code & 0x4ULL) != 0u && (path & PAGE_USER) == 0) return 0;
     if ((error_code & 0x10ULL) != 0u && (entry & PAGE_NX) != 0) return 0;
-    /* A copy-on-write page still owes the write a private copy; that is the COW
-     * handler's job, not a stale translation. */
+     
+
     if ((error_code & 0x2ULL) != 0u && (entry & PAGE_COW) != 0) return 0;
 
     return 1;
@@ -1356,8 +1356,8 @@ void paging_switch_cr3(uint64_t cr3)
         return;
     }
     write_cr3(cr3);
-    /* Tell the shootdown code which address space this CPU is on, so a
-     * shootdown for any other one need not wait for it. */
+     
+
     smp_note_cr3(cr3);
 }
 
@@ -1432,8 +1432,8 @@ void paging_destroy_process_space(uint64_t cr3)
         smp_note_cr3((uint64_t)g_kernel_pml4);
     }
 
-    /* The page tables below are about to be freed. Anyone still on this
-     * address space has to have dropped its translations first. */
+     
+
     smp_tlb_shootdown_cr3(cr3, 0u, 0u);
 
     for (uint64_t i = 0; i < MAX_PDPT_ENTRIES; ++i) {
@@ -1484,16 +1484,16 @@ void paging_destroy_process_space(uint64_t cr3)
     }
 }
 
-/* Resident user pages owned by `cr3`, split into private (*priv_out) and
- * shared/external (*ext_out) -- PAGE_EXTERNAL marks shared-memory frames that
- * are charged to the object, not to this address space, and copy-on-write
- * frames that another address space also maps.
- *
- * Exists so a memory report can attribute the PMM's usage per address space.
- * "free_pages=0" alone says nothing about *which* process ate the machine,
- * and this walk (same shape as paging_destroy_process_space()) is the only
- * place that knows. Diagnostic only: it takes the paging lock for its whole
- * run, so callers must not be on a hot path. */
+ 
+
+
+
+
+
+
+
+
+
 uint64_t paging_count_user_pages(uint64_t cr3, uint64_t *priv_out,
                                  uint64_t *ext_out)
 {
@@ -1603,9 +1603,9 @@ int paging_set_user_access(uint64_t cr3,
                     irq_restore(irq_f);
                     return -1;
                 }
-                /* Install into the live tables, addressed properly. The
-                 * cache below is only meaningful for PML4 slot 0, which is
-                 * what paging_destroy_process_space() walks. */
+                 
+
+
                 {
                     uint64_t *live_pml4 =
                         (uint64_t *)(uintptr_t)(cr3 & PAGE_FRAME_MASK);
@@ -1739,11 +1739,11 @@ static int paging_protect_user_range_locked(uint64_t cr3, uint64_t start,
                    ~(PAGE_SIZE_BYTES - 1ULL);
     if (end <= start) return -1;
 
-    /* mprotect() over a lazily-committed anonymous range (USER_MMAP arena, or
-     * any not-yet-faulted user page) must not fail just because pages are not
-     * resident: the protection request is advisory until the demand-zero
-     * fault, which always brings the page in RW. Skip absent pages for user
-     * addresses; a genuinely bogus (non-user) address still errors. */
+     
+
+
+
+
     const int lenient = is_user_virtual_address(start);
     uint64_t narrowed_start = 0, narrowed_end = 0;
     uint64_t *pml4 = (uint64_t *)(uintptr_t)(cr3 & PAGE_FRAME_MASK);
@@ -1776,17 +1776,17 @@ static int paging_protect_user_range_locked(uint64_t cr3, uint64_t start,
         uint64_t old_entry = entry;
         uint64_t new_flags = flags & (PAGE_RW | PAGE_USER | PAGE_NX);
         uint64_t cow = 0u;
-        /* PAGE_COW means "writable, but shared with another address space
-         * until the first write". So:
-         *  - write access requested on a page that is (or may still be)
-         *    shared: mark it COW and leave RW clear, so the first write traps
-         *    into paging_handle_cow_fault() and gets a private copy. Setting
-         *    RW directly would let two address spaces write one frame.
-         *  - write access removed: drop COW as well. Keeping it made a page
-         *    mprotect()ed read-only after a fork still count as writable,
-         *    and the kernel unshared it and wrote through -- Chromium's
-         *    protected-memory self-check (read() into a PROT_READ page must
-         *    fail with EFAULT) CHECK-failed in every zygote child. */
+         
+
+
+
+
+
+
+
+
+
+
         if ((new_flags & PAGE_RW) != 0u) {
             uint64_t frame = entry & PAGE_FRAME_MASK;
             if ((entry & PAGE_COW) != 0u ||
@@ -1830,35 +1830,35 @@ int paging_protect_user_range(uint64_t cr3, uint64_t start, uint64_t size,
     spinlock_unlock(&g_page_table_lock);
     irq_restore(irq);
 
-    /* One shootdown for the whole changed span rather than one per page, and
-     * outside the lock. A PartitionAlloc decommit mprotects megabytes at a
-     * time, and a synchronous IPI round trip per 4 KiB page is enough on its
-     * own to stop a browser from making progress. */
+     
+
+
+
     if (shoot_end > shoot_start) {
         uint64_t pages = (shoot_end - shoot_start) / PAGE_SIZE_BYTES;
-        /* Past a certain size, telling each CPU to drop everything beats
-         * walking it through hundreds of individual invalidations. */
+         
+
         smp_tlb_shootdown_cr3(cr3, shoot_start, pages > 64u ? 0u : pages);
     }
     return rc;
 }
 
-/* Frames a locked unmap took out of the page tables. Another CPU running the
- * same address space may still reach them through its TLB (or its cached
- * paging-structure entries) until the shootdown that follows the unlock, so
- * they are freed only after it. Freeing first handed a page straight back to
- * the allocator while a sibling thread could still write to it: Chromium's
- * heap metadata came back overwritten with pixel data, resource text and -1,
- * and PartitionAlloc crashed on the next free. */
+ 
+
+
+
+
+
+
 #define PAGING_DEFERRED_FREE_MAX 128u
 typedef struct {
     void    *frames[PAGING_DEFERRED_FREE_MAX];
     uint32_t count;
 } paging_deferred_frees_t;
 
-/* Returns 0 when the whole range is done, 1 when `deferred` filled up and the
- * walk stopped before `*resume_addr` (nothing at or past it was touched), and
- * -1 on error. */
+ 
+
+
 static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size,
                                      paging_deferred_frees_t *deferred,
                                      uint64_t *resume_addr)
@@ -1883,9 +1883,9 @@ static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size
 
         uint64_t *pd_table = walk_pd_table(cr3, addr);
         if (pd_table == NULL) {
-            /* Whole 1 GiB not mapped (unmap of a lazily-reserved mmap arena
-             * range that was never touched). Jump to the next 1 GiB boundary
-             * instead of a million per-page no-ops. */
+             
+
+
             addr = ((addr >> 30) << 30) + 0x40000000ULL - PAGE_SIZE_BYTES;
             continue;
         }
@@ -1907,7 +1907,7 @@ static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size
             continue;
         }
 
-        /* Room for this page's frame and, if it empties, its table. */
+         
         if (deferred->count + 2u > PAGING_DEFERRED_FREE_MAX) {
             *resume_addr = addr;
             return 1;
@@ -1974,10 +1974,10 @@ int paging_unmap_range(uint64_t cr3, uint64_t start, uint64_t size)
         spinlock_unlock(&g_page_table_lock);
         irq_restore(irq);
 
-        /* Every CPU on this address space, not just this one, and not until
-         * they have actually done it -- and only then may the frames go back
-         * to the allocator (see paging_deferred_frees_t). Outside the lock,
-         * since the CPUs being waited on may want it themselves. */
+         
+
+
+
         smp_tlb_shootdown_cr3(cr3, 0u, 0u);
         for (uint32_t i = 0; i < deferred.count; ++i) {
             free_page(deferred.frames[i]);
@@ -2184,12 +2184,12 @@ static int paging_map_user_page_locked(uint64_t cr3,
     }
 
     uint64_t old_pte = pt[i1];
-    /* Most low identity mappings must remain the same physical frame in
-     * every process: kernel code uses those virtual addresses as its direct
-     * physical-memory pointers. The one exception is the reserved legacy
-     * ET_EXEC window. Its physical frames are withheld from the allocator
-     * before heap init, so no kernel object can live behind an address that a
-     * fixed-address executable needs to shadow with private process pages. */
+     
+
+
+
+
+
     if ((old_pte & (PAGE_PRESENT | PAGE_USER)) == PAGE_PRESENT) {
         uint64_t old_phys = old_pte & PAGE_FRAME_MASK;
         int can_map_identity_frame =
@@ -2211,16 +2211,16 @@ static int paging_map_user_page_locked(uint64_t cr3,
             return -1;
         }
     }
-    /* Replacing a live translation, not filling a hole: every other CPU may
-     * still hold the old one, and the frame under it is freed just below and
-     * handed straight back to the allocator. A thread on another CPU then
-     * keeps reading (and writing) a page that now belongs to something else --
-     * which is how a fully populated GL dispatch table read back as a NULL
-     * entry in one thread while the page tables said otherwise. */
+     
+
+
+
+
+
     int replaced_live_mapping = (old_pte & PAGE_PRESENT) != 0;
     if ((old_pte & PAGE_PRESENT) != 0 && (old_pte & PAGE_USER) != 0) {
         if ((old_pte & PAGE_EXTERNAL) == 0) {
-            /* Freed by the caller once the shootdown is done. */
+             
             *old_frame_out = (void *)(uintptr_t)(old_pte & PAGE_FRAME_MASK);
         }
     } else if ((old_pte & PAGE_SWAP) != 0 && (old_pte & PAGE_USER) != 0) {
@@ -2246,16 +2246,16 @@ static int paging_map_user_page_locked(uint64_t cr3,
     return 0;
 }
 
-/* 1 if every level above the leaf already exists and belongs to this address
- * space, so mapping the page is a single store into an existing table.
- * `out_pt` receives the leaf table. */
+ 
+
+
 static int paging_leaf_table_ready(uint64_t cr3, uint64_t virt_addr,
                                    uint64_t **out_pt)
 {
     uint64_t *pml4 = (uint64_t *)(uintptr_t)(cr3 & PAGE_FRAME_MASK);
-    /* PAGE_RW as well as PAGE_USER at every level: the CPU ANDs the write bit
-     * down the walk, so a leaf marked writable under a read-only directory
-     * still faults -- forever, since nothing in the fast path repairs it. */
+     
+
+
     uint64_t e4 = pml4[PML4_INDEX(virt_addr)];
     if ((e4 & (PAGE_PRESENT | PAGE_USER | PAGE_RW)) !=
         (PAGE_PRESENT | PAGE_USER | PAGE_RW)) return 0;
@@ -2299,14 +2299,14 @@ int paging_map_user_page(uint64_t cr3,
         return -1;
     }
 
-    /* Fast path: nothing structural to change, so the operation is one
-     * aligned 64-bit store into an existing leaf table.  The table walk still
-     * has to be protected by g_page_table_lock, however.  A different CPU can
-     * concurrently clone a shared kernel PDPT/PD, or tear down an address
-     * space, while this walk is in progress.  Without the lock this code could
-     * write through a stale PT pointer after the live hierarchy had changed;
-     * that corrupts an unrelated user page and typically surfaces later as a
-     * NULL write from glibc/Xorg/Chromium. */
+     
+
+
+
+
+
+
+
 #ifndef PAGING_LEAF_FASTPATH
 #define PAGING_LEAF_FASTPATH 1
 #endif
@@ -2332,8 +2332,8 @@ int paging_map_user_page(uint64_t cr3,
                 irq_restore(irq);
                 return 0;
             }
-            /* Replacing a live mapping frees a frame: that needs the lock and
-             * the shootdown, so fall through to the slow path. */
+             
+
         }
         spinlock_unlock(&g_page_table_lock);
         irq_restore(irq);
@@ -2349,12 +2349,12 @@ int paging_map_user_page(uint64_t cr3,
     spinlock_unlock(&g_page_table_lock);
     irq_restore(irq);
 
-    /* Outside the lock: the shootdown waits for other CPUs, and one of them
-     * may be waiting for this very lock to service its own fault. */
+     
+
     if (rc == 0 && replaced) {
-        /* The frame that was here may go straight back to the allocator, so
-         * the other CPUs running this address space have to drop it before we
-         * return -- but only this page, not their whole TLB. */
+         
+
+
         smp_tlb_shootdown_cr3(cr3, virt_addr & PAGE_MASK, 1ULL);
     }
     if (old_frame != NULL) {
@@ -2394,16 +2394,16 @@ int paging_map_user_range_alloc(uint64_t cr3,
                 }
                 if (identity_phys == (addr & PAGE_MASK)) {
                     if (paging_is_user_shadow_window(addr)) {
-                        /* This physical window was reserved before the
-                         * kernel heap was created. Do not use the identity
-                         * frame as userspace backing: allocate a private page
-                         * and let the leaf mapper shadow this reserved VA in
-                         * this process only. */
+                         
+
+
+
+
                     } else {
-                        /* Outside the dedicated legacy ET_EXEC window, the
-                         * kernel's direct-map pointer must keep its identity
-                         * translation. Reuse the exact frame only when it is
-                         * free and can be claimed atomically. */
+                         
+
+
+
                         if (pmm_reserve_free_page(identity_phys) < 0) {
                             return -1;
                         }
@@ -2444,28 +2444,28 @@ int paging_swap_reclaim_one_page(void)
     return 0;
 }
 
-/* Demand faulting is not per-address-space serialised anywhere else, and two
- * threads of one process (llvmpipe's worker pool, say) fault on the same page
- * routinely. Without this lock both allocate a zeroed page and both map it:
- * the second map overwrites the first one's PTE, so every write the first
- * thread already made lands in a page nothing points at any more, and the
- * other CPUs keep a TLB entry for it. That is how a fully populated glvnd GL
- * dispatch table read back as a NULL entry and Doom jumped to address 0. */
+ 
+
+
+
+
+
+
 static spinlock_t g_demand_fault_lock;
 
-/* ------------------------------------------------------------------------ */
-/* Linux i386 address window (OS_CONFIG_LINUX_I386_WINDOW_*, USER32_*).     */
-/*                                                                          */
-/* A 32-bit process can only use the low 4 GiB, all of which every address */
-/* space here carries as the kernel's identity map. kernel_main withholds   */
-/* the window's physical frames from the allocator at boot (so no kernel   */
-/* object, page table or user page can ever be reached through an address */
-/* in it) and only then marks it available; an i386 process's page tables */
-/* then have the window's identity entries removed outright                */
-/* (paging_prepare_compat32_window), which leaves it a hole the process    */
-/* fills with private pages: its image, mmap() and stack, demand-zero on   */
-/* first touch from user or kernel mode alike.                              */
-/* ------------------------------------------------------------------------ */
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
 volatile int g_paging_low_et_exec_ready = 0;
 
 void paging_low_et_exec_window_set_available(int available)
@@ -2532,7 +2532,7 @@ int paging_prepare_compat32_window(uint64_t cr3)
             continue;
         }
         if ((pdpt[i3] & PAGE_PS) != 0) {
-            rc = -1; /* a 1 GiB identity page: never built by init_paging() */
+            rc = -1;  
             break;
         }
         uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt[i3] & PAGE_FRAME_MASK);
@@ -2555,13 +2555,13 @@ int paging_prepare_compat32_window(uint64_t cr3)
         }
         if ((pde & PAGE_PS) != 0) {
             if ((pde & PAGE_USER) == 0) {
-                pd[i2] = 0; /* the 2 MiB identity block */
+                pd[i2] = 0;  
             }
             continue;
         }
-        /* A page table: the kernel's own (split for an attribute change and
-         * inherited through the PD copy) is simply dropped; a private one
-         * keeps its user pages and loses only identity entries. */
+         
+
+
         uint64_t kernel_pde = (i3 < MAX_PDPT_ENTRIES) ? g_kernel_pd[i3][i2] : 0u;
         if ((pde & PAGE_FRAME_MASK) == (kernel_pde & PAGE_FRAME_MASK)) {
             pd[i2] = 0;
@@ -2576,24 +2576,24 @@ int paging_prepare_compat32_window(uint64_t cr3)
         pd[i2] |= PAGE_USER;
     }
 
-    /* Reloading CR3 drops this CPU's translations (no PGE, no PCID); a
-     * fresh address space is not live on any other CPU yet. */
+     
+
     write_cr3(saved_cr3);
     spinlock_unlock(&g_page_table_lock);
     irq_restore(irq);
     return rc;
 }
 
-/* A fault in the window: demand-zero where the process has nothing at all,
- * which is exactly where paging_prepare_compat32_window() removed the
- * identity map (a 64-bit process still has it there, present and
- * supervisor-only, and is refused). Returns 1 handled, 0 refused, -1 for a
- * swapped-out page the generic path below brings back. */
+ 
+
+
+
+
 static int compat32_window_fault(uint64_t cr3, uint64_t virt_addr)
 {
     uint64_t *pml4e = NULL, *pdpte = NULL, *pde = NULL, *pte = NULL;
-    /* Decide and fill under one hold of the lock: two threads faulting on
-     * the same page must not both map one (see g_demand_fault_lock). */
+     
+
     uint64_t irq = irq_save_disable();
     spinlock_lock(&g_demand_fault_lock);
     int leaf_res = resolve_fault_leaf_entry(cr3, virt_addr, &pml4e, &pdpte,
@@ -2605,12 +2605,12 @@ static int compat32_window_fault(uint64_t cr3, uint64_t virt_addr)
             spinlock_unlock(&g_demand_fault_lock);
             irq_restore(irq);
             if ((entry & PAGE_PRESENT) == 0) {
-                return -1; /* swapped out */
+                return -1;  
             }
-            /* Present: a protection fault, the identity map of a 64-bit
-             * process (not ours to replace), or a page another CPU just
-             * filled -- page_fault_handler() checks for that last case
-             * itself once the handlers have declined. */
+             
+
+
+
             return 0;
         }
     }
@@ -2651,7 +2651,7 @@ int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr)
         if (handled >= 0) {
             return handled;
         }
-        /* swapped out: the generic swap-in below */
+         
     }
 
     uint64_t *pml4e = NULL, *pdpte = NULL, *pde = NULL, *pte = NULL;
@@ -2661,9 +2661,9 @@ int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr)
         uint64_t dz_irq = irq_save_disable();
         spinlock_lock(&g_demand_fault_lock);
 
-        /* Re-walk under the lock: another CPU may have filled this page in
-         * while we were on our way here, in which case there is nothing to do
-         * but drop our own stale translation. */
+         
+
+
         pml4e = pdpte = pde = pte = NULL;
         leaf_res = resolve_fault_leaf_entry(cr3, virt_addr, &pml4e, &pdpte,
                                             &pde, &pte);
@@ -2742,13 +2742,13 @@ int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr)
     copy_page_bytes((uint8_t *)phys_page, g_swap_slots[slot].phys_page);
     swap_free_slot(slot);
 
-    // Clear the PTE so that subsequent attempts to access this page
-    // MUST go through paging_handle_swap_fault again until swap-in completes.
-    // However, if we're setting it to a phys_page immediately, we can
-    // directly update the PTE.
+     
+     
+     
+     
     
-    // Ensure all modifications to PTE are atomic with respect to the swap state
-    // AND synchronized across TLB.
+     
+     
     
     uint64_t flags = entry & PAGE_RW;
     *pte = ((uint64_t)(uintptr_t)phys_page) | PAGE_PRESENT | PAGE_USER | flags;
@@ -2763,9 +2763,9 @@ int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr)
     }
     spinlock_unlock(&g_swap_lock);
 
-    /* The page just became present: no other CPU can hold a translation that
-     * is now wrong, only one that says "not present", and that costs at most a
-     * spurious fault. A local invalidation is all this needs. */
+     
+
+
     if (cr3 == read_cr3()) {
         invlpg_addr(virt_addr);
     }

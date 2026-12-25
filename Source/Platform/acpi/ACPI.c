@@ -165,7 +165,7 @@ static int g_ready = 0;
 void acpi_reboot(void)
 {
 #if defined(__aarch64__)
-    /* No keyboard controller or triple fault here: PSCI SYSTEM_RESET. */
+     
     arm64_psci_system_reset();
     while (1) {
         __asm__ volatile("wfi");
@@ -197,7 +197,7 @@ void acpi_shutdown(void)
     }
 
 #if defined(__aarch64__)
-    /* Hardware-reduced ACPI on AArch64: S5 goes through PSCI SYSTEM_OFF. */
+     
     arm64_psci_system_off();
 #else
     if (g_info.has_s5 && g_info.pm1a_cnt_blk != 0) {
@@ -268,7 +268,7 @@ static void parse_fadt(const fadt_t *fadt)
     
     g_info.pm1a_cnt_blk = fadt->pm1a_cnt_blk;
 
-    /* ARM_BOOT_ARCH (ACPI 5.1+, FADT offset 129): how to reach PSCI. */
+     
     if (fadt->header.length >= 131u) {
         const uint8_t *raw = (const uint8_t *)fadt;
         uint16_t arm_boot_arch = (uint16_t)(raw[129] | ((uint16_t)raw[130] << 8));

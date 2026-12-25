@@ -18,10 +18,10 @@
 #define ARP_OP_REPLY       2u
 
 #define ARP_ENTRY_TTL_SECONDS 300u
-/* Past its TTL an entry stays usable while it is re-probed (once a second);
- * only an entry nobody answered for this long is dropped. Dropping it at the
- * TTL sent the next packet to the gateway through a blocking resolve in the
- * middle of the TCP stack (see arp_resolve()). */
+ 
+
+
+
 #define ARP_ENTRY_STALE_GRACE_SECONDS 60u
 
 typedef struct __attribute__((packed)) {
@@ -48,8 +48,8 @@ static spinlock_t g_arp_lock = {0};
 static arp_entry_t g_arp_table[ARP_TABLE_MAX_ENTRIES];
 
 static uint32_t g_local_ipv4_addr = 0;
-/* The last address a non-blocking arp_resolve() asked for, and when: a burst
- * of packets to an unresolved next hop sends one request, not one each. */
+ 
+
 static uint32_t g_arp_pending_ip = 0;
 static uint64_t g_arp_pending_tick = 0;
 
@@ -271,9 +271,9 @@ bool arp_send_reply(const uint8_t target_mac[6], uint32_t target_ipv4_addr)
 static bool arp_irq_state_enabled(uint64_t state)
 {
 #if defined(__aarch64__)
-    return (state & (1ull << 7)) == 0u; /* DAIF.I clear */
+    return (state & (1ull << 7)) == 0u;  
 #else
-    return (state & (1ull << 9)) != 0u; /* RFLAGS.IF */
+    return (state & (1ull << 9)) != 0u;  
 #endif
 }
 
@@ -292,15 +292,15 @@ bool arp_resolve(uint32_t ipv4_addr, uint8_t mac_out[6], uint32_t timeout_ms)
         hz = 60u;
     }
 
-    /* Waiting below means polling the NIC and halting until the next
-     * interrupt. A caller running with interrupts off holds a spinlock --
-     * every TCP transmission runs under the TCP lock, the retransmission
-     * timer in the timer interrupt -- and must not do either: the poll
-     * dispatches received segments straight into tcp_on_ipv4(), which spins
-     * forever on the lock this CPU already holds, and "sti; hlt" lets the
-     * timer interrupt in to do the same. Such a caller only starts the
-     * lookup; its packet is dropped, and TCP's retransmission sends it once
-     * the reply has filled the table. */
+     
+
+
+
+
+
+
+
+
     uint64_t irq_state = hal_cpu_save_interrupts();
     hal_cpu_restore_interrupts(irq_state);
     if (!arp_irq_state_enabled(irq_state)) {
@@ -341,7 +341,7 @@ bool arp_resolve(uint32_t ipv4_addr, uint8_t mac_out[6], uint32_t timeout_ms)
         ethernet_poll();
 
         if (arp_lookup(ipv4_addr, mac_out)) {
-            hal_cpu_restore_interrupts(irq_state); /* undo the cli below */
+            hal_cpu_restore_interrupts(irq_state);  
             return true;
         }
 
@@ -351,8 +351,8 @@ bool arp_resolve(uint32_t ipv4_addr, uint8_t mac_out[6], uint32_t timeout_ms)
             next_retry = now + retry_ticks;
         }
 
-        // Halt until next interrupt (timer or NIC IRQ) instead of busy-spinning.
-        // This drops CPU to near-zero while waiting for the ARP reply.
+         
+         
 #if defined(__aarch64__)
         __asm__ volatile("wfi" ::: "memory");
 #else
@@ -395,8 +395,8 @@ void arp_process_timer(void)
         } else if (age > ttl_ticks &&
                    (now - e->last_probe_tick) >= (uint64_t)hz &&
                    probe_count < 8u) {
-            /* Stale: still used, and asked about again. The reply refreshes
-             * it through arp_on_ethernet(). */
+             
+
             e->last_probe_tick = now;
             probe[probe_count++] = e->ipv4_addr;
         }

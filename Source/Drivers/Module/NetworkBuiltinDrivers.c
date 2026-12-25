@@ -10,23 +10,23 @@
 #include "Network/udp/UDP.h"
 #include "Network/tcp/TCP.h"
 
-/*
- * See NetworkBuiltinDrivers.h for the hybrid design this implements
- * (Docs/Others/TODO_OS_Refactor.md phase P5, 9.2). Each layer gets its own
- * vtable type populated with
- * that layer's *actual* public entry points, so a lookup through
- * DeviceRegistry returns something genuinely callable, not just a
- * name/description pair.
- *
- * deps[] on each entry is real, accurate dependency information (derived
- * from grepping Kernel/Network's actual #include graph, not guessed). It is
- * now also load-bearing: network_builtin_drivers_init_all() walks it to
- * order the boot-time init calls, so Kernel/Network/network_main.c's
- * network_stack_init() no longer hard-codes the Ethernet -> ARP -> IPv4 ->
- * {ICMP, UDP, TCP} -> DHCP sequence itself. The kernel's network subsystem
- * asks this table to bring the layers up; it does not know their init
- * functions.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 typedef struct {
     bool     (*init)(void);
@@ -120,20 +120,20 @@ static const tcp_builtin_driver_t g_tcp_driver = {
     .deps = { "IPv4_Driver", NULL },
 };
 
-/*
- * ---- one table, driven both for DeviceRegistry registration and for the
- * boot-time init sequence ----
- *
- * network_stack_init() (Kernel/Network/network_main.c) no longer contains a
- * hand-written "ethernet_init(); arp_init(...); ipv4_init(...); ..." list.
- * It calls network_builtin_drivers_init_all(), which walks g_net_layers[]
- * honouring each row's deps[] -- so the Ethernet -> ARP -> IPv4 ->
- * {ICMP,UDP,TCP} order is derived from the recorded dependencies
- * rather than open-coded in the kernel's network subsystem. The parameters
- * arp_init()/ipv4_init() need (the static OS_CONFIG_NET_IPV4_* address)
- * are supplied by the void adapters below, keeping that policy next to the
- * layer vtables instead of in network_main.c.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #ifndef OS_CONFIG_NET_IPV4_ADDR
 #define OS_CONFIG_NET_IPV4_ADDR 0x0A00020FUL
@@ -207,16 +207,16 @@ static bool net_layer_index(const char *name, uint32_t *out_index)
 
 bool network_builtin_drivers_init_all(void)
 {
-    network_builtin_drivers_register();   /* idempotent: DeviceRegistry adds by name */
+    network_builtin_drivers_register();    
 
     bool done[NET_LAYER_COUNT];
     for (uint32_t i = 0; i < NET_LAYER_COUNT; ++i) {
         done[i] = false;
     }
 
-    /* Kahn-style: each sweep initialises every layer whose deps are already
-     * initialised. NET_LAYER_COUNT sweeps is always enough for a DAG this
-     * size; a sweep that makes no progress means an unresolved/cyclic dep. */
+     
+
+
     for (uint32_t sweep = 0; sweep < NET_LAYER_COUNT; ++sweep) {
         bool progressed = false;
 

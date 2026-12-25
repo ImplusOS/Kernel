@@ -79,12 +79,12 @@ static bool display_sync_geometry(void)
     return display_ensure_shadow_buffer();
 }
 
-/* Held by whoever may call a display driver's init(): the picker below and
- * display_init_3d_backend(). init() resets the hardware, and a second reset
- * of a VirtIO GPU that is already up -- its scanout set, its framebuffer
- * handed out -- wedges the control queue or swaps the framebuffer under
- * the first caller. Both paths check is_ready() first, but only under this
- * flag is that check worth anything. */
+ 
+
+
+
+
+
 static volatile uint32_t g_display_picking;
 
 static void display_init_wait_and_lock(void)
@@ -106,11 +106,11 @@ static bool display_refresh_driver(void)
         }
     }
 
-    /* display_is_ready() is reached from every CPU (printf, syscalls, the
-     * present path), so several can arrive here at once. Picking may call a
-     * driver's init(), which resets hardware; two concurrent resets of the
-     * same VirtIO GPU wedge its control queue. Let exactly one CPU pick and
-     * have the others report "not ready" until it is done. */
+     
+
+
+
+
     if (__atomic_exchange_n(&g_display_picking, 1u, __ATOMIC_ACQUIRE) != 0u) {
         return false;
     }
@@ -290,7 +290,7 @@ void display_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     }
 }
 
-/* Bytes of pixels `rects` cover on the display (all of it for none). */
+ 
 static uint64_t display_present_bytes(const display_rect_t *rects,
                                       uint32_t count)
 {
@@ -313,9 +313,9 @@ static uint64_t display_present_bytes(const display_rect_t *rects,
     return bytes;
 }
 
-/* Every present is timed for the GPU numbers (GpuStats.h): on a display
- * without an engine this copy is the scanout path, and either way it is
- * charged to the presenting process. */
+ 
+
+
 void display_present(void) {
     if (!display_is_ready() || g_active_display_driver->present == NULL) {
         return;
@@ -529,7 +529,7 @@ static bool display_driver_has_3d_api(const driver_display_t *candidate)
            candidate->gpu_context_attach_resource != NULL &&
            candidate->gpu_context_detach_resource != NULL &&
            candidate->gpu_transfer_3d != NULL &&
-           /* Userland reaches the engine only through its driver's UAPI. */
+            
            candidate->gpu_drm_ioctl != NULL;
 }
 
@@ -547,19 +547,19 @@ bool display_init_3d_backend(void)
             continue;
         }
 
-        /* Render and scanout are independent roles. A VirtIO GPU can serve
-         * Mesa while Intel owns the physical panel. Initialize this device
-         * without changing g_active_display_driver.
-         *
-         * This runs from drm_kms_init() on the boot CPU with interrupts on,
-         * and the picker runs from anything that draws -- including the
-         * timer interrupt on this same CPU. Both found the GPU not ready and
-         * both initialised it: the interrupt brought it up and picked it,
-         * then this reset it again underneath, and the boot either hung on
-         * the wedged queue or carried on with a framebuffer the picker had
-         * never seen. Take the picker's flag (waiting is fine here; the
-         * picker never waits, it reports "not ready" until we are done) and
-         * look again before initialising. */
+         
+
+
+
+
+
+
+
+
+
+
+
+
         if (candidate->is_ready != NULL && !candidate->is_ready()) {
             if (candidate->probe != NULL && !candidate->probe()) continue;
             display_init_wait_and_lock();

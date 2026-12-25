@@ -12,39 +12,39 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*
- * A bridge slot is bound to one DEVICE_TYPE_FILESYSTEM registry entry at
- * runtime -- there is no compile-time table of filesystem names. FS_BRIDGE_MAX
- * only bounds how many distinct filesystem modules can be mounted at once
- * (realistically <= 4: an optical fs plus one or two disk filesystems); each
- * slot carries only pointers and a small vfs_driver_t, so the headroom is
- * cheap.
- */
+ 
+
+
+
+
+
+
+
 #define FS_BRIDGE_MAX 8
 
 typedef struct {
-    const char            *name;        /* the module's own registry name (not kernel-authored) */
-    const device_t        *dev;         /* the DeviceRegistry entry this slot was discovered from */
-    const fs_module_ops_t *ops;         /* resolved lazily via driver_manager_find() */
+    const char            *name;         
+    const device_t        *dev;          
+    const fs_module_ops_t *ops;          
     bool                   initialized;
     bool                   init_failed;
     bool                   mounted;
-    vfs_driver_t           vfs;         /* handed to vfs_mount(); hooks are this file's thunks */
+    vfs_driver_t           vfs;          
 } fs_bridge_state_t;
 
 static fs_bridge_state_t g_fs_bridges[FS_BRIDGE_MAX];
 static uint32_t          g_fs_bridge_count = 0u;
 
-/* Per-open wrapper stashed in vfs_file_t.driver_data so the handle-based
- * hooks (which only get a vfs_file_t) can recover both the owning
- * filesystem and its opaque file handle. */
+ 
+
+
 typedef struct {
     fs_bridge_state_t *state;
-    void              *handle;   /* fs-private, ops->handle_size bytes */
+    void              *handle;    
 } fs_open_t;
 
-/* ---- lazy resolve + init-once, formerly FAT32_VFS_Bridge.c's pattern,
- * now used for every filesystem ---- */
+ 
+
 static bool fs_bridge_ensure(fs_bridge_state_t *state)
 {
     const device_t *device =
@@ -58,7 +58,7 @@ static bool fs_bridge_ensure(fs_bridge_state_t *state)
         return false;
     }
 
-    if (state->ops != ops) {          /* module (re)loaded -- start over */
+    if (state->ops != ops) {           
         state->ops = ops;
         state->initialized = false;
         state->init_failed = false;
@@ -78,7 +78,7 @@ static bool fs_bridge_ensure(fs_bridge_state_t *state)
     return true;
 }
 
-/* ---- handle-based hooks: recover state from vfs_file_t.driver_data ---- */
+ 
 
 static fs_open_t *fs_open_of(vfs_file_t *file)
 {
@@ -176,7 +176,7 @@ static bool thunk_close_file(vfs_file_t *file)
         return false;
     }
     if (open->state->ops && open->state->ops->release_id) {
-        /* file->internal_id is still the handle's: the VFS clears it after. */
+         
         if (open->state->ops->release_id(open->handle)) {
             vfs_note_content_changed(file);
         }
@@ -189,13 +189,13 @@ static bool thunk_close_file(vfs_file_t *file)
     return true;
 }
 
-/* A lookup's handle is allocated like an open's, and goes the same way. */
+ 
 static void thunk_release_lookup(vfs_file_t *file)
 {
     (void)thunk_close_file(file);
 }
 
-/* ---- per-filesystem hooks: need to know which filesystem ---- */
+ 
 
 static bool bridge_find_file(fs_bridge_state_t *state,
                              const char *path, vfs_file_t *out_file)
@@ -230,8 +230,8 @@ static bool bridge_find_file(fs_bridge_state_t *state,
     return true;
 }
 
-/* get_times/set_times: a file carries its own state (and the module handle);
- * a bare path needs the slot it was resolved against. */
+ 
+
 static bool bridge_get_times(fs_bridge_state_t *state, const char *path,
                              vfs_file_t *file, vfs_times_t *out)
 {
@@ -401,14 +401,14 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
                ? state->ops->get_case_sensitive() : false;
 }
 
-/*
- * One set of per-entry thunks per bridge slot. They exist only to bind the
- * fixed vfs_driver_t hook signatures (which carry no filesystem context for
- * path/dir/misc operations) to a specific g_fs_bridges[] row; all real work
- * is in the bridge_* / thunk_* helpers above. The rows are a fixed pool
- * (FS_BRIDGE_MAX of them); which filesystem each is bound to is decided at
- * runtime by fs_bridge_discover().
- */
+ 
+
+
+
+
+
+
+
 #define FS_BRIDGE_DEFINE_ENTRY(tag, id)                                             \
     static bool    tag##_find_file(const char *p, vfs_file_t *f)                     \
     { return bridge_find_file(&g_fs_bridges[id], p, f); }                            \
@@ -480,8 +480,8 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.get_case_sensitive = tag##_get_case_sensitive;                       \
         s->vfs.get_times      = tag##_get_times;                                    \
         s->vfs.set_times      = tag##_set_times;                                    \
-        /* Hooks whose mere presence tells the VFS what this filesystem can     \
-         * do (vfs_dir_takes_symlinks(), ...): only when the module has them. */\
+         
+\
         s->vfs.open_file  = (o && o->open)       ? thunk_open_file     : NULL;      \
         s->vfs.get_mode   = (o && o->get_mode)   ? tag##_get_mode      : NULL;      \
         s->vfs.symlink    = (o && o->symlink)    ? tag##_symlink       : NULL;      \
@@ -517,7 +517,7 @@ static void fs_bridge_install_vfs(uint32_t id)
     }
 }
 
-/* Bind any not-yet-seen DEVICE_TYPE_FILESYSTEM registry entry to a free slot. */
+ 
 static void fs_bridge_discover(void)
 {
     for (uint32_t i = 0;; ++i) {
@@ -555,16 +555,16 @@ bool fs_bridge_mount_all(void)
 
     bool any = false;
 
-    /*
-     * Pass 0 mounts writable filesystems, pass 1 the read-only ones. Mount
-     * order at the catch-all ("") prefix is also the tie-break order
-     * vfs_set_default_fs_by_kind() uses ("first mounted driver of a given
-     * kind"), so a writable disk filesystem must reach vfs_mount() before a
-     * read-only one on the same media class -- otherwise a read-only exFAT
-     * could preempt a read-write FAT32 as the default root. Optical media is
-     * read-only and mounts in pass 1, but it is chosen explicitly first
-     * below regardless of mount order.
-     */
+     
+
+
+
+
+
+
+
+
+
     for (int pass = 0; pass < 2; ++pass) {
         for (uint32_t i = 0; i < g_fs_bridge_count; ++i) {
             fs_bridge_state_t *st = &g_fs_bridges[i];
@@ -573,7 +573,7 @@ bool fs_bridge_mount_all(void)
             }
 
             bool ready = fs_bridge_ensure(st);
-            fs_bridge_install_vfs(i);   /* pick up fs_type/media_kind from resolved ops */
+            fs_bridge_install_vfs(i);    
             if (!ready) {
                 continue;
             }
@@ -583,13 +583,13 @@ bool fs_bridge_mount_all(void)
                 continue;
             }
 
-            /* A module with its own prefix (the ext driver's /mnt) gets
-             * that subtree; vfs_set_default_fs_by_kind() below only ever
-             * picks the root among the catch-all mounts. */
+             
+
+
             const char *prefix = (st->ops->mount_prefix != NULL)
                                      ? st->ops->mount_prefix : "";
-            /* One line per filesystem at boot: which module serves which
-             * part of the namespace is otherwise invisible. */
+             
+
             serial_write_string("[fs] ");
             serial_write_string(st->ops->fs_type != NULL ? st->ops->fs_type : st->name);
             serial_write_string(" at ");
@@ -608,13 +608,13 @@ bool fs_bridge_mount_all(void)
         return false;
     }
 
-    /*
-     * Default root filesystem, chosen by media kind rather than by driver
-     * name/fs_type -- see vfs_media_kind_t. Optical media wins when present
-     * (an ISO9660/UDF disc), otherwise the writable disk filesystem. The
-     * LiveCD and install media are FAT32 disk images, so they boot through
-     * the second branch, like an installed disk.
-     */
+     
+
+
+
+
+
+
     if (!vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_OPTICAL)) {
         (void)vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_DISK);
     }

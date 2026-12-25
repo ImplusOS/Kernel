@@ -56,7 +56,7 @@ int memcmp(const void *s1, const void *s2, size_t n) {
 #define udf_heap_free(p)            free((p))
 #endif
 
-/* ---- ECMA-167 descriptor tag identifiers ---- */
+ 
 #define UDF_TAG_PVD          1u
 #define UDF_TAG_AVDP         2u
 #define UDF_TAG_IUVD         4u
@@ -71,17 +71,17 @@ int memcmp(const void *s1, const void *s2, size_t n) {
 #define UDF_TAG_FE         261u
 #define UDF_TAG_EFE        266u
 
-/* ICBTag.FileType */
+ 
 #define UDF_FT_DIRECTORY    4u
 #define UDF_FT_REGULAR      5u
 
-/* FID FileCharacteristics bits */
+ 
 #define UDF_FC_HIDDEN      0x01u
 #define UDF_FC_DIRECTORY   0x02u
 #define UDF_FC_DELETED     0x04u
 #define UDF_FC_PARENT      0x08u
 
-/* Extent type held in the top 2 bits of an allocation-descriptor length. */
+ 
 #define UDF_EXT_RECORDED       0u
 #define UDF_EXT_ALLOC_NOTREC   1u
 #define UDF_EXT_NOT_ALLOC      2u
@@ -93,8 +93,8 @@ int memcmp(const void *s1, const void *s2, size_t n) {
 
 typedef struct {
     bool     valid;
-    uint16_t ref_partnum[UDF_MAX_PARTITIONS]; /* partition number per map/ref index  */
-    uint32_t ref_start[UDF_MAX_PARTITIONS];   /* resolved volume-relative LBA per ref */
+    uint16_t ref_partnum[UDF_MAX_PARTITIONS];  
+    uint32_t ref_start[UDF_MAX_PARTITIONS];    
     uint32_t ref_count;
     uint16_t pd_num[UDF_MAX_PARTITIONS];
     uint32_t pd_start[UDF_MAX_PARTITIONS];
@@ -111,7 +111,7 @@ static uint8_t g_udf_read_buffer  [UDF_SECTOR_SIZE] __attribute__((aligned(4096)
 static uint8_t g_udf_meta_buffer  [UDF_SECTOR_SIZE] __attribute__((aligned(4096)));
 
 static spinlock_t g_udf_lock;
-static uint64_t g_udf_partition_lba = 0; /* 512-byte units, from disk_get_partition_lba() */
+static uint64_t g_udf_partition_lba = 0;  
 
 typedef struct {
     uint8_t  used;
@@ -122,7 +122,7 @@ typedef struct {
 
 static udf_dir_handle_t g_udf_dirs[UDF_DIR_HANDLE_MAX];
 
-/* ---------------------------------------------------------------- helpers */
+ 
 
 static inline uint16_t rd16(const uint8_t *p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -142,7 +142,7 @@ static bool udf_read_sector(uint32_t lba, uint8_t *buffer) {
 
 static bool udf_tag_is(const uint8_t *sector, uint16_t want) {
     if (rd16(sector) != want) return false;
-    /* ECMA-167 3/7.2 tag checksum: sum modulo 256 of bytes 0..3 and 5..15. */
+     
     uint8_t sum = 0;
     for (int i = 0; i < 16; i++) {
         if (i == 4) continue;
@@ -167,7 +167,7 @@ static bool udf_name_eq_ci(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
-/* Decode a UDF d-characters run (already past the compression-id byte). */
+ 
 static void udf_decode_dchars(uint8_t comp, const uint8_t *src, uint32_t nbytes,
                               char *dst, uint32_t dst_max) {
     uint32_t di = 0;
@@ -187,7 +187,7 @@ static void udf_decode_dchars(uint8_t comp, const uint8_t *src, uint32_t nbytes,
             }
         }
     } else {
-        /* compression id 8 (or anything else) -> treat as Latin-1 */
+         
         for (uint32_t i = 0; i < nbytes && di + 3 < dst_max; ++i) {
             uint8_t c = src[i];
             if (c == 0) break;
@@ -202,14 +202,14 @@ static void udf_decode_dchars(uint8_t comp, const uint8_t *src, uint32_t nbytes,
     dst[di] = '\0';
 }
 
-/* -------------------------------------------------- volume structure parse */
+ 
 
 static bool udf_parse_lvd(const uint8_t *s, uint32_t *fsd_lbn, uint16_t *fsd_ref) {
     g_udf.block_size = rd32(&s[212]);
     uint32_t num_maps = rd32(&s[268]);
     if (num_maps > UDF_MAX_PARTITIONS) num_maps = UDF_MAX_PARTITIONS;
 
-    /* File Set Descriptor pointer lives in LogicalVolumeContentsUse (a long_ad). */
+     
     *fsd_lbn = rd32(&s[248 + 4]);
     *fsd_ref = rd16(&s[248 + 8]);
 
@@ -223,9 +223,9 @@ static bool udf_parse_lvd(const uint8_t *s, uint32_t *fsd_lbn, uint16_t *fsd_ref
         if (type == 1u && mlen >= 6u) {
             g_udf.ref_partnum[g_udf.ref_count++] = rd16(&map[4]);
         } else {
-            /* Type 2 (virtual / sparable / metadata) is unsupported; record a
-             * placeholder so the ref index still lines up, but it will not
-             * resolve to a partition below. */
+             
+
+
             g_udf.ref_partnum[g_udf.ref_count++] = 0xFFFFu;
         }
         map += mlen;
@@ -264,7 +264,7 @@ static bool udf_scan_vds(uint32_t loc, uint32_t len_bytes) {
 
     if (!have_lvd || g_udf.pd_count == 0u) return false;
 
-    /* Resolve each partition reference index to a volume-relative LBA. */
+     
     for (uint32_t r = 0; r < g_udf.ref_count; ++r) {
         g_udf.ref_start[r] = 0u;
         for (uint32_t p = 0; p < g_udf.pd_count; ++p) {
@@ -276,7 +276,7 @@ static bool udf_scan_vds(uint32_t loc, uint32_t len_bytes) {
     }
     if (fsd_ref >= g_udf.ref_count && g_udf.ref_count > 0u) fsd_ref = 0u;
 
-    /* File Set Descriptor -> Root Directory ICB. */
+     
     uint32_t fsd_lba = udf_part_base(fsd_ref) + fsd_lbn;
     if (!udf_read_sector(fsd_lba, g_udf_sector_buffer)) return false;
     if (!udf_tag_is(g_udf_sector_buffer, UDF_TAG_FSD)) return false;
@@ -294,7 +294,7 @@ static bool udf_find_nsr(void) {
         if (memcmp(id, "NSR0", 4) == 0) return true;
         if (memcmp(id, "BEA01", 5) == 0) continue;
         if (memcmp(id, "TEA01", 5) == 0) return false;
-        if (memcmp(id, "CD001", 5) == 0) continue; /* ISO9660 primary VD terminator area */
+        if (memcmp(id, "CD001", 5) == 0) continue;  
         if (g_udf_sector_buffer[0] == 0u && id[0] == 0u) return false;
     }
     return false;
@@ -342,7 +342,7 @@ bool udf_init(void) {
     return ret;
 }
 
-/* --------------------------------------------------------- File Entry parse */
+ 
 
 static void udf_add_extent(UDF_FILE *out, uint32_t lba, uint32_t len) {
     if (len == 0u) return;
@@ -352,9 +352,9 @@ static void udf_add_extent(UDF_FILE *out, uint32_t lba, uint32_t len) {
     out->extent_count++;
 }
 
-/* Parse a run of allocation descriptors into out->extents. `ad_kind` is the
- * ICBTag flags AD-type (0 short_ad, 1 long_ad). `home_ref` is the partition
- * the owning File Entry lives in (short_ad has no partition field). */
+ 
+
+
 static void udf_parse_ads(UDF_FILE *out, const uint8_t *ad, uint32_t ad_len,
                           uint8_t ad_kind, uint16_t home_ref, uint32_t depth) {
     uint32_t step = (ad_kind == 1u) ? 16u : 8u;
@@ -380,7 +380,7 @@ static void udf_parse_ads(UDF_FILE *out, const uint8_t *ad, uint32_t ad_len,
             if (!udf_tag_is(g_udf_meta_buffer, UDF_TAG_AED)) return;
             uint32_t aed_ad_len = rd32(&g_udf_meta_buffer[20]);
             if (24u + aed_ad_len > UDF_SECTOR_SIZE) aed_ad_len = UDF_SECTOR_SIZE - 24u;
-            /* g_udf_meta_buffer is reused by the recursion; copy the AD run out. */
+             
             static uint8_t s_aed_scratch[UDF_SECTOR_SIZE];
             memcpy(s_aed_scratch, &g_udf_meta_buffer[24], aed_ad_len);
             udf_parse_ads(out, s_aed_scratch, aed_ad_len, ad_kind, home_ref, depth + 1u);
@@ -390,15 +390,15 @@ static void udf_parse_ads(UDF_FILE *out, const uint8_t *ad, uint32_t ad_len,
         if (etype == UDF_EXT_RECORDED) {
             udf_add_extent(out, udf_part_base(ref) + lbn, elen);
         } else {
-            /* allocated-not-recorded / not-allocated -> sparse hole */
+             
             udf_add_extent(out, UDF_HOLE_LBA, elen);
         }
     }
 }
 
-/* ECMA-167 1/7.3 timestamp -> Unix time. Type 1 is local time at the offset
- * in the low 12 bits of TypeAndTimezone (signed minutes; -2047 = not
- * recorded, taken as UTC); type 0 is UTC already. */
+ 
+
+
 static bool udf_timestamp(const uint8_t *p, vfs_timespec_t *out) {
     uint16_t type_tz = rd16(p);
     int16_t  year    = (int16_t)rd16(p + 2);
@@ -423,9 +423,9 @@ static bool udf_timestamp(const uint8_t *p, vfs_timespec_t *out) {
     return true;
 }
 
-/* Access, modification and attribute (-> ctime) times sit at the same
- * offsets in both entry kinds up to the point where the Extended File Entry
- * inserts its 8-byte Object Size; only the EFE records a creation time. */
+ 
+
+
 static void udf_parse_times(const uint8_t *b, bool efe, UDF_FILE *out) {
     uint32_t shift = efe ? 8u : 0u;
     vfs_times_t *t = &out->times;
@@ -478,7 +478,7 @@ static bool udf_parse_file_entry(uint32_t fe_lba, uint16_t home_ref,
 
     const uint8_t *ad = b + ad_base + l_ea;
     if (ad_kind == 3u) {
-        /* File data stored directly in the allocation-descriptor area. */
+         
         uint32_t n = l_ad;
         if (n > info_len)       n = (uint32_t)info_len;
         if (n > UDF_EMBED_MAX)  n = UDF_EMBED_MAX;
@@ -491,14 +491,14 @@ static bool udf_parse_file_entry(uint32_t fe_lba, uint16_t home_ref,
         udf_parse_ads(out, ad, l_ad, ad_kind, home_ref, 0u);
         return true;
     }
-    return false; /* extended_ad unsupported */
+    return false;  
 }
 
-/* ------------------------------------------------------------- directory IO */
+ 
 
 static bool _udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t size);
 
-/* Slurp an entire directory's contents into a freshly allocated buffer. */
+ 
 static uint8_t *udf_load_dir(UDF_FILE *dir, uint32_t *out_len) {
     if (!dir->is_dir) return NULL;
     uint32_t len = (dir->size > UDF_DIR_MAX_BYTES) ? UDF_DIR_MAX_BYTES
@@ -515,8 +515,8 @@ static uint8_t *udf_load_dir(UDF_FILE *dir, uint32_t *out_len) {
     return data;
 }
 
-/* Walk FIDs in `data` starting at *cursor. Fills name/child on a real entry,
- * returns 1; returns 0 at end of directory, -1 on malformed data. */
+ 
+
 static int udf_next_fid(const uint8_t *data, uint32_t len, uint32_t *cursor,
                         char *name, uint32_t name_max,
                         uint32_t *child_fe_lba, uint8_t *is_dir) {
@@ -551,7 +551,7 @@ static int udf_next_fid(const uint8_t *data, uint32_t len, uint32_t *cursor,
     return 0;
 }
 
-/* ------------------------------------------------------------- path lookup */
+ 
 
 static bool _udf_lookup_path(const char *path, UDF_FILE *out) {
     if (!g_udf.valid || !path || !out || path[0] != '/') return false;
@@ -614,7 +614,7 @@ bool udf_find_file(const char *path, UDF_FILE *file) {
     return ret;
 }
 
-/* --------------------------------------------------------------- file read */
+ 
 
 static bool _udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t size) {
     if (!file || !buf) return false;
@@ -693,7 +693,7 @@ uint32_t udf_get_file_size(UDF_FILE *file) {
     return file ? (uint32_t)file->size : 0u;
 }
 
-/* ---------------------------------------------------------- directory API */
+ 
 
 static int32_t _udf_opendir(const char *path) {
     const char *dir_path = (path && *path) ? path : "/";
@@ -771,7 +771,7 @@ void udf_list_root(void) {
     (void)0;
 }
 
-/* ------------------------------------------------------ fs_module_ops shim */
+ 
 #ifdef IMPLUS_DRIVER_MODULE
 
 static bool udf_ops_find_file(const char *path, void *handle,
@@ -804,8 +804,8 @@ static bool udf_ops_get_times(const char *path, void *handle, vfs_times_t *out) 
         return true;
     }
     if (path == NULL) return false;
-    /* A UDF_FILE is ~3 KiB: off the stack, which _udf_lookup_path() already
-     * holds two of. */
+     
+
     UDF_FILE *node = (UDF_FILE *)udf_heap_alloc(sizeof(UDF_FILE));
     if (node == NULL) return false;
     spinlock_lock(&g_udf_lock);
@@ -827,16 +827,16 @@ static int32_t udf_ops_readdir(int32_t handle, vfs_dirent_t *out_entry) {
     return result;
 }
 
-/* Probe for UDF at the given partition LBA.
- * The read_sector callback reads one 512-byte sector from the device. */
+ 
+
 static bool udf_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffer),
                             uint64_t partition_lba)
 {
     if (!read_sector) return false;
 
     uint8_t buffer[512];
-    /* UDF Anchor Volume Descriptor Pointer is typically at LBA 256 (or last LBA).
-     * Check for "BEA01" signature at offset 1 of the sector. */
+     
+
     if (!read_sector(partition_lba + 256u, buffer)) {
         return false;
     }
@@ -900,10 +900,10 @@ static const driver_module_descriptor_t g_udf_module = {
     .magic = DRIVER_DESCRIPTOR_MAGIC,
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_FILESYSTEM,
-    /* Lower than ISO9660 (100) so, on a UDF-bridge disc, UDF is discovered
-     * and mounted first and wins the "first optical filesystem" tie-break in
-     * FS_VFS_Bridge.c. If udf_init() fails the bridge marks this slot
-     * init-failed and ISO9660 becomes the default automatically. */
+     
+
+
+
     .load_priority = 99u,
     .deps = { NULL },
     .driver_api = &g_udf_driver,

@@ -59,7 +59,7 @@
 #define VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB    0x010C
 #define VIRTIO_GPU_CMD_SET_SCANOUT_BLOB        0x010D
 
-/* 3D (virgl) commands: keep these in sync with linux/virtio_gpu.h. */
+ 
 #define VIRTIO_GPU_CMD_CTX_CREATE              0x0200
 #define VIRTIO_GPU_CMD_CTX_DESTROY             0x0201
 #define VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE     0x0202
@@ -89,41 +89,41 @@
 #define VIRTIO_GPU_MAX_MODES     8u
 #define VIRTIO_GPU_MAX_PIXELS    (64ull * 1024ull * 1024ull)
 
-/* How long a single control-queue command may take before the driver gives up.
- * The first command after DRIVER_OK can take a while: QEMU spawns the GPU
- * worker thread lazily, and a 10M-iteration spin (a few milliseconds) expired
- * before the device answered, which made the driver install a bogus 1024x768
- * fallback layout and re-layout -- moving the framebuffer -- once the real
- * mode arrived. */
+ 
+
+
+
+
+
 #define VIRTIO_GPU_CMD_TIMEOUT_MS 1000u
-/* Fallback busy-wait budget when the module API exposes no clock. */
+ 
 #define VIRTIO_GPU_SPIN_BUDGET  400000000u
-/* Mesa virgl capsets are returned as variable-size control-queue payloads;
- * reserve bounded space beyond the fixed EDID response. */
+ 
+
 #define VIRTIO_GPU_RESP_BUF_BYTES (64u * 1024u)
 #define VIRTIO_GPU_CMD_BUF_BYTES  (1024u * 1024u)
 
-/* Asynchronous (fenced) submissions. SUBMIT_3D and the 3D transfers do not
- * wait for the host: each goes out with VIRTIO_GPU_FLAG_FENCE and a fresh
- * fence id, its bytes live in a DMA ring until the device hands the request
- * back, and the device only does that once the fence has retired on the host
- * GPU. Callers learn about completion through virtio_gpu_fence_completed().
- *
- * Descriptor layout: 0/1 is the synchronous request (cmd_buf/resp_buf above,
- * one at a time under g_gpu_lock); async slot i uses 2+2i (out) and 3+2i (in).
- * Used-ring entries are matched by head id, because a fenced request
- * completes after any synchronous request queued behind it. */
+ 
+
+
+
+
+
+
+
+
+
 #define VIRTIO_GPU_FLAG_FENCE        (1u << 0)
 #define VGPU_ASYNC_SLOTS             64u
 #define VGPU_ASYNC_RING_BYTES        (4u * 1024u * 1024u)
 #define VGPU_ASYNC_RESP_STRIDE       64u
 #define VIRTIO_GPU_MAX_CAPSETS 16u
-/* The desktop framebuffer is allocated with headroom so a later mode change
- * usually reuses the same pages instead of moving them under user space. */
+ 
+
 #define VIRTIO_GPU_FB_MIN_CAPACITY (1920u * 1080u * 4u)
-/* Former framebuffers are retained, not freed: user space holds a direct
- * mapping of those pages and a stale write must land in dead memory rather
- * than in a reused kernel heap block. */
+ 
+
+
 #define VIRTIO_GPU_RETIRED_FB_MAX 4u
 
 #ifdef IMPLUS_DRIVER_MODULE
@@ -228,9 +228,9 @@ typedef struct {
     void *raw_ring;
     size_t raw_ring_bytes;
     uint64_t ring_phys;
-    /* DMA-owned command/response staging. A timed-out request may still be
-     * in flight, so these buffers stay owned by the queue until completion is
-     * drained or the device is reset. */
+     
+
+
     uint8_t *cmd_buf;
     uint32_t cmd_cap;
     uint64_t cmd_phys;
@@ -238,31 +238,31 @@ typedef struct {
     uint32_t resp_cap;
     uint64_t resp_phys;
 
-    /* Synchronous request (descriptor 0) still owned by the device: it
-     * timed out, and must complete before descriptor 0 is rewritten. */
+     
+
     uint8_t sync_inflight;
     uint8_t sync_done;
-    uint8_t sync_engine;                /* DRIVER_GPU_ENGINE_* of it  */
+    uint8_t sync_engine;                 
 
-    /* Fenced asynchronous requests. */
-    uint32_t async_slots;               /* usable slots (<= VGPU_ASYNC_SLOTS) */
-    uint8_t *async_ring;                /* payload ring (DMA) */
+     
+    uint32_t async_slots;                
+    uint8_t *async_ring;                 
     uint64_t async_ring_phys;
-    uint32_t async_head;                /* next free byte */
-    uint32_t async_tail;                /* oldest live byte */
-    uint32_t async_used;                /* bytes held, including wrap waste */
-    uint8_t *async_resp;                /* VGPU_ASYNC_SLOTS * RESP_STRIDE */
+    uint32_t async_head;                 
+    uint32_t async_tail;                 
+    uint32_t async_used;                 
+    uint8_t *async_resp;                 
     uint64_t async_resp_phys;
     struct {
         uint8_t  busy;
         uint8_t  done;
-        uint8_t  engine;                /* DRIVER_GPU_ENGINE_*        */
+        uint8_t  engine;                 
         uint32_t ring_off;
-        uint32_t ring_len;              /* aligned length at ring_off */
-        uint32_t ring_consumed;         /* ring_len plus wrap waste */
+        uint32_t ring_len;               
+        uint32_t ring_consumed;          
         uint64_t fence;
     } async[VGPU_ASYNC_SLOTS];
-    uint8_t  async_fifo[VGPU_ASYNC_SLOTS]; /* slots in submission order */
+    uint8_t  async_fifo[VGPU_ASYNC_SLOTS];  
     uint32_t async_fifo_head;
     uint32_t async_fifo_count;
 } virtqueue_t;
@@ -365,7 +365,7 @@ typedef struct __attribute__((packed)) {
     uint8_t edid[1024];
 } virtio_gpu_resp_edid_t;
 
-/* ---- 3D (virgl) structures ---- */
+ 
 
 typedef struct __attribute__((packed)) {
     uint32_t x, y, z;
@@ -393,7 +393,7 @@ typedef struct __attribute__((packed)) {
     virtio_gpu_ctrl_hdr_t hdr;
     uint32_t size;
     uint32_t padding;
-    /* DWORD-aligned virgl command stream follows. */
+     
 } virtio_gpu_submit_3d_t;
 
 typedef struct __attribute__((packed)) {
@@ -442,8 +442,8 @@ typedef struct __attribute__((packed)) {
     uint32_t capset_version;
 } virtio_gpu_get_capset_t;
 
-/* Wire-layout guards: a drift here makes the device parse unrelated
- * bytes as virgl commands. Keep these sizes aligned with linux/virtio_gpu.h. */
+ 
+
 _Static_assert(sizeof(virtio_gpu_ctrl_hdr_t) == 24u,
                "VirtIO GPU control header ABI mismatch");
 _Static_assert(sizeof(virtio_gpu_ctx_create_t) == 96u,
@@ -481,26 +481,26 @@ typedef struct {
     display_mode_info_t modes[VIRTIO_GPU_MAX_MODES];
     uint32_t *fb;
     uint32_t fb_bytes;
-    /* true when fb is the desktop framebuffer (g_gpu_fb) borrowed for direct
-     * scanout; such a buffer must never be freed by the monitor cleanup. */
+     
+
     bool fb_shared;
 } virtio_gpu_monitor_t;
 
-/*
- * The virtio-gpu control queue is one shared ring for every command in this
- * module, and callers arrive from any CPU: the kernel log path calls
- * driver_manager_display_present() on every printf, userland syscalls poll the
- * config on every frames, and the driver module probe runs concurrently. With
- * no serialisation two CPUs rewrite desc[0]/desc[1] while the device is still
- * reading them, and the used-ring entry is consumed by the wrong caller -- the
- * device then DMAs at whatever address it read out of a half-updated chain.
- * That corrupts arbitrary kernel memory and shows up as random #UD / faults
- * under KVM (where the two CPUs genuinely interleave).
- *
- * Interrupts are masked while the lock is held: the display path is reachable
- * from an interrupt context through printf(), and taking the lock again on the
- * same CPU would deadlock.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static volatile int g_gpu_lock = 0;
 
 static uint64_t gpu_lock(void)
@@ -526,7 +526,7 @@ static uint64_t gpu_lock(void)
     return irq_state;
 }
 
-/* gpu_lock() that gives up instead of spinning. */
+ 
 static int gpu_trylock(uint64_t *irq_state_out)
 {
     uint64_t irq_state = 0u;
@@ -563,8 +563,8 @@ static void gpu_unlock(uint64_t irq_state)
 #endif
 }
 
-/* Milliseconds since boot, or 0 when the driver API offers no clock (then the
- * wait helpers fall back to a spin budget). */
+ 
+
 static uint64_t gpu_now_ms(void)
 {
 #ifdef IMPLUS_DRIVER_MODULE
@@ -584,8 +584,8 @@ static uint64_t gpu_now_ms(void)
     return 0ull;
 }
 
-/* Nanoseconds since boot, or 0 when the driver API offers no such clock
- * (then engine busy time stays 0 and only the command counts move). */
+ 
+
 static uint64_t gpu_now_ns(void)
 {
 #ifdef IMPLUS_DRIVER_MODULE
@@ -596,23 +596,23 @@ static uint64_t gpu_now_ns(void)
     return 0ull;
 }
 
-/* ---- engine accounting (driver_display_t.gpu_get_stats) ----------------
- *
- * An engine is busy from the moment a request of its kind is published on
- * the control queue until its completion is drained from the used ring.
- * Completions are drained by whoever holds the lock next: the MSI-X handler
- * as soon as the device signals, the timer tick through
- * virtio_gpu_fence_completed(), and every synchronous request while it
- * waits -- so the busy interval can run long by at most one timer tick when
- * there is no MSI-X. All of it runs with g_gpu_lock held. */
+ 
+
+
+
+
+
+
+
+
 static uint32_t g_vgpu_inflight[DRIVER_GPU_ENGINE_COUNT];
 static uint64_t g_vgpu_busy_since[DRIVER_GPU_ENGINE_COUNT];
 static uint64_t g_vgpu_busy_ns[DRIVER_GPU_ENGINE_COUNT];
 static uint64_t g_vgpu_commands[DRIVER_GPU_ENGINE_COUNT];
 static uint64_t g_vgpu_command_bytes;
 
-/* Scanout traffic is the copy engine; render work and the resource and
- * context management that serves it is 3D. */
+ 
+
 static uint8_t vgpu_engine_of(uint32_t cmd_type)
 {
     switch (cmd_type) {
@@ -629,7 +629,7 @@ static uint8_t vgpu_engine_of(uint32_t cmd_type)
     }
 }
 
-/* Caller holds g_gpu_lock. */
+ 
 static void vgpu_engine_begin(uint8_t engine)
 {
     if (engine >= DRIVER_GPU_ENGINE_COUNT) return;
@@ -639,7 +639,7 @@ static void vgpu_engine_begin(uint8_t engine)
     }
 }
 
-/* Caller holds g_gpu_lock. */
+ 
 static void vgpu_engine_end(uint8_t engine)
 {
     if (engine >= DRIVER_GPU_ENGINE_COUNT || g_vgpu_inflight[engine] == 0u) {
@@ -654,7 +654,7 @@ static void vgpu_engine_end(uint8_t engine)
 }
 
 static int g_gpu_ready = 0;
-/* The PCI function virtio_gpu_init() last brought up. */
+ 
 static virtio_gpu_pci_t g_gpu_pci;
 static bool g_gpu_pci_valid = false;
 static uint32_t g_gpu_width = 0;
@@ -668,9 +668,9 @@ static uint32_t g_gpu_next_resource_id = 1u;
 static int32_t g_gpu_origin_x = 0;
 static int32_t g_gpu_origin_y = 0;
 static uint32_t g_gpu_features0 = 0;
-/* A client-owned 3D render target currently on every scanout in place of the
- * driver's own monitor resources (GPU compositing), or 0. See
- * virtio_gpu_scanout_set(). */
+ 
+
+
 static volatile uint32_t g_gpu_ext_scanout = 0u;
 static virtio_gpu_monitor_t g_gpu_monitors[VIRTIO_GPU_MAX_SCANOUTS];
 static virtqueue_t g_gpu_controlq;
@@ -910,8 +910,8 @@ static int virtio_pci_device_init(const virtio_gpu_pci_t *gpu, virtio_pci_transp
     return 1;
 }
 
-/* VirtIO descriptors contain bus/physical addresses, never kernel virtual
- * addresses. Use the module DMA pool so each region is physically contiguous. */
+ 
+
 static void *gpu_dma_alloc(size_t bytes, size_t alignment, uint64_t *phys_out) {
 #ifdef IMPLUS_DRIVER_MODULE
     if (g_driver_api == NULL || g_driver_api->mem.dma_alloc_ex == NULL) {
@@ -938,10 +938,10 @@ static void gpu_dma_free(void *ptr, size_t bytes) {
 #endif
 }
 
-/* Control-queue completion interrupt (MSI-X), when the platform gives us
- * one. Without it completions are collected by polling (every driver call
- * and the kernel's timer tick); with it a retired fence wakes its waiters
- * at once through g_gpu_fence_cb (the kernel's poll_wait_notify()). */
+ 
+
+
+
 static volatile uint8_t g_gpu_msix_ok;
 static uint32_t g_gpu_msix_vector;
 static void (*volatile g_gpu_fence_cb)(void);
@@ -997,8 +997,8 @@ static int virtqueue_init_ctrl(virtio_pci_transport_t *t, virtqueue_t *vq, uint1
     }
     vq->cmd_cap = VIRTIO_GPU_CMD_BUF_BYTES;
 
-    /* Fenced requests. A failure here is not fatal: without the ring every
-     * submission simply stays synchronous. */
+     
+
     vq->async_slots = 0u;
     if (qsize >= 4u) {
         uint32_t slots = ((uint32_t)qsize - 2u) / 2u;
@@ -1020,8 +1020,8 @@ static int virtqueue_init_ctrl(virtio_pci_transport_t *t, virtqueue_t *vq, uint1
         }
     }
 
-    /* queue_msix_vector: MSI-X table entry 0 when we have it. The device
-     * answers 0xFFFF (NO_VECTOR) if it could not map it; then poll. */
+     
+
     uint16_t msix_entry = g_gpu_msix_ok ? 0u : 0xFFFFu;
     common_write16(t->common_cfg, 26, msix_entry);
     if (msix_entry != 0xFFFFu && common_read16(t->common_cfg, 26) != msix_entry) {
@@ -1050,18 +1050,18 @@ static int virtqueue_init_ctrl(virtio_pci_transport_t *t, virtqueue_t *vq, uint1
 }
 
 
-/*
- * Submit one command on the control queue and wait for its completion.
- *
- * The caller must hold g_gpu_lock. The device always writes its response into
- * vq->resp_buf, never into the caller's buffer, so a request that completes
- * late cannot corrupt a stack frame that has already been reused.
- */
-/* ---- used-ring bookkeeping -------------------------------------------- */
+ 
 
-/* Fences are issued from one global, monotonically increasing timeline (no
- * VIRTIO_GPU_FLAG_INFO_RING_IDX), and g_gpu_fence_done is the largest id at
- * or below which every fence has retired. */
+
+
+
+
+
+ 
+
+ 
+
+
 static uint64_t g_gpu_fence_next = 1u;
 static volatile uint64_t g_gpu_fence_done = 0u;
 
@@ -1075,7 +1075,7 @@ static inline void vgpu_cpu_relax(void) {
 #endif
 }
 
-/* Reserve `len` contiguous bytes of the payload ring. Caller holds the lock. */
+ 
 static int vgpu_ring_alloc(virtqueue_t *vq, uint32_t len, uint32_t *off,
                            uint32_t *consumed) {
     len = vgpu_align64(len);
@@ -1087,12 +1087,12 @@ static int vgpu_ring_alloc(virtqueue_t *vq, uint32_t len, uint32_t *off,
     uint32_t head = vq->async_head;
     uint32_t tail = vq->async_tail;
     if (vq->async_used == 0u || head > tail) {
-        /* live data is [tail, head) (or nothing) */
+         
         if (VGPU_ASYNC_RING_BYTES - head >= len) {
             *off = head;
             *consumed = len;
         } else if (vq->async_used != 0u && tail >= len) {
-            *off = 0u;                                  /* wrap */
+            *off = 0u;                                   
             *consumed = len + (VGPU_ASYNC_RING_BYTES - head);
         } else if (vq->async_used == 0u) {
             *off = 0u;
@@ -1101,12 +1101,12 @@ static int vgpu_ring_alloc(virtqueue_t *vq, uint32_t len, uint32_t *off,
             return 0;
         }
     } else if (head < tail) {
-        /* wrapped: live data is [tail, END) + [0, head) */
+         
         if (tail - head < len) return 0;
         *off = head;
         *consumed = len;
     } else {
-        return 0;                                       /* full */
+        return 0;                                        
     }
     vq->async_head = *off + len;
     if (vq->async_head == VGPU_ASYNC_RING_BYTES) vq->async_head = 0u;
@@ -1114,8 +1114,8 @@ static int vgpu_ring_alloc(virtqueue_t *vq, uint32_t len, uint32_t *off,
     return 1;
 }
 
-/* Retire the completed slots at the front of the submission FIFO: release
- * their ring bytes and advance g_gpu_fence_done. Caller holds the lock. */
+ 
+
 static void vgpu_retire_async(virtqueue_t *vq) {
     while (vq->async_fifo_count != 0u) {
         uint32_t slot = vq->async_fifo[vq->async_fifo_head];
@@ -1138,8 +1138,8 @@ static void vgpu_retire_async(virtqueue_t *vq) {
     }
 }
 
-/* Consume every used-ring entry the device has published. Caller holds the
- * lock. */
+ 
+
 static void vgpu_drain_used(virtqueue_t *vq) {
     if (vq->queue_size == 0u) return;
     while ((uint16_t)(vq->used->idx - vq->used_idx_seen) != 0u) {
@@ -1161,8 +1161,8 @@ static void vgpu_drain_used(virtqueue_t *vq) {
     vgpu_retire_async(vq);
 }
 
-/* Spin until `cond` holds, draining completions, for at most the command
- * timeout. Caller holds the lock (interrupts are off). */
+ 
+
 #define VGPU_SPIN_UNTIL(vq, cond, ok_out)                                   \
     do {                                                                    \
         uint64_t start_ms_ = gpu_now_ms();                                  \
@@ -1191,10 +1191,10 @@ static void vgpu_publish(virtqueue_t *vq, uint16_t head) {
     *vq->notify_addr = vq->queue_index;
 }
 
-/* Queue a fenced command without waiting for it. `cmd` starts with a
- * virtio_gpu_ctrl_hdr_t; `payload` (optional) is appended to it. Returns the
- * fence id, or 0 when the request could not be queued. Caller holds the
- * lock. */
+ 
+
+
+
 static uint64_t virtqueue_submit_async(virtqueue_t *vq, const void *cmd,
                                        uint32_t cmd_len, const void *payload,
                                        uint32_t payload_len) {
@@ -1207,8 +1207,8 @@ static uint64_t virtqueue_submit_async(virtqueue_t *vq, const void *cmd,
     uint32_t slot = VGPU_ASYNC_SLOTS;
     uint32_t off = 0u, consumed = 0u;
     int ok = 1;
-    /* Wait (bounded) for a free slot and ring space: the device is working
-     * through earlier fences. */
+     
+
     VGPU_SPIN_UNTIL(vq, (vq->async_fifo_count < vq->async_slots), ok);
     if (!ok) {
         return 0u;
@@ -1260,15 +1260,15 @@ static uint64_t virtqueue_submit_async(virtqueue_t *vq, const void *cmd,
     return fence;
 }
 
-/*
- * Submit one command on the control queue and wait for its completion.
- *
- * The caller must hold g_gpu_lock. The device always writes its response into
- * vq->resp_buf, never into the caller's buffer, so a request that completes
- * late cannot corrupt a stack frame that has already been reused. Fenced
- * asynchronous requests may be in flight around it; completions are matched
- * by descriptor head, so their order does not matter.
- */
+ 
+
+
+
+
+
+
+
+
 static int virtqueue_submit_sync(virtqueue_t *vq, void *cmd, uint32_t cmd_len,
                                  void *resp, uint32_t resp_len) {
     if (vq->queue_size < 2 || cmd == NULL || resp == NULL ||
@@ -1280,8 +1280,8 @@ static int virtqueue_submit_sync(virtqueue_t *vq, void *cmd, uint32_t cmd_len,
     }
 
     int ok = 1;
-    /* A previous synchronous request timed out and the device may still be
-     * reading descriptor 0 / cmd_buf: let it finish first. */
+     
+
     if (vq->sync_inflight) {
         VGPU_SPIN_UNTIL(vq, (!vq->sync_inflight), ok);
         if (!ok) {
@@ -1311,7 +1311,7 @@ static int virtqueue_submit_sync(virtqueue_t *vq, void *cmd, uint32_t cmd_len,
 
     VGPU_SPIN_UNTIL(vq, (vq->sync_done), ok);
     if (!ok) {
-        /* sync_inflight stays set; the next request waits it out. */
+         
         return 0;
     }
 
@@ -1462,10 +1462,10 @@ static int gpu_cmd_set_scanout(virtqueue_t *vq, uint32_t scanout_id,
     return resp.hdr.type == VIRTIO_GPU_RESP_OK_NODATA;
 }
 
-/* The 2D transfer unit is one rectangle of the resource. offset is the byte
- * offset of that rectangle's first pixel in the backing store; QEMU uses the
- * resource stride (width * 4) to advance between rows, so a partial update
- * must name its top-left pixel rather than assume offset 0. */
+ 
+
+
+
 static int gpu_cmd_transfer_to_host_2d(virtqueue_t *vq, uint32_t resource_id,
                                        uint32_t x, uint32_t y,
                                        uint32_t width, uint32_t height,
@@ -1510,7 +1510,7 @@ static int gpu_cmd_resource_flush(virtqueue_t *vq, uint32_t resource_id,
     return resp.hdr.type == VIRTIO_GPU_RESP_OK_NODATA;
 }
 
-/* ---- 3D (virgl) commands ---- */
+ 
 
 static int gpu_cmd_get_capset_info(virtqueue_t *vq, uint32_t index,
                                    virtio_gpu_resp_capset_info_t *out_info) {
@@ -1605,9 +1605,9 @@ static int gpu_cmd_ctx_create(virtqueue_t *vq, uint32_t context_id,
         }
     }
     cmd.nlen = name_len;
-    /* CONTEXT_INIT carries the capset id in its low byte. Older devices
-     * implement the original virgl context-create request and require this
-     * field to remain zero. */
+     
+
+
     if ((g_gpu_features0 & VIRTIO_GPU_F_CONTEXT_INIT) != 0u) {
         cmd.context_init = context_init & 0xFFu;
     }
@@ -1636,8 +1636,8 @@ static int gpu_cmd_ctx_destroy(virtqueue_t *vq, uint32_t context_id) {
 
 static int gpu_cmd_submit_3d(virtqueue_t *vq, uint32_t context_id,
                              const void *blob, uint32_t blob_size) {
-    /* Virgl command streams are DWORD streams. The protocol size is the
-     * unpadded byte count, and the payload is DWORD-aligned. */
+     
+
     if (context_id == 0u || blob == NULL || blob_size == 0u ||
         (blob_size & 3u) != 0u ||
         blob_size > UINT32_MAX - (uint32_t)sizeof(virtio_gpu_submit_3d_t)) {
@@ -1674,7 +1674,7 @@ static int gpu_cmd_resource_create_3d(virtqueue_t *vq, uint32_t resource_id,
     virtio_gpu_resource_create_3d_t cmd;
     virtio_gpu_resp_nodata_t resp;
 
-    /* target 0 is PIPE_BUFFER, the commonest resource Mesa creates. */
+     
     if (resource_id == 0u || width == 0u || height == 0u ||
         depth == 0u || target >= 9u) return 0;
 
@@ -1942,8 +1942,8 @@ static void virtio_gpu_release_monitor_resource(virtio_gpu_monitor_t *monitor) {
         return;
     }
     if (monitor->resource_id != 0u && g_gpu_controlq.queue_size != 0u) {
-        /* The control queue is shared with the 3D paths, which run on any
-         * CPU: every submission takes g_gpu_lock (see gpu_lock()). */
+         
+
         uint64_t irq_state = gpu_lock();
         (void)gpu_cmd_resource_detach_backing(&g_gpu_controlq,
                                               monitor->resource_id);
@@ -1959,11 +1959,11 @@ static void virtio_gpu_release_monitor_resource(virtio_gpu_monitor_t *monitor) {
     monitor->fb_shared = false;
 }
 
-/* Create the 2D resource a scanout samples. When the monitor covers the whole
- * desktop (the single-monitor case), shared_fb is the desktop framebuffer
- * itself and is attached directly: the compositor then draws straight into
- * the memory the device reads, so present() only has to transfer damage
- * instead of copying the entire desktop into a second monitor-sized buffer. */
+ 
+
+
+
+
 static bool virtio_gpu_create_monitor_resource(virtio_gpu_monitor_t *monitor,
                                                uint32_t *shared_fb,
                                                uint32_t shared_width,
@@ -1990,11 +1990,11 @@ static bool virtio_gpu_create_monitor_resource(virtio_gpu_monitor_t *monitor,
         memset(fb, 0, fb_bytes);
     }
 
-    /* Mode changes and config polls reach here from userland on any CPU
-     * while Mesa's 3D commands use the same control queue: the id counter
-     * and every submission must be under g_gpu_lock. Without it the two
-     * interleaved on the ring -- responses landed on the wrong request and
-     * ids were handed out twice (RESOURCE_CREATE_3D: "already exists"). */
+     
+
+
+
+
     uint64_t irq_state = gpu_lock();
     uint32_t resource_id = virtio_gpu_next_resource_id();
     if (!gpu_cmd_resource_create_2d(&g_gpu_controlq, resource_id,
@@ -2021,14 +2021,14 @@ static bool virtio_gpu_create_monitor_resource(virtio_gpu_monitor_t *monitor,
     return true;
 }
 
-/* ---- desktop framebuffer lifetime ----
- *
- * SYSCALL_GET_DISPLAY_FRAMEBUFFER maps these very pages into the calling
- * process, so the buffer must not be freed or moved while a compositor is
- * drawing into it. A layout change therefore reuses the existing allocation
- * whenever it is large enough, and otherwise *retires* the old buffer instead
- * of freeing it: a stale user mapping then writes into dead memory rather than
- * into a kernel heap block that has since been handed to something else. */
+ 
+
+
+
+
+
+
+
 static uint32_t *g_gpu_retired_fb[VIRTIO_GPU_RETIRED_FB_MAX];
 static uint32_t g_gpu_retired_fb_next = 0u;
 
@@ -2093,8 +2093,8 @@ static bool virtio_gpu_apply_layout(virtio_gpu_monitor_t *monitors,
 
     uint32_t virtual_bytes = (uint32_t)(desktop_pixels * sizeof(uint32_t));
 
-    /* Reuse the live framebuffer whenever it is large enough: user space maps
-     * these pages directly, so a mode change must not move them. */
+     
+
     bool fb_reused = (g_gpu_fb != NULL && g_gpu_fb_capacity >= virtual_bytes);
     uint32_t prev_capacity = g_gpu_fb_capacity;
     uint32_t *virtual_fb = g_gpu_fb;
@@ -2166,8 +2166,8 @@ static bool virtio_gpu_apply_layout(virtio_gpu_monitor_t *monitors,
     }
     g_gpu_monitor_count = 0u;
 
-    /* Only the outgoing desktop buffer, and only when we actually switched
-     * allocation, is retired (never freed -- user space may still map it). */
+     
+
     if (!fb_reused) {
         virtio_gpu_retire_framebuffer(g_gpu_fb);
     }
@@ -2182,9 +2182,9 @@ static bool virtio_gpu_apply_layout(virtio_gpu_monitor_t *monitors,
         g_gpu_monitors[i] = monitors[i];
         virtio_gpu_publish_monitor_event(&g_gpu_monitors[i], i, pnp_actions[i]);
     }
-    /* The new monitor resources were just put on scanout, replacing any
-     * GPU-composited render target: its owner sees the next flush fail and
-     * the generation change, and sets it up again for the new layout. */
+     
+
+
     g_gpu_ext_scanout = 0u;
     ++g_gpu_generation;
     return true;
@@ -2344,8 +2344,8 @@ static void vgpu_irq_handler(void *context)
     if (!g_gpu_ready || g_gpu_controlq.queue_size == 0u) return;
     uint64_t before = __atomic_load_n(&g_gpu_fence_done, __ATOMIC_ACQUIRE);
     uint64_t irq_state = 0u;
-    /* The lock holder (another CPU, interrupts off) drains as it goes; give
-     * it a moment rather than spinning on it indefinitely in an interrupt. */
+     
+
     for (uint32_t tries = 0u; tries < 2000u; ++tries) {
         if (gpu_trylock(&irq_state)) {
             vgpu_drain_used(&g_gpu_controlq);
@@ -2399,8 +2399,8 @@ bool virtio_gpu_init(void) {
     virtqueue_t controlq;
 
     g_gpu_ready = 0;
-    /* The device is about to be reset, which drops every request still in
-     * flight: count all fences issued so far as retired. */
+     
+
     __atomic_store_n(&g_gpu_fence_done, g_gpu_fence_next - 1u,
                      __ATOMIC_RELEASE);
     gpu_dma_free(g_gpu_controlq.async_ring, VGPU_ASYNC_RING_BYTES);
@@ -2414,8 +2414,8 @@ bool virtio_gpu_init(void) {
     memset(&g_gpu_controlq, 0, sizeof(g_gpu_controlq));
     memset(&g_gpu_transport, 0, sizeof(g_gpu_transport));
     memset(g_gpu_monitors, 0, sizeof(g_gpu_monitors));
-    /* Whatever was in flight went with the old queue: it will never be
-     * drained, so it must not keep an engine busy. The totals carry on. */
+     
+
     for (uint32_t e = 0u; e < DRIVER_GPU_ENGINE_COUNT; ++e) {
         if (g_vgpu_inflight[e] != 0u) {
             uint64_t now = gpu_now_ns();
@@ -2452,11 +2452,11 @@ bool virtio_gpu_init(void) {
     g_gpu_controlq = controlq;
     g_gpu_transport = t;
 
-    /* The first command after DRIVER_OK can take longer than the steady-state
-     * timeout while QEMU brings the GPU worker up. Retry a few times so the
-     * real mode is installed on the first layout instead of a fallback that a
-     * later poll would have to replace (which used to move the framebuffer out
-     * from under a process that had already mapped it). */
+     
+
+
+
+
     bool layout_ok = false;
     for (uint32_t attempt = 0u; attempt < 5u && !layout_ok; ++attempt) {
         layout_ok = virtio_gpu_refresh_layout_from_device();
@@ -2614,9 +2614,9 @@ static void virtio_gpu_present_rects_locked(const display_rect_t *rects,
             uint32_t local_x = (uint32_t)(ix0 - mx0);
             uint32_t local_y = (uint32_t)(iy0 - my0);
 
-            /* A full-desktop monitor samples g_gpu_fb directly; every other
-             * monitor keeps a compact, monitor-local copy and only the
-             * damaged part of it is refreshed here. */
+             
+
+
             if (!monitor->fb_shared) {
                 for (uint32_t row = 0u; row < h; ++row) {
                     memcpy(&monitor->fb[(uint64_t)(local_y + row) *
@@ -2644,9 +2644,9 @@ static void virtio_gpu_present_rects_locked(const display_rect_t *rects,
 
 void virtio_gpu_present_rects(const display_rect_t *rects, uint32_t count) {
     if (!g_gpu_ready || g_gpu_ext_scanout != 0u) {
-        /* While a GPU-composited render target is on scanout, the desktop
-         * framebuffer is not what the monitors show: transferring it would
-         * only cost a copy nobody sees. */
+         
+
+
         return;
     }
 
@@ -2676,15 +2676,15 @@ void virtio_gpu_present(void) {
 
 bool virtio_gpu_has_3d(void);
 
-/* ---- GPU-composited scanout ----
- *
- * A compositor that renders the desktop with virgl owns a desktop-sized 3D
- * resource. Each monitor scans out its own viewport of that resource (the
- * SET_SCANOUT rectangle), so a multi-monitor layout needs no per-monitor
- * copies; RESOURCE_FLUSH of a desktop rectangle updates every monitor that
- * shows part of it. Handing the scanouts back re-attaches the driver's own
- * resources and repaints them from the desktop framebuffer, which is what
- * the CPU compositor (and the panic/boot paths) draw into. */
+ 
+
+
+
+
+
+
+
+
 bool virtio_gpu_scanout_set(uint32_t resource_id, uint32_t width,
                             uint32_t height) {
     if (!g_gpu_ready || !virtio_gpu_has_3d()) {
@@ -2717,7 +2717,7 @@ bool virtio_gpu_scanout_set(uint32_t resource_id, uint32_t width,
     }
 
     if (width != g_gpu_width || height != g_gpu_height) {
-        /* Sized for another layout: the caller re-reads the topology. */
+         
         gpu_unlock(irq);
         return false;
     }
@@ -2729,8 +2729,8 @@ bool virtio_gpu_scanout_set(uint32_t resource_id, uint32_t width,
             !gpu_cmd_set_scanout(&g_gpu_controlq, m->scanout_id, resource_id,
                                  (uint32_t)m->x, (uint32_t)m->y,
                                  m->width, m->height)) {
-            /* Put back what was already switched; never leave a monitor
-             * pointing at a resource its owner thinks is not shown. */
+             
+
             for (uint32_t j = 0u; j <= i; ++j) {
                 virtio_gpu_monitor_t *r = &g_gpu_monitors[j];
                 if (r->resource_id == 0u) continue;
@@ -2775,7 +2775,7 @@ bool virtio_gpu_scanout_flush(uint32_t resource_id, int32_t x, int32_t y,
     return ok;
 }
 
-/* ---- 3D (virgl) public API ---- */
+ 
 
 static uint32_t g_gpu_next_context_id = 1u;
 
@@ -2853,7 +2853,7 @@ bool virtio_gpu_submit_3d(uint32_t context_id, const void *blob, uint32_t blob_s
     return ok != 0;
 }
 
-/* ---- fenced (asynchronous) submission --------------------------------- */
+ 
 
 uint64_t virtio_gpu_submit_3d_async(uint32_t context_id, const void *blob,
                                     uint32_t blob_size) {
@@ -2908,9 +2908,9 @@ uint64_t virtio_gpu_transfer_3d_async(uint32_t context_id,
     return fence;
 }
 
-/* Largest fence id at or below which everything has retired. Collects
- * completions first, unless another CPU holds the queue -- this is also
- * called from the timer interrupt, which must never spin on the lock. */
+ 
+
+
 uint64_t virtio_gpu_fence_completed(void) {
     if (g_gpu_ready && g_gpu_controlq.async_slots != 0u &&
         g_gpu_controlq.async_fifo_count != 0u) {
@@ -3043,8 +3043,8 @@ static bool virtio_gpu_probe(void) {
     return find_virtio_gpu(&gpu) != 0;
 }
 
-/* driver_display_t.gpu_get_pci_location: the function virtio_gpu_init()
- * brought up, or -- asked before that -- the first one on the bus. */
+ 
+
 static bool virtio_gpu_get_pci_location(uint8_t *out_bus, uint8_t *out_device,
                                         uint8_t *out_function) {
     virtio_gpu_pci_t gpu;
@@ -3219,14 +3219,14 @@ static bool virtio_gpu_get_stats(driver_gpu_stats_t *out_stats)
     }
     out_stats->command_bytes = g_vgpu_command_bytes;
     gpu_unlock(irq_state);
-    /* virtio-gpu has no device-local memory: every resource is backed by
-     * guest pages, which the DRM layer counts as shared memory. */
+     
+
     out_stats->dedicated_memory_bytes = 0u;
     return true;
 }
 
 
-/* VirtIO_Drm.c: virtio_gpu's DRM UAPI, served for the kernel's DRM core. */
+ 
 int64_t virtio_gpu_drm_ioctl(const driver_drm_services_t *drm,
                              driver_drm_file_t *file, uint32_t nr,
                              uint32_t arg_size, void *user_arg);
@@ -3274,8 +3274,8 @@ static const driver_display_t g_virtio_display_driver = {
     .gpu_scanout_set = virtio_gpu_scanout_set,
     .gpu_scanout_flush = virtio_gpu_scanout_flush,
     .gpu_get_stats = virtio_gpu_get_stats,
-    /* Linux's driver for this device is virtio_gpu; Mesa's virgl winsys
-     * accepts the render node only under that name. */
+     
+
     .gpu_drm_name = "virtio_gpu",
     .gpu_drm_desc = "ImplusOS VirtIO-GPU render node",
     .gpu_get_pci_location = virtio_gpu_get_pci_location,

@@ -26,18 +26,18 @@
 #define ARM64_DESC_PXN              (1ULL << 53)
 #define ARM64_DESC_UXN              (1ULL << 54)
 #define ARM64_DESC_EXTERNAL         (1ULL << 55)
-/* Software bit: a page fork shared copy-on-write. It is mapped read-only;
- * the first write gets a private copy (paging_handle_cow_fault). */
+ 
+
 #define ARM64_DESC_COW              (1ULL << 56)
 #define ARM64_DESC_ADDR_MASK        0x0000FFFFFFFFF000ULL
-/* Not a descriptor (bit 0 clear, so the MMU ignores the rest): a page of a
- * process's lazily committed reservation in a shadow window
- * (paging_reserve_shadow_range). Demand-zero fills it like any absent
- * page; MAP_FIXED_NOREPLACE takes it as occupied; munmap gives the page
- * back to the identity map; fork passes it on. */
+ 
+
+
+
+
 #define ARM64_PTE_SHADOW_RESERVED   (1ULL << 58)
-/* The same, PROT_NONE: the fault is the program's (Wine's guard pages),
- * until mprotect() makes it accessible. */
+ 
+
 #define ARM64_PTE_SHADOW_NOACCESS   (ARM64_PTE_SHADOW_RESERVED | (1ULL << 57))
 
 static inline int pte_is_shadow_reserved(uint64_t d)
@@ -53,10 +53,10 @@ static inline int pte_is_shadow_reserved(uint64_t d)
 #define ARM64_TABLE_ENTRIES         512U
 #define ARM64_L1_BLOCK_SIZE         (1ULL << ARM64_L1_SHIFT)
 #define ARM64_L2_BLOCK_SIZE         (1ULL << ARM64_L2_SHIFT)
-/* L1 slots (1 GiB each, under L0[0]) spanned by USER_CODE_BASE ..
- * USER_DISPLAY_FB_LIMIT (0x40_0000_0000 .. 0x80_0000_0000): code, heap and
- * stack, then the window SYSCALL_GET_DISPLAY_FRAMEBUFFER maps the
- * framebuffer into. */
+ 
+
+
+
 #define ARM64_USER_L1_FIRST         256U
 #define ARM64_USER_L1_LIMIT         512U
 _Static_assert(((uint64_t)ARM64_USER_L1_FIRST << ARM64_L1_SHIFT) == USER_CODE_BASE,
@@ -77,21 +77,21 @@ static uint64_t g_kernel_ttbr = 0;
 static arm64_space_t g_spaces_static[OS_CONFIG_PROCESS_MAX_COUNT];
 static spinlock_t g_space_lock;
 static spinlock_t g_demand_fault_lock;
-/* The translation regime init_paging() switched to, for secondary CPUs to
- * load verbatim (paging_get_secondary_config). */
+ 
+
 static uint64_t g_mmu_mair;
 static uint64_t g_mmu_tcr;
 static uint64_t g_mmu_sctlr;
 
-/* Every address space is tagged ASID 0 (TCR_EL1.A1 = 0, TTBR0.ASID = 0), so
- * the TLB cannot tell one process's translations from another's. x86 drops
- * non-global entries on every CR3 write; do the equivalent here, or the next
- * process runs through whatever of the previous one's mappings the TLB still
- * caches. Local flush only: other CPUs keep their own address space. */
-/* The tables each CPU is on (TTBR0_EL1, as last written by write_ttbr0):
- * the kernel's identity map lives in every process's own copy, so tables
- * stay in use for as long as any CPU runs on them, kernel code included.
- * See paging_space_active_on_any_cpu(). */
+ 
+
+
+
+
+ 
+
+
+
 static volatile uint64_t g_cpu_ttbr0[OS_CONFIG_SMP_MAX_CPUS];
 
 static inline void write_ttbr0(uint64_t value)
@@ -158,17 +158,17 @@ static inline int desc_is_valid(uint64_t desc)
     return (desc & ARM64_DESC_VALID) != 0;
 }
 
-/* In a shadow window (the identity map below the user windows, where a
- * process may map pages of its own -- paging_is_user_shadow_window), whether
- * the entry at `va` is the process's page rather than the kernel's identity
- * entry. Not by the access bits alone: a PROT_NONE page of the process is
- * EL1-only exactly like an identity entry, and taking it for one left it
- * out of mprotect() -- Wine's protection change of a committed page in the
- * exe window never reached the entry, and SteamSetup.exe faulted on memory
- * Wine had already made writable. By the frame: the identity entry maps
- * `va` to itself, and no frame a process is given can equal its address
- * there (the exe window is flash and MMIO on QEMU virt; the Wine window's
- * RAM is withheld at boot). */
+ 
+
+
+
+
+
+
+
+
+
+
 static inline int shadow_desc_is_process(uint64_t desc, uint64_t va)
 {
     if ((desc & ARM64_DESC_VALID) == 0u) {
@@ -476,10 +476,10 @@ static uint64_t *walk_l3(uint64_t ttbr0, uint64_t va, int create)
     return &l3[l3_index];
 }
 
-/* Free the L2/L3 tables under l1[first, limit) and every page they map
- * that the address space owns (PAGE_EXTERNAL pages belong to someone else).
- * Callers pass only ranges the process owns outright: the rest of a process
- * L1 is a copy of the kernel's, and its tables are the kernel's own. */
+ 
+
+
+
 static void free_l1_subtree(uint64_t *l1, uint32_t first, uint32_t limit)
 {
     for (uint32_t i = first; i < limit; ++i) {
@@ -538,17 +538,17 @@ void init_paging(void)
     g_kernel_l0[0] = table_desc((uint64_t)(uintptr_t)g_kernel_l1);
     g_kernel_ttbr = (uint64_t)(uintptr_t)g_kernel_l0;
 
-    /* AttrIdx 0: Device-nGnRnE, 1: Normal WB, 2: Normal non-cacheable. */
+     
     const uint64_t mair = 0x0044FF00ULL;
     const uint64_t tcr = (16ULL << 0) | (16ULL << 16) |
                          (0ULL << 14) | (2ULL << 30) |
                          (3ULL << 12) | (3ULL << 28) |
                          (1ULL << 8) | (1ULL << 24) |
                          (5ULL << 32);
-    /* M | C | I on, WXN off: the identity map keeps kernel text writable.
-     * UCT and UCI let EL0 read CTR_EL0 and run DC CVAU / IC IVAU, as on
-     * Linux: a program that writes code (a JIT, the x86_64 translator)
-     * makes it visible to instruction fetch itself. */
+     
+
+
+
     const uint64_t sctlr_on = (read_sctlr() | 1ULL | (1ULL << 2) | (1ULL << 12) |
                                (1ULL << 15) | (1ULL << 26)) &
                               ~(1ULL << 19);
@@ -556,20 +556,20 @@ void init_paging(void)
     g_mmu_tcr = tcr;
     g_mmu_sctlr = sctlr_on;
 
-    /* The firmware's tables are still live here, and they index MAIR with
-     * their own attribute layout. Rewriting MAIR/TCR under them turns the
-     * kernel's own text into Device memory (or an unmapped VA range) and the
-     * very next instruction fetch faults -- into a vector table that faults
-     * the same way. So switch with the MMU off, and do the whole sequence in
-     * registers: with SCTLR.M clear every data access is non-cacheable and
-     * would miss dirty lines (the stack included) still sitting in the cache.
-     * The new tables were written through the cache; the walker sees them
-     * because TCR selects inner-shareable write-back walks. */
-    /* With SCTLR.M clear, instruction fetches and the table walk bypass the
-     * caches. The boot manager copied (and relocated) this image through the
-     * D-cache and the tables above were just written through it: push both
-     * to the point of coherency first, or on real hardware (HVF) the CPU
-     * would fetch the switch sequence below from stale RAM. */
+     
+
+
+
+
+
+
+
+
+     
+
+
+
+
     dcache_clean_poc_range((uintptr_t)_kernel_start, (uintptr_t)_kernel_end);
 
     __asm__ volatile("dsb ish\n"
@@ -595,21 +595,21 @@ void init_paging(void)
                      : "x9", "memory");
 }
 
-/* Kernel view of MMIO that sits inside the user windows.
- *
- * The kernel identity-maps physical memory through TTBR0, and so does every
- * process address space (a copy of the kernel's L0/L1). That is fine below
- * 256 GiB, but QEMU virt puts the high PCIe ECAM at 0x40_1000_0000, inside
- * USER_CODE_BASE..USER_STACK_TOP, and its 64-bit BAR window at 0x80_0000_0000.
- * Mapping those through the identity map turned the kernel's L1[256] into a
- * table that every process then copied -- one shared set of L2/L3 tables for
- * every process's user image, so spawning a program overwrote its parent.
- *
- * Instead, MMIO at or above ARM64_HIGH_MMIO_BASE is handed out at its alias
- * in the upper half: TTBR1 always holds the kernel's own tables (it is never
- * switched per process) and the same L0 walk, so 0xFFFF_0000_0000_0000 + pa
- * reaches pa with the kernel's attributes in every address space, and the
- * user windows of a process stay its own (paging_create_process_space). */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #define ARM64_HIGH_MMIO_BASE   0x0000004000000000ULL
 #define ARM64_KERNEL_ALIAS     0xFFFF000000000000ULL
 
@@ -634,9 +634,9 @@ void *map_mmio_virt(uint64_t phys_addr)
     return map_mmio_with_flags(phys_addr, PAGE_RW | PAGE_NX);
 }
 
-/* AArch64 uses the normal mapping attributes selected by map_mmio_virt() for
- * the boot framebuffer.  Keep this separate from the generic MMIO entry point
- * so the display driver can request the intended scanout policy on every arch. */
+ 
+
+
 void *map_mmio_wc_virt(uint64_t phys_addr)
 {
     return map_mmio_with_flags(phys_addr, PAGE_RW | PAGE_NX | PAGE_PWT);
@@ -679,8 +679,8 @@ void paging_win_hole_window_set(uint64_t base, uint64_t limit)
     if (limit <= base) {
         base = limit = 0u;
     }
-    /* limit first going down, base first going up: never a moment where
-     * the range reads as larger than either value says */
+     
+
     g_paging_win_hole_limit = 0u;
     g_paging_win_hole_base = base;
     g_paging_win_hole_limit = limit;
@@ -715,9 +715,9 @@ void paging_win_low_window_set(uint64_t base)
 
 static int va_in_user_window(uint64_t va)
 {
-    /* The code/heap/stack window with the display framebuffer window above
-     * it (ARM64_USER_L1_FIRST..LIMIT), and from 1 TiB the mmap arena plus
-     * the rest of the 47-bit user range (USER_MMAP_FIXED_LIMIT). */
+     
+
+
     return (va >= USER_CODE_BASE && va < USER_DISPLAY_FB_LIMIT) ||
            (va >= USER_MMAP_BASE && va < USER_MMAP_FIXED_LIMIT);
 }
@@ -733,8 +733,8 @@ int paging_user_fixed_range_allowed(uint64_t addr, uint64_t len)
     }
     uint64_t first = addr & PAGE_MASK;
     uint64_t last = (end - 1u) & PAGE_MASK;
-    /* Either window is one contiguous range: checking every page is only
-     * needed where a shadow window and the identity map meet. */
+     
+
     if (va_in_user_window(first) && va_in_user_window(last) &&
         (first >= 0x0000010000000000ULL) == (last >= 0x0000010000000000ULL)) {
         return 1;
@@ -784,10 +784,10 @@ uint64_t paging_create_process_space(void)
     
     memcpy(space->l0, g_kernel_l0, sizeof(g_kernel_l0));
     memcpy(space->l1, g_kernel_l1, sizeof(g_kernel_l1));
-    /* The user windows below 512 GiB (code, heap, stack, framebuffer)
-     * belong to the process alone: never inherit the kernel's identity
-     * entries there -- least of all a kernel table, which would be shared
-     * with every other process. See map_mmio_with_flags(). */
+     
+
+
+
     for (uint64_t i = ARM64_USER_L1_FIRST; i < ARM64_USER_L1_LIMIT; ++i) {
         space->l1[i] = 0;
     }
@@ -803,12 +803,12 @@ void paging_destroy_process_space(uint64_t address_space)
     }
 
     uint64_t irq_flags = hal_cpu_save_interrupts();
-    /* Take the slot's contents and free the slot in one step, under the
-     * lock. Marking it unused and reading l0/l1 from it afterwards let a
-     * paging_create_process_space() on another CPU claim the slot in between
-     * and store its new tables there -- which this then freed, leaving the
-     * new process on freed tables (a kernel abort in walk_l3 at a garbage
-     * address once Chromium started processes while others exited). */
+     
+
+
+
+
+
     arm64_space_t dying_copy;
     arm64_space_t *space = NULL;
     spinlock_lock(&g_space_lock);
@@ -831,18 +831,18 @@ void paging_destroy_process_space(uint64_t address_space)
 
     if (space->l1 != NULL) {
         free_l1_subtree(space->l1, ARM64_USER_L1_FIRST, ARM64_USER_L1_LIMIT);
-        /* Identity 1 GiB blocks this process split to shadow part of them
-         * (paging_is_user_shadow_window): the tables are its own, and of the
-         * pages they map only the process's (shadow_desc_is_process) -- the
-         * identity entries are the kernel's memory. */
+         
+
+
+
         for (uint32_t i = 0; i < ARM64_USER_L1_FIRST; ++i) {
             uint64_t d1 = space->l1[i];
             if (d1 == g_kernel_l1[i] || !desc_is_table(d1, 1)) {
                 continue;
             }
             uint64_t *l2 = desc_to_table(d1);
-            /* A private copy of a kernel L2 (shadow_unshare_path) still
-             * points at the kernel's own L3s off the copied path. */
+             
+
             const uint64_t *k2 = kernel_identity_l2(i);
             for (uint32_t j = 0; j < ARM64_TABLE_ENTRIES; ++j) {
                 if (!desc_is_table(l2[j], 2) || (k2 != NULL && l2[j] == k2[j])) {
@@ -866,8 +866,8 @@ void paging_destroy_process_space(uint64_t address_space)
         free_page(space->l1);
     }
     if (space->l0 != NULL) {
-        /* L0 slots the process filled itself (the mmap arena, 1..16 TiB):
-         * anything that is not the kernel's entry is private to it. */
+         
+
         for (uint32_t i = 1; i < ARM64_TABLE_ENTRIES; ++i) {
             uint64_t desc = space->l0[i];
             if (!desc_is_table(desc, 0) || desc == g_kernel_l0[i]) {
@@ -911,7 +911,7 @@ int paging_set_user_access(uint64_t address_space, uint64_t start, uint64_t size
         }
         const uint64_t cow = *pte & ARM64_DESC_COW;
         if (cow != 0u) {
-            flags &= ~(uint64_t)PAGE_RW;    /* the write must still fault */
+            flags &= ~(uint64_t)PAGE_RW;     
         }
         *pte = block_or_page_desc(phys, flags, enable_user != 0) | cow;
     }
@@ -927,9 +927,9 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
         return -1;
     uint64_t end = (start + size + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
     if (end <= start) return -1;
-    /* Below the user windows the tables are the kernel's, shared by every
-     * address space: never a process's to change -- except the shadow
-     * windows, where only the process's own (EL0) pages are touched. */
+     
+
+
     const int low = start < (uint64_t)ARM64_USER_L1_FIRST * ARM64_L1_BLOCK_SIZE;
     if (low && !paging_user_fixed_range_allowed(start, end - start)) return -1;
 
@@ -937,29 +937,29 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
         uint64_t *pte = walk_l3_preserve_blocks(address_space, va, 0);
         if (low && pte != NULL && desc_is_valid(*pte) &&
             !shadow_desc_is_process(*pte, va)) {
-            continue; /* the kernel's identity entry */
+            continue;  
         }
         if (pte != NULL && pte_is_shadow_reserved(*pte)) {
-            /* still lazy: only whether its first touch may fill it */
+             
             *pte = (flags & PAGE_USER) != 0u ? ARM64_PTE_SHADOW_RESERVED
                                              : ARM64_PTE_SHADOW_NOACCESS;
             continue;
         }
-        /* A page not faulted in yet (an anonymous mmap is committed lazily)
-         * takes its protection at the demand-zero fault: skip it, as the
-         * x86_64 implementation does. Failing here made every mprotect()
-         * of a fresh PROT_NONE reservation EFAULT -- glibc's thread stacks
-         * among them, so pthread_create() never worked. */
+         
+
+
+
+
         if (pte == NULL || !desc_is_valid(*pte)) continue;
         uint64_t physical = *pte & ARM64_DESC_ADDR_MASK;
         int user = (flags & PAGE_USER) != 0u;
         uint64_t page_flags = flags;
         const int external = (*pte & ARM64_DESC_EXTERNAL) != 0;
         if (external) page_flags |= PAGE_EXTERNAL;
-        /* Write access to a frame fork shared with another address space is
-         * granted copy-on-write: read-only plus ARM64_DESC_COW, so the write
-         * faults and gets a private copy. Read-only drops the intent (a
-         * write then faults for real, as the program asked). */
+         
+
+
+
         uint64_t cow = 0;
         if ((page_flags & PAGE_RW) != 0u && user && !external &&
             pmm_page_ref_get(physical) > 1u) {
@@ -986,7 +986,7 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
     for (uint64_t va = start & ~(PAGE_SIZE - 1ULL); va < end; va += PAGE_SIZE) {
         uint64_t *pte = walk_l3(address_space, va, 0);
         if (pte != NULL && pte_is_shadow_reserved(*pte)) {
-            /* reserved, never touched: straight back to the identity map */
+             
             *pte = block_or_page_desc(va, PAGE_RW | PAGE_NX, 0);
             continue;
         }
@@ -994,9 +994,9 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
             continue;
         }
         if (!va_in_user_window(va)) {
-            /* A split identity block: the kernel's entries stay; a page the
-             * process mapped over a shadow window goes back to the
-             * identity frame (withheld, so never in use). */
+             
+
+
             if (!shadow_desc_is_process(*pte, va)) {
                 continue;
             }
@@ -1040,30 +1040,30 @@ int paging_is_user_range_mapped(uint64_t address_space, uint64_t start, uint64_t
     return 1;
 }
 
-/* The kernel's L2 table for identity L1 slot i1, or NULL when that slot is
- * a block in the kernel's own tables. */
+ 
+
 static uint64_t *kernel_identity_l2(uint64_t i1)
 {
     return desc_is_table(g_kernel_l1[i1], 1) ? desc_to_table(g_kernel_l1[i1]) : NULL;
 }
 
-/* Before a process maps a page of its own into a shadow window, the tables
- * on the way there must be its own. Its L1 is a copy of the kernel's, so an
- * identity slot the kernel itself keeps as a table (the first GiB of RAM on
- * QEMU virt, say) still points at the kernel's L2 -- shared by every
- * process. Splitting and filling that one put Wine's shared user data page
- * into every address space and left it there after Wine exited (the next
- * Wine's MAP_FIXED_NOREPLACE then failed with EEXIST). Copy the shared L2,
- * and the shared L3 below it on this path, into private tables first.
- * Returns 1 if anything changed (TLBs then need flushing), 0 if not, -1 if
- * out of memory. */
+ 
+
+
+
+
+
+
+
+
+
 static int shadow_unshare_path(uint64_t *l1, uint64_t va)
 {
     const uint64_t i1 = level_index(va, ARM64_L1_SHIFT);
     const uint64_t i2 = level_index(va, ARM64_L2_SHIFT);
     uint64_t *k2 = kernel_identity_l2(i1);
     if (k2 == NULL || !desc_is_table(l1[i1], 1)) {
-        return 0;               /* a block: the split makes private tables */
+        return 0;                
     }
     int changed = 0;
     if (l1[i1] == g_kernel_l1[i1]) {
@@ -1090,12 +1090,12 @@ static int shadow_unshare_path(uint64_t *l1, uint64_t va)
     return changed;
 }
 
-/* The L3 entry for a page the process maps into a shadow window: its own
- * tables on the way (shadow_unshare_path), the identity block split around
- * it with every other entry kept, and a page the process had there before
- * freed -- an identity entry (kernel-only) is left alone, its frame being
- * withheld or not RAM at all. NULL when the page is not in a shadow window
- * or tables cannot be had. */
+ 
+
+
+
+
+
 static uint64_t *shadow_pte_for_map(uint64_t address_space, uint64_t virt_addr)
 {
     if (!paging_is_user_shadow_window(virt_addr) || address_space == g_kernel_ttbr) {
@@ -1144,7 +1144,7 @@ int paging_reserve_shadow_range(uint64_t address_space, uint64_t start, uint64_t
     uint64_t irq_flags = hal_cpu_save_interrupts();
     spinlock_lock(&g_demand_fault_lock);
     for (uint64_t va = start; va < end; va += PAGE_SIZE) {
-        /* the tables made the process's own, a page it had here freed */
+         
         uint64_t *spte = shadow_pte_for_map(address_space, va);
         if (spte == NULL) {
             rc = -1;
@@ -1177,12 +1177,12 @@ int paging_map_user_page(uint64_t address_space, uint64_t virt_addr, uint64_t ph
     }
 
     if (!va_in_user_window(virt_addr)) {
-        /* The kernel's identity map: only a shadow window, and only in the
-         * process's own copy of the tables (the block is split, keeping
-         * every other identity entry as it was). Anything else would take
-         * the kernel's devices or memory away from it in this address
-         * space -- a user page at 0x10000 used to replace the 1 GiB device
-         * block holding the UART and the GIC. */
+         
+
+
+
+
+
         if (!paging_is_user_shadow_window(virt_addr) ||
             address_space == g_kernel_ttbr) {
             return -1;
@@ -1228,15 +1228,15 @@ int paging_map_user_page_cow(uint64_t address_space, uint64_t virt_addr,
             free_page((void *)(uintptr_t)(*pte & ARM64_DESC_ADDR_MASK));
         }
     } else {
-        /* a shared file page in a shadow window (Wine's NLS tables) */
+         
         pte = shadow_pte_for_map(address_space, virt_addr);
         if (pte == NULL) {
             return -1;
         }
     }
-    /* One store: read-only and COW together, so another thread's write
-     * never meets the page read-only without the COW mark (which would be
-     * a genuine protection fault). */
+     
+
+
     uint64_t desc = block_or_page_desc(phys_addr, flags & ~(uint64_t)PAGE_RW, 1);
     if ((flags & PAGE_RW) != 0u) {
         desc |= ARM64_DESC_COW;
@@ -1348,9 +1348,9 @@ int paging_copy_present_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                                       ? l3_last : ARM64_TABLE_ENTRIES - 1;
 
                 if (!desc_is_table(l2_desc, 2)) {
-                    /* Only what EL0 can reach is the process's: below the
-                     * user windows these are the kernel's identity blocks,
-                     * which a fork must neither read nor hand to the child. */
+                     
+
+
                     if ((l2_desc & ARM64_DESC_AP_EL0_RW) == 0u) {
                         continue;
                     }
@@ -1444,11 +1444,11 @@ int paging_swap_reclaim_one_page(void)
     return 0;
 }
 
-/* Demand-zero fill for an absent page in a user window (the mmap arena is
- * reserved lazily; see USER_MMAP_BASE in ProcessManager.h). There is no swap
- * on arm64, so this is the whole of what the x86 handler of the same name
- * does for a never-touched page. Returns 1 when the page is (now) present,
- * 0 when the fault is not one this handler services. */
+ 
+
+
+
+
 int paging_handle_swap_fault(uint64_t address_space, uint64_t fault_addr)
 {
     if (address_space == 0) {
@@ -1466,7 +1466,7 @@ again:;
 
     uint64_t *pte = walk_l3(address_space, va, 0);
     if (pte != NULL && *pte == ARM64_PTE_SHADOW_NOACCESS) {
-        /* PROT_NONE reservation: a guard page, the program's to handle */
+         
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
         return 0;
@@ -1474,13 +1474,13 @@ again:;
     if (pte != NULL && desc_is_valid(*pte)) {
         uint64_t ap = *pte & (3ULL << 6);
         if (ap != ARM64_DESC_AP_EL0_RW && ap != ARM64_DESC_AP_EL0_RO) {
-            /* The kernel's identity entry in a shadow window the process
-             * has not mapped: not a page of its own to fill. */
+             
+
             spinlock_unlock(&g_demand_fault_lock);
             hal_cpu_restore_interrupts(irq_flags);
             return 0;
         }
-        /* Another CPU filled it in first: only our TLB entry is stale. */
+         
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
         hal_mmu_invalidate_tlb(va);
@@ -1491,9 +1491,9 @@ again:;
     if (page == NULL) {
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
-        /* File pages only the shared page cache still holds are free for
-         * the taking; then start over (another CPU may have filled the page
-         * meanwhile). */
+         
+
+
         if (!reclaimed && filemap_reclaim_shared_pages() > 0u) {
             reclaimed = 1;
             goto again;
@@ -1522,7 +1522,7 @@ again:;
     return 1;
 }
 
-/* x86 page-fault error-code bits, which the generic fault path speaks. */
+ 
 #define PF_ERR_WRITE (1ULL << 1)
 #define PF_ERR_USER  (1ULL << 2)
 #define PF_ERR_INSTR (1ULL << 4)
@@ -1609,8 +1609,8 @@ uint64_t paging_virt_to_phys(uint64_t address_space, uint64_t virt_addr)
         return 0;
     }
     if (!desc_is_table(l2_desc, 2)) {
-        /* 2 MiB block (a split kernel 1 GiB block, see
-         * ensure_l2_table_preserve_block). */
+         
+
         return (l2_desc & ARM64_DESC_ADDR_MASK & ~(ARM64_L2_BLOCK_SIZE - 1ULL)) |
                (virt_addr & (ARM64_L2_BLOCK_SIZE - 1ULL));
     }
@@ -1624,21 +1624,21 @@ uint64_t paging_virt_to_phys(uint64_t address_space, uint64_t virt_addr)
     return (l3_desc & ARM64_DESC_ADDR_MASK) | (virt_addr & (PAGE_SIZE - 1ULL));
 }
 
-/* --- Copy-on-write fork ----------------------------------------------------
- *
- * fork() shares the parent's pages with the child instead of copying them:
- * both map the frame read-only with ARM64_DESC_COW set, and the frame's
- * refcount (pmm_page_ref_*) counts the address spaces holding it. The first
- * write either way faults into paging_handle_cow_fault(), which copies the
- * page -- or, for the last owner, just gives write access back. The eager
- * copy this replaces made every fork of a translated Chromium zygote copy
- * hundreds of megabytes (the translator's code caches included), and a
- * headless run peaked near 6 GiB.
- *
- * Kernel writes to user memory through its virtual address fault like user
- * writes (AP read-only binds EL1 too) and are served by the same handler;
- * writes through the physical frame must call paging_user_range_break_cow()
- * first, as on x86_64. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 static inline uint64_t desc_user_page_flags(uint64_t desc)
 {
@@ -1655,17 +1655,17 @@ static int cow_share_one_page(uint64_t child_ttbr0, uint64_t va, uint64_t *paren
     const uint64_t desc = *parent_pte;
     const uint64_t phys = desc & ARM64_DESC_ADDR_MASK;
     if ((desc & ARM64_DESC_EXTERNAL) != 0u) {
-        /* Frames with a life of their own (shared memory): as before. */
+         
         return copy_present_page(child_ttbr0, va, phys);
     }
     const uint64_t ap = desc & (3ULL << 6);
     const int writable = ap == ARM64_DESC_AP_EL0_RW;
-    /* Read-only only because an earlier fork shared it: still writable to
-     * the program. */
+     
+
     const int cow = writable || (desc & ARM64_DESC_COW) != 0u;
 
-    /* The child's reference first: a parent unmapping the page meanwhile
-     * must not drop the frame from under it. */
+     
+
     pmm_page_ref_inc(phys);
     if (paging_map_user_page(child_ttbr0, va, phys, desc_user_page_flags(desc)) < 0) {
         (void)pmm_page_ref_dec(phys);
@@ -1711,7 +1711,7 @@ int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                 const uint64_t d2 = l2[k];
                 if (!desc_is_valid(d2)) continue;
                 if (!desc_is_table(d2, 2)) {
-                    /* A block: only an EL0 one is the process's; copy it. */
+                     
                     if ((d2 & ARM64_DESC_AP_EL0_RW) == 0u) continue;
                     for (uint64_t l = 0; l < ARM64_TABLE_ENTRIES && rc == 0; ++l) {
                         const uint64_t v = base2 | (l << ARM64_L3_SHIFT);
@@ -1727,7 +1727,7 @@ int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                     if (v < first || v > last) continue;
                     const uint64_t d3 = l3[l];
                     if (pte_is_shadow_reserved(d3)) {
-                        /* the child inherits the reservation, still lazy */
+                         
                         uint64_t *cpte = shadow_pte_for_map(child_ttbr0, v);
                         if (cpte == NULL) {
                             rc = -1;
@@ -1746,8 +1746,8 @@ int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
     }
     spinlock_unlock(&g_demand_fault_lock);
     hal_cpu_restore_interrupts(irq_flags);
-    /* The parent's writable entries just became read-only: every CPU running
-     * one of its threads must stop writing through the old translation. */
+     
+
     __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
     return rc;
 }
@@ -1781,7 +1781,7 @@ again:;
     const uint64_t desc = *pte;
     const uint64_t ap = desc & (3ULL << 6);
     if (ap == ARM64_DESC_AP_EL0_RW) {
-        /* Another thread broke it first: only our TLB entry is stale. */
+         
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
         hal_mmu_invalidate_tlb(va);
@@ -1790,12 +1790,12 @@ again:;
     if ((desc & ARM64_DESC_COW) == 0u || ap != ARM64_DESC_AP_EL0_RO) {
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
-        return 0;               /* a genuinely read-only page */
+        return 0;                
     }
     const uint64_t old_phys = desc & ARM64_DESC_ADDR_MASK;
     const uint64_t rw = (desc & ~(3ULL << 6) & ~ARM64_DESC_COW) | ARM64_DESC_AP_EL0_RW;
     if (pmm_page_ref_get(old_phys) <= 1u) {
-        /* The last owner: write access back, no copy. */
+         
         *pte = rw;
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
@@ -1820,10 +1820,10 @@ again:;
     *pte = (rw & ~ARM64_DESC_ADDR_MASK) | ((uint64_t)(uintptr_t)fresh & ARM64_DESC_ADDR_MASK);
     spinlock_unlock(&g_demand_fault_lock);
     hal_cpu_restore_interrupts(irq_flags);
-    /* Every CPU running this address space may still translate the page to
-     * the shared frame: flush them before this space's reference goes. */
+     
+
     hal_mmu_invalidate_tlb(va);
-    free_page((void *)(uintptr_t)old_phys);     /* drops one reference */
+    free_page((void *)(uintptr_t)old_phys);      
     return 1;
 }
 
@@ -1877,8 +1877,8 @@ uint64_t paging_debug_leaf_pte(uint64_t address_space, uint64_t virt_addr)
     uint64_t desc = 0;
     uint64_t frame = 0;
     {
-        /* Through 1 GiB and 2 MiB blocks too: the identity map is made of
-         * them, and a caller asking "is this address taken?" must see it. */
+         
+
         uint64_t *l0 = (uint64_t *)(uintptr_t)(address_space & PAGE_MASK);
         uint64_t d = l0[level_index(virt_addr, ARM64_L0_SHIFT)];
         if (!desc_is_table(d, 0)) return 0;
@@ -1920,8 +1920,8 @@ uint64_t paging_debug_leaf_pte(uint64_t address_space, uint64_t virt_addr)
     return out;
 }
 
-/* A table pointer the report may follow: an allocated RAM frame. Anything
- * else (a table freed and reused under the unlocked walk) is skipped. */
+ 
+
 static int debug_table_ok(uint64_t desc)
 {
     return pmm_page_is_allocated(desc & ARM64_DESC_ADDR_MASK) == 1;
@@ -1940,8 +1940,8 @@ static void debug_count_l3(const uint64_t *l3, int el0_only,
     }
 }
 
-/* L2 tables under l1[first, limit) and their pages. `kernel_l1` (or NULL)
- * marks entries that are the kernel's own and not the process's. */
+ 
+
 static void debug_count_l1(const uint64_t *l1, uint32_t first, uint32_t limit,
                            int identity, uint64_t *own, uint64_t *shared,
                            uint64_t *tables)

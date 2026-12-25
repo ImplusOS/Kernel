@@ -1,15 +1,15 @@
-/*
- * ATA_Driver.ELF -- legacy IDE (ATA/ATAPI, PIO) as a block provider.
- *
- * The controller lives at the PC's ISA compatibility ports (0x1F0/0x170) or
- * at the I/O BARs of a PCI IDE function in native mode. This code used to be
- * linked into the kernel (Platform/io/Protocol/ATA) and tried as a fallback
- * by IO_Main.c; as a module it registers with BlockManager like AHCI, NVMe
- * and VirtIO-Blk, so the boot-device search and the disk list reach it the
- * same way. It is preloaded at every boot and finds nothing on a machine
- * without IDE (the absent channels read back 0xFF). Port I/O is an x86
- * notion: on arm64 the module loads but reports no controller.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
 #include "Drivers/Module/DriverBinary.h"
 
 #include <stdbool.h>
@@ -71,9 +71,9 @@ static void *ata_module_memcpy(void *dst, const void *src, size_t bytes)
 #undef pci_write_config
 #undef memcpy
 
-/* The first PCI function of class 01h/01h (IDE), from the kernel's
- * enumerated list rather than a sweep of configuration space (see
- * driver_pci_find_class() for why); any programming interface. */
+ 
+
+
 bool ata_find_ide_controller(uint8_t *bus, uint8_t *dev, uint8_t *func)
 {
     if (g_module_api->pci.get_device_count == NULL ||
@@ -99,7 +99,7 @@ bool ata_find_ide_controller(uint8_t *bus, uint8_t *dev, uint8_t *func)
 static bool module_init(void)
 {
 #if defined(PLATFORM_ARM64)
-    return false; /* no port I/O space, so no compatibility-mode IDE */
+    return false;  
 #else
     return ata_init(0u);
 #endif
@@ -147,7 +147,7 @@ static bool module_write(uint32_t index, uint64_t lba, const void *buffer,
 static bool module_flush(uint32_t index)
 {
     (void)index;
-    return true; /* PIO writes complete before ata_write() returns */
+    return true;  
 }
 
 static const driver_storage_t g_storage = {

@@ -5,16 +5,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The output stream plays one cyclic DMA ring: HDA_RING_ENTRIES buffer
- * descriptors of HDA_ENTRY_BYTES each, looped by the controller for as long
- * as the stream runs. Software writes ahead of the hardware's link position
- * (LPIB) and silences what the hardware has already played, so a producer
- * that falls behind is heard as silence instead of the last lap of the ring.
- * 16 x 2 KiB = 32 KiB, about 170 ms of 48 kHz 16-bit stereo. */
+ 
+
+
+
+
+
 #define HDA_ENTRY_BYTES  2048u
 #define HDA_RING_ENTRIES 16u
 #define HDA_RING_BYTES   (HDA_ENTRY_BYTES * HDA_RING_ENTRIES)
-/* Never fill the last entry: keeps the write side from lapping the reader. */
+ 
 #define HDA_RING_GUARD   HDA_ENTRY_BYTES
 #define HDA_PERIOD_BYTES HDA_ENTRY_BYTES
 #define HDA_PERIOD_COUNT HDA_RING_ENTRIES
@@ -39,16 +39,16 @@ static uint64_t g_buffer_phys;
 static bool g_ready;
 static bool g_open;
 
-/* Every register access goes through interfaces/mmio.h: on arm64 under HVF
- * a writeback or pair access to the controller's BAR cannot be replayed by
- * the hypervisor, and a plain volatile dereference does not stop GCC from
- * emitting one. */
+ 
+
+
+
 static uint16_t rd16(uint32_t off) { return mmio_read16(g_regs + off); }
 static uint32_t rd32(uint32_t off) { return mmio_read32(g_regs + off); }
 static void wr16(uint32_t off, uint16_t v) { mmio_write16(g_regs + off, v); }
 static void wr32(uint32_t off, uint32_t v) { mmio_write32(g_regs + off, v); }
 
-/* Output stream descriptor registers (offsets from g_stream). */
+ 
 static uint8_t sd_rd8(uint32_t off) { return mmio_read8(g_stream + off); }
 static uint32_t sd_rd32(uint32_t off) { return mmio_read32(g_stream + off); }
 static void sd_wr8(uint32_t off, uint8_t v) { mmio_write8(g_stream + off, v); }
@@ -136,10 +136,10 @@ static bool hda_verb(uint8_t node, uint16_t verb, uint16_t payload,
     return true;
 }
 
-/* PCI class 04h/03h (HD Audio) with a memory BAR0. Works on both
- * architectures: on arm64 the controller sits on the virt machine's ECAM
- * bus with BAR0 assigned by the firmware, and is reached through the same
- * map_mmio_range() the VirtIO drivers use. */
+ 
+
+
+
 static bool hda_find(void)
 {
     uint32_t count = g_api->pci.get_device_count();
@@ -223,11 +223,11 @@ static bool hda_info(driver_audio_info_t *info)
     return true;
 }
 
-/* Ring bookkeeping, all in absolute byte counts since hda_open(). */
+ 
 static bool     g_running;
-static uint64_t g_written;    /* bytes placed in the ring */
-static uint64_t g_played;     /* bytes the hardware has consumed */
-static uint32_t g_last_lpib;  /* LPIB at the last update */
+static uint64_t g_written;     
+static uint64_t g_played;      
+static uint32_t g_last_lpib;   
 
 static uint32_t hda_lpib(void)
 {
@@ -246,9 +246,9 @@ static void hda_ring_zero(uint64_t from_abs, uint64_t to_abs)
     }
 }
 
-/* Fold the hardware's progress into g_played and silence what it has
- * played. Must run at least once per lap of the ring (~170 ms) while the
- * stream runs; the ALSA layer calls it from every timer tick. */
+ 
+
+
 static void hda_update(void)
 {
     if (!g_running) return;
@@ -260,8 +260,8 @@ static void hda_update(void)
     g_played += delta;
     hda_ring_zero(before, g_played);
     if (g_played > g_written) {
-        /* Underrun: the hardware ran through silence. Restart the write
-         * side where it is now. */
+         
+
         g_written = g_played;
     }
 }
@@ -282,16 +282,16 @@ static bool hda_program_stream(void)
         g_bdl[i].address_low = (uint32_t)address;
         g_bdl[i].address_high = (uint32_t)(address >> 32u);
         g_bdl[i].length = HDA_ENTRY_BYTES;
-        g_bdl[i].flags = 0u; /* no interrupt on completion: we poll LPIB */
+        g_bdl[i].flags = 0u;  
     }
     g_api->mem.memset(g_buffer, 0, HDA_RING_BYTES);
     __sync_synchronize();
-    sd_wr32(0x18u, (uint32_t)g_bdl_phys);                   /* BDPL */
-    sd_wr32(0x1Cu, (uint32_t)(g_bdl_phys >> 32u));          /* BDPU */
-    sd_wr32(0x08u, HDA_RING_BYTES);                         /* CBL */
-    sd_wr16(0x0Cu, (uint16_t)(HDA_RING_ENTRIES - 1u));      /* LVI */
-    sd_wr16(0x12u, 0x0011u); /* FMT: 48 kHz, 16-bit, 2 ch */
-    sd_wr8(0x03u, 0x1Cu);    /* STS: clear */
+    sd_wr32(0x18u, (uint32_t)g_bdl_phys);                    
+    sd_wr32(0x1Cu, (uint32_t)(g_bdl_phys >> 32u));           
+    sd_wr32(0x08u, HDA_RING_BYTES);                          
+    sd_wr16(0x0Cu, (uint16_t)(HDA_RING_ENTRIES - 1u));       
+    sd_wr16(0x12u, 0x0011u);  
+    sd_wr8(0x03u, 0x1Cu);     
     hda_run(false);
     g_running = false;
     g_written = 0u;
@@ -304,8 +304,8 @@ static bool hda_open(void)
 {
     if (!g_ready || g_open) return false;
     if (!hda_program_stream()) return false;
-    (void)hda_verb(2u, 0x706u, 0x10u, NULL);  /* DAC: stream tag 1, channel 0 */
-    (void)hda_verb(2u, 0x200u, 0x11u, NULL);  /* DAC: 48 kHz 16-bit stereo */
+    (void)hda_verb(2u, 0x706u, 0x10u, NULL);   
+    (void)hda_verb(2u, 0x200u, 0x11u, NULL);   
     g_open = true;
     return true;
 }
@@ -361,12 +361,12 @@ static void hda_stream_stop(void)
     if (!g_open) return;
     hda_run(false);
     g_running = false;
-    /* Discard what is queued and restart the ring from the top. */
+     
     (void)hda_program_stream();
 }
 
-/* The original blocking interface (native os_audio_write): feed the ring
- * until everything is queued. */
+ 
+
 static int64_t hda_write(const void *pcm, uint64_t bytes)
 {
     if (!g_open || pcm == NULL || bytes == 0u || (bytes & 3u) != 0u) return -1;

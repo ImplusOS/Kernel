@@ -18,9 +18,9 @@
 
 #include <stdint.h>
 
-/* FS_BASE is not swapped on a kernel entry, so on the exception path it still
- * holds the faulting thread's pointer. Read directly: the process table copy
- * is only refreshed on a context switch. */
+ 
+
+
 
 #define MAX_IRQS 256
 #define PANIC_STACK_DUMP_QWORDS 8
@@ -42,12 +42,12 @@ extern void load_idt(IDT_Ptr *idt_ptr);
 extern void syscall_enter_user_from_frame(uint64_t next_saved_rsp,
                                           uint64_t next_user_rsp);
 
-/* A panic must never itself fault -- a nested fault while the panic path runs
- * turns a clean BSOD/halt into a double -> triple fault, which QEMU services by
- * resetting the machine (the "boot loop"). The stack dumpers below walk pointers
- * (rsp, and a frame-pointer chain) that can be arbitrary garbage on a wild-jump
- * or corruption panic, so probe every address against the active page tables
- * before dereferencing it. */
+ 
+
+
+
+
+
 static int panic_addr_readable(uint64_t addr)
 {
     if (addr == 0 || (addr & 0x7ULL) != 0) {
@@ -57,7 +57,7 @@ static int panic_addr_readable(uint64_t addr)
     if (paging_virt_to_phys(cr3, addr) == 0) {
         return 0;
     }
-    /* Ensure the last byte of the qword is on a mapped page too. */
+     
     if (((addr + 7u) & ~0xFFFULL) != (addr & ~0xFFFULL) &&
         paging_virt_to_phys(cr3, addr + 7u) == 0) {
         return 0;
@@ -181,14 +181,14 @@ static void panic_exception(const char *name,
     uint64_t user_rsp = 0;
     uint64_t cs = 0;
     if (error_code == 0 || error_code <= 0x12) {
-        // #GP, #PF, #DF, etc. - error code is pushed by CPU
-        // Stack: error_code(0), RIP(8), CS(16), RFLAGS(24), user_RSP(32), SS(40)
+         
+         
         cs = *(uint64_t *)(uintptr_t)(rsp + 16);
         if ((cs & 3) == 3) {
             user_rsp = *(uint64_t *)(uintptr_t)(rsp + 32);
         }
     } else if (vector == 14) {
-        // Page fault: CR2 is the faulting address
+         
     }
     serial_write_string("[OS] [PANIC] User RSP: ");
     serial_write_uint64(user_rsp);
@@ -326,53 +326,53 @@ void general_protection_fault_handler(const uint64_t *gpregs,
                                       uint64_t rbp)
 {
     flight_rec(FR_TAG_GP, rip, error_code);
-    /* `frame` points at the CPU-pushed exception frame:
-     * [0]=error_code [1]=rip [2]=cs [3]=rflags [4]=user_rsp [5]=user_ss.
-     * `gpregs`, when non-NULL (fed by isr_general_protection), is the
-     * SAVE_REGS window: [0]=r15 [1]=r14 [2]=r13 [3]=r12 [4]=r11 [5]=r10
-     * [6]=r9 [7]=r8 [8]=rbp [9]=rdi [10]=rsi [11]=rdx [12]=rcx [13]=rbx
-     * [14]=rax.
-     *
-     * A #GP that came from CPL 3 is the userland process's problem, not the
-     * kernel's -- terminate that process and keep running. Foreign Linux
-     * binaries reach here a lot: Chromium's IMMEDIATE_CRASH()/failed CHECK()
-     * is `int3; ud2`, and a userland `int3` traps the DPL-0 #BP gate as #GP
-     * with error = (3<<3)|2 = 0x1A; privileged instructions and non-canonical
-     * accesses land here too. */
+     
+
+
+
+
+
+
+
+
+
+
+
+
     int from_user = (frame != NULL) && ((frame[2] & 0x3ULL) == 0x3ULL);
     int32_t pid = process_get_current_pid();
-    /* The thread, as distinct from the process that owns its address space.
-     *
-     * process_get_current_pid() answers with the *memory owner*, and that can
-     * already be gone: a multithreaded process dies one thread at a time, and
-     * release_process_resources() defers tearing the address space down while
-     * "threads still running on other CPUs". A sibling that faults inside that
-     * window has no resolvable owner, and this used to fall through to
-     * panic_exception() -- so Chromium's own CHECK() failure, which is an
-     * ordinary userland `int3`, took the whole kernel down as a fatal
-     * general_protection with a user-space RIP in the report. A fault from
-     * CPL 3 is never the kernel's problem; if the owner cannot be named, the
-     * thread can still be killed. */
+     
+
+
+
+
+
+
+
+
+
+
+
     int32_t tid = process_get_current_tid();
 
-    /* No `pid >= 0` (or tid) condition here on purpose. A fault at CPL 3 is
-     * the userland program's fault by definition, and there is no state of
-     * the process table that makes it the kernel's. Gating on "can we still
-     * name the thread" meant that the last thread of a process dying -- the
-     * window where the per-CPU current pid has already been cleared -- turned
-     * Chromium's own CHECK() failure into a kernel panic reporting a
-     * user-space RIP. If the thread cannot be named it cannot be killed
-     * either, but this CPU can still go find other work instead of taking the
-     * machine down. */
+     
+
+
+
+
+
+
+
+
     if (from_user && pid >= 0 &&
-        process_signal_deliver_trap_now(pid, 11 /* SIGSEGV */,
-                                        0x80 /* SI_KERNEL */, 0, 13u,
+        process_signal_deliver_trap_now(pid, 11  ,
+                                        0x80  , 0, 13u,
                                         (uint64_t *)(uintptr_t)gpregs,
                                         (uint64_t *)(uintptr_t)frame)) {
-        /* Linux turns a user #GP (a non-canonical access, a privileged
-         * instruction) into SIGSEGV, and programs rely on catching it: V8's
-         * sandbox and wasm trap handling, and Chromium's crash reporter.
-         * The ISR's IRETQ now enters the handler. */
+         
+
+
+
         return;
     }
     if (from_user) {
@@ -391,11 +391,11 @@ void general_protection_fault_handler(const uint64_t *gpregs,
         serial_write_uint64(rip);
         serial_write_string(" err=");
         serial_write_uint64(error_code);
-        /* The exception frame itself, so a bad control transfer can be told
-         * apart from a bad instruction: a non-canonical rip with a sane
-         * cs/ss/rflags means the CPU was handed that rip on the way back to
-         * user mode (sysret/iret) rather than jumping to it. user_rsp then
-         * says which stack, and the words at it name the caller. */
+         
+
+
+
+
         serial_write_string(" cs=");
         serial_write_uint64(frame[2]);
         serial_write_string(" rflags=");
@@ -405,10 +405,10 @@ void general_protection_fault_handler(const uint64_t *gpregs,
         serial_write_string(" user_ss=");
         serial_write_uint64(frame[5]);
         serial_write_string("\n");
-        /* The saved GPR window names the faulting operand: JIT'd pixel loops
-         * (llvmpipe swrast) crash as #GP(err=0) on a non-canonical
-         * [base+idx] dereference, and the index registers (r14/r15) are not
-         * in the CPU exception frame. */
+         
+
+
+
         if (gpregs != NULL) {
             static const char *const gp_name[] = {
                 "r15", "r14", "r13", "r12", "r11", "r10", "r9",
@@ -424,10 +424,10 @@ void general_protection_fault_handler(const uint64_t *gpregs,
             }
             serial_write_string("\n");
         }
-        /* The bytes at the faulting rip: a #GP with err=0 in user mode is
-         * almost always either a privileged/undefined instruction or an
-         * unaligned SSE access (movaps/movdqa), and those are only
-         * distinguishable from the opcode. */
+         
+
+
+
         if (rip >= 0x1000u &&
             process_user_buffer_is_valid((const void *)(uintptr_t)rip, 16u)) {
             const uint8_t *code = (const uint8_t *)(uintptr_t)rip;
@@ -439,10 +439,10 @@ void general_protection_fault_handler(const uint64_t *gpregs,
             serial_write_string("\n");
         }
         {
-            /* 64 qwords, not PANIC_STACK_DUMP_QWORDS: a #GP raised inside a
-             * callee's own frame (an unaligned movaps in a variadic prologue,
-             * say) puts the return address well above the first 8 slots, and
-             * that return address is the only way to name the caller. */
+             
+
+
+
             uint64_t urs = frame[4];
             if (urs >= 0x1000u && (urs & 7u) == 0u &&
                 process_user_buffer_is_valid((const void *)(uintptr_t)urs,
@@ -465,7 +465,7 @@ void general_protection_fault_handler(const uint64_t *gpregs,
         }
 
         if (pid >= 0 || tid >= 0) {
-            process_exit_current_signaled(11 /* SIGSEGV, as on Linux */);
+            process_exit_current_signaled(11  );
         } else {
             serial_write_string("[OS] [#GP] no current thread on this CPU; "
                                 "parking instead of panicking\n");
@@ -502,24 +502,24 @@ static const char *cpu_exception_name(uint64_t vector)
     }
 }
 
-/* si_code for SIGFPE from an SSE exception: the unmasked flag that is set. */
+ 
 static int32_t simd_fpe_code(void)
 {
     uint32_t mxcsr = 0;
     __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
     uint32_t pending = mxcsr & ~(mxcsr >> 7) & 0x3Fu;
-    if (pending & 0x01u) return 7; /* FPE_FLTINV */
-    if (pending & 0x04u) return 3; /* FPE_FLTDIV */
-    if (pending & 0x08u) return 4; /* FPE_FLTOVF */
-    if (pending & 0x10u) return 5; /* FPE_FLTUND */
-    if (pending & 0x20u) return 6; /* FPE_FLTRES */
-    if (pending & 0x02u) return 7; /* denormal: report as invalid */
+    if (pending & 0x01u) return 7;  
+    if (pending & 0x04u) return 3;  
+    if (pending & 0x08u) return 4;  
+    if (pending & 0x10u) return 5;  
+    if (pending & 0x20u) return 6;  
+    if (pending & 0x02u) return 7;  
     return 0;
 }
 
-/* See isr_exc_common (IDT.asm). gpregs: SAVE_REGS window (r15 at [0] ...
- * rax at [14]); frame: [0]=error [1]=rip [2]=cs [3]=rflags [4]=rsp [5]=ss.
- * Returns only when the interrupted context is to resume. */
+ 
+
+
 void cpu_exception_handler(uint64_t *gpregs, uint64_t vector, uint64_t *frame)
 {
     flight_rec(FR_TAG_GP, frame[1], vector);
@@ -528,23 +528,23 @@ void cpu_exception_handler(uint64_t *gpregs, uint64_t vector, uint64_t *frame)
                         (uint64_t)(uintptr_t)frame, gpregs[8], 0);
     }
 
-    /* The Linux mapping (arch/x86/kernel/traps.c). */
+     
     int32_t signum;
     int32_t si_code;
     uint64_t si_addr = frame[1];
     switch (vector) {
-    case 0:  signum = 8;  si_code = 1;    break; /* SIGFPE FPE_INTDIV */
-    case 1:  signum = 5;  si_code = 2;    break; /* SIGTRAP TRAP_TRACE */
-    case 3:  signum = 5;  si_code = 0x80; si_addr = 0; break; /* SIGTRAP SI_KERNEL */
-    case 6:  signum = 4;  si_code = 2;    break; /* SIGILL ILL_ILLOPN */
-    case 16: signum = 8;  si_code = 0;    break; /* SIGFPE */
+    case 0:  signum = 8;  si_code = 1;    break;  
+    case 1:  signum = 5;  si_code = 2;    break;  
+    case 3:  signum = 5;  si_code = 0x80; si_addr = 0; break;  
+    case 6:  signum = 4;  si_code = 2;    break;  
+    case 16: signum = 8;  si_code = 0;    break;  
     case 19: signum = 8;  si_code = simd_fpe_code(); break;
-    case 17: signum = 7;  si_code = 1;    break; /* SIGBUS BUS_ADRALN */
-    case 12: signum = 7;  si_code = 0x80; si_addr = 0; break; /* SIGBUS */
-    default: signum = 11; si_code = 0x80; si_addr = 0; break; /* SIGSEGV */
+    case 17: signum = 7;  si_code = 1;    break;  
+    case 12: signum = 7;  si_code = 0x80; si_addr = 0; break;  
+    default: signum = 11; si_code = 0x80; si_addr = 0; break;  
     }
     if (vector == 1) {
-        frame[3] &= ~0x100ULL; /* TF: do not trap again on the way back */
+        frame[3] &= ~0x100ULL;  
     }
 
     int32_t pid = process_get_current_pid();
@@ -587,7 +587,7 @@ void cpu_exception_handler(uint64_t *gpregs, uint64_t vector, uint64_t *frame)
 void resched_ipi_handler(void)
 {
     lapic_eoi();
-    /* Whatever this CPU was doing, have it look for other work. */
+     
     process_scheduler_request_reschedule();
 }
 
@@ -660,8 +660,8 @@ void init_idt(void)
         set_interrupt_handler(0, isr_exc_0);
         set_interrupt_handler(1, isr_exc_1);
         set_interrupt_handler(3, isr_exc_3);
-        /* int3 is a user instruction (Chromium's CHECK is `int3; ud2`):
-         * with a DPL-0 gate it arrived as #GP instead of #BP. */
+         
+
         idt[3].type_attr = 0xEE;
         set_interrupt_handler(4, isr_exc_4);
         set_interrupt_handler(5, isr_exc_5);
@@ -677,8 +677,8 @@ void init_idt(void)
     set_interrupt_handler(14, isr_page_fault);
     set_interrupt_handler(18, isr_machine_check);
     {
-        /* Linux i386 system calls (`int $0x80` from 32-bit compatibility
-         * mode): DPL 3 so user code may raise it. See Syscall_Entry.asm. */
+         
+
         extern void isr_int80(void);
         set_interrupt_handler(0x80, isr_int80);
         idt[0x80].type_attr = 0xEE;
@@ -727,10 +727,10 @@ int32_t page_fault_handler(uint64_t error_code,
 
     int32_t pid = process_get_current_pid();
 
-    /* Re-entrancy guard: if we take another page fault while already handling
-     * one on this CPU, the demand-paging path itself (or something it calls)
-     * faulted -- a kernel bug. Recursing would grow the stack unbounded and can
-     * end in a triple fault. Bail straight to the panic path instead. */
+     
+
+
+
     static volatile uint8_t g_pf_depth[OS_CONFIG_SMP_MAX_CPUS];
     uint32_t pf_cpu = smp_get_current_cpu_id();
     int pf_reentrant = 0;
@@ -739,14 +739,14 @@ int32_t page_fault_handler(uint64_t error_code,
         g_pf_depth[pf_cpu] = (uint8_t)(g_pf_depth[pf_cpu] + 1u);
     }
 
-    /* Demand-fault user pages for BOTH user-mode faults and kernel-mode faults
-     * at a user address -- the latter is copy_to/from_user() memcpy'ing into a
-     * lazily-committed anonymous mmap() buffer (USER_MMAP arena). Chromium's
-     * PartitionAlloc reserves huge PROT_NONE regions and only touches slivers
-     * of them; without this a syscall that writes into such a buffer would
-     * panic the kernel. paging_handle_swap_fault()/cow_fault() self-gate to
-     * canonical user addresses, so a genuine kernel wild pointer still falls
-     * through to the panic path below. */
+     
+
+
+
+
+
+
+
     int pf_serviced = 0;
     if (pid >= 0 && !pf_reentrant) {
         uint64_t cr3 = process_get_current_cr3();
@@ -758,10 +758,10 @@ int32_t page_fault_handler(uint64_t error_code,
             }
         }
 #endif
-        /* Before the demand-zero path: a fault inside a demand-paged file
-         * mapping must be filled from the file, not with zeroes. The swap
-         * handler below services ANY absent user page, so it would silently
-         * hand back a blank page for a shared object's text. */
+         
+
+
+
         if (!pf_serviced) {
             extern int filemap_handle_fault(int32_t pid, uint64_t cr3,
                                             uint64_t fault_addr);
@@ -769,11 +769,11 @@ int32_t page_fault_handler(uint64_t error_code,
                 pf_serviced = 1;
             }
         }
-        /* Ahead of the demand-paging handlers: if the tables already allow
-         * this access, another CPU mapped (or widened) the page while this one
-         * still held the old translation. Nothing to fill in -- drop the stale
-         * entry and resume the instruction. See
-         * paging_access_is_now_permitted(). */
+         
+
+
+
+
         if (!pf_serviced &&
             paging_access_is_now_permitted(cr3, cr2, error_code)) {
             paging_invalidate_page(cr2);
@@ -786,12 +786,12 @@ int32_t page_fault_handler(uint64_t error_code,
             process_record_page_fault(pid, cr2, rip, (uint32_t)error_code, 0);
             pf_serviced = 1;
         }
-        /* Once more, after the handlers: a sibling thread can finish mapping
-         * the page between the check above (still absent) and the demand-zero
-         * handler's first look (present now), which then declines it as
-         * "nothing to fill in". Chromium's renderers died of exactly this --
-         * a user write fault on a page whose PTE, by the time it was dumped,
-         * was present and writable. */
+         
+
+
+
+
+
         if (!pf_serviced &&
             paging_access_is_now_permitted(cr3, cr2, error_code)) {
             paging_invalidate_page(cr2);
@@ -799,11 +799,11 @@ int32_t page_fault_handler(uint64_t error_code,
         }
     }
 
-    /* Past the demand-paging attempt: drop the re-entrancy guard now. Everything
-     * below either resumes, terminates the faulting process (abandoning this
-     * stack), or panics -- none of it re-enters the demand-paging path, and
-     * leaving the counter raised would make the CPU's next real fault look
-     * re-entrant. */
+     
+
+
+
+
     if (pf_cpu < (uint32_t)OS_CONFIG_SMP_MAX_CPUS && g_pf_depth[pf_cpu] != 0) {
         g_pf_depth[pf_cpu]--;
     }
@@ -814,11 +814,11 @@ int32_t page_fault_handler(uint64_t error_code,
     serial_write_string("[OS] [PF] Page fault pid=");
     serial_write_uint64((uint64_t)(uint32_t)pid);
     serial_write_string("\n");
-    /* The address space the fault was taken in, next to the one the process
-     * table says it should be: a mismatch means the CPU was executing user
-     * code against someone else's page tables, and every address in this dump
-     * would then mean something different to the faulting instruction than it
-     * does to us. */
+     
+
+
+
+
     serial_write_string("[OS] [PF] cr3=");
     serial_write_uint64(paging_get_active_cr3());
     serial_write_string(" proc_cr3=");
@@ -829,10 +829,10 @@ int32_t page_fault_handler(uint64_t error_code,
     serial_write_string("\n");
     serial_write_string("[OS] [PF] RIP: ");
     serial_write_uint64(rip);
-    /* The kernel is PIE and the boot manager slides it, so a raw RIP names
-     * nothing on its own. Print the runtime address of a symbol from this
-     * same image alongside it: the difference is the slide, and RIP minus the
-     * slide is an address that `nm Kernel_Main.ELF.tmp` can resolve. */
+     
+
+
+
     serial_write_string(" ref(serial_write_string)=");
     serial_write_uint64((uint64_t)(uintptr_t)&serial_write_string);
     serial_write_string("\n");
@@ -859,10 +859,10 @@ int32_t page_fault_handler(uint64_t error_code,
     serial_write_string((error_code & PF_INSTR) ? "yes" : "no");
     serial_write_string("\n");
 
-    /* The leaf PTE, for user faults as well as kernel ones. A write fault on
-     * a page the tables say is present has exactly one interesting question
-     * behind it -- which permission bit is missing and whether the page was
-     * marked copy-on-write -- and the error code alone cannot answer it. */
+     
+
+
+
     {
         extern uint64_t paging_debug_leaf_pte(uint64_t cr3, uint64_t virt);
         uint64_t leaf = paging_debug_leaf_pte(process_get_current_cr3(), cr2);
@@ -881,9 +881,9 @@ int32_t page_fault_handler(uint64_t error_code,
         serial_write_string("\n");
     }
 
-    /* Same rule as the #GP handler: a fault from user mode kills the thread,
-     * even when its address space's owner has already exited and cannot be
-     * named. See the comment on `tid` in general_protection_fault_handler(). */
+     
+
+
     if ((error_code & PF_USER)) {
         if (process_is_guard_page_fault(cr2)) {
             serial_write_string("[OS][PF] Guard page hit (stack/heap overflow) pid=");
@@ -895,10 +895,10 @@ int32_t page_fault_handler(uint64_t error_code,
             serial_write_string(" (mode=user)\n");
         }
 
-        /* The words at the user stack pointer. A foreign binary that jumps
-         * somewhere it should not reports only the landing address; the
-         * return addresses still sitting on its stack name the caller, and
-         * with the [lxmap] module bases those resolve to <module>+<offset>. */
+         
+
+
+
         if (user_rsp >= 0x1000u && (user_rsp & 7u) == 0u &&
             process_user_buffer_is_valid((const void *)(uintptr_t)user_rsp,
                                          8u * PANIC_STACK_DUMP_QWORDS)) {
@@ -910,13 +910,13 @@ int32_t page_fault_handler(uint64_t error_code,
             }
             serial_write_string("\n");
 
-            /* An instruction fetch at (near) address zero is a call through a
-             * NULL function pointer. Nothing in the dump below needs to know
-             * what the process was calling: the thread pointer says which
-             * static-TLS block was live, and the register file the ISR pushed
-             * names the pointer that was dereferenced. Layout of the register
-             * window matches SAVE_REGS in IDT.asm; kernel_rsp points one
-             * qword below it. */
+             
+
+
+
+
+
+
             if (cr2 < 0x1000u &&
                 ((error_code & PF_INSTR) != 0u ||
                  (error_code & PF_WRITE) != 0u)) {
@@ -958,15 +958,15 @@ int32_t page_fault_handler(uint64_t error_code,
                                       process_is_guard_page_fault(cr2));
         }
 
-        /* SIGSEGV (TODO_Chromium_LinuxABI.md 3.5): if the faulting
-         * process installed a real handler (e.g. Chromium/Breakpad's
-         * crash handler, or glibc's guard-page detector), deliver it
-         * with an accurate ucontext/siginfo instead of unconditionally
-         * killing the process - see process_signal_deliver_fault_now()
-         * in ProcessManager_Create.c for why this needs the raw ISR
-         * register frame rather than the usual syscall-boundary path.
-         * kernel_rsp points at the ISR's post-alignment scratch qword;
-         * the SAVE_REGS array itself starts 8 bytes further in. */
+         
+
+
+
+
+
+
+
+
         {
             extern int process_signal_deliver_fault_now(
                 int32_t pid, int32_t signum, uint64_t fault_addr,
@@ -977,7 +977,7 @@ int32_t page_fault_handler(uint64_t error_code,
             if (pid >= 0 &&
                 process_signal_deliver_fault_now(pid, sigsegv, cr2,
                                                  kernel_regs, cpu_frame)) {
-                return 0; /* Resume via iretq, straight into the handler. */
+                return 0;  
             }
         }
 
@@ -986,8 +986,8 @@ int32_t page_fault_handler(uint64_t error_code,
             process_debug_dump_pid(pid);
         }
 
-        /* Unhandled SIGSEGV: record the termination cause so wait4()/waitid()
-         * in the Linux ABI report WIFSIGNALED / WTERMSIG == SIGSEGV. */
+         
+
         extern void process_exit_current_signaled(int32_t signum);
         if (pid >= 0 || process_get_current_tid() >= 0) {
             process_exit_current_signaled(11);
@@ -1005,12 +1005,12 @@ int32_t page_fault_handler(uint64_t error_code,
 
         return -1;
     } else {
-        /* A supervisor-mode fault at a *user* address is a syscall copying
-         * into a buffer the tables will not allow. Name the PTE and the
-         * syscall before giving up: "absent" would have been demand-paged
-         * above, so reaching here means the page is present and the access is
-         * refused -- and which syscall, on which mapping, is the whole
-         * question. */
+         
+
+
+
+
+
         {
             extern uint64_t paging_debug_leaf_pte(uint64_t cr3, uint64_t virt);
             extern uint32_t linux_heartbeat_last_num(int32_t pid);
@@ -1035,18 +1035,18 @@ int32_t page_fault_handler(uint64_t error_code,
             serial_write_string("\n");
         }
 
-        /* A refused access to a *user* address belongs to the process whose
-         * buffer it is, however the CPU got here. The copy cannot be unwound
-         * from inside a memcpy, so the thread cannot be resumed -- but killing
-         * it leaves the rest of the machine running, where panicking used to
-         * take the desktop down with it. Only a fault at a kernel address is
-         * genuinely the kernel's bug. */
+         
+
+
+
+
+
         if (paging_addr_is_user(cr2) &&
             (pid >= 0 || process_get_current_tid() >= 0)) {
             serial_write_string("[OS] [PF] refused user buffer -> "
                                 "terminating process\n");
             extern void process_exit_current_signaled(int32_t signum);
-            process_exit_current_signaled(11 /* SIGSEGV */);
+            process_exit_current_signaled(11  );
             while (!process_run_next_on_current_cpu()) {
                 hal_cpu_enable_interrupts();
                 hal_cpu_halt();

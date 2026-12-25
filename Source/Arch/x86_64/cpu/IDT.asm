@@ -108,9 +108,9 @@ isr_irq0:
     mov rdi, 32
     call irq_handler
 
-    ; Interrupted user code whose slice is up: let the scheduler switch
-    ; (process_preempt_from_user_irq does not return if it does).
-    ; [rsp + 15*8] is the CPU frame: rip, then cs.
+
+
+
     test qword [rsp + 16 * 8], 3
     jz .irq0_no_preempt
     mov rdi, rsp
@@ -140,14 +140,14 @@ isr_driver_%1:
 %assign driver_vector driver_vector + 1
 %endrep
 
-; Synchronous CPU exceptions that user code can raise (divide error, int3,
-; ud2, SSE/x87 faults, alignment check, ...). They used to share isr_default,
-; which EOIs the PIC and IRETQs straight back to the faulting instruction --
-; so a user `ud2` spun forever and a divide by zero hung the thread. Each stub
-; normalises the stack to [vector, error code, CPU frame] and hands it to
-; cpu_exception_handler(), which turns a user-mode exception into the Linux
-; signal for it and panics on a kernel-mode one. It returns only when the
-; task is to resume (possibly into a signal handler).
+
+
+
+
+
+
+
+
 %macro EXC_NOERR 1
 isr_exc_%1:
     push qword 0
@@ -176,12 +176,12 @@ EXC_ERR 17
 EXC_NOERR 19
 
 isr_exc_common:
-    ; [rsp]=vector [rsp+8]=error code [rsp+16]=rip [rsp+24]=cs
+
     SWAPGS_IF_USER_ENTER 24
     SAVE_REGS
-    ; [0..14]=r15..rax [15]=vector [16]=error [17]=rip [18]=cs [19]=rflags
-    ; [20]=rsp [21]=ss. RSP is 16-byte aligned here (5+2+15 qwords below
-    ; the CPU's aligned entry point is 176 bytes).
+
+
+
     mov rdi, rsp
     mov rsi, [rsp + 15 * 8]
     lea rdx, [rsp + 16 * 8]
@@ -191,8 +191,8 @@ isr_exc_common:
     add rsp, 16
     iretq
 
-; Reschedule IPI (process_scheduler_kick_idle_cpu): wakes a halted CPU,
-; and if it interrupted user code lets the scheduler switch right away.
+
+
 isr_resched:
     SWAPGS_IF_USER_ENTER 8
     SAVE_REGS
@@ -228,18 +228,18 @@ isr_page_fault:
     mov rcx, rsp
     mov r8, cr2
     mov r9, rbp
-    
+
     call page_fault_handler
-    
+
     add rsp, 8
     test eax, eax
     jz .pf_resume
-    
+
 .pf_hang:
     sti
     hlt
     jmp .pf_hang
-    
+
 .pf_resume:
     RESTORE_REGS
     add rsp, 8
@@ -279,21 +279,21 @@ isr_general_protection:
     SAVE_REGS
     sub rsp, 8
 
-    ; gpregs (from rdi): [0]=r15 [1]=r14 ... [14]=rax
-    ; CPU frame follows: [15]=err [16]=rip [17]=cs [18]=rflags
-    ;                    [19]=user_rsp [20]=user_ss
+
+
+
     mov rdi, rsp
-    add rdi, 8                       ; skip pad -> r15
-    mov rsi, [rsp + 16 * 8]          ; error code
-    mov rdx, [rsp + 17 * 8]          ; rip
-    lea rcx, [rsp + 16 * 8]          ; CPU exception frame ptr
+    add rdi, 8
+    mov rsi, [rsp + 16 * 8]
+    mov rdx, [rsp + 17 * 8]
+    lea rcx, [rsp + 16 * 8]
     mov r8, rbp
     call general_protection_fault_handler
-    ; Returns only when the fault was turned into a signal: resume (into the
-    ; handler the C side just set up).
+
+
     add rsp, 8
     RESTORE_REGS
-    add rsp, 8                       ; error code
+    add rsp, 8
     SWAPGS_IF_USER_EXIT 8
     iretq
 

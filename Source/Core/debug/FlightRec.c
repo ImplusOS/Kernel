@@ -6,10 +6,10 @@
 #include "smp/SMP_Main.h"
 #include "kernel/config.h"
 
-/* One page of low memory, just past the SMP trampoline (0x8000) and its shared
- * hand-off block (0x9000). Reserved from the PMM in memory init. */
+ 
+
 #define FR_PHYS   0xA000ULL
-#define FR_MAGIC  0x52464D49u   /* "IMFR" */
+#define FR_MAGIC  0x52464D49u    
 #define FR_SLOTS  100u
 
 typedef struct {
@@ -21,7 +21,7 @@ typedef struct {
 
 typedef struct {
     uint32_t   magic;
-    uint32_t   head;      /* next slot to write */
+    uint32_t   head;       
     uint32_t   wrapped;
     uint32_t   pad;
     fr_entry_t e[FR_SLOTS];
@@ -95,4 +95,4 @@ void flight_rec(uint32_t tag, uint64_t a, uint64_t b)
     r->e[slot].b = b;
 }
 
-#endif /* FLIGHT_REC */
+#endif  

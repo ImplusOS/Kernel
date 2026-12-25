@@ -5,30 +5,30 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/*
- * WiFi.c -- foundation for an ImplusOS 802.11 driver module.
- *
- * Scope of this build:
- *   - PCI discovery (known-ID table + generic network-controller class scan)
- *     and BAR mapping, following the same pattern as VirtIONet / I219V.
- *   - The full link state machine (scan -> auth -> assoc -> associated ->
- *     disconnect), the scan-result table, and 802.11 <-> Ethernet frame
- *     (de)capsulation (RFC 1042 SNAP) are implemented in software.
- *   - Registers as a DEVICE_TYPE_NIC driver_nic_t, so NicManager / the
- *     network stack pick it up exactly like a wired NIC once associated.
- *
- * NOT in scope yet (see the "TODO(hw):" markers below): the concrete
- * chipset's firmware/command interface, the TX/RX descriptor rings, over-
- * the-air transmission of management frames, and the WPA2/WPA3 handshake.
- * hw_dequeue_rx()/hw_enqueue_tx() are the two integration points where a
- * real chipset backend plugs in; every function above them is already
- * exercised and does not need to change when that backend is added.
- *
- * Driver modules are freestanding and link with no C library at all (see
- * Kernel/Drivers/module.mk), so this file avoids libc calls other than the
- * primitives handed in through driver_binary_t; small helpers below cover
- * what's missing (string length, byte compare).
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #ifdef IMPLUS_DRIVER_MODULE
 #include "Drivers/Module/DriverBinary.h"
@@ -63,7 +63,7 @@ static inline uint64_t irq_save_disable(void) { return hal_cpu_save_interrupts()
 static inline void irq_restore(uint64_t flags) { hal_cpu_restore_interrupts(flags); }
 #endif
 
-/* ---- small libc-free helpers ---- */
+ 
 
 static size_t wifi_strnlen_local(const char *s, size_t max)
 {
@@ -80,14 +80,14 @@ static bool wifi_bssid_eq(const uint8_t a[6], const uint8_t b[6])
     return true;
 }
 
-/* ---- PCI identification ----
- * 802.11 controllers are not guaranteed a dedicated PCI subclass the way
- * Ethernet NICs are (class 0x02 / subclass 0x00); most report class 0x02
- * ("network controller") / subclass 0x80 ("other"). find_wifi_controller()
- * matches that generic signature, biased by a short list of known vendor/
- * device IDs. Extend g_known_wifi_ids with the IDs of the chipset you are
- * bringing up.
- */
+ 
+
+
+
+
+
+
+
 #define PCI_CLASS_NETWORK          0x02u
 #define PCI_SUBCLASS_NETWORK_OTHER 0x80u
 
@@ -141,7 +141,7 @@ static void wifi_read_bar_addrs(uint8_t bus, uint8_t device, uint8_t func,
         }
 
         if ((bar & 0x1u) != 0u) {
-            /* I/O-space BAR -- not supported by this foundation yet. */
+             
             i++;
             continue;
         }
@@ -166,11 +166,11 @@ static bool find_wifi_controller(wifi_pci_dev_t *out_dev)
     }
 
 #ifdef IMPLUS_DRIVER_MODULE
-    /* PCI_Main has already enumerated the bus before network_stack_init().
-     * Do not walk all 256*32*8 functions here: on a physical machine each
-     * absent-function config access can be a relatively expensive legacy
-     * config-cycle, making boot appear to hang immediately after audio
-     * initialization.  Use the validated device snapshot instead. */
+     
+
+
+
+
     if (g_api->pci.get_device_count == NULL ||
         g_api->pci.get_device == NULL) {
         return false;
@@ -228,7 +228,7 @@ static bool find_wifi_controller(wifi_pci_dev_t *out_dev)
                     out_dev->func = func;
 
                     uint32_t cmd = pci_read_config((uint8_t)bus, device, func, 0x04u);
-                    cmd |= (1u << 1) | (1u << 2); /* memory space + bus master */
+                    cmd |= (1u << 1) | (1u << 2);  
                     pci_write_config((uint8_t)bus, device, func, 0x04u, cmd);
 
                     wifi_read_bar_addrs((uint8_t)bus, device, func, out_dev->bar_addr, out_dev->bar_is_mem);
@@ -249,14 +249,14 @@ static bool find_wifi_controller(wifi_pci_dev_t *out_dev)
 #endif
 }
 
-/* ---- driver state ---- */
+ 
 
 #define WIFI_DEFAULT_MTU            1500u
-/* TODO(hw): probe the real BAR size (write all-1s, read back, restore)
- * instead of mapping a fixed placeholder window. */
+ 
+
 #define WIFI_MMIO_WINDOW_BYTES      0x4000u
-#define WIFI_MAX_80211_FRAME_BYTES  1560u /* qos hdr(26) + snap(8) + 1500 payload, rounded up */
-#define WIFI_MAX_ETH_FRAME_BYTES    1514u /* 6+6+2 header + 1500 payload */
+#define WIFI_MAX_80211_FRAME_BYTES  1560u  
+#define WIFI_MAX_ETH_FRAME_BYTES    1514u  
 #define WIFI_SCAN_TIMEOUT_FALLBACK_TICKS 50u
 
 typedef struct {
@@ -287,7 +287,7 @@ typedef struct {
 
 static wifi_state_t g_wifi = {0};
 
-/* ---- 802.11 <-> Ethernet (RFC 1042 / SNAP) ---- */
+ 
 
 static uint16_t wifi_encapsulate_8023_to_80211(const uint8_t *eth_frame, uint16_t eth_len,
                                                 const uint8_t bssid[6], const uint8_t sta_mac[6],
@@ -308,12 +308,12 @@ static uint16_t wifi_encapsulate_8023_to_80211(const uint8_t *eth_frame, uint16_
     hdr->hdr.frame_control = (uint16_t)((IEEE80211_FC_TYPE_DATA << 2) |
                                          (IEEE80211_FC_STYPE_QOS_DATA << 4) |
                                          IEEE80211_FCTL_TODS);
-    memcpy(hdr->hdr.addr1, bssid, 6u);        /* RA = AP   */
-    memcpy(hdr->hdr.addr2, sta_mac, 6u);      /* TA = us   */
-    memcpy(hdr->hdr.addr3, eth_frame, 6u);    /* DA, from the Ethernet header */
-    /* TODO(hw): real per-TID sequence numbering (seq_control) once a
-     * chipset backend exists; a static value is harmless for a frame that
-     * is never actually transmitted yet. */
+    memcpy(hdr->hdr.addr1, bssid, 6u);         
+    memcpy(hdr->hdr.addr2, sta_mac, 6u);       
+    memcpy(hdr->hdr.addr3, eth_frame, 6u);     
+     
+
+
 
     uint8_t *snap = out_80211 + sizeof(ieee80211_qos_hdr_t);
     snap[0] = IEEE80211_SNAP_DSAP;
@@ -322,7 +322,7 @@ static uint16_t wifi_encapsulate_8023_to_80211(const uint8_t *eth_frame, uint16_
     snap[3] = 0x00u;
     snap[4] = 0x00u;
     snap[5] = 0x00u;
-    snap[6] = eth_frame[12]; /* EtherType, copied from the original Ethernet header */
+    snap[6] = eth_frame[12];  
     snap[7] = eth_frame[13];
 
     memcpy(out_80211 + sizeof(ieee80211_qos_hdr_t) + IEEE80211_SNAP_HDR_LEN,
@@ -343,7 +343,7 @@ static uint16_t wifi_decapsulate_80211_to_8023(const uint8_t *frame, uint16_t le
 
     uint16_t hdr_len = (uint16_t)sizeof(ieee80211_mac_hdr_t);
     if ((IEEE80211_FCTL_STYPE(fc) & IEEE80211_FC_STYPE_QOS_FLAG) != 0u) {
-        hdr_len = (uint16_t)(hdr_len + 2u); /* QoS Control field */
+        hdr_len = (uint16_t)(hdr_len + 2u);  
     }
     if (len < (uint16_t)(hdr_len + IEEE80211_SNAP_HDR_LEN)) {
         return 0u;
@@ -351,7 +351,7 @@ static uint16_t wifi_decapsulate_80211_to_8023(const uint8_t *frame, uint16_t le
 
     const uint8_t *snap = frame + hdr_len;
     if (snap[0] != IEEE80211_SNAP_DSAP || snap[1] != IEEE80211_SNAP_SSAP) {
-        return 0u; /* not RFC1042-encapsulated -- TODO(hw): handle other encapsulations */
+        return 0u;  
     }
 
     uint16_t data_len = (uint16_t)(len - hdr_len - IEEE80211_SNAP_HDR_LEN);
@@ -360,8 +360,8 @@ static uint16_t wifi_decapsulate_80211_to_8023(const uint8_t *frame, uint16_t le
         return 0u;
     }
 
-    memcpy(out_eth, hdr->addr1, 6u);       /* DA */
-    memcpy(out_eth + 6u, hdr->addr3, 6u);  /* SA (from-DS: addr3 carries the original sender) */
+    memcpy(out_eth, hdr->addr1, 6u);        
+    memcpy(out_eth + 6u, hdr->addr3, 6u);   
     out_eth[12] = snap[6];
     out_eth[13] = snap[7];
     memcpy(out_eth + 14u, snap + IEEE80211_SNAP_HDR_LEN, data_len);
@@ -369,7 +369,7 @@ static uint16_t wifi_decapsulate_80211_to_8023(const uint8_t *frame, uint16_t le
     return total;
 }
 
-/* ---- scan-result table (locked by the caller) ---- */
+ 
 
 static void wifi_scan_note_bss_locked(const uint8_t bssid[6], const char *ssid, uint8_t ssid_len,
                                        uint8_t channel, int8_t rssi_dbm, wifi_security_t security)
@@ -444,9 +444,9 @@ static void wifi_process_beacon_or_probe_resp_locked(const uint8_t *frame, uint1
 
     bool privacy = (fixed->capability_info & IEEE80211_CAPINFO_PRIVACY) != 0u;
 
-    /* TODO(hw): parse the RSN IE's AKM suite list to distinguish WPA2-PSK
-     * from WPA3-SAE instead of assuming WPA2-PSK whenever an RSN IE is
-     * present. */
+     
+
+
     wifi_security_t security = WIFI_SECURITY_OPEN;
     if (has_rsn) {
         security = WIFI_SECURITY_WPA2_PSK;
@@ -475,12 +475,12 @@ static void wifi_advance_scan_timeout_locked(void)
     }
 }
 
-/* ---- hardware integration seam (TODO(hw): implement for a real chipset) ----
- * Everything above this point is chipset-agnostic and already exercised.
- * A concrete backend only needs to fill in these two functions: pull a
- * completed 802.11 frame + its RSSI out of the RX ring, and push an
- * encapsulated 802.11 frame onto the TX ring.
- */
+ 
+
+
+
+
+
 
 static bool hw_dequeue_rx(uint8_t *out_frame, uint16_t cap, uint16_t *out_len, int8_t *out_rssi)
 {
@@ -488,7 +488,7 @@ static bool hw_dequeue_rx(uint8_t *out_frame, uint16_t cap, uint16_t *out_len, i
     (void)cap;
     (void)out_len;
     (void)out_rssi;
-    /* No chipset backend is wired in yet, so there is nothing to dequeue. */
+     
     return false;
 }
 
@@ -496,12 +496,12 @@ static bool hw_enqueue_tx(const uint8_t *frame80211, uint16_t len)
 {
     (void)frame80211;
     (void)len;
-    /* No chipset backend is wired in yet; drop and let the upper layer
-     * retransmit, exactly as a full TX ring would signal back-pressure. */
+     
+
     return false;
 }
 
-/* ---- RX dispatch (locked by the caller; never invokes the rx callback) ---- */
+ 
 
 static void wifi_process_rx_frame_locked(const uint8_t *frame, uint16_t len, int8_t rssi_dbm,
                                           uint8_t *out_eth, uint16_t out_eth_cap,
@@ -522,15 +522,15 @@ static void wifi_process_rx_frame_locked(const uint8_t *frame, uint16_t len, int
         if (stype == IEEE80211_FC_STYPE_BEACON || stype == IEEE80211_FC_STYPE_PROBE_RESP) {
             wifi_process_beacon_or_probe_resp_locked(frame, len, rssi_dbm);
         } else if (stype == IEEE80211_FC_STYPE_AUTH && g_wifi.link_state == WIFI_LINK_AUTHENTICATING) {
-            /* TODO(hw): verify status_code == IEEE80211_STATUS_SUCCESS, then
-             * transmit an Association Request and move to
-             * WIFI_LINK_ASSOCIATING. */
+             
+
+
         } else if (stype == IEEE80211_FC_STYPE_ASSOC_RESP && g_wifi.link_state == WIFI_LINK_ASSOCIATING) {
-            /* TODO(hw): on status == IEEE80211_STATUS_SUCCESS: if
-             * target security is WPA2_PSK/WPA3_SAE, run the EAPOL 4-way
-             * handshake and install the resulting CCMP key before
-             * declaring WIFI_LINK_ASSOCIATED; for WIFI_SECURITY_OPEN,
-             * associate immediately. */
+             
+
+
+
+
         }
         return;
     }
@@ -544,7 +544,7 @@ static void wifi_process_rx_frame_locked(const uint8_t *frame, uint16_t len, int
     }
 }
 
-/* ---- public API ---- */
+ 
 
 bool wifi_init(void)
 {
@@ -587,10 +587,10 @@ bool wifi_init(void)
     g_wifi.pci = dev;
     g_wifi.mmio_base = (volatile uint8_t *)mmio;
 
-    /* TODO(hw): real chipset bring-up belongs here -- firmware/microcode
-     * load, radio reset, and reading the station MAC address out of
-     * hardware (EEPROM/OTP/NVM). Until a concrete backend exists, a
-     * locally-administered placeholder address is used instead. */
+     
+
+
+
     static const uint8_t placeholder_mac[6] = { 0x02u, 0x49u, 0x4Du, 0x50u, 0x4Cu, 0x00u };
     memcpy(g_wifi.mac, placeholder_mac, 6u);
 
@@ -736,13 +736,13 @@ bool wifi_scan_start(void)
     spinlock_unlock(&g_wifi.lock);
     irq_restore(irq_flags);
 
-    /* TODO(hw): transmit a broadcast Probe Request on each supported
-     * channel. wifi_poll() -> wifi_process_beacon_or_probe_resp_locked()
-     * already parses any Beacon/Probe Response frames handed back by
-     * hw_dequeue_rx() into g_wifi.scan_results; only the transmit side and
-     * channel stepping need a chipset backend. Until then the scan simply
-     * times out (see wifi_advance_scan_timeout_locked()) with an empty
-     * result set. */
+     
+
+
+
+
+
+
 
     return true;
 }
@@ -818,15 +818,15 @@ bool wifi_connect(const char *ssid, const char *psk)
     spinlock_unlock(&g_wifi.lock);
     irq_restore(irq_flags);
 
-    /* TODO(hw): locate target_ssid among the scan results (or issue a
-     * directed probe), then transmit an Open/Shared-Key 802.11
-     * Authentication frame to its BSSID.
-     * wifi_process_rx_frame_locked() advances the state machine from the
-     * Authentication/Association responses; on WPA2/WPA3 networks a full
-     * EAPOL 4-way handshake and CCMP key install must complete before
-     * link_state becomes WIFI_LINK_ASSOCIATED. None of that is wired to a
-     * chipset backend yet, so the state machine will remain in
-     * WIFI_LINK_AUTHENTICATING until this is implemented. */
+     
+
+
+
+
+
+
+
+
 
     return true;
 }
@@ -836,8 +836,8 @@ void wifi_disconnect(void)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_wifi.lock);
 
-    /* TODO(hw): transmit a Deauthentication frame to the current BSSID and
-     * tear down any installed CCMP key before dropping the association. */
+     
+
     g_wifi.link_state = WIFI_LINK_DOWN;
     g_wifi.scanning = false;
     memset(g_wifi.bssid, 0, sizeof(g_wifi.bssid));

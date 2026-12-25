@@ -22,8 +22,8 @@
 #endif
 #define GENERIC_FB_MAX_MAPPINGS 1028
 
-/* fb_present() の差分転送で、変更スパンを丸める単位(ピクセル)。
- * 16px = 64B = WC バッファ 1 本分。部分ライン書き込みを避ける。 */
+ 
+
 #define GENERIC_FB_DIFF_ALIGN_PIXELS 16u
 
 #ifdef IMPLUS_DRIVER_MODULE
@@ -35,9 +35,9 @@ static const driver_binary_t *g_driver_api = NULL;
 #define memcpy g_driver_api->memcpy
 #define memset g_driver_api->memset
 
-/* Interrupt-control comes through the driver vtable when this file is built
- * as a loadable module: the kernel build links the inline-able hal directly
- * and the module accesses the same functions through g_driver_api. */
+ 
+
+
 #define FB_HAL_SAVE_INTERRUPTS()      g_driver_api->hal.cpu_save_interrupts()
 #define FB_HAL_DISABLE_INTERRUPTS()   g_driver_api->hal.cpu_disable_interrupts()
 #define FB_HAL_ENABLE_INTERRUPTS()    g_driver_api->hal.cpu_enable_interrupts()
@@ -80,9 +80,9 @@ typedef struct {
 typedef struct {
     uint32_t *buffer;
     uint64_t buffer_size;
-    /* 最後に実フレームバッファへ書いた内容のキャッシュ(通常RAM)。
-     * フレームバッファ(WC/UC)は読み出しが極端に遅いので、差分検出は
-     * VRAM ではなくこのシャドウとバックバッファの比較で行う。 */
+     
+
+
     uint32_t *shadow;
     bool shadow_valid;
 } double_buffer_t;
@@ -132,26 +132,26 @@ static bool generic_cpu_has_sse2(void)
 }
 
 #if defined(PLATFORM_X86_64)
-/* Slicing bound for generic_copy_bytes(): the SSE blit to (potentially)
- * write-through framebuffer memory runs one bounded cli window per slice,
- * with the interrupts a pending timer tick needs enabled in between. The
- * whole shadow buffer is ~8 MB at 1080p (~14 MB at WQHD); copying all of it
- * under a single cli once took long enough to drop timer ticks (tick loss,
- * TODO_Performance_LinuxApps.md §10.8), which showed up as input stalls and
- * a lagging clock on slow framebuffer memory. 64 KiB per window stays well
- * under a millisecond even at sluggish (hundreds of MB/s) WC/WT rates while
- * the per-window fxsave cost remains negligible. */
+ 
+
+
+
+
+
+
+
+
 #define GENERIC_FB_COPY_WINDOW_BYTES (64u * 1024u)
 
-/* Copies exactly `bytes` (a multiple of 16) with interrupts OFF on entry.
- * Interrupt handling lives in generic_copy_bytes() so the slicing there can
- * open bounded gaps between windows.
- *
- * 1 反復 16B だった旧ループ(命令8本/16B)を、64B(=キャッシュライン/WC
- * バッファ 1 本)単位に展開した。WC バッファへ 1 ライン分を連続して
- * 書き切ることでバーストとしてフラッシュされやすくなり、解像度が上がって
- * 転送量が増えた時の命令オーバーヘッドも約 1/4 になる。端数(16B 単位)は
- * 後段の 16B ループで処理する。 */
+ 
+
+
+
+
+
+
+
+
 static void generic_copy_sse2(void *destination, const void *source,
                               size_t bytes)
 {
@@ -159,7 +159,7 @@ static void generic_copy_sse2(void *destination, const void *source,
     uint8_t *dst = (uint8_t *)destination;
     const uint8_t *src = (const uint8_t *)source;
 
-    /* Kernel entry paths do not save XMM state; preserve it around the store. */
+     
     __asm__ volatile(
         "fxsave %[state]\n\t"
         "1:\n\t"
@@ -193,9 +193,9 @@ static void generic_copy_sse2(void *destination, const void *source,
         : [dst] "+r"(dst), [src] "+r"(src), [bytes] "+r"(bytes),
           [state] "+m"(fpu_state)
         :
-        /* XMM0-3 are deliberately omitted from the clobber list: this file is
-         * compiled with -mgeneral-regs-only, and the FXSAVE/FXRSTOR pair
-         * restores the complete vector state before returning. */
+         
+
+
         : "cc", "memory");
 }
 #endif
@@ -209,11 +209,11 @@ static void generic_copy_bytes(void *destination, const void *source,
 
 #if defined(PLATFORM_X86_64)
     if (g_copy_available && g_sse2_available && length >= 64u) {
-        /* FB_HAL_SAVE_INTERRUPTS() returns EFLAGS with interrupts cleared,
-         * so EFLAGS.IF (bit 9) records whether the caller was running with
-         * them enabled. Only then may this re-open them between windows --
-         * if the caller had interrupts off (present under some spinlock),
-         * the whole copy stays closed and the gaps honour that. */
+         
+
+
+
+
         uint64_t interrupt_state = FB_HAL_SAVE_INTERRUPTS();
         bool gaps_allowed = (interrupt_state & (1ULL << 9)) != 0u;
 
@@ -236,11 +236,11 @@ static void generic_copy_bytes(void *destination, const void *source,
             dst += window;
             src += window;
             simd_bytes -= window;
-            /* A pending timer tick becomes deliverable in the gap; pause
-             * briefly so a just-asserted line gets latched before the next
-             * window closes again. All XMM state is back in the owning
-             * thread's fxsave region by now (fxrstor ran at window end), so
-             * a preemption here cannot lose anything but integer state. */
+             
+
+
+
+
             if (gaps_allowed && simd_bytes != 0u) {
                 FB_HAL_ENABLE_INTERRUPTS();
                 FB_HAL_PAUSE();
@@ -406,8 +406,8 @@ bool generic_fb_set(const driver_boot_framebuffer_t *framebuffer) {
     }
 
 #ifdef IMPLUS_DRIVER_MODULE
-    /* driver_module_init() validates the memcpy callback before publishing
-     * the descriptor; avoid the local memcpy macro expanding this access. */
+     
+
     g_copy_available = g_driver_api != NULL;
 #else
     g_copy_available = true;
@@ -430,14 +430,14 @@ bool generic_fb_set(const driver_boot_framebuffer_t *framebuffer) {
     g_double_buffer.buffer = buffer;
     g_double_buffer.buffer_size = buffer_size;
 
-    /* シャドウは任意。確保に失敗したら従来どおり毎回全面転送にフォールバック。
-     * 差分比較は 64bit 単位で行うので、両バッファの 8B アライメントが
-     * 一致していることを要求する。 */
+     
+
+
     uint32_t *shadow = (uint32_t *)malloc(buffer_size);
     if (shadow != NULL &&
         (((uintptr_t)shadow ^ (uintptr_t)buffer) & 7u) == 0u) {
         g_double_buffer.shadow = shadow;
-        g_double_buffer.shadow_valid = false; /* 初回 present で全面同期 */
+        g_double_buffer.shadow_valid = false;  
     } else if (shadow != NULL) {
         free(shadow);
     }
@@ -718,11 +718,11 @@ static bool clip_rect_to_framebuffer(const display_rect_t *input,
     return true;
 }
 
-/* バックバッファ a とシャドウ b の n ピクセルを比較し、変更のあった範囲
- * [*first, *last) を返す。変更が無ければ false。
- * 比較は通常RAM同士(キャッシュ可能)なので、WC/UC の VRAM への書き込みに
- * 比べて桁違いに速い。a と b は 8B アライメントが一致している前提
- * (generic_fb_set で保証)。 */
+ 
+
+
+
+
 static bool find_changed_span(const uint32_t *a, const uint32_t *b, uint32_t n,
                               uint32_t *first, uint32_t *last)
 {
@@ -767,9 +767,9 @@ lo_found:;
     return true;
 }
 
-/* 変更のあった行・範囲だけを実フレームバッファへ転送する。
- * 静止画面が多いデスクトップでは転送量が劇的に減り、解像度に比例して
- * 増える WC 書き込みコストをほぼ回避できる。 */
+ 
+
+
 static void present_diff(void)
 {
     const uint32_t ppl = g_fb.pixels_per_scan_line;
@@ -833,7 +833,7 @@ void fb_present(void) {
         }
     }
 
-    /* 全面転送した内容でシャドウを同期し、以降は差分転送に切り替える。 */
+     
     if (g_double_buffer.shadow != NULL) {
         memcpy(g_double_buffer.shadow, g_double_buffer.buffer,
                (size_t)g_double_buffer.buffer_size);
@@ -870,8 +870,8 @@ void fb_present_rects(const display_rect_t *rects, uint32_t count)
                 src_bytes + ((uint64_t)(y + row) * scan_line_bytes) +
                 ((uint64_t)x * sizeof(uint32_t));
             copy_row_to_framebuffer(pixel_index, src, row_bytes);
-            /* VRAM に書いた分はシャドウにも反映する。反映しないと、後の
-             * fb_present() の差分判定が実際の VRAM 内容とずれる。 */
+             
+
             if (sync_shadow) {
                 memcpy(g_double_buffer.shadow + pixel_index, src,
                        (size_t)row_bytes);

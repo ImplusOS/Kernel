@@ -40,26 +40,26 @@ static void pit_set_frequency(uint32_t hz) {
     g_timer_hz = clamped_hz;
 }
 
-/* Is the BSP-only guard below actually holding, and does the tick counter
- * keep real time? Enable with -DTIMER_TICK_TRACE=1: every 2000 ticks it
- * prints the HPET reading (an independent clock), the tick count, and how
- * many times each physical LAPIC id has entered this handler. A tick counter
- * that runs fast makes every guest CLOCK_MONOTONIC reading, every
- * timer_msleep() and every driver settle delay wrong by the same factor. */
+ 
 
-/* ---- BSP one-shot mode ----------------------------------------------------
- *
- * The APs keep the periodic LAPIC timer. The BSP -- which alone counts
- * g_ticks -- runs its LAPIC timer one-shot instead and re-arms it on every
- * interrupt for whichever comes first: the next periodic tick (kept on a
- * timer_monotonic_ns() schedule, so the tick rate is exactly what periodic
- * mode gave) or the earliest high-resolution deadline a client registered
- * (timer_hires_next_due_ns(): vblank events and waits). An early interrupt
- * does not count a tick. A deadline registered on another CPU that is
- * earlier than what the BSP armed is delivered by sending the BSP the timer
- * vector as an IPI, which runs this same handler and re-arms. */
-#define LAPIC_HIRES_MIN_NS   20000ull   /* shortest one-shot we program */
-#define LAPIC_TICK_SLACK_NS  50000ull   /* "close enough" to a tick */
+
+
+
+
+
+ 
+
+
+
+
+
+
+
+
+
+
+#define LAPIC_HIRES_MIN_NS   20000ull    
+#define LAPIC_TICK_SLACK_NS  50000ull    
 
 static volatile uint8_t  g_bsp_oneshot;
 static uint64_t          g_lapic_counts_per_sec;
@@ -85,8 +85,8 @@ static void lapic_hires_request(uint64_t due_ns)
 {
     if (!g_bsp_oneshot) return;
     uint64_t armed = __atomic_load_n(&g_bsp_armed_ns, __ATOMIC_ACQUIRE);
-    if (due_ns + LAPIC_HIRES_MIN_NS >= armed) return; /* fires early enough */
-    /* Claim it so concurrent requests do not each send an IPI. */
+    if (due_ns + LAPIC_HIRES_MIN_NS >= armed) return;  
+     
     if (!__atomic_compare_exchange_n(&g_bsp_armed_ns, &armed, due_ns, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
         return;
@@ -96,8 +96,8 @@ static void lapic_hires_request(uint64_t due_ns)
 
 static void lapic_timer_handler(void) {
     if (smp_get_current_cpu_id() != 0u) {
-        /* Not counted in g_ticks (CPU0 keeps time), but the core handler
-         * still has per-CPU scheduling work to do on an AP. */
+         
+
         if (g_timer_callback) {
             g_timer_callback();
         }
@@ -110,13 +110,13 @@ static void lapic_timer_handler(void) {
             tick = 1;
             g_next_tick_ns += g_tick_period_ns;
             if (g_next_tick_ns <= now) {
-                /* Interrupts were held off for more than a period. */
+                 
                 g_next_tick_ns = now + g_tick_period_ns;
             }
         }
         timer_hires_service(now);
-        /* Re-arm before the tick work: the scheduler may switch tasks from
-         * inside the callback. */
+         
+
         lapic_bsp_arm(timer_monotonic_ns());
         if (!tick) {
             return;
@@ -153,13 +153,13 @@ static void lapic_msleep(uint32_t ms) {
     uint64_t wait_ticks = ((uint64_t)ms * g_timer_hz + 999) / 1000;
     uint64_t end = g_ticks + wait_ticks;
 
-    /* g_ticks only advances on a timer interrupt, so this loop can never make
-     * progress between ticks anyway. When interrupts are enabled (the common
-     * case: driver reset/settle delays of 1-100 ms run in process/kthread
-     * context) halt until the next tick instead of spinning `pause`, which
-     * otherwise pins a core at 100% for the whole delay. Fall back to `pause`
-     * when IF=0 (early boot / IRQ context / spinlock held) where `hlt` would
-     * wedge. */
+     
+
+
+
+
+
+
     uint64_t rflags;
     __asm__ volatile("pushfq; popq %0" : "=r"(rflags) :: "memory");
     int irqs_enabled = (rflags & (1ull << 9)) != 0;
@@ -187,38 +187,38 @@ static void lapic_disable_irq(void) {
     }
 }
 
-/* How long to count the LAPIC timer for while working out its frequency, and
- * the narrowest credible answer. */
-#define LAPIC_CAL_WINDOW_NS   50000000ull   /* 50 ms */
+ 
+
+#define LAPIC_CAL_WINDOW_NS   50000000ull    
 #define LAPIC_CAL_MIN_TICKS   1000u
 
-/* Hand periodic timing over from the PIT to this CPU's own LAPIC timer.
- *
- * The frequency has to be measured, because the LAPIC timer counts at a
- * bus/core-derived rate nobody reports. It used to be measured against the
- * PIT: start the LAPIC counting, spin until g_ticks has advanced 10, and call
- * that 10 timer periods. Two things made that unsafe, and together they are
- * why the timer sometimes ran at thousands of hertz instead of the requested
- * two hundred and fifty.
- *
- *  - g_ticks was sampled *before* lapic_timer_start(), so part of the window
- *   was already gone when counting began. That alone is a ~10% error.
- *  - far worse, g_ticks advancing 10 does not mean 10 periods of wall time
- *   passed. Boot runs long stretches with interrupts masked, and the PIT
- *   interrupts queued behind them arrive back to back the moment interrupts
- *   come back on. The window then collapses to microseconds, `elapsed` comes
- *   out tiny, and the LAPIC gets programmed with a period that much too
- *   short. The `elapsed < 1000` guard let a 100x error through.
- *
- * Measured in QEMU, the result swung between 250 Hz, 286 Hz and 4439 Hz from
- * one boot to the next, which is most of why Chromium's startup time varied
- * by an order of magnitude between otherwise identical runs.
- *
- * So calibrate against the HPET instead: it is a free-running counter that
- * cannot be delayed or backlogged, and timer_monotonic_ns() already trusts
- * it. Only when there is no HPET does this fall back to the PIT, and then
- * with the tick sampled after the counter is running.
- * See Docs/Others/TODO_Chromium_LinuxABI.md section 10.-5. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static void lapic_switch_to_local(void) {
     if (!platform_interrupts_using_lapic() || !lapic_is_present()) {
         return;
@@ -231,9 +231,9 @@ static void lapic_switch_to_local(void) {
     uint64_t rate = 0u;
 
     if (hpet_is_available()) {
-        /* One-shot at full count: 2^32 ticks is over a minute even at the
-         * fastest plausible rate, so the counter cannot wrap inside the
-         * window and cannot fire its vector while we are measuring. */
+         
+
+
         if (lapic_timer_start(VECTOR_TIMER, 0xFFFFFFFFu, 0, 16u) != 0) {
             return;
         }
@@ -247,7 +247,7 @@ static void lapic_switch_to_local(void) {
         lapic_timer_stop();
 
         if (end_count >= start_count || end_ns <= start_ns) {
-            return; /* Counter did not move the way it must; leave the PIT. */
+            return;  
         }
         uint64_t counted = (uint64_t)(start_count - end_count);
         uint64_t span_ns = end_ns - start_ns;
@@ -265,9 +265,9 @@ static void lapic_switch_to_local(void) {
         if (lapic_timer_start(VECTOR_TIMER, 0xFFFFFFFFu, 0, 16u) != 0) {
             return;
         }
-        /* Sampled after the counter is running, so the whole window is
-         * counted. Still vulnerable to a PIT backlog -- there is nothing
-         * better to compare against on a machine with no HPET. */
+         
+
+
         uint64_t start_tick = g_ticks;
         uint64_t target = start_tick + 10u;
         while (g_ticks < target) {
@@ -284,8 +284,8 @@ static void lapic_switch_to_local(void) {
     g_lapic_timer_initial = initial;
     platform_interrupts_mask_pit();
     if (rate != 0u && smp_get_current_cpu_id() == 0u) {
-        /* BSP: one-shot with software-scheduled ticks (see above). Needs the
-         * measured rate, so only on the HPET-calibrated path. */
+         
+
         g_lapic_counts_per_sec = rate;
         g_tick_period_ns = 1000000000ull / (uint64_t)g_timer_hz;
         uint64_t now = timer_monotonic_ns();

@@ -1,38 +1,38 @@
-/*
- * IG9_Ggtt.c - Global GTT access and a private-range allocator.
- *
- * Layout (i915 gen8_gmch_probe / ggtt_probe_common):
- *   - the GGTT is an array of 8-byte PTEs at BAR0 + BAR0_size/2;
- *   - its size is GMCH_CTRL.GGMS: N != 0 means (1 << N) MiB of PTEs;
- *   - a PTE is the page's physical address | _PAGE_PRESENT
- *     (gen8_ggtt_pte_encode; Gen8+ GGTT PTEs carry no cache bits).
- *
- * The firmware owns the low part of the table (the GOP framebuffer and
- * whatever else it pinned). This driver allocates only from a window at the
- * very top, and only entries that still hold the table's "empty" value: 0,
- * or - when the firmware pointed every unused entry at one scratch page, as
- * i915 itself does - that scratch PTE. Allocations get an unmapped guard
- * page on each side, every PTE write is read back, and failures roll back.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #ifdef IMPLUS_DRIVER_MODULE
 
 #include "IG9_Private.h"
 
-/* 64 MiB of graphics address space: a 4K back buffer is ~32 MiB. */
+ 
 #define IG9_GGTT_PRIVATE_ENTRIES 16384u
 #define IG9_GGTT_MAX_MAPPINGS    64u
 
 typedef struct {
     bool used;
-    uint32_t slot_first;    /* first slot incl. leading guard */
-    uint32_t slot_count;    /* pages + 2 guards */
-    uint32_t first_entry;   /* first mapped entry */
+    uint32_t slot_first;     
+    uint32_t slot_count;     
+    uint32_t first_entry;    
     uint32_t pages;
 } ig9_ggtt_mapping_t;
 
 static uint32_t s_entries = 0u;
-static uint32_t s_ggtt_offset = 0u;            /* within BAR0 */
+static uint32_t s_ggtt_offset = 0u;             
 static uint32_t s_private_first = 0u;
 static uint64_t s_empty_pte = 0u;
 static bool s_ready = false;
@@ -62,9 +62,9 @@ static void ig9_ggtt_write_pte(uint32_t index, uint64_t pte)
         return;
     }
     uint32_t off = s_ggtt_offset + index * IG9_GGTT_PTE_BYTES;
-    /* The entry is not live while it is being written (allocation and
-     * teardown both happen with no GPU user), so two 32-bit stores are
-     * as good as i915's writeq. */
+     
+
+
     ig9_write32(off + 4u, (uint32_t)(pte >> 32));
     ig9_write32(off, (uint32_t)pte);
 }
@@ -88,7 +88,7 @@ static uint32_t ig9_read_ggms(void)
         return ggms;
     }
 
-    /* Fall back to the host bridge's copy of GGC. */
+     
     const driver_binary_t *api = g_ig9_api;
     if (api->pci.get_device_count == NULL || api->pci.get_device == NULL ||
         api->pci.read_config == NULL) {
@@ -127,7 +127,7 @@ bool ig9_ggtt_init(void)
     uint64_t table_bytes = (uint64_t)(1u << ggms) * 1024u * 1024u;
     uint64_t window = g_ig9_bars.mmio_size / 2u;
     if (table_bytes > window) {
-        /* Never index past the half of BAR0 that holds the table. */
+         
         table_bytes = window;
     }
     uint32_t entries = (uint32_t)(table_bytes / IG9_GGTT_PTE_BYTES);
@@ -139,8 +139,8 @@ bool ig9_ggtt_init(void)
     s_entries = entries;
     s_private_first = entries - IG9_GGTT_PRIVATE_ENTRIES;
 
-    /* What does an unused entry look like? Firmware normally leaves zeros;
-     * i915-style setups point every unused entry at one scratch page. */
+     
+
     uint64_t last = ig9_ggtt_read_pte(entries - 1u);
     s_empty_pte = 0u;
     if (last != 0u) {
@@ -276,7 +276,7 @@ bool ig9_ggtt_map(const void *virt, uint64_t phys, uint64_t bytes,
     uint32_t pages = (uint32_t)((bytes + IG9_PAGE_BYTES - 1u) / IG9_PAGE_BYTES);
     uint32_t needed = pages + 2u;
 
-    /* Translate and validate every page before any PTE is written. */
+     
     for (uint32_t i = 0; i < pages; ++i) {
         uint64_t p = ig9_page_phys(virt, phys, i);
         if (p == 0u || (p & (IG9_PAGE_BYTES - 1u)) != 0u ||
@@ -333,7 +333,7 @@ bool ig9_ggtt_map(const void *virt, uint64_t phys, uint64_t bytes,
             ig9_ggtt_write_pte(first_entry + i, s_empty_pte);
         }
         ig9_ggtt_invalidate();
-        /* Keep the range reserved: its state could not be proven. */
+         
         ig9_slots_set(slot_first, needed, true);
         ig9_spin_unlock(&s_lock);
         return false;
@@ -384,4 +384,4 @@ bool ig9_ggtt_unmap(uint32_t ggtt)
     return false;
 }
 
-#endif /* IMPLUS_DRIVER_MODULE */
+#endif  

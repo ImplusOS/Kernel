@@ -45,19 +45,19 @@ void block_manager_set_boot_identity(const BOOT_INFO *boot_info)
     g_initialized = false;
 }
 
-/*
- * Returns true if the boot info indicates that the storage transport reported
- * by the firmware (BootStorageTransport) may not match the actual media
- * transport (e.g., UEFI reports an AHCI controller but the boot media was
- * a USB drive behind that controller). In that case, the BootDriveType enum
- * (which the first-stage loader sets from the boot device path) is the more
- * reliable hint for the media transport.
- *
- * Current heuristic: BootDriveType == USB && BootStorageTransport != USB.
- * TODO: A generic BOOT_STORAGE_FLAG_MEDIA_TRANSPORT_FALLBACK flag in
- * boot_info.h would make this portable and allow the bootloader to express
- * the intent directly (see Docs/Others/TODO_OS_Refactor.md).
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
 static bool boot_media_transport_fallback(void)
 {
     return g_boot_info.BootDriveType == BOOT_DRIVE_TYPE_USB &&
@@ -73,8 +73,8 @@ static bool block_transport_matches_boot(const block_device_entry_t *entry)
         return true;
     }
 
-    /* Media-transport fallback: firmware reported one transport but media
-     * was another (e.g., USB drive behind an AHCI controller). */
+     
+
     if (boot_media_transport_fallback() &&
         entry->info.transport == DRIVER_BLOCK_TRANSPORT_USB) {
         return true;
@@ -138,17 +138,17 @@ static void block_provider_add(const driver_storage_t *storage,
     ++g_provider_count;
 }
 
-/* Which transport the boot medium came from, when the boot info says. Its
- * provider is probed first, and the rest are deferred until something lists
- * the disks: probing every transport up front makes each boot pay every
- * absent controller's failed probe, and on a USB boot that is seconds of AHCI
- * link-up timeouts before the stick the kernel actually booted from is even
- * looked at. */
+ 
+
+
+
+
+
 static driver_block_transport_t g_preferred_transport;
 static bool g_have_preferred_transport;
 
-/* Providers deferred by block_manager_init() once a boot device was found;
- * indices into g_providers[] (stable for the life of the boot). */
+ 
+
 static uint32_t g_deferred_providers[BLOCK_MANAGER_MAX_PROVIDERS];
 static uint32_t g_deferred_count;
 static bool g_deferred_done;
@@ -161,10 +161,10 @@ static void block_preferred_transport_from_boot(void)
         return;
     }
 
-    /* BootDriveType is the media transport (the loader's hint); fall back to
-     * the controller transport when the loader did not say. Both use the same
-     * encoding. An unknown preference only costs ordering, never correctness:
-     * the probe loop still checks every device against the boot identity. */
+     
+
+
+
     driver_block_transport_t transport =
         (driver_block_transport_t)g_boot_info.BootDriveType;
     if (transport == DRIVER_BLOCK_TRANSPORT_UNKNOWN) {
@@ -265,10 +265,10 @@ bool block_manager_init(void)
             ++g_device_count;
         }
 
-        /* Stop at the first provider that supplied the boot device. The rest
-         * are the machine's other transports, and nothing on the boot path
-         * needs them; block_manager_scan_deferred() probes them later, when
-         * something actually lists the disks. */
+         
+
+
+
         bool boot_found = false;
         for (uint32_t i = first_new; i < g_device_count; ++i) {
             if (block_device_matches_boot(&g_devices[i])) {
@@ -296,21 +296,21 @@ bool block_manager_init(void)
     return g_device_count != 0u;
 }
 
-/*
- * Probe the providers block_manager_init() deferred after it found the boot
- * device, appending whatever they find. disk_scan_devices() calls this so the
- * full disk list still shows every transport (a machine booted from USB can
- * still see its internal NVMe/AHCI disks), while the boot path pays only for
- * the transport it booted from. Idempotent; existing device indices never
- * change.
- */
+ 
+
+
+
+
+
+
+
 void block_manager_scan_deferred(void)
 {
     if (!g_initialized || g_deferred_done || g_deferred_count == 0u) {
         return;
     }
-    /* Claim the scan before probing: a provider's init() may take seconds and
-     * must not run twice if two callers ask at once. */
+     
+
     g_deferred_done = true;
 
     for (uint32_t d = 0u; d < g_deferred_count; ++d) {

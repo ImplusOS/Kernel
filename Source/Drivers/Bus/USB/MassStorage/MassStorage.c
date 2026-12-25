@@ -58,27 +58,27 @@ static bool     bot_write_protected = false;
 #define BOT_BOUNCE_BUFFER_SIZE      (64u * 1024u)
 #define BOT_SCSI_RW10_MAX_BLOCKS    0xFFFFu
 
-/* Deadlines for the bring-up and recovery path.
- *
- * The controller's default bulk timeout is 30 s -- sized for large transfers
- * to a healthy device. Every retry loop in this file multiplies that: one
- * unresponsive stick (stale BOT state after a warm reboot, a device that
- * browns out and stops answering) turned init into minutes of boot, per
- * command, because each of the eight INQUIRY retries could block for the
- * whole default. A device that is alive at all answers these commands in
- * milliseconds; a device that misses them repeatedly is not coming up and
- * boot has to move on. */
+ 
+
+
+
+
+
+
+
+
+
 #define BOT_PROBE_TIMEOUT_MS  1000u
 #define BOT_DATA_TIMEOUT_MS   2000u
 #define BOT_RESET_TIMEOUT_MS  1000u
 
-/* Total time one device gets to reach "ready" in bot_init(), across all of
- * its retries and the one transport reset. The old code had no bound at all:
- * the wait-ready loops alone were 20 attempts with delays doubling to 1 s,
- * twice -- over 40 s of patience per device, for a device that had already
- * enumerated. A boot device that cannot answer TEST UNIT READY in seconds
- * either was never going to, or is better served by the next attempt from
- * usb_storage_init(). */
+ 
+
+
+
+
+
+
 #define BOT_BRINGUP_BUDGET_MS 4000u
 
 static uint8_t  bot_bounce_buffer[BOT_BOUNCE_BUFFER_SIZE];
@@ -222,9 +222,9 @@ static void bot_wait_ms(uint32_t ms)
     else                                   ehci_delay_ms(ms);
 }
 
-/* Milliseconds since some fixed point, for the bring-up budget. Returns 0
- * when the module API cannot provide a clock, which disables the budget
- * (each loop still has its own attempt cap). */
+ 
+
+
 static uint64_t bot_now_ms(void)
 {
     if (g_api == NULL || g_api->timer_ticks == NULL || g_api->timer_hz == NULL) {
@@ -437,12 +437,12 @@ bool bot_init(void)
 
         uint64_t start_ms = bot_now_ms();
 
-        /* No unconditional settle before the first attempt: the device was
-         * already enumerated, and handing it a descriptor over the control
-         * endpoint is proof it answers. The old 100 ms + 200 ms pair here was
-         * paid on every boot and every retry, for a device that was usually
-         * ready immediately. The retry loops below are what a slow device
-         * actually needs, and they only spend time when it is not answering. */
+         
+
+
+
+
+
         bot_clear_endpoint_halts();
 
         if (!bot_retry_simple_command(bot_inquiry, 4, 50, start_ms)) {
@@ -453,10 +453,10 @@ bool bot_init(void)
             if (BOT_BUDGET_EXCEEDED(start_ms)) {
                 continue;
             }
-            /* One transport reset, then a second, more patient pass -- both
-             * bounded by the per-device budget, so an unresponsive device
-             * cannot turn into tens of seconds the way the old 20-attempt,
-             * 1 s-max-delay loops did (twice). */
+             
+
+
+
             bot_recover_transport("drive not ready");
             if (!bot_wait_ready(10, 50, 200, start_ms)) {
                 continue;
@@ -520,9 +520,9 @@ static bool bot_execute_command_ex(void *cbw_cb, uint8_t cb_len, uint8_t dir_in,
         uint8_t  ep  = dir_in ? g_mass_storage_ep_in : g_mass_storage_ep_out;
         uint16_t mps = dir_in ? g_mass_storage_ep_in_mps : g_mass_storage_ep_out_mps;
 
-        /* Scale with the payload: a healthy stick moves a 64 KiB bounce
-         * in single-digit milliseconds, but a slow one that is still
-         * flashing must not be cut off mid-transfer. */
+         
+
+
         uint32_t data_timeout_ms =
             BOT_DATA_TIMEOUT_MS + (data_len / 65536u) * 1000u;
 

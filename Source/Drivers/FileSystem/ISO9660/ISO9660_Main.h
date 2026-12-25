@@ -17,7 +17,7 @@ typedef struct {
     uint8_t  is_symlink;
     uint32_t dir_extent;
     uint32_t dir_offset;
-    uint8_t  has_time;      /* `recorded` came from the directory record */
+    uint8_t  has_time;       
     vfs_timespec_t recorded;
     char     name[ISO9660_NAME_MAX];
 } ISO9660_FILE;
@@ -40,7 +40,7 @@ typedef struct {
     uint32_t joliet_root_size;
     bool     has_rock_ridge;
     uint8_t  rr_susp_skip;
-    bool     root_has_time;  /* the PVD's root directory record */
+    bool     root_has_time;   
     vfs_timespec_t root_time;
 } ISO9660_CONTEXT;
 
@@ -54,6 +54,6 @@ int32_t  iso9660_readdir(int32_t handle, ISO9660_DIRENT *out);
 int32_t  iso9660_closedir(int32_t handle);
 void     iso9660_list_root_files(void);
 
-/* The module exports a generic fs_module_ops_t (see
- * kernel/interfaces/fs_module_ops.h) as its driver_module_descriptor_t
- * .driver_api; FS_VFS_Bridge.c is the sole consumer. */
+ 
+
+

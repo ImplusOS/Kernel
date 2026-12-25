@@ -55,7 +55,7 @@ vmx_vmresume_asm:
     mov rax, rsp
     mov rdx, 0x6C14
     vmwrite rdx, rax
-    
+
     mov rax, [rdi +   0]
     mov rbx, [rdi +   8]
     mov rcx, [rdi +  16]
@@ -87,7 +87,7 @@ vmx_vmexit_handler:
     mov [rdi +  16], rcx
     mov [rdi +  24], rdx
     mov [rdi +  32], rsi
-    
+
     pop rax
     mov [rdi +  40], rax
     mov [rdi +  48], rbp

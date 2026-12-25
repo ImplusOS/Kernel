@@ -45,8 +45,8 @@ static void evdev_push(evdev_device_t *dev, uint16_t type, uint16_t code, int32_
         dev->head = next;
     }
     spinlock_unlock(&dev->lock);
-    /* /dev/input/eventN is now readable: an X server parked in select() on
-     * it should see the keystroke now, not up to a slice later. */
+     
+
     poll_wait_notify();
 }
 
@@ -101,11 +101,11 @@ int64_t evdev_read(int32_t fd, void *buf, uint64_t len) {
         count += ev_size;
     }
     spinlock_unlock(&dev->lock);
-    /* An empty ring is EAGAIN, never 0. read() returning 0 on a character
-     * device means end-of-file, and xf86-input-evdev reads that as the device
-     * having been unplugged: it disables the device and stops polling it. */
+     
+
+
     if (count == 0u) {
-        return -11; /* -EAGAIN */
+        return -11;  
     }
     return (int64_t)count;
 }
@@ -119,21 +119,21 @@ int evdev_has_events(int32_t fd) {
     return ready;
 }
 
-/* --- Linux evdev ioctl subset for the X "evdev" input driver -------------
- * type 'E' (0x45). We decode nr and (for the variable-length "get" calls)
- * the size field from the _IOC-encoded request. dev 0 = keyboard, dev 1 =
- * absolute pointer with a wheel. Enough for xf86-input-evdev to classify the devices and
- * start reading events; not a complete implementation. */
+ 
+
+
+
+
 #define IOC_NR(c)   ((uint32_t)((c) >> 0)  & 0xffu)
 #define IOC_TYPE(c) ((uint32_t)((c) >> 8)  & 0xffu)
 #define IOC_SIZE(c) ((uint32_t)((c) >> 16) & 0x3fffu)
 
-/* _IOC direction field: bit 30 = read (kernel -> user), bit 31 = write. */
+ 
 #define IOC_DIR_IS_WRITE(c) ((((uint32_t)((c) >> 30)) & 0x3u) == 0x1u)
 
 #define EVIOC_TYPE 0x45u
 
-/* bit set helper into a little-endian bitmap */
+ 
 static void bm_set(uint8_t *bm, uint32_t bit) { bm[bit >> 3] |= (uint8_t)(1u << (bit & 7u)); }
 
 static int64_t evdev_fill_bits(uint64_t arg, uint32_t size, uint32_t evtype, int is_kbd)
@@ -143,35 +143,35 @@ static int64_t evdev_fill_bits(uint64_t arg, uint32_t size, uint32_t evtype, int
     if (size > sizeof(bm)) size = sizeof(bm);
 
     if (evtype == 0u) {
-        /* EVIOCGBIT(0): which EV_* types this device reports */
+         
         bm_set(bm, EV_SYN);
         bm_set(bm, EV_KEY);
-        /* EV_REP only: the server derives key repeat from EVIOCGREP, which we
-         * answer. EV_LED is deliberately NOT claimed -- there is no LED to
-         * drive, and claiming it makes the server run its keyboard-LED
-         * control path, which writes input_events back to the device node
-         * (something this shim does not implement). */
-        if (is_kbd) { bm_set(bm, 0x14 /*EV_REP*/); }
+         
+
+
+
+
+        if (is_kbd) { bm_set(bm, 0x14  ); }
         else        { bm_set(bm, EV_REL); bm_set(bm, EV_ABS); }
     } else if (evtype == EV_KEY) {
         if (is_kbd) {
-            for (uint32_t k = 1; k < 248; k++) bm_set(bm, k); /* KEY_ESC..KEY_MICMUTE-ish */
+            for (uint32_t k = 1; k < 248; k++) bm_set(bm, k);  
         } else {
             bm_set(bm, BTN_LEFT); bm_set(bm, BTN_RIGHT); bm_set(bm, BTN_MIDDLE);
         }
     } else if (evtype == EV_REL && !is_kbd) {
-        /* Position comes from ABS_X/ABS_Y, which track the compositor's cursor
-         * inside the X window exactly; REL_X/REL_Y are never sent. They are
-         * still advertised because xf86-input-evdev classifies an absolute
-         * device with BTN_LEFT and no REL_X/REL_Y as a touchscreen ("some
-         * touchscreens use BTN_LEFT rather than BTN_TOUCH"), and a
-         * touchscreen ignores the wheel. xorg.conf sets IgnoreRelativeAxes
-         * so the server still takes position from the absolute axes. */
+         
+
+
+
+
+
+
         bm_set(bm, REL_X); bm_set(bm, REL_Y); bm_set(bm, REL_WHEEL);
     } else if (evtype == EV_ABS && !is_kbd) {
         bm_set(bm, ABS_X); bm_set(bm, ABS_Y);
     } else {
-        /* nothing for this type */
+         
     }
     if (copy_to_user((void *)(uintptr_t)arg, bm, size) != 0u) return -14;
     return (int64_t)size;
@@ -185,31 +185,31 @@ int64_t evdev_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
     uint32_t nr = IOC_NR(request);
     uint32_t sz = IOC_SIZE(request);
 
-    if (nr == 0x01) { /* EVIOCGVERSION -> int */
+    if (nr == 0x01) {  
         int32_t v = 0x010001;
         return (arg && copy_to_user((void *)(uintptr_t)arg, &v, sizeof(v)) == 0u) ? 0 : -14;
     }
-    if (nr == 0x02) { /* EVIOCGID -> struct input_id {u16 bustype,vendor,product,version} */
-        uint16_t id[4] = { 0x0019 /*BUS_HOST*/, 0x1234, (uint16_t)(is_kbd ? 1u : 2u), 1u };
+    if (nr == 0x02) {  
+        uint16_t id[4] = { 0x0019  , 0x1234, (uint16_t)(is_kbd ? 1u : 2u), 1u };
         return (arg && copy_to_user((void *)(uintptr_t)arg, id, sizeof(id)) == 0u) ? 0 : -14;
     }
-    if (nr == 0x03) { /* EVIOCGREP / EVIOCSREP -> unsigned int[2] */
-        /* libevdev_set_fd() issues this for any device whose EVIOCGBIT(0)
-         * advertises EV_REP -- i.e. the keyboard, and only the keyboard. It
-         * used to fall through to the ENOTTY below, which failed the whole
-         * libevdev_set_fd() and cost us kbd0:
-         *   (EE) evdev: kbd0: Unable to query fd: Inappropriate ioctl for device
-         *   (EE) PreInit returned 2 for "kbd0"
-         * Report Linux's own defaults: 250 ms to first repeat, 33 ms between.
-         * Repeat is generated by the X server from these, so a set is simply
-         * accepted. */
+    if (nr == 0x03) {  
+         
+
+
+
+
+
+
+
+
         uint32_t rep[2] = { 250u, 33u };
         if (IOC_DIR_IS_WRITE(request)) {
             return 0;
         }
         return (arg && copy_to_user((void *)(uintptr_t)arg, rep, sizeof(rep)) == 0u) ? 0 : -14;
     }
-    if (nr == 0x06 || nr == 0x07 || nr == 0x08) { /* EVIOCGNAME/PHYS/UNIQ(len) */
+    if (nr == 0x06 || nr == 0x07 || nr == 0x08) {  
         const char *s = (nr == 0x06) ? (is_kbd ? "ImplusOS Keyboard" : "ImplusOS Pointer")
                                      : (nr == 0x07 ? (is_kbd ? "implus/input0" : "implus/input1") : "");
         uint32_t n = 0; while (s[n]) n++; n++;
@@ -217,26 +217,26 @@ int64_t evdev_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
         if (!arg || copy_to_user((void *)(uintptr_t)arg, s, n) != 0u) return -14;
         return (int64_t)n;
     }
-    if (nr == 0x09) { /* EVIOCGPROP(len) - no INPUT_PROP_* */
+    if (nr == 0x09) {  
         uint8_t z[16]; memset(z, 0, sizeof(z));
         if (sz > sizeof(z)) sz = sizeof(z);
         if (arg && copy_to_user((void *)(uintptr_t)arg, z, sz) != 0u) return -14;
         return (int64_t)sz;
     }
-    if (nr >= 0x20 && nr <= 0x20 + 0x1f) { /* EVIOCGBIT(ev,len) */
+    if (nr >= 0x20 && nr <= 0x20 + 0x1f) {  
         return arg ? evdev_fill_bits(arg, sz, nr - 0x20, is_kbd) : -14;
     }
-    if (nr == 0x18 || nr == 0x19 || nr == 0x1b) { /* EVIOCGKEY/LED/SW -> zeroed */
-        /* 128 bytes covers the largest of these libevdev asks for (KEY_CNT
-         * bits = 96); the old 64 left the caller's buffer tail untouched
-         * while still reporting success. */
+    if (nr == 0x18 || nr == 0x19 || nr == 0x1b) {  
+         
+
+
         uint8_t z[128]; memset(z, 0, sizeof(z));
         if (sz > sizeof(z)) sz = sizeof(z);
         if (arg && copy_to_user((void *)(uintptr_t)arg, z, sz) != 0u) return -14;
         return (int64_t)sz;
     }
-    if (nr >= 0x40 && nr <= 0x40 + 0x3f) { /* EVIOCGABS(abs) -> struct input_absinfo */
-        /* {value, minimum, maximum, fuzz, flat, resolution}, all s32. */
+    if (nr >= 0x40 && nr <= 0x40 + 0x3f) {  
+         
         int32_t info[6] = {0, 0, 0, 0, 0, 0};
         uint32_t axis = nr - 0x40u;
         if (!is_kbd && axis <= ABS_Y) {
@@ -246,10 +246,10 @@ int64_t evdev_ioctl(int32_t fd, uint64_t request, uint64_t arg) {
         if (arg && copy_to_user((void *)(uintptr_t)arg, info, sizeof(info)) != 0u) return -14;
         return 0;
     }
-    if (nr == 0x90 || nr == 0x91 || nr == 0xa0) { /* EVIOCGRAB / REVOKE / SCLOCKID */
+    if (nr == 0x90 || nr == 0x91 || nr == 0xa0) {  
         return 0;
     }
-    return -25; /* ENOTTY: unhandled */
+    return -25;  
 }
 
 int64_t evdev_close(int32_t fd) {

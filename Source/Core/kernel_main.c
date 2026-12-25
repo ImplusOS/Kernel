@@ -210,17 +210,17 @@ bool all_fs_initialize(void)
         return false;
     }
 
-    /* Real (media-backed) filesystems: every driver that registered itself
-     * as DEVICE_TYPE_FILESYSTEM is discovered, mounted and ranked by media
-     * kind inside FS_VFS_Bridge -- the boot path names no filesystem and
-     * knows no filesystem module. */
+     
+
+
+
     if (!fs_bridge_mount_all()) {
         return false;
     }
 
-    /* In-kernel pseudo filesystems (devfs / tmpfs / procfs / sysfs) and the
-     * DRM/KMS shim. The list and its mount points live in the VFS layer
-     * (Kernel/Core/vfs/VFS_Pseudo.c), not here. */
+     
+
+
     vfs_mount_pseudo_filesystems();
 
     return true;
@@ -236,14 +236,14 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 {
     uint64_t phase_ns = 0;
 
-    /* Best-effort re-seed of the stack-protector canary (see
-     * Kernel/Core/hardening/StackProtector.c) as early as possible with
-     * whatever entropy is on hand -- the boot_info pointer's address is
-     * not itself secret, but its low bits vary with the bootloader's
-     * memory-map/ASLR-ish placement decisions in a way an attacker
-     * targeting this specific build/boot can't fully predict in advance.
-     * Reseeded again once the timer subsystem is up (see the "timer" boot
-     * phase below) for a second, independent entropy source. */
+     
+
+
+
+
+
+
+
     stack_protector_reseed((uint64_t)(uintptr_t)boot_info);
 
     load_bar_init(boot_info);
@@ -251,11 +251,11 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 
     phase_ns = boot_profile_begin();
     {
-        /* Every arch_ops_t implementation sets init_cpu_tables (see
-         * Kernel/Arch/{x86_64,arm64}/arch_ops.c) -- the old x86_64-only
-         * "else { init_gdt(); init_idt(); }" fallback here was dead code
-         * once that became true and has been removed (Docs/Others/
-         * TODO_OS_Refactor.md phase P4, 8.1 item 2). */
+         
+
+
+
+
         const arch_ops_t *ops = arch_ops_get();
         if (ops && ops->init_cpu_tables) {
             ops->init_cpu_tables();
@@ -274,24 +274,24 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
         boot_info->FrameBufferBase,
         boot_info->FrameBufferSize
     );
-    /* Reserve the low 1 MiB. The PMM builds its free list straight from the
-     * UEFI memory map, which reports this region as ordinary conventional
-     * RAM, and the page-allocator hint starts at frame 0 -- so the very
-     * first allocations (the kernel heap in the "heap" phase below) land
-     * here by default. The x86_64 SMP bring-up trampoline and its shared
-     * hand-off struct are copied to fixed physical addresses in this range
-     * (SMP_TRAMPOLINE_PHYS 0x8000 / SMP_SHARED_PHYS 0x9000, see
-     * Kernel/Arch/x86_64/smp/SMP_Main.c). Without this reservation the heap
-     * and a still-booting AP alias the same frames: an AP that is slow to
-     * leave the real-mode trampoline executes whatever the heap has since
-     * written there, which shows up as a rare triple-fault reboot late in
-     * boot (kernel init done, screen already cleared, userland not yet up).
-     * The legacy IVT/BDA/EBDA live down here too, so keep the whole 1 MiB. */
+     
+
+
+
+
+
+
+
+
+
+
+
+
     physical_memory_reserve_region(0x0ULL, 0x100000ULL);
-    /* Physical frames behind the user address windows the architecture's
-     * paging layout needs (Arch/<arch>/mmu/UserWindows.c): withheld here,
-     * before the kernel heap exists, so no kernel object can be reached
-     * through a virtual address a process will later map over. */
+     
+
+
+
     {
         const arch_ops_t *ops = arch_ops_get();
         if (ops->reserve_user_windows != NULL) {
@@ -309,8 +309,8 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     phase_ns = boot_profile_begin();
     memory_init();
 #if KERNEL_COW_FORK
-    /* Arm the physical-page refcount table now that the heap/PMM are up, so
-     * copy-on-write fork can share frames between address spaces. */
+     
+
     memory_init_page_refcounts();
 #endif
     boot_profile_end("heap", phase_ns);
@@ -320,10 +320,10 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     platform_interrupts_configure(acpi_get_info());
     boot_profile_end("acpi_interrupts", phase_ns);
 
-    /* arch_ops_t.get_timer_hal replaces the old "#ifdef PLATFORM_X86_64
-     * timer = &lapic_timer_hal; #elif PLATFORM_ARM64 timer =
-     * &generic_timer_hal" selection (Docs/Others/TODO_OS_Refactor.md
-     * phase P4, 8.1 item 1). */
+     
+
+
+
     const arch_ops_t *timer_ops = arch_ops_get();
     const timer_hal_t *timer = (timer_ops && timer_ops->get_timer_hal)
                                     ? timer_ops->get_timer_hal()
@@ -331,8 +331,8 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     phase_ns = boot_profile_begin();
     timer_init(timer);
     boot_profile_end("timer", phase_ns);
-    /* Seed before starting Linux userland: glibc and Chromium obtain TLS,
-     * cookie and process state from getrandom()/AT_RANDOM immediately. */
+     
+
     kernel_random_init();
     stack_protector_reseed(timer_ticks());
 
@@ -345,12 +345,12 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     boot_profile_end("smp", phase_ns);
 
     {
-        /* arm64's arch_ops_t.virtualization_init is an explicit "not
-         * supported here" stub (returns -1, see Kernel/Arch/arm64/
-         * arch_ops.c) rather than NULL, so the NULL check below is
-         * sufficient on both arches and the old "#ifdef PLATFORM_X86_64"
-         * around this whole block was dead weight (Docs/Others/
-         * TODO_OS_Refactor.md phase P4, 8.1 item 3). */
+         
+
+
+
+
+
         const arch_ops_t *ops = arch_ops_get();
         if (ops && ops->virtualization_init) {
             (void)ops->virtualization_init();
@@ -363,22 +363,22 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
             ops->enable_interrupts();
         }
     }
-    /* timer_switch_lapic() is itself a no-op when the active timer_hal_t
-     * has no switch_to_local (see Kernel/Core/timer/Timer.c), so the old
-     * "#if defined(PLATFORM_X86_64) || defined(PLATFORM_ARM64)" guard here
-     * was a tautology (every supported ARCH build defines one or the
-     * other) -- removed per 8.1 item 4. */
+     
+
+
+
+
     timer_switch_lapic();
     timer_start_clock();
     phase_ns = boot_profile_begin();
     driver_module_manager_init(boot_info);
     boot_profile_end("driver_module_load", phase_ns);
 
-    /* DeviceRegistry now exists (driver_module_manager_init() ->
-     * driver_manager_init() -> device_registry_init() just ran) -- give
-     * ACPI/Timer/LAPIC/IOAPIC (already initialized earlier in this very
-     * function, at the same points as always) their DeviceRegistry
-     * entries. See Kernel/Drivers/Module/PlatformBuiltinDrivers.c. */
+     
+
+
+
+
     platform_builtin_drivers_register();
 
     phase_ns = boot_profile_begin();
@@ -419,9 +419,9 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
         kernel_panic("Filesystem initialization failed and diskless boot not enabled", "kernel_main");
     }
 
-    /* /tmp is tmpfs and disappears on reboot. Keep the boot log on the
-     * writable root filesystem so it can be read from the FAT32 boot medium
-     * after a failed hardware bring-up. */
+     
+
+
     serial_enable_file_logging("/Kernel.log");
     phase_ns = boot_profile_begin();
     bool display_ready = driver_manager_display_init();
@@ -433,8 +433,8 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     }
 
     {
-        /* Windows that depend on where PCI devices decode, now that the
-         * bus layer has enumerated them. */
+         
+
         const arch_ops_t *ops = arch_ops_get();
         if (ops->user_windows_after_pci != NULL) {
             ops->user_windows_after_pci();
@@ -449,16 +449,16 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     syscall_file_init();
     boot_profile_end("kernel_services", phase_ns);
 
-    /* Kernel init is done with the screen. Freeze the spinner (leaving its
-     * last frame on the panel so it goes out with the rest of the boot
-     * screen rather than blinking away first), then play the hand-off
-     * transition: the captured screen scales to 150% while it dissolves to
-     * black. The init process resumes the same motion from 50% on its own
-     * first screen. If the transition cannot run -- no framebuffer, or no
-     * room on the heap for the snapshot -- the load_bar_finish() below just
-     * erases the spinner, which is what this used to do unconditionally; it
-     * is also what clears the spinner's region once the transition has run
-     * (onto an already black panel, so nothing shows). */
+     
+
+
+
+
+
+
+
+
+
     phase_ns = boot_profile_begin();
 #if OS_CONFIG_BOOT_FADE
     load_bar_stop();
@@ -500,10 +500,10 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     }
 
     phase_ns = boot_profile_begin();
-    /* Devices the bus drivers enumerated back in driver_module_critical --
-     * before disk_io_init/fs_init, so before the on-demand driver manifest
-     * could be read -- get their one replay here. Outside the irq_save below
-     * on purpose: this reads the boot medium. */
+     
+
+
+
     bus_registry_retry_unclaimed();
     uint64_t deferred_irq_flags = irq_save_disable();
     driver_module_init_deferred();
@@ -512,9 +512,9 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 
     phase_ns = boot_profile_begin();
     audio_manager_init();
-    /* network_stack_init() -> network_builtin_drivers_init_all() both
-     * registers the DEVICE_TYPE_NET_PROTOCOL layers and brings them up in
-     * dependency order; no separate registration call is needed here. */
+     
+
+
     network_stack_init();
     boot_profile_end("audio_network_init", phase_ns);
 
@@ -557,16 +557,16 @@ void kernel_main(BOOT_INFO *boot_info)
     debugger_init(boot_info);
 
     serial_init();
-    /* Straight after the serial port is usable: prints whatever the previous
-     * boot recorded before it died, which for a triple fault is the only
-     * evidence there is. Compiled out unless -DFLIGHT_REC=1. */
+     
+
+
     flight_rec_init();
 
     if (boot_info != NULL) {
         memcpy(&g_boot_info_copy, boot_info, sizeof(BOOT_INFO));
         boot_info = &g_boot_info_copy;
-        /* The firmware clock's time at boot: CLOCK_REALTIME's base until an
-         * RTC driver module (if any) attaches. */
+         
+
         clock_realtime_set_boot_wall_clock(boot_info->BootWallClock);
         g_boot_framebuffer_phys_base = boot_info->FrameBufferBase;
         g_boot_framebuffer_phys_size = boot_info->FrameBufferSize;

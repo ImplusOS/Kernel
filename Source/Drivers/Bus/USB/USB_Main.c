@@ -17,14 +17,14 @@
 
 const driver_binary_t *g_api = NULL;
 
-/* A lock that sleeps rather than spins, spelled locally because this file is
- * built both into the kernel and as a position-independent driver module, and
- * the module has only the driver_binary_t vtable to link against.
- *
- * It has to sleep. A USB command polls for completion through
- * xhci_delay_ms() -> timer_msleep(), which yields to the scheduler, so the
- * holder can be switched away mid-transfer. A spinning waiter would then hold
- * its CPU against the very task it is waiting for. */
+ 
+
+
+
+
+
+
+
 typedef struct { volatile uint32_t value; } sleeplock_t;
 
 uint8_t  g_mass_storage_addr      = 0;
@@ -88,32 +88,32 @@ typedef struct {
     uint8_t mouse_endpoint;
     uint16_t mouse_vendor_id;
     uint16_t mouse_device_id;
-    /* Consecutive failed enumerations of the device now on this port. */
+     
     uint8_t enum_failures;
 } usb_root_port_state_t;
 
-/* After this many failed attempts a connected port is left alone until its
- * device goes away. Every attempt starts with a port reset, and a reset is
- * not harmless: it reinitialises whatever is plugged in. */
+ 
+
+
 #define USB_ROOT_PORT_ENUM_RETRIES 3u
 
-/* Ceilings for the bring-up sweep, all of them wall-clock. A port that is
- * connected (a charger, a dock's idle downstream port, a device that answers
- * nothing) used to be retried until its controller's own timeout expired --
- * 30 s per control transfer on xHCI, 5 s on EHCI/UHCI/OHCI -- for up to eight
- * descriptor attempts, five retries each for the configuration and the
- * SET_CONFIGURATION, and three sweeps: minutes of boot time for hardware that
- * was never going to answer. Every one of those waits is now bounded, and
- * whatever the sweep does not reach is picked up after boot by the hotplug
- * poll (and by usb_storage_init()'s own re-sweep, which runs before disk
- * bring-up). A device that answers at all -- the normal case -- is unaffected:
- * it completes its enumeration in well under these ceilings. */
+ 
+
+
+
+
+
+
+
+
+
+
 #define USB_ENUM_CTRL_TIMEOUT_MS   500u
 #define USB_ENUM_DESCRIPTOR_MS     400u
 #define USB_BOOT_ENUM_BUDGET_MS   2500u
 
-/* Milliseconds since boot, or 0 when the driver vtable has no clock (the
- * sweep then falls back to its fixed retry counts). */
+ 
+
 static uint32_t usb_now_ms(void)
 {
     if (g_api == NULL) {
@@ -132,9 +132,9 @@ static uint32_t usb_now_ms(void)
     return 0u;
 }
 
-/* True once `start_ms` (0 = clock unavailable, and then never) is this many
- * milliseconds in the past. Wrapping subtraction, so a tick wrap is a
- * non-event. */
+ 
+
+
 static bool usb_deadline_passed(uint32_t start_ms, uint32_t budget_ms)
 {
     if (start_ms == 0u || budget_ms == 0u) {
@@ -195,11 +195,11 @@ static void usb_wait_ms(usb_hc_type_t hc, uint32_t ms)
     else                   xhci_delay_ms(ms);
 }
 
-/* xHCI tells us the port reset finished (and what state the device settled
- * into) before it returns, so the "give the device time to answer" delays
- * that the legacy controllers need can be much shorter here. The descriptor
- * and configuration paths already retry with backoff when a device really is
- * slow, so a too-short settle costs one retry, not a failed device. */
+ 
+
+
+
+
 static uint32_t usb_settle_ms(usb_hc_type_t hc, uint32_t xhci_ms, uint32_t legacy_ms)
 {
     return hc == USB_HC_XHCI ? xhci_ms : legacy_ms;
@@ -407,12 +407,12 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
             desc_ok = true;
             break;
         }
-        /* The retries exist for a device that has just been addressed and is
-         * still settling. A device that answers nothing gets the same
-         * treatment as one that answers wrong -- quickly (the transfer
-         * itself is capped at USB_ENUM_CTRL_TIMEOUT_MS) and then the port is
-         * left to the post-boot sweeps, instead of eight full timeout waits
-         * per sweep. */
+         
+
+
+
+
+
         if (usb_deadline_passed(desc_start_ms, USB_ENUM_DESCRIPTOR_MS)) {
             break;
         }
@@ -466,26 +466,26 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
     uint8_t mouse_ep_in = 0;
     uint16_t mouse_ep_mps = 0;
 
-    /* Every vendor-specific (class 0xFF) interface, reported generically to
-     * BusRegistry via g_api->bus.report_device() below instead of being
-     * dispatched to a specific driver by name/VID here -- the driver-side
-     * half of this contract is a driver_module_descriptor_t carrying
-     * bus_matches[] + probe() (Kernel/Drivers/Wi-Fi/AIC8800/ and
-     * Kernel/Drivers/Module/DriverBinary.h document it).
-     *
-     * Every one of them, not just the last: this used to keep a single
-     * interface, and -- worse -- did not clear the endpoints already
-     * collected for the one it replaced, so a device with two
-     * vendor-specific interfaces was reported with the second interface's
-     * number and whatever endpoints the first had left behind. The
-     * AIC8800D80 (Wi-Fi and Bluetooth on separate vendor-specific
-     * interfaces) is exactly that shape, so the interface the Wi-Fi driver
-     * wanted was either never offered or offered with the wrong pipes.
-     *
-     * Only bAlternateSetting 0 of each interface number is kept: a repeated
-     * interface number is an alternate setting, and nothing here selects one
-     * (no SET_INTERFACE is ever sent), so the first descriptor is the live
-     * one. */
+     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     struct usb_vendor_iface {
         uint8_t  iface;
         uint8_t  subclass;
@@ -566,9 +566,9 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                         mouse_iface = current_iface;
                         mouse_boot = true;
                     } else if (mouse_iface == 0xFF) {
-                        /* Non-boot HID (e.g. an absolute tablet): try it as
-                         * a pointer; usb_hid_add_mouse() checks its report
-                         * descriptor for X/Y and ignores it otherwise. */
+                         
+
+
                         mouse_iface = current_iface;
                         mouse_boot = false;
                     }
@@ -576,7 +576,7 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                     bool known = false;
                     for (uint32_t v = 0u; v < vendor_iface_count; ++v) {
                         if (vendor_ifaces[v].iface == current_iface) {
-                            known = true; /* an alternate setting: keep alt 0 */
+                            known = true;  
                             break;
                         }
                     }
@@ -623,11 +623,11 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                             continue;
                         }
                         if (ep_addr & 0x80u) {
-                            /* The first bulk IN is the data pipe on
-                             * AIC8800D80's firmware stage and the only
-                             * message pipe its ROM loader uses; the last
-                             * one is the firmware stage's command pipe.
-                             * Keep both. */
+                             
+
+
+
+
                             if (vendor_ifaces[v].ep_in_data == 0u) {
                                 vendor_ifaces[v].ep_in_data = ep_addr & 0x7Fu;
                                 vendor_ifaces[v].ep_in_data_mps = mps;
@@ -635,10 +635,10 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                             vendor_ifaces[v].ep_in = ep_addr & 0x7Fu;
                             vendor_ifaces[v].ep_in_mps = mps;
                         } else {
-                            /* The first bulk OUT is the data pipe on
-                             * AIC8800D80; the last one is its command pipe.
-                             * Keep both.  Single-OUT devices naturally use
-                             * the same endpoint for both roles. */
+                             
+
+
+
                             if (vendor_ifaces[v].ep_out_data == 0u) {
                                 vendor_ifaces[v].ep_out_data = ep_addr & 0x7Fu;
                                 vendor_ifaces[v].ep_out_data_mps = mps;
@@ -693,7 +693,7 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
         for (uint32_t v = 0u; v < vendor_iface_count; ++v) {
             const struct usb_vendor_iface *vi = &vendor_ifaces[v];
             if (vi->ep_in == 0u || vi->ep_out == 0u) {
-                continue; /* no bulk pair: nothing a driver could talk over */
+                continue;  
             }
 
             usb_device_context_t usb_ctx;
@@ -721,12 +721,12 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
             bus_dev.protocol = vi->protocol;
             bus_dev.bus_context = &usb_ctx;
 
-            /* No match today just means no loaded driver claims this device
-             * -- not an error. A module that is not loaded yet is still
-             * reachable from here: BusRegistry.c falls back to the on-demand
-             * manifest (DriverDB.txt) and loads it, and holds the device for
-             * one replay when it lands before the VFS is mounted, which at
-             * boot it always does. */
+             
+
+
+
+
+
             (void)g_api->bus.report_device(&bus_dev);
         }
     }
@@ -743,8 +743,8 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
             g_hid_kbd_device_id = desc.idProduct;
         }
 
-        /* A non-boot HID interface is only a pointer candidate; never let it
-         * displace a mouse that is already attached. */
+         
+
         if (mouse_iface != 0xFF && mouse_ep_in != 0 &&
             (mouse_boot || g_hid_mouse_addr == 0u)) {
             g_hid_mouse_addr = current_addr;
@@ -991,11 +991,11 @@ static bool usb_hc_port_connected(usb_hc_type_t hc, uint32_t port)
     return false;
 }
 
-/* A device that drops off the bus and comes back between two hotplug polls
- * (one second apart) looks continuously connected. AIC8800 adapters do
- * exactly that when their firmware starts: the ROM loader disconnects and
- * the firmware re-enumerates with another product id within a few hundred
- * milliseconds. The controller latches the change, so ask it. */
+ 
+
+
+
+
 static bool usb_hc_port_connect_changed(usb_hc_type_t hc, uint32_t port)
 {
     if (hc == USB_HC_XHCI) {
@@ -1129,9 +1129,9 @@ static void usb_disconnect_root_device(usb_root_port_state_t *state)
     }
 
     if (state->addr != 0u) {
-        /* The controller still holds a slot for the departed device; a slot
-         * left behind makes the next device on this port fail Address
-         * Device ("port already assigned"). */
+         
+
+
         if (state->hc == USB_HC_XHCI) {
             xhci_disable_slot(state->addr);
         }
@@ -1206,11 +1206,11 @@ static void usb_record_root_device(usb_root_port_state_t *state,
     }
 }
 
-/* Wait until at least one controller port reports a connected device, or
- * `timeout_ms` elapses. Devices attached at power-on are visible as soon as
- * the controller is initialised, so this normally returns in one poll
- * interval, unlike the unconditional settle it replaces. Hardware that really
- * is slow to connect still gets the whole timeout, polled. */
+ 
+
+
+
+
 static bool usb_wait_any_port_connected(uint32_t timeout_ms)
 {
     static const usb_hc_type_t hcs[] = { USB_HC_XHCI, USB_HC_EHCI,
@@ -1307,22 +1307,22 @@ extern bool xhci_is_ready(void);
 
 void usb_core_init(void)
 {
-    /* Devices attached at power-on are already visible when the controller
-     * comes up; only wait longer when none is (a device that is slow to
-     * connect, or a hub chain). The old unconditional 500 ms was paid on
-     * every boot -- and, via usb_storage_init()'s retry, twice on a failed
-     * probe. */
+     
+
+
+
+
     (void)usb_wait_any_port_connected(500u);
 
-    /* usb_storage_init() calls this again when it finds no storage, to give
-     * slow devices another chance. Only the first call may start from a clean
-     * slate: the devices enumerated by then still own their controller slots
-     * and their addresses. Clearing the tables anyway restarted addresses at 1
-     * (aliasing the keyboard's) and forgot every connected port, so each
-     * rescan reset the keyboard and mouse ports, failed Address Device on the
-     * slots they still held, and left the hotplug poll repeating that about
-     * once a second -- the reason USB keyboard/mouse input never arrived. A
-     * repeat call now just retries ports that are not yet enumerated. */
+     
+
+
+
+
+
+
+
+
     static bool core_state_ready = false;
     if (core_state_ready) {
         goto rescan;
@@ -1361,11 +1361,11 @@ void usb_core_init(void)
 rescan:;
     usb_hc_type_t hc_types[] = { USB_HC_XHCI, USB_HC_EHCI, USB_HC_OHCI, USB_HC_UHCI };
 
-    /* The whole sweep is on a wall-clock budget. Ports the budget does not
-     * reach are picked up by usb_poll_hotplug() (which retries a connected
-     * port USB_ROOT_PORT_ENUM_RETRIES times) and by usb_storage_init()'s own
-     * re-sweep, both of which run where a retry costs wall time nobody is
-     * waiting on. */
+     
+
+
+
+
     uint32_t sweep_start_ms = usb_now_ms();
     bool budget_stopped = false;
 
@@ -1436,8 +1436,8 @@ static bool usb_poll_hc_hotplug(usb_hc_type_t hc)
         }
 
         if (state->connected && usb_hc_port_connect_changed(hc, port)) {
-            /* Gone and back already: drop the old device, then enumerate
-             * the new one below like any fresh connection. */
+             
+
             usb_disconnect_root_device(state);
             state->enum_failures = 0u;
             changed = true;
@@ -1533,8 +1533,8 @@ bool usb_submit_bulk_timeout(uint8_t addr, uint8_t endpoint,
     if (hc == USB_HC_XHCI)
         return xhci_submit_bulk_timeout(addr, endpoint, max_packet_size, pid,
                                         data, length, timeout_ms);
-    /* OHCI/UHCI/EHCI wait a couple of seconds at most already, so there is
-     * nothing here worth shortening -- take their default. */
+     
+
     return usb_submit_bulk(addr, endpoint, max_packet_size, pid, data, length);
 }
 
@@ -1668,12 +1668,12 @@ static bool usb_storage_init(void)
 
     for (uint32_t attempt = 0u; attempt < 2u; ++attempt) {
         if (attempt != 0u && bot_get_device_count() == 0u) {
-            /* A full re-enumeration only when the bus never produced a mass
-             * storage device at all. When one is present but failed its
-             * bring-up, the device is already on the bus; what needs the
-             * retry is its Bulk-Only state, and bot_init() is where that
-             * lives. The old code re-enumerated every time, and a rescan that
-             * finds nothing new still pays its 3-pass × 150 ms settling. */
+             
+
+
+
+
+
             usb_core_init();
             usb_wait_ms(g_hc_type, usb_settle_ms(g_hc_type, 50u, 250u));
         }
@@ -1724,33 +1724,33 @@ static bool usb_storage_get_info(uint32_t device_index,
     return true;
 }
 
-/*
- * One transfer at a time on the Bulk-Only Transport.
- *
- * MassStorage.c drives the device through state every command shares: a single
- * bounce buffer, the CBW tag counter, and the selected device index. It also
- * runs a three-step CBW -> data -> CSW sequence per command. Two CPUs issuing
- * commands at once therefore interleave the sequences and read each other's
- * bytes out of the same bounce buffer.
- *
- * Nothing made that happen until demand paging did. filemap_handle_fault()
- * drops its lock before reading, precisely so the block driver can block, so a
- * multi-threaded program faulting on pages of a large mapping has several CPUs
- * in here at once. Chromium is 465 MiB of it: pages came back holding another
- * fault's data, which is why the browser died of memory corruption within a
- * minute under `-smp >1` and ran for as long as you liked under `-smp 1`.
- *
- * The lock covers device selection as well as the transfer, since selecting is
- * itself a write to that shared state.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static sleeplock_t g_usb_storage_lock;
 
 static void usb_storage_lock(void)
 {
     while (__sync_lock_test_and_set(&g_usb_storage_lock.value, 1u)) {
-        /* Spin briefly first. A transfer that is already near its end is
-         * handed over in far less than the 1 ms the sleep below costs, and at
-         * demand-paging rates that difference is the whole budget. */
+         
+
+
         uint32_t spins = 0u;
         while (g_usb_storage_lock.value != 0u && spins < 200000u) {
             __asm__ volatile(CPU_RELAX_INSN ::: "memory");

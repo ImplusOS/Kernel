@@ -58,21 +58,21 @@ static const driver_binary_t *g_driver_api = NULL;
 #define PS2_MOUSE_DEFAULT_X 12
 #define PS2_MOUSE_DEFAULT_Y 12
 
-/* Wall-clock ceilings for the controller handshakes. PS2_COMMAND_TIMEOUT is a
- * spin count, and a spin count is only a timeout on the hardware it was
- * written for: on a machine whose port I/O is slow, or whose i8042 never
- * answers, the loop runs its full 100000 reads per command and the init ends
- * up costing seconds (the boot phase it runs in is input_init). A live i8042
- * answers in microseconds, so whichever ceiling runs out first -- spins or
- * milliseconds -- means the same thing: the controller is not there. The
- * total budget covers the whole init, because a machine with no PS/2 hardware
- * at all should pay one bounded cost, not one bounded cost per command. */
+ 
+
+
+
+
+
+
+
+
 #define PS2_WAIT_TIMEOUT_MS 100u
 #define PS2_INIT_BUDGET_MS  750u
-/* A controller that answered nothing at boot is not going to answer later;
- * without this the hotplug poll would re-run the whole (bounded, but still
- * hundreds of milliseconds) init once a second forever. A retry is still
- * allowed for an init that failed after the controller had answered. */
+ 
+
+
+
 #define PS2_INIT_RETRY_MS   5000u
 
 static uint32_t ps2_now_ms(void)
@@ -93,7 +93,7 @@ static uint32_t ps2_now_ms(void)
     return 0u;
 }
 
-/* 0 = clock unavailable, and then the spin count alone decides. */
+ 
 static bool ps2_deadline_passed(uint32_t start_ms, uint32_t budget_ms)
 {
     if (start_ms == 0u || budget_ms == 0u) {
@@ -319,13 +319,13 @@ static int keyboard_queue_pop(driver_keyboard_event_t *event_out)
     return 1;
 }
 
-/*
- * Decode the movement bytes of a standard 3-byte PS/2 mouse packet.
- * The deltas are 9-bit two's complement: the low 8 bits come in bytes 1/2 and
- * the sign bits in byte 0 (bit 4 = X, bit 5 = Y). PS/2 reports Y as positive
- * when the mouse moves *up*, whereas driver_mouse_event_t (like USB HID boot
- * reports) uses screen orientation, positive = down -- so Y is negated here.
- */
+ 
+
+
+
+
+
+
 static void ps2_mouse_decode_deltas(uint8_t b0, uint8_t b1, uint8_t b2,
                                     int16_t *dx_out, int16_t *dy_out)
 {
@@ -534,9 +534,9 @@ bool ps2_input_init(void)
     }
     g_controller_absent = 0u;
 
-    /* Every step below is optional once the budget is gone: a machine with no
-     * PS/2 hardware (or one whose controller stopped answering) keeps
-     * whatever the earlier steps found, and USB HID carries the input. */
+     
+
+
     if (ps2_deadline_passed(start_ms, PS2_INIT_BUDGET_MS)) {
         g_controller_absent = 1u;
         goto done;
@@ -666,8 +666,8 @@ bool ps2_input_poll_hotplug(void)
         if (g_controller_absent != 0u) {
             return false;
         }
-        /* Rate limit the retry, but only when there is a clock to do it
-         * with: without one, behave as before and let every poll try. */
+         
+
         if (ps2_now_ms() != 0u && g_last_init_ms != 0u &&
             !ps2_deadline_passed(g_last_init_ms, PS2_INIT_RETRY_MS)) {
             return false;
@@ -699,12 +699,12 @@ void ps2_input_poll(void)
         uint8_t value = inb(PS2_DATA_PORT);
         poll_count++;
 
-        /* 0xFA/0xFE are command replies only where a reply can appear: on the
-         * keyboard channel, or on the mouse channel before a packet has
-         * started. Inside a mouse packet they are movement deltas (-6, -2);
-         * treating them as ACK/RESEND dropped the byte and restarted the
-         * packet, so the stream fell out of step and later motion and clicks
-         * decoded as garbage or vanished. */
+         
+
+
+
+
+
         if ((value == PS2_ACK || value == PS2_RESEND) &&
             ((status & PS2_STATUS_AUX_DATA) == 0u || g_mouse_packet_index == 0u)) {
             if ((status & PS2_STATUS_AUX_DATA) != 0u) {
@@ -804,8 +804,8 @@ int32_t ps2_input_read_keyboard(driver_keyboard_event_t *out_event)
     if (out_event == NULL) {
         return -1;
     }
-    /* Polled by InputManager on the timer tick (see USB_HID.c's read paths
-     * for why reads do not poll again). */
+     
+
     return keyboard_queue_pop(out_event);
 }
 

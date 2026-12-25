@@ -1,8 +1,8 @@
-/*
- * ExtFS_Driver.ELF: the fs_module_ops_t the kernel's FS bridge mounts at
- * EXTFS_MOUNT_PREFIX, and the extfs_plat_* functions the rest of the
- * driver runs on, made of the kernel's driver API (DriverBinary.h).
- */
+ 
+
+
+
+
 
 #include "ExtFS.h"
 #include "ExtFS_Ops.h"
@@ -12,7 +12,7 @@
 
 static const driver_binary_t *g_api;
 
-/* ---- what the compiler and the rest of the driver expect of libc ---- */
+ 
 
 void *memcpy(void *dst, const void *src, size_t n)
 {
@@ -55,7 +55,7 @@ int memcmp(const void *a, const void *b, size_t n)
     return 0;
 }
 
-/* ---- platform ---- */
+ 
 
 uint32_t extfs_plat_disk_count(bool scan_all)
 {
@@ -111,8 +111,8 @@ void extfs_plat_log(const char *line)
     g_api->dbg.write_string("\n");
 }
 
-/* One lock for the whole driver. It is held across disk I/O, which the
- * block layer itself does under a spinlock too; waiters spin. */
+ 
+
 static volatile int g_lock;
 
 void extfs_plat_lock(void)
@@ -129,7 +129,7 @@ void extfs_plat_unlock(void)
     __atomic_store_n(&g_lock, 0, __ATOMIC_RELEASE);
 }
 
-/* ---- the module ---- */
+ 
 
 static const fs_module_ops_t g_extfs_ops = {
     .fs_type        = "ext4",
@@ -150,8 +150,8 @@ static const fs_module_ops_t g_extfs_ops = {
     .opendir        = extfs_op_opendir,
     .readdir        = extfs_op_readdir,
     .closedir       = extfs_op_closedir,
-    /* No probe_media: the block layer asks that to pick the boot medium,
-     * and an ext volume is never one. */
+     
+
     .probe_media    = NULL,
     .get_times      = extfs_op_get_times,
     .set_times      = extfs_op_set_times,

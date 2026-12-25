@@ -1,48 +1,48 @@
-/*
- * IG9_Engine.c - the blitter command streamer (BCS) of a Gen9 GPU.
- *
- * SUBMISSION
- *
- * Gen9 is an execlists part: i915 forces execlists on GRAPHICS_VER >= 9 and
- * never drives these engines through the legacy ring buffer. So the primary
- * path here is the one i915 uses:
- *
- *   - one logical ring context (LRC) whose register-state page carries the
- *     ring's START/HEAD/TAIL/CTL in the MI_LOAD_REGISTER_IMM layout of
- *     intel_lrc_reg.h, legacy-32-bit addressing, PDPs pointing at a scratch
- *     page directory (so the context has a well-formed address space even
- *     though nothing here uses PPGTT addresses);
- *   - RING_MODE.GFX_RUN_LIST_ENABLE, HWS_PGA -> our status page;
- *   - submission = write the new TAIL into the context image, then the two
- *     ELSP elements (element 1 empty, element 0 our descriptor);
- *   - completion = the MI_FLUSH_DW post-sync seqno write (the breadcrumb
- *     i915 emits on xcs engines), followed by the ACTIVE_IDLE event in the
- *     context status buffer.
- *
- * If execlists bring-up or its self-tests fail, the engine is reset and the
- * legacy ring-buffer path (RING_START/CTL/TAIL MMIO) is tried instead, with
- * the same self-tests. If that fails too the engine is left reset and idle,
- * and the display stays on the CPU copy path.
- *
- * All blitter work is placed in a batch buffer started with
- * MI_BATCH_BUFFER_START_GEN8 *without* the PPGTT bit: a privileged GGTT
- * batch. XY_* blit commands carry no address-space selector of their own,
- * so this makes "the addresses in these commands are GGTT addresses"
- * explicit instead of depending on how the ring itself is mapped.
- *
- * Every request is synchronous (submit, wait for its breadcrumb, wait for
- * the engine to go idle). That keeps the context image, the ring and the
- * batch buffer single-owner, and it means a lite-restore never happens
- * (WaIdleLiteRestore does not apply).
- *
- * HANG HANDLING
- *
- * A breadcrumb that does not land within its deadline triggers an engine
- * reset (RESET_CTL ready-to-reset handshake, then GDRST.BLT, as in
- * intel_reset.c), the submission mode is restarted from scratch, and the
- * caller falls back to a CPU copy for that frame. Three hangs disable the
- * engine for the rest of the boot.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #ifdef IMPLUS_DRIVER_MODULE
 
@@ -50,13 +50,13 @@
 
 #define IG9_RING_BYTES            (32u * 1024u)
 #define IG9_BATCH_BYTES           (16u * 1024u)
-#define IG9_FENCE_OFFSET          0x100u          /* qword-aligned seqno slot */
-#define IG9_REQUEST_TIMEOUT_US    200000u         /* a 4K full-screen copy is ~2 ms */
+#define IG9_FENCE_OFFSET          0x100u           
+#define IG9_REQUEST_TIMEOUT_US    200000u          
 #define IG9_IDLE_TIMEOUT_US       20000u
 #define IG9_RESET_TIMEOUT_US      500000u
 #define IG9_MAX_HANGS             3u
 #define IG9_CTX_HW_ID             1u
-/* (batch dwords - BB_END - pad) / 10 */
+ 
 #define IG9_MAX_RECTS_PER_BATCH   ((IG9_BATCH_BYTES / 4u - 2u) / IG9_XY_SRC_COPY_BLT_DWORDS)
 
 typedef struct {
@@ -74,13 +74,13 @@ typedef struct {
     bool fw_held;
     ig9_bo_t ring;
     ig9_bo_t batch;
-    ig9_bo_t hwsp;      /* engine hardware status page */
-    ig9_bo_t ctx;       /* PPHWSP + register state */
-    ig9_bo_t pd;        /* scratch page directory (physical) */
-    ig9_bo_t pt;        /* scratch page table (physical) */
-    ig9_bo_t scratch;   /* page the scratch PTEs point at */
-    ig9_bo_t fence;     /* breadcrumb page */
-    ig9_bo_t test;      /* 2 pages: self-test dst (0) and src (1) */
+    ig9_bo_t hwsp;       
+    ig9_bo_t ctx;        
+    ig9_bo_t pd;         
+    ig9_bo_t pt;         
+    ig9_bo_t scratch;    
+    ig9_bo_t fence;      
+    ig9_bo_t test;       
     uint32_t tail;
     uint32_t seqno;
     uint32_t csb_head;
@@ -94,9 +94,9 @@ static ig9_engine_t s_eng;
 
 #define BCS IG9_BCS_BASE
 
-/* ------------------------------------------------------------------ *
- * Buffer objects
- * ------------------------------------------------------------------ */
+ 
+
+
 
 static bool ig9_bo_alloc(ig9_bo_t *bo, uint32_t bytes, bool map_ggtt)
 {
@@ -106,7 +106,7 @@ static bool ig9_bo_alloc(ig9_bo_t *bo, uint32_t bytes, bool map_ggtt)
 
     ig9_memset(bo, 0, sizeof(*bo));
     if (api->mem.dma_alloc_ex != NULL) {
-        /* PTEs/PDPs hold 39-bit physical addresses on Gen9. */
+         
         virt = api->mem.dma_alloc_ex(bytes, IG9_PAGE_BYTES,
                                      (1ull << 39) - 1u, &phys);
     }
@@ -146,8 +146,8 @@ static void ig9_bo_free(ig9_bo_t *bo)
         return;
     }
     if (bo->ggtt_mapped && !ig9_ggtt_unmap(bo->ggtt)) {
-        /* The GPU might still reach these pages through a PTE we could not
-         * clear: leak them rather than hand them back to the allocator. */
+         
+
         ig9_memset(bo, 0, sizeof(*bo));
         return;
     }
@@ -187,8 +187,8 @@ static bool ig9_buffers_alloc(void)
         return false;
     }
 
-    /* Scratch PPGTT: every PTE -> scratch page, every PDE -> that PT.
-     * gen8_pte_encode / gen8_pde_encode: addr | PRESENT | RW (PAT index 0). */
+     
+
     uint64_t *pt = (uint64_t *)(void *)s_eng.pt.virt;
     uint64_t *pd = (uint64_t *)(void *)s_eng.pd.virt;
     for (uint32_t i = 0; i < IG9_PAGE_BYTES / 8u; ++i) {
@@ -207,19 +207,19 @@ static volatile uint32_t *ig9_fence_slot(void)
     return (volatile uint32_t *)(void *)(s_eng.fence.virt + IG9_FENCE_OFFSET);
 }
 
-/* ------------------------------------------------------------------ *
- * Reset
- * ------------------------------------------------------------------ */
+ 
+
+
 
 static bool ig9_engine_reset(void)
 {
-    /* i915 holds every forcewake domain across a reset. */
+     
     bool render = ig9_forcewake_get(IG9_FW_RENDER);
 
     ig9_write32(IG9_RING_RESET_CTL(BCS),
                 IG9_MASKED_ENABLE(IG9_RESET_CTL_REQUEST_RESET));
-    /* On a timeout, do the same as i915 on a retry: reset anyway, the
-     * engine is stuck. */
+     
+
     (void)ig9_wait_reg(IG9_RING_RESET_CTL(BCS), IG9_RESET_CTL_READY_TO_RESET,
                        IG9_RESET_CTL_READY_TO_RESET, 700u);
 
@@ -236,9 +236,9 @@ static bool ig9_engine_reset(void)
     return done;
 }
 
-/* ------------------------------------------------------------------ *
- * Execlists
- * ------------------------------------------------------------------ */
+ 
+
+
 
 static uint32_t *ig9_ctx_regs(void)
 {
@@ -253,7 +253,7 @@ static void ig9_ctx_reg(uint32_t *regs, uint32_t pos, uint32_t reg,
     regs[pos + 1u] = value;
 }
 
-/* execlists_init_reg_state() for a Gen9 non-render engine. */
+ 
 static void ig9_ctx_build(void)
 {
     ig9_memset(s_eng.ctx.virt, 0, s_eng.ctx.bytes);
@@ -303,12 +303,12 @@ static void ig9_ctx_build(void)
 static void ig9_csb_reset_head(void)
 {
     uint32_t wp = IG9_CSB_WRITE_PTR(ig9_read32(IG9_RING_CSB_PTR(BCS)));
-    /* After reset the write pointer reads 7 ("nothing yet"); the first
-     * event will land in entry 0. */
+     
+
     s_eng.csb_head = (wp < IG9_CSB_ENTRIES) ? wp : IG9_CSB_ENTRIES - 1u;
 }
 
-/* Consume pending context-status events; returns the OR of their status. */
+ 
 static uint32_t ig9_csb_process(void)
 {
     uint32_t wp = IG9_CSB_WRITE_PTR(ig9_read32(IG9_RING_CSB_PTR(BCS)));
@@ -352,25 +352,25 @@ static void ig9_execlists_submit(void)
 {
     uint32_t *regs = ig9_ctx_regs();
 
-    /* The engine saved HEAD into this cache line when the context went
-     * idle; drop any stale CPU copy before touching TAIL next to it. */
+     
+
     ig9_clflush_range(&regs[IG9_CTX_RING_HEAD], 16u);
     regs[IG9_CTX_RING_TAIL + 1u] = s_eng.tail;
     ig9_clflush_range(&regs[IG9_CTX_RING_TAIL + 1u], 4u);
 
     (void)ig9_csb_process();
 
-    /* ELSP: element 1 (unused) then element 0, upper dword first; the
-     * final write triggers the submission. */
+     
+
     ig9_write32(IG9_RING_ELSP(BCS), 0u);
     ig9_write32(IG9_RING_ELSP(BCS), 0u);
     ig9_write32(IG9_RING_ELSP(BCS), (uint32_t)(s_eng.desc >> 32));
     ig9_write32(IG9_RING_ELSP(BCS), (uint32_t)s_eng.desc);
 }
 
-/* ------------------------------------------------------------------ *
- * Legacy ring buffer
- * ------------------------------------------------------------------ */
+ 
+
+
 
 static bool ig9_legacy_enable(void)
 {
@@ -404,9 +404,9 @@ static bool ig9_legacy_enable(void)
     return true;
 }
 
-/* ------------------------------------------------------------------ *
- * Common submission
- * ------------------------------------------------------------------ */
+ 
+
+
 
 static bool ig9_mode_start(ig9_submit_mode_t mode)
 {
@@ -425,8 +425,8 @@ static bool ig9_mode_start(ig9_submit_mode_t mode)
     return ok;
 }
 
-/* Append to the ring; packets never straddle the end of the ring (the
- * remainder is padded with MI_NOOP, as intel_ring_begin() does). */
+ 
+
 static bool ig9_ring_emit(const uint32_t *cmds, uint32_t count)
 {
     uint32_t padded = (count + 1u) & ~1u;
@@ -465,8 +465,8 @@ static void ig9_ring_kick(void)
     }
 }
 
-/* Run the batch already written to s_eng.batch (`dwords` long, ending in
- * MI_BATCH_BUFFER_END) and wait for it. */
+ 
+
 static bool ig9_run_batch(uint32_t dwords, uint32_t timeout_us)
 {
     uint32_t *batch = (uint32_t *)(void *)s_eng.batch.virt;
@@ -485,7 +485,7 @@ static bool ig9_run_batch(uint32_t dwords, uint32_t timeout_us)
     *slot = ~seqno;
     ig9_clflush_range((const void *)slot, 4u);
 
-    /* gen8_emit_bb_start (secure: GGTT) + gen8_emit_fini_breadcrumb (xcs). */
+     
     uint32_t cmds[10];
     uint32_t n = 0u;
     cmds[n++] = IG9_MI_BATCH_BUFFER_START_GEN8;
@@ -520,9 +520,9 @@ static bool ig9_run_batch(uint32_t dwords, uint32_t timeout_us)
         }
     }
 
-    /* The breadcrumb is the last command; wait for the engine to retire
-     * the context (or drain the ring) so the next request starts from an
-     * idle engine and the batch buffer may be rewritten. */
+     
+
+
     if (s_eng.mode == IG9_SUBMIT_EXECLISTS) {
         ig9_deadline_start(&d, IG9_IDLE_TIMEOUT_US);
         for (;;) {
@@ -543,9 +543,9 @@ static bool ig9_run_batch(uint32_t dwords, uint32_t timeout_us)
     return true;
 }
 
-/* ------------------------------------------------------------------ *
- * Blit encoders (Gen8+ layouts)
- * ------------------------------------------------------------------ */
+ 
+
+
 
 static uint32_t ig9_emit_color_blt(uint32_t *b, uint32_t dst_ggtt,
                                    uint32_t pitch, uint32_t x, uint32_t y,
@@ -580,11 +580,11 @@ static uint32_t ig9_emit_copy_blt(uint32_t *b, const ig9_surface_t *dst,
     return IG9_XY_SRC_COPY_BLT_DWORDS;
 }
 
-/* ------------------------------------------------------------------ *
- * Self-tests (on driver-owned pages only)
- * ------------------------------------------------------------------ */
+ 
 
-#define IG9_TEST_PITCH 256u     /* 64 pixels per row, 16 rows per page */
+
+
+#define IG9_TEST_PITCH 256u      
 
 static bool ig9_selftest_store(void)
 {
@@ -621,7 +621,7 @@ static bool ig9_selftest_fill(void)
     }
     ig9_clflush_range(s_eng.test.virt, IG9_PAGE_BYTES);
 
-    /* 20x5 rectangle at (7,2). */
+     
     uint32_t *b = (uint32_t *)(void *)s_eng.batch.virt;
     uint32_t n = ig9_emit_color_blt(b, s_eng.test.ggtt, IG9_TEST_PITCH,
                                     7u, 2u, 20u, 5u, color);
@@ -657,7 +657,7 @@ static bool ig9_selftest_copy(void)
 
     ig9_surface_t d = { s_eng.test.ggtt, IG9_TEST_PITCH };
     ig9_surface_t s = { s_eng.test.ggtt + IG9_PAGE_BYTES, IG9_TEST_PITCH };
-    /* 21x3 rectangle at (3,9) - exactly what present uses. */
+     
     uint32_t *b = (uint32_t *)(void *)s_eng.batch.virt;
     uint32_t n = ig9_emit_copy_blt(b, &d, &s, 3u, 9u, 21u, 3u);
     b[n++] = IG9_MI_BATCH_BUFFER_END;
@@ -689,8 +689,8 @@ static bool ig9_selftests(void)
     if (!ig9_selftest_copy()) {
         return false;
     }
-    /* A second round exercises a resubmission of the same context (and,
-     * for execlists, a context that has been saved once). */
+     
+
     return ig9_selftest_copy();
 }
 
@@ -705,9 +705,9 @@ static bool ig9_try_mode(ig9_submit_mode_t mode)
     return true;
 }
 
-/* ------------------------------------------------------------------ *
- * Public interface
- * ------------------------------------------------------------------ */
+ 
+
+
 
 bool ig9_engine_ready(void)
 {
@@ -736,8 +736,8 @@ bool ig9_engine_init(void)
         return false;
     }
 
-    /* i915 sanitizes the engines at load (intel_gt_sanitize); start from a
-     * freshly reset BCS whatever the firmware left behind. */
+     
+
     bool reset_ok = ig9_engine_reset();
     if (reset_ok && ig9_try_mode(IG9_SUBMIT_EXECLISTS)) {
         s_eng.ready = true;
@@ -751,7 +751,7 @@ bool ig9_engine_init(void)
 
     s_eng.mode = IG9_SUBMIT_NONE;
     if (ig9_engine_reset()) {
-        /* Engine verifiably idle: nothing can reach our buffers any more. */
+         
         ig9_buffers_free();
     }
     ig9_forcewake_put(IG9_FW_GT);
@@ -821,4 +821,4 @@ void ig9_engine_shutdown(void)
     ig9_spin_unlock(&s_eng.lock);
 }
 
-#endif /* IMPLUS_DRIVER_MODULE */
+#endif  

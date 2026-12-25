@@ -52,10 +52,10 @@ static uint64_t module_block_get_total_bytes(void)
     return info.block_count * info.logical_block_size;
 }
 
-/* Every disk is reached through the block driver modules registered with
- * BlockManager (AHCI, ATA, NVMe, VirtIO-Blk, USB mass storage): the kernel
- * itself speaks no storage protocol. The table form is kept so a transport
- * that has to be reached some other way can still be added beside it. */
+ 
+
+
+
 static const block_device_t g_block_devices[] = {
     { "block",  "Modular block device",  IO_PROTOCOL_TYPE_NONE,
       module_block_init, module_block_read, module_block_write,
@@ -282,9 +282,9 @@ static bool check_fat_signature(const block_device_t *device,
     return false;
 }
 
-/* Probe the given block device using registered filesystem modules.
- * Each FS module's probe_media() is called with a sector-read callback.
- * Returns true if any FS recognizes the media. */
+ 
+
+
 static bool probe_media_via_fs_modules(const block_device_t *device,
                                        uint64_t              partition_lba,
                                        uint64_t             *out_partition_lba)
@@ -293,12 +293,12 @@ static bool probe_media_via_fs_modules(const block_device_t *device,
         return false;
     }
 
-    /* Sector-read callback for FS module's probe_media */
+     
     auto bool read_sector_cb(uint64_t lba, uint8_t *buffer) {
         return device->read(lba, buffer, 1u);
     }
 
-    /* Iterate over registered filesystem modules */
+     
     for (uint32_t i = 0;; ++i) {
         const device_t *fs_dev = device_registry_find_by_index(DEVICE_TYPE_FILESYSTEM, i);
         if (fs_dev == NULL) {
@@ -329,7 +329,7 @@ static bool check_bootable_signature(const block_device_t *device,
         requested_protocol == IO_PROTOCOL_TYPE_USB_MASS_STORAGE;
     bool found = false;
 
-    /* Try ISO9660 whole-disk preference for USB (kept for compat) */
+     
     if (prefer_whole_disk_iso &&
         check_iso_signature(device, 0u, true, &effective_lba)) {
         if (out_partition_lba != NULL) {
@@ -338,7 +338,7 @@ static bool check_bootable_signature(const block_device_t *device,
         found = true;
     }
 
-    /* Generic FS module probe (covers FAT, exFAT, UDF, ISO9660, etc.) */
+     
     if (!found && probe_media_via_fs_modules(device, partition_lba, &effective_lba)) {
         if (out_partition_lba != NULL) {
             *out_partition_lba = effective_lba;
@@ -346,7 +346,7 @@ static bool check_bootable_signature(const block_device_t *device,
         found = true;
     }
 
-    /* Legacy fallback for ISO9660 at non-zero partition LBA (compat) */
+     
     if (!found &&
         check_iso_signature(device, partition_lba, false, &effective_lba)) {
         if (out_partition_lba != NULL) {
@@ -600,19 +600,19 @@ bool disk_io_init(uint64_t partition_lba, uint32_t boot_drive_type) {
 }
 
 
-/* Cache key for a (device, unit) pair. The per-protocol unit index alone is
- * not enough -- AHCI unit 0 and USB unit 0 are both index 0, and handing one
- * device's sectors to the other is silent filesystem corruption -- so the
- * block_device_t pointer, which is a distinct static per transport, goes in
- * the high bits. */
+ 
+
+
+
+
 static uint64_t disk_cache_key(const block_device_t *device, uint32_t index)
 {
     return ((uint64_t)(uintptr_t)device << 8) | (uint64_t)(index & 0xFFu);
 }
 
-/* Reaches the medium. Only ever called with g_disk_lock held and the device
- * already selected, which is what lets Block_Cache.c share one staging
- * buffer. */
+ 
+
+
 static bool disk_read_raw(uint64_t lba, uint8_t *buffer, uint32_t sectors)
 {
     if (!g_current_block_device || !g_current_block_device->read) {
@@ -652,7 +652,7 @@ bool disk_write(uint64_t lba, const uint8_t *buffer, uint32_t sectors) {
         io_stats_end(g_current_block_device, g_current_device_index, t,
                      true, sectors, ok);
     }
-    /* Unconditional: a failed write may still have landed partially. */
+     
     block_cache_invalidate(
         disk_cache_key(g_current_block_device, g_current_device_index),
         lba, sectors);
@@ -678,9 +678,9 @@ uint64_t disk_get_partition_lba(void) {
 static void disk_scan_devices(void) {
     if (g_disk_scan_done) return;
 
-    /* The boot path only probes the transport it booted from (see
-     * BlockManager.c). Listing the disks is the point where the other
-     * transports' devices have to appear, so probe them here -- once. */
+     
+
+
     block_manager_scan_deferred();
 
     g_detected_disk_count = 0;
@@ -780,8 +780,8 @@ bool disk_get_info(uint32_t index, io_disk_info_t *out_info) {
 bool disk_get_stats(uint32_t index, system_disk_stats_t *out_stats) {
     if (!out_stats) return false;
     if (index == SYSTEM_DISK_STATS_ALL) {
-        /* No disk list needed -- and so no wait for the deferred transport
-         * probe that the first disk listing triggers. */
+         
+
         io_stats_get(NULL, 0u, out_stats);
         return true;
     }
@@ -792,8 +792,8 @@ bool disk_get_stats(uint32_t index, system_disk_stats_t *out_stats) {
     return true;
 }
 
-/* The device disk_read_on()/disk_write_on() are working on, for the block
- * cache's fill callback. Only touched with g_disk_lock held. */
+ 
+
 static const block_device_t *g_io_target_device;
 static uint32_t              g_io_target_index;
 
@@ -831,10 +831,10 @@ static bool disk_on_io(uint32_t index, uint64_t lba, uint8_t *read_buffer,
         io_stats_token_t t = io_stats_begin(device, dev_idx);
         ok = device->write(lba, write_buffer, sectors);
         io_stats_end(device, dev_idx, t, true, sectors, ok);
-        /* Unconditional: a failed write may still have landed partially. */
+         
         block_cache_invalidate(key, lba, sectors);
     }
-    /* Leave the boot disk selected, as everything else expects. */
+     
     if (g_current_block_device && g_current_block_device->select_device)
         g_current_block_device->select_device(g_current_device_index);
     spinlock_unlock(&g_disk_lock);
@@ -885,12 +885,12 @@ static bool disk_raw_io(uint32_t       index,
             io_stats_token_t t = io_stats_begin(device, dev_idx);
             ok = device->write(lba, write_buffer, sectors);
             io_stats_end(device, dev_idx, t, true, sectors, ok);
-            /* This path reaches a device directly rather than through
-             * disk_write(), so it has to drop the cached copy itself --
-             * otherwise writing the install target and then reading it back
-             * (which the installer does to verify) returns pre-write data.
-             * Unconditional: a failed write may still have landed
-             * partially. */
+             
+
+
+
+
+
             block_cache_invalidate(disk_cache_key(device, dev_idx),
                                    lba, sectors);
         }

@@ -4,23 +4,23 @@
 #include <stddef.h>
 #include <string.h>
 
-/*
- * DriverDB -- a small, hand-maintained manifest mapping a bus device id to
- * the driver .ELF that handles it, consulted by BusRegistry.c when
- * report_device() finds no match among already-loaded modules'
- * bus_matches[] tables. There is no build-time tooling in this repository
- * that can introspect a compiled descriptor's bus_matches[] to generate
- * this automatically (that information only exists after the module in
- * question has already been loaded and run once) -- it needs a line added
- * by hand whenever a new on-demand driver module is introduced.
- *
- * Format, one entry per line in DRIVER_DB_PATH:
- *   <bus>:vid=<hex>[,pid=<hex>][,class=<hex>]=<module filename>
- * `#` starts a comment (rest of the line ignored); blank lines are
- * skipped. `<bus>` is "usb" or "pci". Example:
- *   usb:vid=A69C,pid=8D80=AIC8800_Driver.ELF
- *   usb:vid=368B,pid=8D81=AIC8800_Driver.ELF
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #define DRIVER_DB_MAX_FILE_BYTES 4096u
 
@@ -72,10 +72,10 @@ static bool parse_line(const char *line, uint32_t line_len,
     memset(out_key, 0, sizeof(*out_key));
     memcpy(out_key->bus, line, pos);
     out_key->bus[pos] = '\0';
-    ++pos; /* skip ':' */
+    ++pos;  
 
-    /* the LAST '=' on the line separates the key list from the module
-     * filename, since "vid=.." etc. also contain '=' */
+     
+
     uint32_t name_eq = line_len;
     bool found_eq = false;
     for (uint32_t i = line_len; i > pos;) {
@@ -173,7 +173,7 @@ bool driver_db_lookup(const bus_device_t *dev, char *out_name, uint32_t out_name
     vfs_file_t file;
     memset(&file, 0, sizeof(file));
     if (!vfs_find_file(DRIVER_DB_PATH, &file)) {
-        return false; /* manifest not present, or VFS not mounted yet -- not an error */
+        return false;  
     }
 
     uint32_t size = vfs_get_file_size(&file);

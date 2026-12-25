@@ -10,9 +10,9 @@
 #include "smp/SMP_Main.h"
 #include "kernel/config.h"
 
-/* In-RAM scrollback for the on-screen log viewer / panic screen. 8 KiB was too
- * small to keep a verbose Chromium abort (the [FATAL:...] line plus its stack)
- * from scrolling out before it could be read. */
+ 
+
+
 #define LOG_BUF_SIZE 65536
 
 static const uart_hal_t *g_uart = NULL;
@@ -24,56 +24,56 @@ static char g_log_buf[LOG_BUF_SIZE];
 static uint32_t g_log_buf_pos = 0;
 static bool g_log_buf_wrapped = false;
 static bool g_log_buf_active = true;
-/* Absolute count of bytes ever put in the ring. /dev/kmsg readers hold a
- * position on this axis, which is what lets them resume without re-reading. */
+ 
+
 static uint64_t g_log_total = 0;
 
-/* Launch-log ring. Small on purpose: it holds a handful of lines per program,
- * and a reader that falls this far behind has lost interest anyway. */
+ 
+
 #define APPLOG_BUF_SIZE 4096
 static char     g_app_buf[APPLOG_BUF_SIZE];
 static uint32_t g_app_pos;
 static uint64_t g_app_total;
 
-/* The log file (serial_enable_file_logging(); /Kernel.log on the boot
- * disk). It is filled from the ring, not byte by byte as the bytes are
- * logged: whoever logs the end of a line, or leaves a full chunk unwritten,
- * copies what the file is missing out of the ring and writes it with one
- * vfs_write_at() per chunk. One CPU writes at a time (g_log_file_writing);
- * lines logged meanwhile -- by other CPUs, or by the filesystem the write
- * goes through -- are picked up by that writer before it lets go. It used
- * to be one vfs_write_at() per character, each a read-modify-write of a
- * cluster of the boot disk, and nothing bounded the file.
- *
- * At OS_CONFIG_LOG_FILE_MAX_BYTES the file is renamed to <path>.old
- * (replacing the one before) and a new one started, so the two hold the
- * most recent 512 KiB to 1 MiB of log. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
 #define LOG_FILE_CHUNK 4096u
 #define LOG_FILE_PATH_MAX 64u
 static vfs_file_t g_log_file;
 static bool g_log_file_open = false;
 static uint32_t g_log_file_offset = 0;
-static uint64_t g_log_file_flushed = 0;     /* g_log_total the file holds up to */
+static uint64_t g_log_file_flushed = 0;      
 static volatile uint8_t g_log_file_writing = 0;
 static char g_log_file_path[LOG_FILE_PATH_MAX];
 static char g_log_file_chunk[LOG_FILE_CHUNK];
 
-/*
- * One writer at a time on the wire.
- *
- * Nothing used to serialise these, and with four CPUs logging at once a line
- * came back spliced through another character by character -- to the point
- * that "ERROR" in a Chromium message could not be grepped for, because half
- * of a kernel trace line sat in the middle of it. Every question about a
- * multi-process boot is answered by reading this log, so a line has to
- * survive as a line.
- *
- * Only the ring and the UART are covered. The log *file* write goes through
- * the VFS, which takes locks of its own and is reached from code that logs,
- * so holding this across it invites a lock-order deadlock; a torn line in
- * /var/log is the lesser problem. The owner check keeps a backend that logs
- * from inside its own write path from deadlocking on itself.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static spinlock_t g_serial_lock;
 static volatile int32_t g_serial_lock_owner = -1;
 static volatile uint8_t g_serial_lock_ready = 0;
@@ -87,7 +87,7 @@ static int serial_lock_acquire(uint64_t *irq_flags_out)
     }
     int32_t cpu = (int32_t)smp_get_current_cpu_id();
     if (g_serial_lock_owner == cpu) {
-        return 0; /* Re-entered on this CPU: already inside the critical section. */
+        return 0;  
     }
     spinlock_lock(&g_serial_lock);
     g_serial_lock_owner = cpu;
@@ -175,10 +175,10 @@ static void serial_write_string_to_uart(const char *str)
     }
 }
 
-/* The in-RAM ring. Filled for every byte the kernel logs, whatever transport
- * carries it: a driver module can take over the *wire* by registering a
- * backend, but /dev/kmsg, serial_copy_log() and the panic screen all read out
- * of this ring, and they must not go blank because a driver loaded. */
+ 
+
+
+
 static void serial_ring_char(char c)
 {
     if (!g_log_buf_active) {
@@ -223,10 +223,10 @@ static void serial_log_file_write(const char *data, uint32_t length)
     g_log_file_offset += length;
 }
 
-/* Bring the file up to the ring. `line_end`: what was just logged ends a
- * line, so write even a short tail; otherwise only a full chunk is worth a
- * write. Never from inside the serial lock: the write goes through the VFS
- * and a filesystem, which take locks of their own and log. */
+ 
+
+
+
 static void serial_log_file_pump(bool line_end)
 {
     if (!g_log_file_open) {
@@ -238,20 +238,20 @@ static void serial_log_file_pump(bool line_end)
         return;
     }
     if (g_serial_lock_owner == (int32_t)smp_get_current_cpu_id()) {
-        return;     /* logged from inside a serial write on this CPU */
+        return;      
     }
     if (__atomic_exchange_n(&g_log_file_writing, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        return;     /* another CPU is writing; it will take these bytes too */
+        return;      
     }
-    /* Bounded, so a CPU is not kept here for good by the others' logging;
-     * whatever is left goes with the next line anyone logs. */
+     
+
     for (uint32_t round = 0; round < 64u && g_log_file_open; ++round) {
         uint64_t irq_flags;
         int held = serial_lock_acquire(&irq_flags);
         const uint64_t total = g_log_total;
         uint64_t from = g_log_file_flushed;
         uint64_t lost = 0;
-        if (total - from > LOG_BUF_SIZE) {      /* overwritten in the ring */
+        if (total - from > LOG_BUF_SIZE) {       
             lost = total - LOG_BUF_SIZE - from;
             from = total - LOG_BUF_SIZE;
         }
@@ -292,12 +292,12 @@ void serial_write_char(char c)
     serial_log_file_pump(c == '\n');
 }
 
-/* A counted write, held under the same lock for its whole length.
- *
- * This is what a foreign program's stdout/stderr goes through. Emitting it a
- * character at a time took and dropped the lock per character, so a Chromium
- * log line still came back shredded by whatever another CPU was printing.
- * One write() from user space should appear as one run of bytes. */
+ 
+
+
+
+
+
 void serial_write_buffer(const char *data, uint32_t length)
 {
     if (data == NULL || length == 0u) {
@@ -356,10 +356,10 @@ void serial_enable_file_logging(const char *path)
         return;
     }
 
-    /* The in-RAM ring stays live. It used to be switched off here on the
-     * grounds that the file superseded it, but /dev/kmsg -- and therefore
-     * every on-screen log viewer -- reads out of this ring, and the panic
-     * screen does too. It is a fixed 64 KiB, so keeping it costs nothing. */
+     
+
+
+
     if (g_log_file_open || strlen(path) >= LOG_FILE_PATH_MAX) {
         return;
     }
@@ -371,7 +371,7 @@ void serial_enable_file_logging(const char *path)
     }
     memcpy(g_log_file_path, path, strlen(path) + 1u);
 
-    /* Start with everything the ring still holds -- the boot so far. */
+     
     g_log_file_offset = 0u;
     g_log_file_flushed = g_log_total > LOG_BUF_SIZE ? g_log_total - LOG_BUF_SIZE : 0u;
     g_log_file_open = true;
@@ -400,7 +400,7 @@ uint64_t serial_applog_total(void)
     return g_app_total;
 }
 
-/* Shared body for both rings; see serial_read_log() for the contract. */
+ 
 static uint32_t serial_ring_read(const char *ring, uint32_t ring_size,
                                  uint64_t total, uint64_t *cursor,
                                  char *buffer, uint32_t max)
@@ -411,7 +411,7 @@ static uint32_t serial_ring_read(const char *ring, uint32_t ring_size,
     uint64_t oldest = (total > (uint64_t)ring_size)
                           ? (total - (uint64_t)ring_size) : 0u;
     if (*cursor < oldest) {
-        *cursor = oldest; /* reader fell behind: skip what is gone */
+        *cursor = oldest;  
     }
 
     uint64_t behind = total - *cursor;

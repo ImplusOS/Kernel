@@ -267,10 +267,10 @@ static bool iso9660_check_susp_sp(const uint8_t *rec, uint8_t rec_len,
     return false;
 }
 
-/* ECMA-119 9.1.5 recording date: years since 1900, month, day, hour,
- * minute, second, then the offset from UTC in signed 15-minute steps. All
- * zero means "not recorded". The one timestamp plain ISO9660 keeps, so it
- * stands for mtime, atime and ctime alike. */
+ 
+
+
+
 static bool iso9660_record_time(const uint8_t *p, vfs_timespec_t *out) {
     uint8_t month = p[1], day = p[2], hour = p[3], minute = p[4], second = p[5];
     if (month < 1u || month > 12u || day < 1u || day > 31u ||
@@ -501,12 +501,12 @@ static bool iso9660_lookup_path(const char *path, ISO9660_FILE *out_entry,
         current_extent = found.extent;
         current_size   = found.size;
         cursor = end + 1;
-        while (*cursor == '/') cursor++;   /* collapse "//" runs */
+        while (*cursor == '/') cursor++;    
         if (*cursor == '\0') {
-            /* Trailing '/': the component just matched IS the target. Callers
-             * legitimately probe directories as "<path>/" (Xorg's module
-             * loader does exactly this via stat()); without this the walker
-             * fell out of the loop and reported "not found". */
+             
+
+
+
             memcpy(out_entry, &found, sizeof(*out_entry));
             return true;
         }
@@ -777,9 +777,9 @@ int32_t iso9660_closedir(int32_t handle) {
 
 #ifdef IMPLUS_DRIVER_MODULE
 
-/* ---- fs_module_ops_t shims: opaque void *handle == ISO9660_FILE *, and
- * ISO9660_DIRENT -> vfs_dirent_t. ISO9660 is read-only media, so the whole
- * write side stays NULL below. ---- */
+ 
+
+
 
 static bool iso9660_ops_find_file(const char *path, void *handle,
                                   uint64_t *out_id, uint32_t *out_size)
@@ -788,10 +788,10 @@ static bool iso9660_ops_find_file(const char *path, void *handle,
     if (!iso9660_find_file(path, file)) {
         return false;
     }
-    /* Stable per-file identity: the extent LBA is unique per file and
-     * constant across opens (the malloc'd handle pointer is not). The Linux
-     * compat layer maps this to st_ino, which glibc's ld.so uses to dedup
-     * already-mapped shared objects. */
+     
+
+
+
     *out_id = (uint64_t)file->extent;
     *out_size = file->size;
     return true;
@@ -857,16 +857,16 @@ static int32_t iso9660_ops_readdir(int32_t handle, vfs_dirent_t *out_entry)
     return result;
 }
 
-/* Probe for ISO9660 at the given partition LBA.
- * The read_sector callback reads one 512-byte sector from the device. */
+ 
+
 static bool iso9660_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffer),
                                 uint64_t partition_lba)
 {
     if (!read_sector) return false;
 
     uint8_t buffer[512];
-    /* ISO9660 Primary Volume Descriptor is at LBA 16 (32KB) from start of partition.
-     * For whole-disk ISOs it may be at LBA 16 from disk start (partition_lba=0). */
+     
+
     if (!read_sector(partition_lba + 16u * 4u, buffer)) {
         return false;
     }
@@ -875,7 +875,7 @@ static bool iso9660_probe_media(bool (*read_sector)(uint64_t lba, uint8_t *buffe
     return false;
 }
 
-/* Forward declarations for case sensitivity hooks used in g_iso9660_driver. */
+ 
 static void iso9660_set_case_sensitive_lookup(bool enabled);
 static bool iso9660_get_case_sensitive_lookup(void);
 

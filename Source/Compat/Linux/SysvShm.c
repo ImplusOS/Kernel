@@ -8,7 +8,7 @@
 #include "Core/sync/Spinlock.h"
 #include "Core/usercopy/Usercopy.h"
 
-/* Linux x86_64 errno values (negative returns from the compat layer). */
+ 
 #define SHM_EINVAL   (-22)
 #define SHM_EACCES   (-13)
 #define SHM_EEXIST   (-17)
@@ -18,7 +18,7 @@
 #define SHM_EIDRM    (-43)
 #define SHM_EFAULT   (-14)
 
-/* SysV IPC constants (x86_64 Linux). */
+ 
 #define SHM_IPC_PRIVATE 0u
 #define SHM_IPC_CREAT   0x200u
 #define SHM_IPC_EXCL    0x400u
@@ -35,7 +35,7 @@ typedef struct {
     uint8_t used;
     uint32_t generation;
     int32_t key;
-    int32_t handle;      /* shared_memory object handle */
+    int32_t handle;       
     uint32_t size;
     uint32_t mode;
     uint32_t uid;
@@ -45,20 +45,20 @@ typedef struct {
     int32_t cpid;
     int32_t lpid;
     uint32_t nattch;
-    /* IPC_RMID only marks a segment for deletion. Linux keeps it in the ID
-     * table (and shmat still succeeds) while any attachment exists, because
-     * Xlib's XShmAttach() rmids the segment on the client side *before* the
-     * X server has processed the attach request. Removing the table entry
-     * immediately made that attach fail with EIDRM, so the server never
-     * shared the image and Chromium fell back to full-window PutImage. The
-     * segment is destroyed with its last shmdt(). */
+     
+
+
+
+
+
+
     uint8_t rmid;
 } sysv_shm_seg_t;
 
-/* One row per successful shmat(): which process attached which segment at
- * which address. nattch is decremented from here on shmdt() and on process
- * teardown, which is what lets an rmid'd segment be destroyed at the right
- * time instead of leaking or vanishing early. */
+ 
+
+
+
 typedef struct {
     uint8_t used;
     int32_t pid;
@@ -82,7 +82,7 @@ static void sysv_shm_init_once(void)
     g_shm_initialized = 1;
 }
 
-/* Caller holds the lock. */
+ 
 static sysv_shm_attach_t *find_attach_locked(int32_t pid, uint64_t address,
                                              uint32_t *index_out)
 {
@@ -98,7 +98,7 @@ static sysv_shm_attach_t *find_attach_locked(int32_t pid, uint64_t address,
     return NULL;
 }
 
-/* Caller holds the lock. Returns false when the table is full. */
+ 
 static bool add_attach_locked(int32_t pid, int32_t shmid, uint64_t address)
 {
     for (uint32_t i = 0u; i < SYSV_SHM_ATTACH_MAX; ++i) {
@@ -114,8 +114,8 @@ static bool add_attach_locked(int32_t pid, int32_t shmid, uint64_t address)
     return false;
 }
 
-/* Caller holds the lock. Frees the table entry of a segment whose last
- * attachment is gone and which was already marked IPC_RMID. */
+ 
+
 static void reap_segment_locked(sysv_shm_seg_t *seg)
 {
     if (!seg->used || !seg->rmid || seg->nattch != 0u) {
@@ -130,7 +130,7 @@ static int32_t make_shmid(uint32_t index, uint32_t generation)
     return (int32_t)((generation << 8) | (index + 1u));
 }
 
-/* Caller holds the lock. */
+ 
 static sysv_shm_seg_t *find_shmid_locked(uint64_t shmid, uint32_t *index_out)
 {
     uint32_t raw = (uint32_t)shmid;
@@ -162,8 +162,8 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
     sysv_shm_init_once();
     spinlock_lock(&g_shm_lock);
 
-    /* A named key returns the existing segment (the common X11 path uses
-     * IPC_PRIVATE, so this loop usually does not find anything). */
+     
+
     if (key != SHM_IPC_PRIVATE) {
         for (uint32_t i = 0u; i < SYSV_SHM_MAX; ++i) {
             sysv_shm_seg_t *seg = &g_segs[i];
@@ -189,8 +189,8 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
         }
     }
 
-    /* Allocate the backing object outside the table lock: it can take a
-     * while (the pages are allocated and zeroed). */
+     
+
     spinlock_unlock(&g_shm_lock);
 
     int32_t handle = shared_memory_create((uint32_t)size);
@@ -238,8 +238,8 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
 
 int64_t linux_sysv_shmat(uint64_t shmid, uint64_t shmaddr, uint64_t shmflg)
 {
-    (void)shmaddr; /* Xlib passes NULL; a hint is ignored, the mapping is
-                    * placed wherever the user allocator has room. */
+    (void)shmaddr;  
+
     (void)shmflg;
 
     sysv_shm_init_once();
@@ -258,9 +258,9 @@ int64_t linux_sysv_shmat(uint64_t shmid, uint64_t shmaddr, uint64_t shmflg)
         return SHM_ENOMEM;
     }
 
-    /* Re-find the segment: an IPC_RMID (or the owner exiting) may have
-     * reaped it while the mapping was being built. The mapping itself holds
-     * a reference, so the pages are still valid; it just must be released. */
+     
+
+
     spinlock_lock(&g_shm_lock);
     seg = find_shmid_locked(shmid, NULL);
     if (seg == NULL || !add_attach_locked(self, (int32_t)(uint32_t)shmid,
@@ -296,7 +296,7 @@ int64_t linux_sysv_shmdt(uint64_t shmaddr)
     att->used = 0u;
     spinlock_unlock(&g_shm_lock);
 
-    /* The address space mapping belongs to the shared-memory layer. */
+     
     if (!shared_memory_unmap_any((void *)(uintptr_t)shmaddr)) {
         return SHM_EINVAL;
     }
@@ -313,10 +313,10 @@ int64_t linux_sysv_shmdt(uint64_t shmaddr)
     return 0;
 }
 
-/* Layout of glibc's struct shmid_ds on x86_64 (112 bytes):
- *   ipc_perm at 0 (key 0, uid 4, gid 8, cuid 12, cgid 16, mode 20, seq 24),
- *   shm_segsz 48, atime 56, dtime 64, ctime 72, cpid 80, lpid 84,
- *   nattch 88, 16 bytes of reserved padding. */
+ 
+
+
+
 #define SHM_DS_SIZE 112u
 
 int64_t linux_sysv_shmctl(uint64_t shmid, uint64_t cmd, uint64_t buf)
@@ -390,11 +390,11 @@ int64_t linux_sysv_shmctl(uint64_t shmid, uint64_t cmd, uint64_t buf)
         }
 
         case SHM_IPC_RMID:
-            /* Mark for deletion and drop the creation reference. The table
-             * entry has to survive while any attachment remains: Xlib rmids
-             * on the client before the X server has processed the attach,
-             * so the server's shmat() must still find it. The last shmdt()
-             * reaps it (see reap_segment_locked()). */
+             
+
+
+
+
             if (!seg->rmid) {
                 seg->rmid = 1u;
                 (void)shared_memory_release(seg->handle);
@@ -422,10 +422,10 @@ void linux_sysv_shm_cleanup_process(int32_t pid)
     sysv_shm_init_once();
     spinlock_lock(&g_shm_lock);
 
-    /* The address-space mappings were already dropped by
-     * shared_memory_cleanup_process(); only the SysV bookkeeping is left.
-     * Every attachment this process held stops counting now, which may let
-     * an IPC_RMID'd segment be reaped. */
+     
+
+
+
     for (uint32_t i = 0u; i < SYSV_SHM_ATTACH_MAX; ++i) {
         sysv_shm_attach_t *att = &g_atts[i];
         if (!att->used || att->pid != pid) {
@@ -444,13 +444,13 @@ void linux_sysv_shm_cleanup_process(int32_t pid)
         if (!seg->used) {
             continue;
         }
-        /* SysV segments are kernel objects: they outlive the process that
-         * created them. Only IPC_RMID (or the last detach of an rmid'd
-         * segment) destroys one. Dropping every segment whose creator exited
-         * made a client's segment vanish under the X server that had just
-         * been handed its shmid -- the server's shmat then failed with
-         * EIDRM and its MIT-SHM bookkeeping dereferenced a NULL descriptor.
-         * Just forget which process created/last touched it. */
+         
+
+
+
+
+
+
         if (seg->cpid == pid) {
             seg->cpid = -1;
         }

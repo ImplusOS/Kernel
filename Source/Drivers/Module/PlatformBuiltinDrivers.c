@@ -9,27 +9,27 @@
 #include "Arch/arm64/interrupt/GIC.h"
 #endif
 
-/*
- * "Built-in driver" registration for ACPI/Timer/LAPIC/IOAPIC (x86_64) or
- * ACPI/Timer/GIC (arm64) -- Docs/Others/TODO_OS_Refactor.md phase P5, 9.1,
- * decision #3 ("Plan A"). These subsystems must initialize before
- * driver_module_manager_init() itself can run (it is what brings up
- * DeviceRegistry/BusRegistry and loads .ELF driver modules -- see that
- * function in Kernel/Drivers/Module/DriverModule.c and the boot order in
- * Kernel/Core/kernel_main.c's boot_profile phases), so they cannot be
- * loadable modules without a real chicken-and-egg problem. Plan A resolves
- * this by keeping them exactly as statically-linked, directly-called code
- * (acpi_init()/timer_init()/platform_interrupts_configure() are called by
- * kernel_main.c precisely as before this file existed, at precisely the
- * same point in boot) and merely registering a DeviceRegistry entry for
- * each *afterward*, once DeviceRegistry exists, so driver listings
- * (OSDebug, a future /proc/bus/devices) show them alongside real loaded
- * modules instead of leaving them invisible.
- *
- * platform_builtin_drivers_register() therefore does not (and must not)
- * call any of those subsystems' init functions -- only kernel_main.c does,
- * at its normal boot-sequence points, unchanged.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 typedef struct {
     const char *description;

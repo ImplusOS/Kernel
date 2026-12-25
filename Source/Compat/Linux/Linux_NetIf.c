@@ -51,7 +51,7 @@ uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
         lo->ipv4 = 0x7F000001u;
         lo->mask = 0xFF000000u;
         lo->scope = RT_SCOPE_HOST;
-        lo->operstate = IF_OPER_UNKNOWN; /* what Linux reports for lo */
+        lo->operstate = IF_OPER_UNKNOWN;  
     }
     if (n < cap && ethernet_is_ready()) {
         linux_netif_t *e = &out[n++];
@@ -72,23 +72,23 @@ uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
     return n;
 }
 
-/* ---------------------------------------------------------------------- */
-/* /proc/net                                                                */
-/* ---------------------------------------------------------------------- */
+ 
+ 
+ 
 
 static uint32_t bswap32(uint32_t v)
 {
     return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
 }
 
-/* /proc/net/route: the IPv4 main routing table in Linux's text form
- * (fib_route_seq_show): a header line, then one line per route with the
- * addresses as the hex of their network-order bytes read little-endian.
- * eth0 has two routes, the default one through the gateway (RTF_UP |
- * RTF_GATEWAY) and its own subnet (RTF_UP); lo has none here, as on Linux,
- * where 127/8 is in the local table this file does not show. Wine's
- * nsiproxy.sys reads this file for GetIpForwardTable() and
- * GetBestRoute(). */
+ 
+
+
+
+
+
+
+
 static uint32_t netif_proc_route(char *buf, uint32_t cap)
 {
     linux_netif_t ifs[LINUX_NETIF_MAX];
@@ -148,9 +148,9 @@ static uint8_t prefix_len(uint32_t mask)
     return n;
 }
 
-/* ---------------------------------------------------------------------- */
-/* SIOCGIF*                                                                 */
-/* ---------------------------------------------------------------------- */
+ 
+ 
+ 
 
 #define SIOCGIFNAME    0x8910u
 #define SIOCGIFCONF    0x8912u
@@ -163,8 +163,8 @@ static uint8_t prefix_len(uint32_t mask)
 #define SIOCGIFINDEX   0x8933u
 #define SIOCGIFTXQLEN  0x8942u
 
-/* struct ifreq: ifr_name[16], then a 16-byte (or larger) union. The union's
- * first 16 bytes are all any of these read or write, on every ABI. */
+ 
+
 #define IFREQ_IO_SIZE 32u
 
 static bool abi_i386(void)
@@ -172,18 +172,18 @@ static bool abi_i386(void)
     return process_get_current_abi_mode() == PROCESS_ABI_LINUX_I386;
 }
 
-/* sockaddr_in in network byte order. */
+ 
 static void put_sockaddr_in(uint8_t *u, uint32_t addr)
 {
     memset(u, 0, 16);
-    u[0] = 2; /* AF_INET, little-endian sa_family */
+    u[0] = 2;  
     put_be32(u + 4, addr);
 }
 
 static int64_t netif_ifconf(const linux_netif_t *ifs, uint32_t n, uint64_t arg)
 {
-    /* struct ifconf { int ifc_len; char *ifc_buf; }: the pointer is at 4 on
-     * i386 and at 8 on the 64-bit ABIs; struct ifreq is 32 / 40 bytes. */
+     
+
     const bool i386 = abi_i386();
     const uint32_t stride = i386 ? 32u : 40u;
     uint8_t conf[16];
@@ -204,7 +204,7 @@ static int64_t netif_ifconf(const linux_netif_t *ifs, uint32_t n, uint64_t arg)
     int32_t used = 0;
     for (uint32_t i = 0; i < n; ++i) {
         if (ifs[i].ipv4 == 0u) {
-            continue; /* SIOCGIFCONF lists IPv4 addresses */
+            continue;  
         }
         if (buf != 0u) {
             if (room < 0 || (uint32_t)(room - used) < stride) {
@@ -273,7 +273,7 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
         int32_t v32;
         switch (request) {
         case SIOCGIFFLAGS: {
-            const uint16_t f = (uint16_t)e->flags; /* ifr_flags is a short */
+            const uint16_t f = (uint16_t)e->flags;  
             memcpy(u, &f, sizeof(f));
             break;
         }
@@ -295,7 +295,7 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
             memcpy(u + 2, e->mac, sizeof(e->mac));
             break;
         }
-        default: /* SIOCGIFADDR, SIOCGIFNETMASK, SIOCGIFBRDADDR */
+        default:  
             if (e->ipv4 == 0u) {
                 *result = LX_EADDRNOTAVAIL;
                 return true;
@@ -310,9 +310,9 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
     return true;
 }
 
-/* ---------------------------------------------------------------------- */
-/* NETLINK_ROUTE                                                            */
-/* ---------------------------------------------------------------------- */
+ 
+ 
+ 
 
 #define NLMSG_HDRLEN  16u
 #define NLMSG_ERROR   2u
@@ -370,7 +370,7 @@ static uint8_t *nl_reserve(nlbuf_t *b, uint32_t n)
     return p;
 }
 
-/* Start a message; returns its offset (for nl_end), or UINT32_MAX. */
+ 
 static uint32_t nl_begin(nlbuf_t *b, uint16_t type, uint16_t flags,
                          uint32_t seq, uint32_t portid)
 {
@@ -430,7 +430,7 @@ static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t flags,
                     uint32_t seq, uint32_t portid)
 {
     const uint32_t at = nl_begin(b, RTM_NEWLINK, flags, seq, portid);
-    uint8_t *ifi = nl_reserve(b, 16); /* struct ifinfomsg */
+    uint8_t *ifi = nl_reserve(b, 16);  
     if (ifi != NULL) {
         const uint16_t type = e->arphrd;
         const int32_t index = (int32_t)e->index;
@@ -447,8 +447,8 @@ static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t flags,
     static const uint8_t bcast_ether[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     static const uint8_t bcast_none[6] = { 0 };
     nl_attr(b, IFLA_BROADCAST, e->arphrd == ARPHRD_ETHER ? bcast_ether : bcast_none, 6);
-    /* struct rtnl_link_stats: no counters are kept, but glibc's getifaddrs()
-     * points ifa_data at it and readers assume it is there. */
+     
+
     static const uint32_t stats[24] = { 0 };
     nl_attr(b, IFLA_STATS, stats, sizeof(stats));
     nl_end(b, at);
@@ -457,9 +457,9 @@ static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t flags,
 static void nl_addr(nlbuf_t *b, const linux_netif_t *e, uint32_t seq, uint32_t portid)
 {
     const uint32_t at = nl_begin(b, RTM_NEWADDR, NLM_F_MULTI, seq, portid);
-    uint8_t *ifa = nl_reserve(b, 8); /* struct ifaddrmsg */
+    uint8_t *ifa = nl_reserve(b, 8);  
     if (ifa != NULL) {
-        ifa[0] = 2; /* AF_INET */
+        ifa[0] = 2;  
         ifa[1] = prefix_len(e->mask);
         ifa[2] = (uint8_t)IFA_F_PERMANENT;
         ifa[3] = e->scope;
@@ -486,7 +486,7 @@ static void nl_done(nlbuf_t *b, uint32_t seq, uint32_t portid)
     nl_end(b, at);
 }
 
-/* NLMSG_ERROR: `error` (0 is an acknowledgement) and the request's header. */
+ 
 static void nl_error(nlbuf_t *b, int32_t error, const uint8_t *req_hdr,
                      uint32_t seq, uint32_t portid)
 {
@@ -507,7 +507,7 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
     memcpy(&flags, m + 6, 2);
     memcpy(&seq, m + 8, 4);
     if (type < RTM_NEWLINK) {
-        return; /* NLMSG_NOOP and friends */
+        return;  
     }
     linux_netif_t ifs[LINUX_NETIF_MAX];
     const uint32_t n = linux_netif_list(ifs, LINUX_NETIF_MAX);
@@ -539,8 +539,8 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
         return;
     }
     if (type == RTM_GETADDR && dump) {
-        /* IPv4 only: the stack has no IPv6. */
-        if (family == 0u /* AF_UNSPEC */ || family == 2u /* AF_INET */) {
+         
+        if (family == 0u   || family == 2u  ) {
             for (uint32_t i = 0; i < n; ++i) {
                 if (ifs[i].ipv4 != 0u) {
                     nl_addr(b, &ifs[i], seq, portid);
@@ -551,8 +551,8 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
         return;
     }
     if ((type & 3u) == 2u && dump) {
-        /* Any other rtnetlink GET dump (routes, neighbours, rules,
-         * qdiscs, ...): nothing to report. */
+         
+
         nl_done(b, seq, portid);
         return;
     }
@@ -573,8 +573,8 @@ static int64_t netlink_route_request(int32_t fd, uint32_t portid,
         free(reply.buf);
         return LX_ENOMEM;
     }
-    /* `data` is the caller's buffer (user memory for send/sendto/write, a
-     * kernel copy for sendmsg), read the way the AF_UNIX queues read it. */
+     
+
     memcpy(req, data, take);
     uint32_t off = 0;
     while (off + NLMSG_HDRLEN <= take) {
@@ -601,10 +601,10 @@ static int64_t netlink_route_request(int32_t fd, uint32_t portid,
 int64_t linux_netlink_socket(uint64_t type, uint64_t protocol)
 {
     const uint64_t base = type & 0xFu;
-    if (base != 3u /* SOCK_RAW */ && base != 2u /* SOCK_DGRAM */) {
+    if (base != 3u   && base != 2u  ) {
         return LX_ESOCKTNOSUPPORT;
     }
-    if (protocol != 0u /* NETLINK_ROUTE */) {
+    if (protocol != 0u  ) {
         return LX_EPROTONOSUPPORT;
     }
     const int32_t pid = process_get_current_pid();
@@ -613,7 +613,7 @@ int64_t linux_netlink_socket(uint64_t type, uint64_t protocol)
     if (fd < 0) {
         return fd == -23 ? fd : LX_ENOMEM;
     }
-    if ((type & 0x800u) != 0u) { /* SOCK_NONBLOCK */
+    if ((type & 0x800u) != 0u) {  
         (void)unix_socket_set_nonblock((int32_t)fd, 1);
     }
     return fd;

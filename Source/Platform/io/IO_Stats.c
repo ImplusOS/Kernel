@@ -1,4 +1,4 @@
-/* Per-disk I/O accounting. See IO_Stats.h. */
+ 
 
 #include "IO_Stats.h"
 
@@ -9,16 +9,16 @@
 #include <stddef.h>
 #include <string.h>
 
-/* IO_Main.c tracks at most 16 disks; a few more slots cover a unit that
- * shows up through a transport the scan has not listed (a raw read of a
- * USB stick inserted after the first scan). */
+ 
+
+
 #define IO_STATS_MAX_DISKS 24u
 
 typedef struct {
-    const void *device;     /* NULL: free slot */
+    const void *device;      
     uint32_t    unit;
     uint32_t    in_flight;
-    uint64_t    busy_since; /* valid while in_flight > 0 */
+    uint64_t    busy_since;  
     uint64_t    busy_ns;
     uint64_t    read_ops, write_ops;
     uint64_t    read_bytes, write_bytes;
@@ -27,12 +27,12 @@ typedef struct {
 } io_disk_counters_t;
 
 static io_disk_counters_t g_disks[IO_STATS_MAX_DISKS];
-/* Every disk together: its busy time is the time *any* disk was busy. */
+ 
 static io_disk_counters_t g_total;
 static spinlock_t         g_io_stats_lock;
 
-/* Caller holds g_io_stats_lock. `create`: take a free slot when the disk
- * has none yet. */
+ 
+
 static io_disk_counters_t *slot_for(const void *device, uint32_t unit, bool create)
 {
     io_disk_counters_t *free_slot = NULL;
@@ -118,7 +118,7 @@ void io_stats_end(const void *device, uint32_t unit, io_stats_token_t token,
     }
 }
 
-/* Caller holds g_io_stats_lock. */
+ 
 static void copy_out(const io_disk_counters_t *d, uint64_t now,
                      system_disk_stats_t *out_stats)
 {
@@ -132,8 +132,8 @@ static void copy_out(const io_disk_counters_t *d, uint64_t now,
         out_stats->errors = d->errors;
         out_stats->in_flight = d->in_flight;
         out_stats->busy_ns = d->busy_ns;
-        /* A long request still on the device counts up to now, so a disk
-         * stuck on one slow read reads as busy, not idle. */
+         
+
         if (d->in_flight > 0u && now >= d->busy_since) {
             out_stats->busy_ns += now - d->busy_since;
         }

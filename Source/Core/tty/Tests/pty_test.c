@@ -1,16 +1,16 @@
-/*
- * pty_test.c -- host harness for the pseudo-terminal line discipline.
- *
- * Builds the real Kernel/Source/Core/tty/Pty.c against the stubs in stub/
- * (see run.sh) and drives it directly: there is no QEMU boot in this loop, so
- * every discipline rule -- canonical assembly, erase, ^C, ^D, ONLCR, the
- * hangup that tells a terminal emulator its child died -- is checked here
- * rather than one boot at a time.
- *
- * What it deliberately does NOT cover: anything that needs a real address
- * space (copy_to_user is a memcpy here) or real scheduling (the blocking
- * paths are only exercised through their non-blocking form).
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
 
 #include <stdio.h>
 #include <stdint.h>
@@ -19,7 +19,7 @@
 
 #include "Pty.h"
 
-/* ---- stubbed kernel ------------------------------------------------------ */
+ 
 
 static int32_t g_current_pid = 10;
 static int32_t g_parent_of[64];
@@ -52,9 +52,9 @@ int process_is_alive(int32_t pid) { (void)pid; return 1; }
 int process_sleep_current_ms(uint64_t ms)
 {
     (void)ms;
-    /* Nothing in this harness may block: a test that reaches here has asked a
-     * blocking read a question the harness cannot answer. Fail loudly instead
-     * of hanging the run. */
+     
+
+
     if (++g_sleep_calls > 4) {
         fprintf(stderr, "FATAL: pty blocked in a single-threaded harness\n");
         exit(2);
@@ -65,12 +65,12 @@ int process_sleep_current_ms(uint64_t ms)
 int32_t syscall_file_open(const char *path, uint64_t flags)
 {
     (void)flags;
-    /* TIOCGPTPEER: the harness has no fd table, so just prove the path the
-     * master builds is the one the slave lives at. */
+     
+
     return (strncmp(path, "/dev/pts/", 9) == 0) ? 42 : -2;
 }
 
-/* ---- termios/ioctl mirrors (Linux asm-generic layout) -------------------- */
+ 
 
 typedef struct {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
@@ -94,7 +94,7 @@ typedef struct { uint16_t row, col, xpixel, ypixel; } winsize_t;
 #define ICANON 0x0002u
 #define ECHO   0x0008u
 
-/* ---- tiny test scaffolding ----------------------------------------------- */
+ 
 
 static int g_failures;
 static const char *g_case;
@@ -129,7 +129,7 @@ static void check_bytes(const uint8_t *got, int got_len,
     }
 }
 
-/* Open a pair the way glibc's openpty() does. */
+ 
 static int32_t open_pair(void)
 {
     int32_t index = pty_allocate();
@@ -151,14 +151,14 @@ static int64_t slave_write(int32_t index, const char *s)
 }
 static int64_t slave_read(int32_t index, uint8_t *buf, uint64_t len)
 {
-    return pty_read(index, 0, buf, len, 1u); /* non-blocking */
+    return pty_read(index, 0, buf, len, 1u);  
 }
 static int64_t master_read(int32_t index, uint8_t *buf, uint64_t len)
 {
     return pty_read(index, 1, buf, len, 1u);
 }
 
-/* ---- cases --------------------------------------------------------------- */
+ 
 
 static void case_canonical_line(void)
 {
@@ -166,8 +166,8 @@ static void case_canonical_line(void)
     int32_t p = open_pair();
     uint8_t buf[64];
 
-    /* A half-typed line is not readable: canonical mode hands over whole
-     * lines only. */
+     
+
     check(master_write(p, "ls -l") == 5, "master write partial");
     check(slave_read(p, buf, sizeof(buf)) == -11, "partial line is EAGAIN");
 
@@ -175,8 +175,8 @@ static void case_canonical_line(void)
     int64_t n = slave_read(p, buf, sizeof(buf));
     check_bytes(buf, (int)(n < 0 ? 0 : n), "ls -l\n", "slave sees the line");
 
-    /* ...and the echo came back out of the master, newline expanded by ONLCR
-     * because the echo goes through the output post-processor. */
+     
+
     n = master_read(p, buf, sizeof(buf));
     check_bytes(buf, (int)(n < 0 ? 0 : n), "ls -l\r\n", "echo reaches master");
 
@@ -218,7 +218,7 @@ static void case_interrupt(void)
     check(g_last_signal == 2, "signal is SIGINT");
     check(g_last_signal_pid == 77, "signal went to the foreground group");
 
-    /* ^C discards the partial line, so nothing is left to read. */
+     
     check(slave_read(p, buf, sizeof(buf)) == -11, "input flushed by ^C");
 
     int64_t n = master_read(p, buf, sizeof(buf));
@@ -234,12 +234,12 @@ static void case_eof(void)
     int32_t p = open_pair();
     uint8_t buf[64];
 
-    /* ^D on a non-empty line hands over what was typed, without a newline. */
+     
     check(master_write(p, "xy\x04") == 3, "type xy^D");
     int64_t n = slave_read(p, buf, sizeof(buf));
     check_bytes(buf, (int)(n < 0 ? 0 : n), "xy", "^D flushes the partial line");
 
-    /* ...and on an empty line it is end of file. */
+     
     check(master_write(p, "\x04") == 1, "type ^D alone");
     check(slave_read(p, buf, sizeof(buf)) == 0, "bare ^D reads as EOF");
 
@@ -275,8 +275,8 @@ static void case_raw_mode(void)
     t.c_lflag &= ~(ICANON | ECHO);
     check(pty_ioctl(p, 0, TCSETS, (uint64_t)(uintptr_t)&t) == 0, "tcsetattr raw");
 
-    /* Raw mode hands every byte over immediately -- this is what a full-screen
-     * program (vi, less) switches to. */
+     
+
     check(master_write(p, "k") == 1, "type one key");
     int64_t n = slave_read(p, buf, sizeof(buf));
     check_bytes(buf, (int)(n < 0 ? 0 : n), "k", "raw byte is readable at once");
@@ -317,8 +317,8 @@ static void case_ptmx_protocol(void)
     int32_t index = pty_allocate();
     check(index >= 0, "allocate");
 
-    /* A fresh pair is locked, exactly like Linux: the slave cannot be opened
-     * until unlockpt(). */
+     
+
     check(pty_slave_is_openable(index) == 0, "slave starts locked");
     check(pty_slave_acquire(index) < 0, "locked slave refuses to open");
 
@@ -333,7 +333,7 @@ static void case_ptmx_protocol(void)
     check(pty_slave_is_openable(index) == 1, "unlocked");
     check(pty_ioctl(index, 1, TIOCGPTPEER, 2u) == 42, "TIOCGPTPEER opens /dev/pts/N");
 
-    /* The slave end must refuse the master-only requests. */
+     
     check(pty_slave_acquire(index) == 0, "slave open");
     check(pty_ioctl(index, 0, TIOCGPTN, (uint64_t)(uintptr_t)&number) == -25,
           "TIOCGPTN on the slave is ENOTTY");
@@ -347,8 +347,8 @@ static void case_hangup(void)
     g_case = "hangup";
     uint8_t buf[64];
 
-    /* Child exits -> last slave fd closes -> the master's read reports EIO.
-     * That is the event a terminal emulator closes its window on. */
+     
+
     int32_t p = open_pair();
     check(master_read(p, buf, sizeof(buf)) == -11, "no output yet: EAGAIN");
     check(slave_write(p, "bye\n") == 4, "final output");
@@ -358,7 +358,7 @@ static void case_hangup(void)
     check(master_read(p, buf, sizeof(buf)) == -5, "drained + no slave = EIO");
     pty_master_release(p);
 
-    /* The other direction: the emulator dies, the shell's read sees EOF. */
+     
     p = open_pair();
     g_signal_count = 0;
     int32_t pgrp = 99;
@@ -399,18 +399,18 @@ static void case_ctty_inheritance(void)
     g_case = "controlling terminal";
     int32_t p = open_pair();
 
-    g_current_pid = 20;                 /* the shell */
+    g_current_pid = 20;                  
     g_parent_of[20] = 10;
     check(pty_ctty_index_for_current() == -1, "no controlling terminal yet");
     check(pty_ioctl(p, 0, TIOCSCTTY, 0u) == 0, "TIOCSCTTY");
     check(pty_ctty_index_for_current() == p, "the shell has one now");
 
-    /* A command the shell forks resolves /dev/tty through its parent. */
+     
     g_current_pid = 21;
     g_parent_of[21] = 20;
     check(pty_ctty_index_for_current() == p, "child inherits it");
 
-    /* ...and it goes away with the process that owned it. */
+     
     pty_forget_process(20);
     check(pty_ctty_index_for_current() == -1, "cleared when the shell exits");
 

@@ -38,10 +38,10 @@ typedef struct __attribute__((packed)) {
     uint64_t gdtr_base;
     uint16_t idtr_limit;
     uint64_t idtr_base;
-    /* Offset 44. The trampoline (SMP_Trampoline.asm) only touches bytes
-     * 0..43; the AP raises this from ap_entry_c once it is running on its
-     * own stack, i.e. once it has finished consuming everything above.
-     * The BSP waits on it before reusing this page for the next AP. */
+     
+
+
+
     volatile uint32_t ap_started;
 } smp_shared_t;
 
@@ -56,58 +56,58 @@ static uint8_t  g_cpu_apic_ids[ACPI_MAX_CPUS];
 static uint32_t g_cpu_apic_count = 0;
 static int32_t  g_current_pid_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 
-/*
- * TLB shootdown: one request slot per CPU, plus an acknowledgement matrix.
- *
- * The previous version had a single shared slot and never waited for anyone to
- * act on it. Both halves of that were wrong. Not waiting means the initiator
- * carries on -- freeing the page, narrowing its permissions, handing the
- * address range back to the allocator -- while other CPUs still hold the old
- * translation and keep writing through it. Sharing one unlocked slot means two
- * CPUs shooting down at the same time overwrite each other's request, so one
- * of the two flushes never happens at all. With a few dozen Chromium threads
- * calling mmap/mprotect/munmap across four CPUs, both happen constantly, and
- * the result is memory that changes under the process: the browser died within
- * a minute under -smp >1 and ran indefinitely under -smp 1.
- *
- * Each CPU now owns g_tlb_slot[cpu] and bumps its `seq` to publish a request.
- * A responder services every slot it has not caught up with and records the
- * sequence it serviced in g_tlb_seen[responder][requester]. The initiator waits
- * until every online CPU has recorded its sequence -- and services other CPUs'
- * slots while it waits, so two CPUs shooting down simultaneously unblock each
- * other instead of deadlocking. A slot stays stable while its request is
- * outstanding because its owner is blocked in that wait.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 typedef struct {
-    volatile uint64_t cr3;     /* 0 = concerns every address space */
+    volatile uint64_t cr3;      
     volatile uint64_t vaddr;
-    volatile uint64_t pages;   /* 0 = flush everything */
+    volatile uint64_t pages;    
     volatile uint32_t seq;
 } tlb_request_t;
 
-/* The address space each CPU currently has loaded, published by
- * smp_note_cr3(). Without PCID a CR3 load flushes the whole TLB, so a CPU that
- * is not running an address space cannot hold a stale translation for it --
- * which is what lets a shootdown skip it instead of waiting. */
+ 
+
+
+
 static volatile uint64_t g_cpu_cr3[OS_CONFIG_SMP_MAX_CPUS];
 
 static tlb_request_t g_tlb_slot[OS_CONFIG_SMP_MAX_CPUS];
 static volatile uint32_t
     g_tlb_seen[OS_CONFIG_SMP_MAX_CPUS][OS_CONFIG_SMP_MAX_CPUS];
 
-/* Bounded so a CPU that is wedged (or was never really brought up) degrades to
- * the old best-effort behaviour instead of hanging the machine. Sized to be
- * far longer than any legitimate IPI turnaround. */
+ 
+
+
 #define TLB_ACK_SPIN_LIMIT 20000000u
 
-/* Non-zero while at least one shootdown is waiting for acknowledgements. Lets
- * smp_tlb_poll() -- called from every contended spinlock -- cost a single
- * relaxed load in the common case instead of an APIC read. */
+ 
+
+
 static volatile uint32_t g_tlb_inflight;
 
-/* Bring-up instrumentation for the shootdown cost. Enabled with
- * -DTLB_STATS=1; the counters are relaxed atomics and the dump is rate
- * limited, so it costs nothing measurable. */
+ 
+
+
 
 extern uint8_t smp_trampoline_start[];
 extern uint8_t smp_trampoline_end[];
@@ -125,18 +125,18 @@ static inline void io_wait(void)
     hal_io_delay();
 }
 
-/* The current CPU's index without a VM exit.
- *
- * smp_get_current_cpu_id() runs several times per syscall -- the scheduler,
- * syscall_set_user_rsp(), the TSS rsp0 update, process_get_current_pid(),
- * and every spinlock that polls for TLB shootdowns -- and reading the local
- * APIC ID is an MMIO access, which is a VM exit under KVM. Profiling Chromium
- * starting up found most busy vCPU samples either inside lapic_get_id() or
- * spinning behind a lock whose holder was.
- *
- * RDTSCP hands back MSR_TSC_AUX in ECX and runs natively under KVM, so each
- * CPU stores (index + 1) there as it comes up. Zero, the reset value, means
- * "not stored yet" and the lookup falls back to the APIC ID. */
+ 
+
+
+
+
+
+
+
+
+
+
+
 #define MSR_TSC_AUX 0xC0000103U
 static bool g_cpu_id_rdtscp;
 
@@ -149,15 +149,15 @@ static bool cpu_has_rdtscp(void)
     return (edx & (1u << 27)) != 0u;
 }
 
-/* Set once every CPU has bound its per-CPU area (GS base) to its index:
- * from then on smp_get_current_cpu_id() is one %gs-relative load. */
+ 
+
 static volatile bool g_cpu_id_gs;
 
 static void smp_publish_cpu_index(uint32_t cpu_idx)
 {
-    /* First thing a CPU does once it knows its index: point GS at its
-     * per-CPU area (which records the index). Nothing on this CPU has asked
-     * for its id yet, so the fast path below is valid for all of it. */
+     
+
+
     syscall_percpu_bind(cpu_idx);
     if (!cpu_has_rdtscp()) return;
     hal_cpu_write_msr(MSR_TSC_AUX, (uint64_t)cpu_idx + 1u);
@@ -219,9 +219,9 @@ void ap_entry_c(void)
 
     smp_publish_cpu_index(cpu_idx);
 
-    /* We are past the real-mode trampoline and running on the kernel stack
-     * it handed us, so SMP_SHARED_PHYS has been fully consumed and the BSP
-     * may now overwrite it for the next AP. */
+     
+
+
     {
         volatile smp_shared_t *sh =
             (volatile smp_shared_t *)(uintptr_t)SMP_SHARED_PHYS;
@@ -234,18 +234,18 @@ void ap_entry_c(void)
     init_idt_per_cpu();
     syscall_init_per_cpu();
 
-    /* Per-CPU MSR setup: EFER (NX), PAT, LAPIC */
+     
     {
         const uint32_t msr = 0xC0000080U;
         uint64_t efer = hal_cpu_read_msr(msr);
         hal_cpu_write_msr(msr, efer | (1ULL << 11));
     }
 
-    /* The PAT MSR is per-CPU while the kernel page tables are shared: an AP
-     * without this would resolve the WC framebuffer PTEs (PWT=1,PCD=0,
-     * PAT=1 -> PAT entry 5) through its own power-on WT entry and blit at
-     * write-through speed. The BSP ran paging_setup_pat() in init_paging();
-     * mirror it here before this CPU can touch the MMIO window. */
+     
+
+
+
+
     paging_setup_pat();
 
     __atomic_fetch_add(&g_cpu_online, 1u, __ATOMIC_SEQ_CST);
@@ -369,14 +369,14 @@ void smp_init(void)
             __atomic_load_n(&g_cpu_online, __ATOMIC_ACQUIRE) + 1u;
         smp_send_init_sipi_sipi(aid, trampoline_vector);
 
-        /* Do not touch the shared hand-off page again until this AP has
-         * left the trampoline and copied it out (it sets ap_started from
-         * ap_entry_c). Otherwise a slow AP would pick up the *next* AP's
-         * stack pointer here and two CPUs would run on one stack. The
-         * cap (matching the online-wait below) only trips for a CPU that
-         * never starts at all -- in which case there is no straggler left
-         * to corrupt anyway. ap_started is raised before the AP bumps
-         * g_cpu_online, so this never waits longer than the online wait. */
+         
+
+
+
+
+
+
+
         uint32_t consume_timeout = 200;
         while (consume_timeout-- > 0) {
             if (__atomic_load_n(&sh->ap_started, __ATOMIC_ACQUIRE) != 0u) break;
@@ -408,12 +408,12 @@ uint32_t smp_get_possible_cpu_count(void)
 
 uint32_t smp_get_current_cpu_id(void)
 {
-    /* The kernel asks this several times per syscall (scheduler, spinlock
-     * TLB polling, current-pid lookups). RDTSCP is native under a plain KVM
-     * guest, but under nested virtualisation (QEMU/KVM inside the WSL2 VM)
-     * it can exit, and profiling put this function at ~6% of all CPU time.
-     * A %gs load cannot exit. In kernel mode GS always holds the per-CPU
-     * area (every entry path swapgs'es first). */
+     
+
+
+
+
+
     if (g_cpu_id_gs) {
         uint64_t v;
         __asm__ volatile("mov %%gs:40, %0" : "=r"(v));
@@ -448,14 +448,14 @@ void smp_set_current_pid(int32_t pid)
     g_current_pid_per_cpu[cpu] = pid;
 }
 
-/* Act on every other CPU's outstanding request that this CPU has not yet
- * caught up with. Safe to call from the shootdown IPI handler and from inside
- * the initiator's own wait loop.
- *
- * The acknowledgement is unconditional: a CPU that is not running the address
- * space the request names has nothing to invalidate (its last CR3 load already
- * flushed everything), but it still has to say so, or the sender waits for it.
- */
+ 
+
+
+
+
+
+
+
 static void tlb_service_peers(uint32_t me)
 {
     uint32_t count = __atomic_load_n(&g_cpu_online, __ATOMIC_ACQUIRE);
@@ -487,16 +487,16 @@ static void tlb_service_peers(uint32_t me)
     }
 }
 
-/* Does CPU `c` still have to answer request `seq` from CPU `me`? */
+ 
 static int tlb_ack_outstanding(uint32_t c, uint32_t me, uint32_t seq,
                                uint64_t want)
 {
     if (__atomic_load_n(&g_tlb_seen[c][me], __ATOMIC_ACQUIRE) == seq) {
-        return 0;   /* answered */
+        return 0;    
     }
     if (want != 0u &&
         __atomic_load_n(&g_cpu_cr3[c], __ATOMIC_ACQUIRE) != want) {
-        return 0;   /* not running this address space: nothing stale to hold */
+        return 0;    
     }
     return 1;
 }
@@ -518,7 +518,7 @@ void smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages)
         me = 0;
     }
 
-    /* This CPU's own flush happens either way. */
+     
     if (pages == 0u) {
         paging_switch_cr3(paging_get_active_cr3());
     } else {
@@ -534,8 +534,8 @@ void smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages)
         online = (uint32_t)OS_CONFIG_SMP_MAX_CPUS;
     }
 
-    /* Nobody else is running this address space: nobody else can hold a
-     * translation for it. This is the common case and costs no IPI at all. */
+     
+
     if (cr3 != 0u) {
         int peers = 0;
         for (uint32_t c = 0; c < online; ++c) {
@@ -572,7 +572,7 @@ void smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages)
             __atomic_fetch_sub(&g_tlb_inflight, 1u, __ATOMIC_RELAXED);
             return;
         }
-        /* Another CPU may be waiting on us at the same time. */
+         
         tlb_service_peers(me);
         __asm__ volatile("pause" ::: "memory");
     }
@@ -618,8 +618,8 @@ void smp_tlb_shootdown_handler(void)
     lapic_eoi();
 }
 
-/* Wakes CPU `cpu` out of hlt (and, if it is running user code, has it check
- * whether to switch): see isr_resched in IDT.asm. */
+ 
+
 void smp_send_vector_ipi(uint32_t cpu, uint8_t vector)
 {
     if (cpu >= g_cpu_apic_count || cpu >= (uint32_t)OS_CONFIG_SMP_MAX_CPUS) {

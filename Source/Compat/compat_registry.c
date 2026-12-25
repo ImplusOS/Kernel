@@ -18,7 +18,7 @@ bool compat_registry_register(const compat_layer_t *layer)
     }
     for (uint32_t i = 0; i < g_layer_count; i++) {
         if (g_layers[i]->abi == layer->abi) {
-            g_layers[i] = layer; /* re-registration replaces, doesn't duplicate */
+            g_layers[i] = layer;  
             return true;
         }
     }

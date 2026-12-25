@@ -66,9 +66,9 @@ static void ehci_bios_handoff(uint8_t bus, uint8_t dev, uint8_t func) {
 void ehci_init(void) {
     pci_device_t ehci_dev;
 
-    /* Kernel PCI list, not a configuration-space sweep -- the sweep cost
-     * 1.75 s per boot on a machine with no EHCI (see driver_pci_find_class
-     * in DriverBinary.h). */
+     
+
+
     if (!driver_pci_find_class(g_api, 0x0Cu, 0x03u, 0x20u,
                                &ehci_dev.bus, &ehci_dev.device,
                                &ehci_dev.func)) {

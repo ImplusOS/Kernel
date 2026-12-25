@@ -12,16 +12,16 @@
 extern uint64_t get_total_memory_pages(void);
 extern uint64_t get_used_memory(void);
 extern uint64_t get_free_memory(void);
-/* Physical free pages, from the PMM bitmap -- the only number here that is
- * comparable with total_pages. See sysinfo_get_memory_info(). */
+ 
+
 extern uint64_t memory_free_pages(void);
 
-/* PCI functions come from the bus layer's enumerated list (PCI_Client.c,
- * filled by the PCI driver module's scan) rather than from a sweep of
- * configuration space of our own. Only identities are reported -- vendor and
- * device IDs, class -- and the name fields are left empty: naming hardware is
- * a lookup table, which userland keeps (Userland/API/Source/PciNames.h,
- * applied by the os_get_device_info()/os_get_graphics_info() wrappers). */
+ 
+
+
+
+
+
 
 static system_device_type_t sysinfo_classify_pci_device(uint8_t class_code, uint8_t subclass)
 {
@@ -140,11 +140,11 @@ os_status_t sysinfo_get_memory_info(system_memory_info_t *out_info)
     }
     
     out_info->page_size = 4096;
-    /* Physical, from the PMM bitmap. The previous values came from the
-     * kernel heap's own bookkeeping (get_used_memory()/get_free_memory()),
-     * which counts bytes in the malloc arena -- a different quantity that
-     * cannot be compared with total_bytes, and that over-counted on top of
-     * that until realloc's shrink path was fixed. */
+     
+
+
+
+
     out_info->total_bytes = get_total_memory_pages() * 4096;
     out_info->free_bytes  = memory_free_pages() * 4096;
     out_info->used_bytes  = out_info->total_bytes - out_info->free_bytes;
@@ -282,10 +282,10 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
     out_info->display_height = driver_manager_display_height();
     out_info->bits_per_pixel = 32;
 
-    /* Render acceleration is a separate role from scanout: the active display
-     * driver may be a plain framebuffer while a VirtIO GPU still serves Mesa
-     * through /dev/dri/renderD128. Report what that render node actually
-     * offers so userland does not have to hardcode a software rasteriser. */
+     
+
+
+
     out_info->acceleration_flags = 0u;
     out_info->render_capset_id = 0u;
     out_info->render_capset_version = 0u;
@@ -297,8 +297,8 @@ os_status_t sysinfo_get_graphics_info(system_graphics_info_t *out_info)
             gpu->gpu_has_context_init()) {
             out_info->acceleration_flags |= SYSTEM_GRAPHICS_ACCEL_CONTEXT_INIT;
         }
-        /* The protocol and capset are the driver's to name; the kernel only
-         * passes them on (driver_gpu_render_info_t). */
+         
+
         driver_gpu_render_info_t render;
         memset(&render, 0, sizeof(render));
         if (gpu->gpu_get_render_info != NULL &&

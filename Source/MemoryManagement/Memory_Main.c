@@ -13,13 +13,13 @@
 
 static uint8_t  *g_page_bitmap     = NULL;
 static uint64_t  g_max_pages       = 0;
-/* Sum of the E820 regions the PMM frees -- see init_physical_memory(). */
+ 
 static uint64_t  g_usable_pages    = 0;
 static uint32_t  g_alloc_page_recursion_depth[OS_CONFIG_SMP_MAX_CPUS] = {0};
 int paging_swap_reclaim_one_page(void);
 
-/* COW physical-page refcounts (see Memory_Main.h). NULL until
- * memory_init_page_refcounts() runs; one byte per physical frame. */
+ 
+
 static uint8_t  *g_page_refcount   = NULL;
 static uint64_t  g_page_refcount_pages = 0;
 static spinlock_t g_page_refcount_lock;
@@ -31,9 +31,9 @@ extern char _kernel_end[];
 #define PAGE_BITMAP_CAPACITY_PAGES ((uint64_t)PAGE_BITMAP_STATIC_SIZE * 8ULL)
 static uint8_t g_page_bitmap_static[PAGE_BITMAP_STATIC_SIZE] __attribute__((aligned(8)));
 
-/* Instrumentation: report a frame that goes back on the free list twice.
- * Off by default (one bitmap read per free); enable with
- * EXTRA_KERNEL_CFLAGS=-DPMM_DOUBLE_FREE_CHECK=1 while hunting corruption. */
+ 
+
+
 #ifndef PMM_DOUBLE_FREE_CHECK
 #define PMM_DOUBLE_FREE_CHECK 0
 #endif
@@ -48,7 +48,7 @@ enum {
 
 #define HEAP_MAGIC      0x1BADB002
 #define HEAP_MAGIC_FREE 0x2BADB002
-#define HEAP_MAGIC_FENCE 0x3BADB002     /* start of a region; never allocated */
+#define HEAP_MAGIC_FENCE 0x3BADB002      
 
 typedef struct __attribute__((aligned(16))) memory_block {
     uint32_t magic;
@@ -68,22 +68,22 @@ static memory_block_t *heap_search_hint = NULL;
 static uint32_t        heap_initialized = 0;
 static uint64_t        used_memory      = 0;
 
-/* The kernel heap: one region taken at boot and more added while it runs, so
- * that memory the kernel does not need stays with the programs. It holds the
- * kernel's own structures, small tmpfs files, the AF_UNIX and UDP receive
- * queues and the like -- under 20 MiB on an idle desktop, 100 MiB with Steam
- * running -- but a busy browser once ran a fixed 128 MiB out ("[mem] OOM at
- * malloc" with gigabytes of RAM free). It was then an eighth of the RAM up to
- * 1 GiB from the start, nearly all of it unused; that is the limit it may
- * grow to now (heap_page_limit).
- *
- * It grows when more than half would be in use: the allocator searches its
- * blocks one after another for a free one, which is quick only while there
- * is room. Regions are not given back. */
-#define HEAP_PAGE_COUNT_MIN   4096U     /* 16 MiB */
-#define HEAP_PAGE_COUNT_MAX   262144U   /* 1 GiB */
-#define HEAP_INITIAL_PAGES    16384U    /* 64 MiB, if the limit allows */
-#define HEAP_GROW_PAGES       8192U     /* 32 MiB at a time */
+ 
+
+
+
+
+
+
+
+
+
+
+
+#define HEAP_PAGE_COUNT_MIN   4096U      
+#define HEAP_PAGE_COUNT_MAX   262144U    
+#define HEAP_INITIAL_PAGES    16384U     
+#define HEAP_GROW_PAGES       8192U      
 #define HEAP_MAX_REGIONS      64U
 
 typedef struct {
@@ -92,7 +92,7 @@ typedef struct {
 } heap_region_t;
 
 static heap_region_t     heap_regions[HEAP_MAX_REGIONS];
-/* Regions are only ever added; a reader that sees the count sees them. */
+ 
 static volatile uint32_t heap_region_count = 0;
 static volatile uint32_t heap_growing      = 0;
 static uint64_t          heap_total_bytes  = 0;
@@ -137,10 +137,10 @@ static inline void page_bitmap_set(uint64_t page_index, uint8_t used)
     }
 }
 
-/* 1 if the allocator still considers `phys` handed out, 0 if it is on the
- * free list, -1 if the address is outside the managed range. Diagnostic only:
- * a page table whose frame reads back as free has been freed while something
- * still points at it. */
+ 
+
+
+
 int pmm_page_is_allocated(uint64_t phys)
 {
     if (g_page_bitmap == NULL) {
@@ -176,7 +176,7 @@ int pmm_reserve_free_page(uint64_t phys)
     return 0;
 }
 
-/* Physical pages currently free. */
+ 
 uint64_t memory_free_pages(void)
 {
     if (g_page_bitmap == NULL || g_max_pages == 0) return 0;
@@ -185,8 +185,8 @@ uint64_t memory_free_pages(void)
     uint64_t free_pages = 0;
     uint64_t words = (g_max_pages + 63ULL) >> 6;
     for (uint64_t w = 0; w < words; ++w) {
-        /* SWAR popcount: __builtin_popcountll lowers to libgcc's
-         * __popcountdi2, which a freestanding kernel does not link. */
+         
+
         uint64_t v = ~((const uint64_t *)g_page_bitmap)[w];
         v = v - ((v >> 1) & 0x5555555555555555ULL);
         v = (v & 0x3333333333333333ULL) + ((v >> 2) & 0x3333333333333333ULL);
@@ -216,8 +216,8 @@ static memory_block_t *split_block_if_needed(memory_block_t *block, uint64_t siz
         block->size = size;
         block->next = new_block;
 
-        /* What realloc() cuts off a shrinking block may lie right before a
-         * free one. Two free neighbours are never merged later on. */
+         
+
         memory_block_t *after = new_block->next;
         if (after != NULL && after->is_free) {
             new_block->size += sizeof(memory_block_t) + after->size;
@@ -352,15 +352,15 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
 
     memset(g_page_bitmap, 0xFF, PAGE_BITMAP_STATIC_SIZE);
 
-    /* g_max_pages is the *address* limit, not the amount of RAM: it is the
-     * highest end address over every descriptor, so on QEMU's pc machine
-     * (-m 8192) it lands at 9,216 MiB because the 1,024 MiB PCI hole between
-     * the below-4G and above-4G chunks sits inside that range. Every report
-     * built on "total = g_max_pages" therefore showed 9,216 MiB of memory and
-     * counted the hole as used. g_usable_pages is the sum of the regions the
-     * PMM actually frees -- that is what "total" has to mean when it is
-     * subtracted from to get "used". g_max_pages stays as it is: page indices
-     * still have to be valid up to the top of the map. */
+     
+
+
+
+
+
+
+
+
     g_usable_pages = 0;
     if (memory_map != NULL && desc_size != 0) {
         uint8_t *map = (uint8_t *)memory_map;
@@ -440,10 +440,10 @@ void physical_memory_reserve_region(uint64_t base, uint64_t size)
     mark_pages(start_page, end_page - start_page, 1);
 }
 
-/* Append `pages` pages at `base` to the heap. The region's first block is an
- * empty one that is never free: blocks of different regions are neighbours in
- * the list but not in memory, and it keeps free() and realloc() from merging
- * across the gap. Caller holds heap_lock (or is memory_init()). */
+ 
+
+
+
 static void heap_add_region(void *base, uint32_t pages)
 {
     const uint64_t bytes = (uint64_t)pages * PAGE_SIZE;
@@ -461,8 +461,8 @@ static void heap_add_region(void *base, uint32_t pages)
     block->is_sensitive = 0;
     block->prev         = fence;
 
-    /* In front of the older regions: their last block need not be looked
-     * for, and the new room is found first. */
+     
+
     fence->prev = NULL;
     block->next = heap_start;
     if (heap_start != NULL) {
@@ -489,10 +489,10 @@ static int heap_owns(uintptr_t addr)
     return 0;
 }
 
-/* Another region, big enough for an allocation of `size` bytes. Called
- * without heap_lock: the page allocator has its own. With `must` the caller
- * has found no free block at all; otherwise this is only growing early and
- * gives way to another CPU doing the same. Returns 1 when the heap grew. */
+ 
+
+
+
 static int heap_grow(uint64_t size, int must)
 {
     const uint64_t need = (size + 2u * sizeof(memory_block_t) + PAGE_SIZE - 1u) / PAGE_SIZE;
@@ -544,7 +544,7 @@ void memory_init(void)
                                                           : HEAP_INITIAL_PAGES;
     void *region = alloc_contiguous_pages(pages, 1);
     while (region == NULL && pages > HEAP_PAGE_COUNT_MIN) {
-        pages /= 2u;                /* no run that long: settle for half */
+        pages /= 2u;                 
         region = alloc_contiguous_pages(pages, 1);
     }
     if (region == NULL) {
@@ -666,13 +666,13 @@ void *realloc(void *ptr, uint64_t new_size) {
     uint64_t old_size    = block->size;
     uint8_t  was_sensitive = block->is_sensitive;
     if (new_size <= old_size) {
-        /* A shrink really is a shrink: split_block_if_needed() hands the tail
-         * back to the free list, but used_memory was credited with the whole
-         * old size at malloc() time and only free() ever debits it. Without
-         * the debit below every shrinking realloc() leaves (old - new) bytes
-         * counted forever, and Chromium shrinks vectors constantly -- which is
-         * how the kernel-heap figure the GUI and PerfProbe print reached
-         * 15 GB on an 8 GB machine. */
+         
+
+
+
+
+
+
         uint64_t before = block->size;
         split_block_if_needed(block, new_size);
         if (block->size < before) {
@@ -683,16 +683,16 @@ void *realloc(void *ptr, uint64_t new_size) {
         return ptr;
     }
     if (block->next != NULL && block->next->is_free && block->size + sizeof(memory_block_t) + block->next->size >= new_size) {
-        /* Absorb the free neighbour. Unlinking it means fixing BOTH ends of
-         * the splice: leaving the following block's prev pointing at the
-         * absorbed header left a pointer into what is now payload, and the
-         * first free() that tried to coalesce backwards through it wrote a
-         * block address into user data -- or, when the stale pointer was
-         * itself read out of payload, into an arbitrary address (a kernel
-         * #PF in free()). free() below gets this right; this path did not.
-         * A grow-in-place is exactly what a repeatedly extended tmpfs file
-         * does, so building a fontconfig cache under /tmp was enough to
-         * corrupt the kernel heap. */
+         
+
+
+
+
+
+
+
+
+
         memory_block_t *absorbed = block->next;
         uint64_t added = sizeof(memory_block_t) + absorbed->size;
         block->size += added;
@@ -700,16 +700,16 @@ void *realloc(void *ptr, uint64_t new_size) {
         if (block->next != NULL) {
             block->next->prev = block;
         }
-        /* The allocator's rotating start point must not be left inside the
-         * block that just stopped existing. */
+         
+
         if (heap_search_hint == absorbed) {
             heap_search_hint = block;
         }
         used_memory += added;
         {
-            /* Same debit as the shrink path above: the absorb may leave the
-             * block larger than requested, and the tail split off here would
-             * otherwise stay counted as in use. */
+             
+
+
             uint64_t before = block->size;
             split_block_if_needed(block, new_size);
             if (block->size < before) {
@@ -733,11 +733,11 @@ void *realloc(void *ptr, uint64_t new_size) {
     return new_ptr;
 }
 
-/* Amount of RAM, for reports. Falls back to the address limit when the boot
- * path supplied no memory map (nothing was counted, so the limit is all we
- * have). Use get_physical_address_pages() instead when the question is "how
- * high can a physical address be" -- that one still has to include the PCI
- * hole. */
+ 
+
+
+
+
 uint64_t get_total_memory_pages(void)
 {
     return g_usable_pages != 0 ? g_usable_pages : g_max_pages;
@@ -861,7 +861,7 @@ void memory_init_page_refcounts(void)
         return;
     }
     spinlock_init(&g_page_refcount_lock);
-    uint64_t bytes = g_max_pages; /* one uint8 per frame */
+    uint64_t bytes = g_max_pages;  
     uint64_t need_pages = (bytes + PAGE_SIZE - 1ULL) / PAGE_SIZE;
     if (need_pages == 0 || need_pages > 0xFFFFFFFFULL) {
         return;
@@ -884,7 +884,7 @@ void pmm_page_ref_inc(uint64_t phys_addr)
     spinlock_lock(&g_page_refcount_lock);
     uint8_t v = g_page_refcount[idx];
     if (v < 2u) {
-        g_page_refcount[idx] = 2u; /* 0/1 (single owner) -> 2 (now shared) */
+        g_page_refcount[idx] = 2u;  
     } else if (v < 255u) {
         g_page_refcount[idx] = (uint8_t)(v + 1u);
     }
@@ -902,14 +902,14 @@ uint32_t pmm_page_ref_dec(uint64_t phys_addr)
     uint8_t v = g_page_refcount[idx];
     uint32_t out;
     if (v <= 1u) {
-        out = 0u;                     /* was single owner already */
+        out = 0u;                      
     } else if (v == 255u) {
-        out = 255u;                   /* saturated: never reclaim */
+        out = 255u;                    
     } else {
         v = (uint8_t)(v - 1u);
         g_page_refcount[idx] = v;
         if (v == 1u) {
-            g_page_refcount[idx] = 0u; /* back to single owner */
+            g_page_refcount[idx] = 0u;  
         }
         out = v;
     }
@@ -929,8 +929,8 @@ uint32_t pmm_page_ref_get(uint64_t phys_addr)
 void free_page(void *addr) {
     if (addr == NULL || g_page_bitmap == NULL) return;
     uint64_t page_num = (uint64_t)(uintptr_t)addr / PAGE_SIZE;
-    /* If this frame is COW-shared by more than one address space, just drop a
-     * reference and keep it allocated for the remaining owner(s). */
+     
+
     if (g_page_refcount != NULL && page_num < g_page_refcount_pages) {
         uint64_t rf = irq_save_disable();
         spinlock_lock(&g_page_refcount_lock);
@@ -938,7 +938,7 @@ void free_page(void *addr) {
         int keep = 0;
         if (v >= 2u) {
             if (v == 255u) {
-                keep = 1;                 /* saturated: leak rather than corrupt */
+                keep = 1;                  
             } else {
                 v = (uint8_t)(v - 1u);
                 g_page_refcount[page_num] = (v == 1u) ? 0u : v;
@@ -955,12 +955,12 @@ void free_page(void *addr) {
     spinlock_lock(&page_lock);
     if (page_num < g_max_pages) {
 #if PMM_DOUBLE_FREE_CHECK
-        /* A frame that is already free going back on the free list a second
-         * time is not a no-op: the next two alloc_page() calls then hand the
-         * SAME frame to two different owners and whichever loses the race
-         * gets its data overwritten -- which reads as a random heap
-         * corruption in whichever process that was.  Catch it at the source
-         * rather than three subsystems later. */
+         
+
+
+
+
+
         if (page_bitmap_get(page_num) == 0u) {
             serial_write_string("[pmm] double-free page=0x");
             serial_write_uint64(page_num);

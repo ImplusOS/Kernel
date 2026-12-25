@@ -5,8 +5,8 @@
 #include <stdbool.h>
 #include <string.h>
 
-// Uncomment to try alternative RXDCTL offset (standard e1000e)
-// #define I219V_RXDCTL_ALT_OFFSET 0x03028u
+ 
+ 
 
 #ifdef IMPLUS_DRIVER_MODULE
 #include "Drivers/Module/DriverBinary.h"

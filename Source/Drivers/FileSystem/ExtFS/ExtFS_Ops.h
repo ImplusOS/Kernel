@@ -1,11 +1,11 @@
 #pragma once
 
-/*
- * The operations ExtFS_Module.c hands the kernel (fs_module_ops_t) and the
- * host tests call directly. Paths are absolute VFS paths under
- * EXTFS_MOUNT_PREFIX: "/mnt" lists the volumes, "/mnt/<volume>/..." is a
- * node on one. Each operation takes the driver lock for its whole run.
- */
+ 
+
+
+
+
+
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -13,15 +13,15 @@
 #include "kernel/interfaces/vfs_dirent.h"
 #include "kernel/interfaces/vfs_times.h"
 
-#define EXTFS_HANDLE_MAGIC  0x45585446u   /* "EXTF" */
+#define EXTFS_HANDLE_MAGIC  0x45585446u    
 
-/* The per-open file state the VFS bridge allocates (handle_size bytes). */
+ 
 typedef struct {
     uint32_t magic;
     uint32_t ino;
-    uint32_t gen;       /* i_generation when looked up: a reused inode is not this file */
+    uint32_t gen;        
     uint8_t  vol;
-    uint8_t  opened;    /* counted by extfs_op_open(), uncounted by release */
+    uint8_t  opened;     
     uint16_t reserved;
 } extfs_handle_t;
 
@@ -59,8 +59,8 @@ int32_t  extfs_op_closedir(int32_t handle);
 bool     extfs_op_get_space(const char *path, void *handle,
                             uint64_t *total_bytes, uint64_t *free_bytes);
 void     extfs_op_sync(void);
-/* Sync and forget every volume (module unload, the host tests). */
+ 
 void     extfs_op_shutdown(void);
 
-/* The last operation's error, as a negative errno (tests, logging). */
+ 
 int      extfs_op_last_error(void);

@@ -51,13 +51,13 @@ static arm64_timer_counter_source_t g_delay_counter_source = ARM64_TIMER_COUNTER
 static uint64_t g_counter_base_count = 0;
 static uint64_t g_counter_base_ticks = 0;
 static volatile uint32_t g_irq_enabled = 0;
-/* Counter value at timer init: timer_monotonic_ns() counts from here. */
+ 
 static uint64_t g_ns_base_count = 0;
-/* Per CPU: the counter value the next tick is due at. The tick used to be
- * re-armed "one interval from now" when its interrupt was handled, so every
- * tick also took that interrupt's delivery latency -- about a millisecond
- * under HVF, which made the 4 ms tick a 5.2 ms one: the kernel's clock ran
- * a fifth slow, and every sleep and timeout ran long by as much. */
+ 
+
+
+
+
 static uint64_t g_next_due[OS_CONFIG_SMP_MAX_CPUS];
 
 static inline uint64_t read_cntfrq_el0(void)
@@ -303,10 +303,10 @@ static void timer_counter_delay_ms(uint32_t ms)
     }
 }
 
-/* Arms this CPU's tick for the next interval boundary on its schedule
- * (g_next_due). A CPU that fell more than a few intervals behind -- the
- * first tick, or a long stretch with interrupts masked -- starts a fresh
- * schedule from now instead of firing back to back to catch up. */
+ 
+
+
+
 static void timer_rearm_tick(uint32_t cpu)
 {
     const uint64_t interval = (uint64_t)g_interval_count;
@@ -339,10 +339,10 @@ static void generic_timer_irq_handler(void)
 
     const uint32_t cpu = smp_get_current_cpu_id();
     timer_rearm_tick(cpu);
-    /* Every CPU's timer lands here; only CPU0 keeps time, as on x86 (see
-     * lapic_timer_handler). The core handler still has per-CPU scheduling
-     * work to do on the others. The count comes from the counter, so a
-     * late or lost interrupt does not lose time. */
+     
+
+
+
     if (cpu == 0u) {
         g_ticks = timer_counter_ticks_since_base();
     }
@@ -352,9 +352,9 @@ static void generic_timer_irq_handler(void)
     }
 }
 
-/* A secondary CPU's own tick: the timer is a per-CPU PPI, so each CPU arms
- * its own once CPU0 has switched to interrupt-driven ticks
- * (generic_timer_enable_irq_tick), mirroring lapic_timer_ap_init(). */
+ 
+
+
 void generic_timer_ap_init(void)
 {
     while (__atomic_load_n(&g_irq_enabled, __ATOMIC_ACQUIRE) == 0u ||
@@ -406,13 +406,13 @@ static void generic_timer_init(uint32_t hz)
 
 static uint64_t generic_timer_get_ticks(void)
 {
-    /* From the counter whether or not the tick interrupt runs: counting
-     * interrupts lost every late one (see g_next_due). */
+     
+
     return timer_counter_ticks_since_base();
 }
 
-/* Nanoseconds since timer init, from the counter. timer_monotonic_ns() was
- * ticks / hz here -- 4 ms steps, and slow by whatever the tick lost. */
+ 
+
 static uint64_t generic_timer_monotonic_ns(void)
 {
     if (g_tick_counter_source == ARM64_TIMER_COUNTER_NONE || g_timer_freq == 0u) {
@@ -443,8 +443,8 @@ static void generic_timer_disable_irq(void)
     if (g_tick_bank != NULL) {
         arm64_gic_mask_irq(g_tick_bank->irq);
         g_tick_bank->write_ctl(CNT_CTL_IMASK);
-        /* Ticks keep coming from the counter (generic_timer_get_ticks), on
-         * the same base: nothing to carry over. */
+         
+
         g_irq_enabled = 0u;
     }
 }

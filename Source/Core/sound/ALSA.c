@@ -13,9 +13,9 @@
 #include "kernel/config.h"
 #include "smp/SMP_Main.h"
 
-/* ------------------------------------------------------------------------
- * ABI (include/uapi/sound/asound.h, x86_64 layouts)
- * ------------------------------------------------------------------------ */
+ 
+
+
 
 #define SND_VER(a, b, c) (((a) << 16) | ((b) << 8) | (c))
 #define ALSA_PCM_VERSION SND_VER(2u, 0u, 15u)
@@ -29,8 +29,8 @@
 #define IOC_R    2u
 #define IOC_RW   3u
 
-/* The request's size field is checked against these struct sizes; they are
- * the x86_64 ones. */
+ 
+
 #define PCM_INFO_SIZE       288u
 #define PCM_HW_PARAMS_SIZE  608u
 #define PCM_SW_PARAMS_SIZE  136u
@@ -92,7 +92,7 @@ enum {
     ST_PAUSED, ST_SUSPENDED, ST_DISCONNECTED
 };
 
-/* hw_params parameter numbering. */
+ 
 enum {
     P_ACCESS = 0, P_FORMAT = 1, P_SUBFORMAT = 2,
     P_FIRST_INTERVAL = 8,
@@ -123,7 +123,7 @@ typedef struct {
     uint32_t min, max, flags;
 } iv_t;
 
-/* struct snd_pcm_hw_params, x86_64 (naturally aligned, no padding). */
+ 
 typedef struct {
     uint32_t flags;
     uint32_t masks[3][8];
@@ -249,35 +249,35 @@ typedef struct __attribute__((packed)) {
 } card_info_t;
 _Static_assert(sizeof(card_info_t) == CTL_CARD_INFO_SIZE, "card_info layout");
 
-/* ------------------------------------------------------------------------
- * State
- * ------------------------------------------------------------------------ */
+ 
 
-/* Compile-time fallback device format, used only when the audio driver
- * reports nothing (a boot with no audio device, or a driver without get_info):
- * 48 kHz S16_LE stereo, hda.c's native format. The live values are
- * g_dev_rate / g_dev_frame_bytes / g_dev_target_bytes below, refreshed from
- * audio_manager_get_info() at device-open time. */
+
+
+ 
+
+
+
+
 #define DEV_RATE        48000u
 #define DEV_FRAME_BYTES 4u
-/* How far ahead of the hardware the converted audio is kept: enough to ride
- * out a late timer tick and to stay ahead of the controller's DMA prefetch,
- * small enough that the position reported to the application stays close to
- * what is actually heard. The prefetch is the binding limit: QEMU's HDA codec
- * pulls up to 8 KiB (~43 ms) from the ring ahead of playback, so a 40 ms
- * target let the DMA read past the last written byte on every lap -- ~10 ms
- * of sound, then ~20 ms of the ring's silence, over and over. 80 ms keeps a
- * full prefetch plus margin queued and still fits the 160 ms ring. The 80 ms
- * policy is recomputed at runtime (rate * frame_bytes * 80 / 1000); this
- * macro is only the compile-time seed for g_dev_target_bytes. */
+ 
+
+
+
+
+
+
+
+
+
 #define DEV_TARGET_BYTES (DEV_RATE * DEV_FRAME_BYTES * 80u / 1000u)
 
 typedef struct {
     int open;
     int32_t state;
-    int32_t prev_state; /* before PAUSED */
+    int32_t prev_state;  
 
-    /* hw_params */
+     
     uint32_t format;
     uint32_t channels;
     uint32_t rate;
@@ -286,7 +286,7 @@ typedef struct {
     uint64_t period_size;
     uint64_t buffer_size;
 
-    /* sw_params */
+     
     uint64_t avail_min;
     uint64_t start_threshold;
     uint64_t stop_threshold;
@@ -294,55 +294,55 @@ typedef struct {
     int32_t  tstamp_mode;
     uint32_t tstamp_type;
 
-    uint8_t *buf;          /* buffer_size frames of client-format audio */
+    uint8_t *buf;           
 
-    /* Absolute frame counters (never wrap); the ABI's appl_ptr/hw_ptr are
-     * these modulo `boundary`. */
-    uint64_t appl;         /* written by the application */
-    uint64_t hw;           /* reported as played */
-    uint64_t pump;         /* whole client frames handed to the converter */
-    uint64_t pump_frac;    /* sub-frame position, 32.32 */
-    uint64_t dev_bytes;    /* converted bytes handed to the device */
-    uint64_t dev_end;      /* device byte position just past this stream's
-                            * last mixed-in frame (g_dev_written scale) */
+     
+
+    uint64_t appl;          
+    uint64_t hw;            
+    uint64_t pump;          
+    uint64_t pump_frac;     
+    uint64_t dev_bytes;     
+    uint64_t dev_end;       
+
     uint64_t avail_max;
 
     ts_t trigger_tstamp;
 
-    /* A blocking DRAIN returned ALSA_WOULD_BLOCK and the Linux layer will run
-     * it again. See PCM_IOCTL_DRAIN. */
+     
+
     int drain_wait;
 } alsa_pcm_t;
 
-/* Several playback substreams, mixed into the one hardware stream. Linux
- * programs open the "hw" device directly (there is no dmix/PulseAudio here),
- * and Chromium opens a new stream for every page that makes sound -- often
- * before the previous page's stream is closed. With a single substream that
- * second open failed (EBUSY), Chromium fell back to a silent fake output, and
- * a tab played nothing after a navigation. */
+ 
+
+
+
+
+
 #define ALSA_SUBSTREAMS 8
 
 static spinlock_t g_alsa_lock;
 static alsa_pcm_t g_pcms[ALSA_SUBSTREAMS];
-/* The substream the code below works on: g_pcm is *g_cur. Valid while
- * g_alsa_lock is held; lock_irq() loads it from the calling CPU's selection
- * (set by the entry point that owns the file), the mixer walks all of them. */
+ 
+
+
 static alsa_pcm_t *g_cur = &g_pcms[0];
 static int32_t g_sel[OS_CONFIG_SMP_MAX_CPUS];
 #define g_pcm (*g_cur)
 static int g_ctl_open_count;
 static int g_dev_open;
 static int g_dev_running;
-static uint64_t g_dev_written;  /* bytes handed to the device, ever */
-static spinlock_t g_open_lock;  /* serialises device open/close */
+static uint64_t g_dev_written;   
+static spinlock_t g_open_lock;   
 
-/* The device format actually played, refreshed by alsa_refresh_device_format()
- * every time the hardware stream is opened. These are runtime values because
- * the format belongs to whichever audio driver the audio manager picked (see
- * driver_audio_info_t); DEV_RATE/DEV_FRAME_BYTES/DEV_TARGET_BYTES above are
- * only their compile-time seeds, so nothing here is 0 and no lookup can divide
- * by zero when no driver reported anything. Every use below reads these, not
- * the macros. */
+ 
+
+
+
+
+
+
 static uint32_t g_dev_rate = DEV_RATE;
 static uint32_t g_dev_frame_bytes = DEV_FRAME_BYTES;
 static uint32_t g_dev_target_bytes = DEV_TARGET_BYTES;
@@ -388,9 +388,9 @@ int alsa_card_present(void)
     return audio_manager_init() ? 1 : 0;
 }
 
-/* ------------------------------------------------------------------------
- * Interval arithmetic (the kernel's snd_interval rules)
- * ------------------------------------------------------------------------ */
+ 
+
+
 
 static int iv_is_empty(const iv_t *i) { return (i->flags & IV_EMPTY) != 0u; }
 
@@ -417,8 +417,8 @@ static uint32_t iv_value(const iv_t *i)
     return i->min;
 }
 
-/* Intersect `i` with `v`. Returns 1 if `i` changed, 0 if not, <0 if the
- * result is empty. */
+ 
+
 static int iv_refine(iv_t *i, const iv_t *v)
 {
     int changed = 0;
@@ -525,7 +525,7 @@ static void iv_div(const iv_t *a, const iv_t *b, iv_t *c)
     }
 }
 
-/* c = a * b / k */
+ 
 static void iv_muldivk(const iv_t *a, const iv_t *b, uint32_t k, iv_t *c)
 {
     uint32_t r;
@@ -540,7 +540,7 @@ static void iv_muldivk(const iv_t *a, const iv_t *b, uint32_t k, iv_t *c)
     if (flg(a, IV_OPENMAX) || flg(b, IV_OPENMAX)) c->flags |= IV_OPENMAX;
 }
 
-/* c = a * k / b */
+ 
 static void iv_mulkdiv(const iv_t *a, uint32_t k, const iv_t *b, iv_t *c)
 {
     uint32_t r;
@@ -559,9 +559,9 @@ static void iv_mulkdiv(const iv_t *a, uint32_t k, const iv_t *b, iv_t *c)
     }
 }
 
-/* ------------------------------------------------------------------------
- * hw_params refinement
- * ------------------------------------------------------------------------ */
+ 
+
+
 
 static uint32_t format_width(uint32_t fmt)
 {
@@ -598,7 +598,7 @@ static void hw_constraint_iv(iv_t *out, uint32_t min, uint32_t max, int integer)
     out->flags = integer ? IV_INTEGER : 0u;
 }
 
-/* Apply one rule result to `target`; tracks whether anything changed. */
+ 
 static int apply(hw_params_t *p, uint32_t target, const iv_t *v, int *changed)
 {
     int r = iv_refine(IVP(p, target), v);
@@ -618,7 +618,7 @@ static int hw_refine(hw_params_t *p)
     for (uint32_t i = 0; i < sizeof(g_formats) / sizeof(g_formats[0]); ++i) {
         hw_masks[P_FORMAT][g_formats[i] >> 5] |= 1u << (g_formats[i] & 31u);
     }
-    hw_masks[P_SUBFORMAT][0] = 1u; /* STD */
+    hw_masks[P_SUBFORMAT][0] = 1u;  
 
     p->cmask = 0u;
     for (uint32_t m = 0; m < 3u; ++m) {
@@ -632,7 +632,7 @@ static int hw_refine(hw_params_t *p)
         if (changed) p->cmask |= 1u << m;
     }
 
-    /* The hardware's own limits. */
+     
     iv_t c;
     int dummy = 0;
     hw_constraint_iv(&c, 8u, 32u, 1);        if (apply(p, P_SAMPLE_BITS, &c, &dummy) < 0) return E_INVAL;
@@ -644,17 +644,17 @@ static int hw_refine(hw_params_t *p)
     hw_constraint_iv(&c, 2u, 128u, 1);       if (apply(p, P_PERIODS, &c, &dummy) < 0) return E_INVAL;
     hw_constraint_iv(&c, 1u, 0xFFFFFFFFu, 1); if (apply(p, P_BUFFER_SIZE, &c, &dummy) < 0) return E_INVAL;
     hw_constraint_iv(&c, 128u, 1048576u, 1); if (apply(p, P_BUFFER_BYTES, &c, &dummy) < 0) return E_INVAL;
-    /* At least 160 ms of buffer. Chromium asks for ~85 ms, which leaves its
-     * audio thread under 60 ms of slack; one late wakeup while a page is busy
-     * then empties the buffer and the stream underruns (an audible gap per
-     * xrun, dozens a minute). Clients read the delay back, so A/V sync keeps. */
+     
+
+
+
     hw_constraint_iv(&c, 160000u, 0xFFFFFFFFu, 0); if (apply(p, P_BUFFER_TIME, &c, &dummy) < 0) return E_INVAL;
 
     for (int iter = 0; iter < 64; ++iter) {
         int changed = 0;
         iv_t t;
 
-        /* FORMAT <-> SAMPLE_BITS */
+         
         {
             const iv_t *sb = IVP(p, P_SAMPLE_BITS);
             uint32_t lo = 0xFFFFFFFFu, hi = 0u;
@@ -731,21 +731,21 @@ static int hw_refine(hw_params_t *p)
     return 0;
 }
 
-/* ------------------------------------------------------------------------
- * Conversion to the device format
- * ------------------------------------------------------------------------ */
+ 
 
-/* IEEE-754 single to S16 with integer operations only (the kernel does not
- * use the FPU). Clamps to [-1, 1]. */
+
+
+ 
+
 static int32_t float_bits_to_s16(uint32_t bits)
 {
     uint32_t exp = (bits >> 23) & 0xFFu;
     uint32_t mant = (bits & 0x7FFFFFu) | 0x800000u;
     int neg = (bits >> 31) != 0u;
-    if (exp == 0xFFu) return 0;               /* NaN/Inf -> silence */
-    if (exp >= 127u) return neg ? -32768 : 32767; /* |x| >= 1 */
+    if (exp == 0xFFu) return 0;                
+    if (exp >= 127u) return neg ? -32768 : 32767;  
     if (exp < 127u - 16u) return 0;
-    /* value = mant * 2^(exp-127-23); scaled by 2^15 */
+     
     int32_t shift = (int32_t)(127u + 23u - 15u) - (int32_t)exp;
     int32_t v = (int32_t)(mant >> (uint32_t)shift);
     if (v > 32767) v = 32767;
@@ -774,7 +774,7 @@ static int32_t sample_s16(const uint8_t *p, uint32_t fmt)
     }
 }
 
-/* Stereo pair of client frame `abs` (absolute index into the ring). */
+ 
 static void frame_lr(uint64_t abs, int32_t *l, int32_t *r)
 {
     const uint8_t *f = g_pcm.buf + (abs % g_pcm.buffer_size) * g_pcm.frame_bytes;
@@ -783,17 +783,17 @@ static void frame_lr(uint64_t abs, int32_t *l, int32_t *r)
                               : *l;
 }
 
-/* Converts client frames [pump, appl) into at most `max_out` device frames
- * at the device's own rate (g_dev_rate), linear interpolation. Returns the
- * device frames produced. Always stereo S16 pairs -- the format every
- * driver's get_info() reports today. */
+ 
+
+
+
 static uint32_t convert(int16_t *out, uint32_t max_out)
 {
     uint32_t produced = 0u;
     uint64_t step = ((uint64_t)g_pcm.rate << 32) / g_dev_rate;
     while (produced < max_out) {
         uint64_t idx = g_pcm.pump;
-        /* Interpolation needs the next frame too, unless the rate matches. */
+         
         if (idx >= g_pcm.appl ||
             (g_pcm.pump_frac != 0u && idx + 1u >= g_pcm.appl)) {
             break;
@@ -803,7 +803,7 @@ static uint32_t convert(int16_t *out, uint32_t max_out)
         if (g_pcm.pump_frac != 0u) {
             int32_t l1, r1;
             frame_lr(idx + 1u, &l1, &r1);
-            int64_t fr = (int64_t)(g_pcm.pump_frac >> 16); /* 16-bit fraction */
+            int64_t fr = (int64_t)(g_pcm.pump_frac >> 16);  
             l0 = (int32_t)(l0 + (((int64_t)(l1 - l0) * fr) >> 16));
             r0 = (int32_t)(r0 + (((int64_t)(r1 - r0) * fr) >> 16));
         }
@@ -817,9 +817,9 @@ static uint32_t convert(int16_t *out, uint32_t max_out)
     return produced;
 }
 
-/* ------------------------------------------------------------------------
- * Playback engine (called with g_alsa_lock held)
- * ------------------------------------------------------------------------ */
+ 
+
+
 
 static uint64_t pcm_avail(void)
 {
@@ -832,9 +832,9 @@ static int stream_active(const alsa_pcm_t *p)
     return p->open && (p->state == ST_RUNNING || p->state == ST_DRAINING);
 }
 
-/* The current substream stops feeding the device. The hardware stream itself
- * stops only once no other substream is playing: stopping it discards what
- * is queued, which would cut the others off. */
+ 
+
+
 static void dev_stop_locked(void)
 {
     for (int i = 0; i < ALSA_SUBSTREAMS; ++i) {
@@ -848,15 +848,15 @@ static void dev_stop_locked(void)
     }
 }
 
-/* Work out how far the current substream has been played, and whether it
- * drained or ran dry. */
+ 
+
 static void stream_update_locked(uint64_t dev_queued)
 {
     if (g_pcm.state != ST_RUNNING && g_pcm.state != ST_DRAINING) {
         return;
     }
-    /* Played position in client frames: what was handed over, less what the
-     * device still holds of this stream (scaled back to the client rate). */
+     
+
     uint64_t dev_played = g_dev_written - dev_queued;
     uint64_t held_bytes = g_pcm.dev_end > dev_played ? g_pcm.dev_end - dev_played : 0u;
     uint64_t held = (held_bytes / g_dev_frame_bytes) * g_pcm.rate / g_dev_rate;
@@ -873,15 +873,15 @@ static void stream_update_locked(uint64_t dev_queued)
         }
         return;
     }
-    /* Underrun: everything written has been played. */
+     
     if (avail >= g_pcm.stop_threshold && held_bytes == 0u) {
         g_pcm.state = ST_XRUN;
         g_pcm.trigger_tstamp = now_ts();
     }
 }
 
-/* Mix every playing substream into the device, then update each one's
- * position. Leaves g_cur as it found it. */
+ 
+
 static void pump_locked(void)
 {
     alsa_pcm_t *self = g_cur;
@@ -940,7 +940,7 @@ static void pump_locked(void)
         if (stream_active(p)) any = 1;
     }
     g_cur = self;
-    /* Nothing plays any more and the device ran out: stop the hardware. */
+     
     if (!any && dev_queued == 0u && g_dev_running) {
         audio_manager_stream_stop();
         g_dev_running = 0;
@@ -980,9 +980,9 @@ void alsa_timer_tick(void)
     unlock_irq(f);
 }
 
-/* ------------------------------------------------------------------------
- * PCM device
- * ------------------------------------------------------------------------ */
+ 
+
+
 
 static void free_buffer_locked(void)
 {
@@ -992,14 +992,14 @@ static void free_buffer_locked(void)
     }
 }
 
-/* Ask the audio driver what it actually plays (rate, channels, frame size)
- * and re-derive the device-side numbers from it. Called once per hardware
- * stream open: audio_manager_get_info() only answers while the manager is
- * open, i.e. straight after audio_manager_open() succeeded. A query that
- * fails or reports 0 for a field leaves that field at its compile-time
- * fallback (DEV_RATE / DEV_FRAME_BYTES), so boot with no audio driver still
- * works. The 80 ms buffering policy is unchanged, just recomputed from the
- * queried values. */
+ 
+
+
+
+
+
+
+
 static void alsa_refresh_device_format(void)
 {
     driver_audio_info_t info;
@@ -1011,9 +1011,9 @@ static void alsa_refresh_device_format(void)
         if (info.sample_rate != 0u) {
             rate = info.sample_rate;
         }
-        /* The driver ABI defines one sample format today (S16_LE, 2 bytes);
-         * frame bytes are that times the driver's channel count. Every driver
-         * reports stereo, which is also what the converter below emits. */
+         
+
+
         if (info.channels != 0u &&
             info.format == DRIVER_AUDIO_FORMAT_S16_LE) {
             frame_bytes = 2u * (uint32_t)info.channels;
@@ -1055,8 +1055,8 @@ int alsa_pcm_open(void)
             spinlock_unlock(&g_open_lock);
             return E_NODEV;
         }
-        /* The manager is open now, so the driver's own format can replace the
-         * compile-time fallback for as long as this hardware stream lives. */
+         
+
         alsa_refresh_device_format();
         g_dev_running = 0;
         g_dev_written = 0u;
@@ -1136,8 +1136,8 @@ static int64_t do_hw_params(uint64_t arg, int commit)
         return rc;
     }
     if (commit) {
-        /* alsa-lib has narrowed everything to one value by now; settle any
-         * leftover range on its minimum the way the kernel does. */
+         
+
         uint32_t fmt = 0xFFFFFFFFu;
         for (uint32_t i = 0; i < sizeof(g_formats) / sizeof(g_formats[0]); ++i) {
             if (mask_test(p.masks[P_FORMAT], g_formats[i])) {
@@ -1265,8 +1265,8 @@ static int64_t do_writei(uint64_t arg)
         return ALSA_WOULD_BLOCK;
     }
 
-    /* Copy outside the lock: user memory may fault. [appl, hw + buffer) is
-     * the writer's alone, the converter only reads below appl. */
+     
+
     uint64_t done = 0u;
     while (done < frames) {
         uint64_t off = (start + done) % bsize;
@@ -1313,8 +1313,8 @@ static int64_t do_sync_ptr(uint64_t arg)
         pump_locked();
     }
     if ((sp.flags & SYNC_PTR_APPL) == 0u && g_pcm.boundary != 0u) {
-        /* The application moved appl_ptr itself (mmap-style transfers or a
-         * rewind); accept a forward move within the buffer. */
+         
+
         uint64_t cur = ptr_mod(g_pcm.appl);
         uint64_t want = sp.c.control.appl_ptr % g_pcm.boundary;
         uint64_t fwd = (want + g_pcm.boundary - cur) % g_pcm.boundary;
@@ -1346,7 +1346,7 @@ static void fill_pcm_info(pcm_info_t *info)
     memset(info, 0, sizeof(*info));
     info->device = 0u;
     info->subdevice = 0u;
-    info->stream = 0; /* playback */
+    info->stream = 0;  
     info->card = 0;
     memcpy(info->id, "ImplusOS PCM", 13);
     memcpy(info->name, "ImplusOS Audio", 15);
@@ -1482,12 +1482,12 @@ static int64_t alsa_pcm_ioctl_impl(uint64_t request, uint64_t arg)
         switch (g_pcm.state) {
         case ST_OPEN:
         case ST_SETUP:
-            /* A blocking DRAIN parks and is run again (ALSA_WOULD_BLOCK).
-             * When the timer tick's pump finishes the drain -- or a DROP
-             * ends it -- in between, the re-run finds SETUP: that is this
-             * drain completing, as on Linux, not a DRAIN of an idle stream.
-             * Answering EBADFD there failed snd_pcm_drain() whenever the
-             * last period played out between two re-runs. */
+             
+
+
+
+
+
             rc = g_pcm.drain_wait ? 0 : E_BADFD;
             break;
         case ST_XRUN:
@@ -1524,7 +1524,7 @@ static int64_t alsa_pcm_ioctl_impl(uint64_t request, uint64_t arg)
         return rc;
     }
     case PCM_IOCTL_PAUSE:
-        ival = (int32_t)arg; /* declared _IOW, but the int is passed by value */
+        ival = (int32_t)arg;  
         f = lock_irq();
         if (ival != 0) {
             if (g_pcm.state != ST_RUNNING) {
@@ -1533,8 +1533,8 @@ static int64_t alsa_pcm_ioctl_impl(uint64_t request, uint64_t arg)
             }
             pump_locked();
             dev_stop_locked();
-            /* Whatever was converted but not played is re-converted on
-             * resume. */
+             
+
             g_pcm.pump = g_pcm.hw;
             g_pcm.pump_frac = 0u;
             g_pcm.state = ST_PAUSED;
@@ -1565,7 +1565,7 @@ static int64_t alsa_pcm_ioctl_impl(uint64_t request, uint64_t arg)
             g_pcm.appl += moved;
         }
         unlock_irq(f);
-        /* The count moved goes back through the same pointer. */
+         
         return copy_to_user((void *)(uintptr_t)arg, &moved, sizeof(moved)) != 0u
                    ? E_FAULT : 0;
     }
@@ -1597,21 +1597,21 @@ uint32_t alsa_pcm_poll(int32_t index, uint32_t events)
     case ST_PREPARED:
     case ST_RUNNING:
     case ST_PAUSED:
-        if (pcm_avail() >= g_pcm.avail_min) ready = 0x4u; /* POLLOUT */
+        if (pcm_avail() >= g_pcm.avail_min) ready = 0x4u;  
         break;
     case ST_DRAINING:
         break;
     default:
-        ready = 0x4u | 0x8u; /* POLLOUT | POLLERR: let the caller see the state */
+        ready = 0x4u | 0x8u;  
         break;
     }
     unlock_irq(f);
     return ready & (events | 0x8u | 0x10u);
 }
 
-/* ------------------------------------------------------------------------
- * Control device
- * ------------------------------------------------------------------------ */
+ 
+
+
 
 int alsa_ctl_open(void)
 {
@@ -1654,13 +1654,13 @@ int64_t alsa_ctl_ioctl(uint64_t request, uint64_t arg)
         return copy_to_user((void *)(uintptr_t)arg, &ci, sizeof(ci)) != 0u ? E_FAULT : 0;
     }
     case CTL_IOCTL_ELEM_LIST: {
-        /* struct snd_ctl_elem_list: offset, space, used, count, pids, ...
-         * No mixer controls: report zero elements. */
+         
+
         uint8_t list[CTL_ELEM_LIST_SIZE];
         if (copy_from_user(list, (const void *)(uintptr_t)arg, sizeof(list)) != 0u) {
             return E_FAULT;
         }
-        memset(list + 8, 0, 8); /* used = 0, count = 0 */
+        memset(list + 8, 0, 8);  
         return copy_to_user((void *)(uintptr_t)arg, list, sizeof(list)) != 0u ? E_FAULT : 0;
     }
     case CTL_IOCTL_SUBSCRIBE: {
@@ -1682,7 +1682,7 @@ int64_t alsa_ctl_ioctl(uint64_t request, uint64_t arg)
         }
         if (req.device != 0u || req.stream != 0 ||
             (req.subdevice != 0u && req.subdevice != 0xFFFFFFFFu)) {
-            return -2; /* ENOENT: no such device/stream (capture) */
+            return -2;  
         }
         pcm_info_t info;
         fill_pcm_info(&info);
@@ -1695,7 +1695,7 @@ int64_t alsa_ctl_ioctl(uint64_t request, uint64_t arg)
         return copy_to_user((void *)(uintptr_t)arg, &dev, sizeof(dev)) != 0u ? E_FAULT : 0;
     }
     case CTL_IOCTL_POWER_STATE: {
-        int32_t st = 0; /* D0 */
+        int32_t st = 0;  
         return copy_to_user((void *)(uintptr_t)arg, &st, sizeof(st)) != 0u ? E_FAULT : 0;
     }
     default:

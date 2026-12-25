@@ -10,16 +10,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* One entry per task that can be blocked on a futex at once. A thread is a
- * task here, so the process table is the real ceiling -- 128 was well under it
- * and Chromium ran the table dry. */
+ 
+
+
 #define FUTEX_WAIT_QUEUE_SIZE  OS_CONFIG_PROCESS_MAX_COUNT
 
-/* FUTEX_WAIT may only fail the ways Linux documents: glibc's futex_wait()
- * accepts 0, EAGAIN and EINTR and calls futex_fatal_error() ("The futex
- * facility returned an unexpected error code") on anything else, which kills
- * the process. So an internal shortfall is reported as EINTR and the caller
- * retries, never as ENOMEM/ESRCH. */
+ 
+
+
+
+
 #define FUTEX_EINTR       (-4LL)
 
 #define FUTEX_WAIT        0
@@ -36,7 +36,7 @@
 #define FUTEX_PRIVATE     128
 #define FUTEX_CMD_MASK    0x7f
 
-/* PI-futex word layout (Linux include/uapi/linux/futex.h). */
+ 
 #define FUTEX_TID_MASK    0x3FFFFFFFu
 #define FUTEX_WAITERS     0x80000000u
 #define FUTEX_OWNER_DIED  0x40000000u
@@ -46,7 +46,7 @@
 #define FUTEX_EAGAIN_     (-11LL)
 #define FUTEX_EOWNERDEAD  (-130LL)
 
-/* FUTEX_WAKE_OP opcodes (see Linux include/uapi/linux/futex.h FUTEX_OP()). */
+ 
 #define FUTEX_OP_SET  0
 #define FUTEX_OP_ADD  1
 #define FUTEX_OP_OR   2
@@ -67,31 +67,31 @@ typedef struct {
     uint64_t  uaddr;
     uint32_t  bitset;
     uint64_t  deadline_ms;
-    /* PI futexes: the waiter's TID as its own process sees it, which is
-     * what goes into the futex word when ownership is handed to it. */
+     
+
     uint32_t  word_tid;
 } futex_waiter_t;
 
 static futex_waiter_t g_futex_waiters[FUTEX_WAIT_QUEUE_SIZE];
 static spinlock_t     g_futex_lock;
-/* Set, per task, when the timer rather than a FUTEX_WAKE ended its wait, so
- * the wait can report ETIMEDOUT. Indexed by tid (< OS_CONFIG_PROCESS_MAX_COUNT). */
+ 
+
 static uint8_t        g_futex_timed_out[FUTEX_WAIT_QUEUE_SIZE];
-/* The waiter slot a Linux task's FUTEX_WAIT left queued, or -1. Indexed by
- * tid. See syscall_futex_linux_resume(). */
+ 
+
 static int16_t        g_futex_linux_slot[FUTEX_WAIT_QUEUE_SIZE];
-/* The user address that wait was on, so a different wait -- one made from a
- * signal handler that interrupted the first -- is not mistaken for it. */
+ 
+
 static uint64_t       g_futex_linux_uaddr[FUTEX_WAIT_QUEUE_SIZE];
 
-/* g_futex_lock is taken from process context (the futex syscalls) *and* from
- * interrupt context (syscall_futex_on_timer_tick(), called out of the timer
- * IRQ), so every acquisition has to mask interrupts. Without that, a timer
- * tick landing on a CPU that already holds the lock deadlocks that CPU
- * against itself, and on SMP the other CPU wedges on the same lock as soon as
- * it touches a futex -- the machine stops with every core spinning and no
- * further output. Chromium reached this on its first FUTEX_WAKE storm during
- * browser startup: the kernel entered futex(FUTEX_WAKE) and never returned. */
+ 
+
+
+
+
+
+
+
 static inline uint64_t futex_lock_irq(void)
 {
     uint64_t flags = irq_save_disable();
@@ -99,12 +99,12 @@ static inline uint64_t futex_lock_irq(void)
     return flags;
 }
 
-/* Waiters are matched on a key. For a PRIVATE futex (and for any futex on
- * memory that is not shared between processes) that is the process and the
- * user address. A shared futex -- no FUTEX_PRIVATE_FLAG -- on a shared-memory
- * mapping is keyed on the mapped object and the offset in it instead, so a
- * waiter and a waker in two processes that map the object at different
- * addresses meet (Linux keys these on the backing page). */
+ 
+
+
+
+
+
 #define FUTEX_SHARED_KEY_PID (-2)
 
 static void futex_key_for(uint64_t uaddr, int shared, int32_t *key_pid,
@@ -141,20 +141,20 @@ static void futex_ensure_init(void)
     }
 }
 
-/* Same monotonic base as Syscall_Clock.c's CLOCK_MONOTONIC, so a caller that
- * reads the clock and then asks for a relative futex timeout gets the
- * duration it asked for. */
+ 
+
+
 static uint64_t futex_uptime_ms(void)
 {
     return timer_monotonic_ns() / 1000000ULL;
 }
 
-/* Reclaim entries whose waiter no longer exists. Nothing hooks thread teardown
- * to drop a queued wait, so a thread killed (or exited) while blocked used to
- * hold its slot for the life of the boot; a churn of short-lived pool threads
- * then drained the table and every later FUTEX_WAIT failed. Recycling here
- * also stops a stale entry from aiming a wake at a reused tid.
- * Caller holds g_futex_lock. */
+ 
+
+
+
+
+
 static void futex_gc_locked(void)
 {
     for (int i = 0; i < FUTEX_WAIT_QUEUE_SIZE; ++i) {
@@ -229,7 +229,7 @@ static int64_t futex_wait_common(uint64_t uaddr, int32_t expected,
     }
     if (slot < 0) {
         futex_unlock_irq(futex_flags);
-        return FUTEX_EINTR; /* never ENOMEM: see FUTEX_EINTR above */
+        return FUTEX_EINTR;  
     }
     int32_t key_pid;
     uint64_t key_addr;
@@ -269,9 +269,9 @@ int64_t syscall_futex_wait(uint64_t uaddr, int32_t expected,
     return futex_wait_common(uaddr, expected, timeout_ns, bitset, NULL, 1);
 }
 
-/* FUTEX_WAIT for a Linux task: queues the waiter, blocks, and asks for the
- * syscall to be restarted rather than returning. The wait is then finished
- * by syscall_futex_linux_resume() on re-entry. */
+ 
+
+
 int64_t syscall_futex_wait_linux(uint64_t uaddr, int32_t expected,
                                  uint64_t timeout_ns, uint32_t bitset,
                                  int *restart_out, int shared)
@@ -283,26 +283,26 @@ int64_t syscall_futex_wait_linux(uint64_t uaddr, int32_t expected,
                              restart_out, shared);
 }
 
-/* The second half of a Linux FUTEX_WAIT.
- *
- * process_block_current() only marks the task blocked; the sleep itself
- * happens on the way out of the syscall, and whatever makes the task
- * runnable again sends it straight back to userspace. Only a FUTEX_WAKE
- * (or a requeue, or the timeout) takes the waiter out of the queue, but many
- * other things make a blocked task runnable: a poll-wait notify aimed at a
- * registration the task left behind, a wake credit banked while it was
- * running. Returning 0 then is a spurious wakeup glibc can absorb -- but the
- * waiter entry stayed queued. glibc waits again, queuing a second entry, and
- * a later FUTEX_WAKE(1) could spend itself on the stale one: it "woke" a task
- * that was not asleep while the one that was stayed asleep forever. That is
- * the lock Chromium's main thread and a second thread were found parked on,
- * both in FUTEX_WAIT on one address, with the window blank for good.
- *
- * So a Linux wait always re-enters. If its entry is still queued, nothing has
- * woken it for real and it goes back to sleep; once the entry is gone it
- * returns 0, or ETIMEDOUT if the timer removed it. Returns 1 when the calling
- * task was resuming such a wait (and fills in the outputs), 0 when it was not.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 int syscall_futex_linux_resume(uint64_t uaddr, int64_t *result_out,
                                int *restart_out)
 {
@@ -320,13 +320,13 @@ int syscall_futex_linux_resume(uint64_t uaddr, int64_t *result_out,
         return 0;
     }
     if (g_futex_linux_uaddr[tid] != uaddr) {
-        /* Not the wait that was left pending: a signal handler interrupted
-         * that one and is now waiting on something else. Taking this for a
-         * resume made an untimed wait return the old one's ETIMEDOUT (glibc:
-         * "The futex facility returned an unexpected error code.", abort) or
-         * sleep on the old address. Drop the stale wait -- the interrupted
-         * code re-issues it when the handler returns, as it would after
-         * EINTR -- and let this one start from scratch. */
+         
+
+
+
+
+
+
         if (g_futex_waiters[slot].used && g_futex_waiters[slot].tid == tid) {
             g_futex_waiters[slot].used = 0;
         }
@@ -337,9 +337,9 @@ int syscall_futex_linux_resume(uint64_t uaddr, int64_t *result_out,
     }
     if (g_futex_waiters[slot].used && g_futex_waiters[slot].tid == tid) {
         futex_unlock_irq(futex_flags);
-        /* A wake that removes the entry between the unlock and this block
-         * leaves a credit, so the block returns at once and the next re-entry
-         * finds the entry gone. */
+         
+
+
         if (process_block_current() < 0) {
             futex_flags = futex_lock_irq();
             if (g_futex_waiters[slot].used && g_futex_waiters[slot].tid == tid) {
@@ -358,7 +358,7 @@ int syscall_futex_linux_resume(uint64_t uaddr, int64_t *result_out,
     uint8_t timed_out = g_futex_timed_out[tid];
     g_futex_timed_out[tid] = 0u;
     futex_unlock_irq(futex_flags);
-    *result_out = timed_out ? -110 /* ETIMEDOUT */ : 0;
+    *result_out = timed_out ? -110   : 0;
     return 1;
 }
 
@@ -441,14 +441,14 @@ void syscall_futex_on_timer_tick(void)
     }
 }
 
-/* FUTEX_REQUEUE / FUTEX_CMP_REQUEUE: wake up to `nr_wake` waiters on uaddr,
- * then move up to `nr_requeue` of the *remaining* waiters on uaddr over to
- * uaddr2's wait queue (without waking them - a later FUTEX_WAKE on uaddr2
- * will reach them). This is what glibc's pthread_cond_broadcast() relies
- * on to avoid a "thundering herd" waking every waiter just to have most of
- * them immediately re-block on the mutex. `expected` is non-NULL only for
- * CMP_REQUEUE, in which case *uaddr must equal *expected or the whole
- * operation is aborted with EAGAIN (matches Linux semantics). */
+ 
+
+
+
+
+
+
+
 static int64_t syscall_futex_requeue(uint64_t uaddr, int32_t nr_wake,
                                      int32_t nr_requeue, uint64_t uaddr2,
                                      const int32_t *expected, int shared)
@@ -510,10 +510,10 @@ static int64_t syscall_futex_requeue(uint64_t uaddr, int32_t nr_wake,
     return (int64_t)(woken + moved);
 }
 
-/* FUTEX_WAKE_OP: atomically apply an encoded op to *uaddr2, unconditionally
- * wake up to `nr_wake` waiters on uaddr, then - only if the pre-op value at
- * uaddr2 satisfies the encoded comparison - wake up to `nr_wake2` waiters
- * on uaddr2 too. Used by glibc's futex-based rwlocks/condvars. */
+ 
+
+
+
 static int64_t syscall_futex_wake_op(uint64_t uaddr, int32_t nr_wake,
                                      int32_t nr_wake2, uint64_t uaddr2,
                                      uint32_t val3, int shared)
@@ -524,7 +524,7 @@ static int64_t syscall_futex_wake_op(uint64_t uaddr, int32_t nr_wake,
     int32_t op = (int32_t)((val3 >> 28) & 0xFu);
     int32_t cmp = (int32_t)((val3 >> 24) & 0xFu);
     int32_t oparg = (int32_t)((val3 >> 12) & 0xFFFu);
-    if ((oparg & 0x800) != 0) oparg -= 4096; /* sign-extend 12 bits */
+    if ((oparg & 0x800) != 0) oparg -= 4096;  
     int32_t cmparg = (int32_t)(val3 & 0xFFFu);
     if ((cmparg & 0x800) != 0) cmparg -= 4096;
     int use_shift = (op & FUTEX_OP_OPARG_SHIFT) != 0;
@@ -535,7 +535,7 @@ static int64_t syscall_futex_wake_op(uint64_t uaddr, int32_t nr_wake,
         return -14;
     }
     if (use_shift && (oparg < 0 || oparg > 31)) {
-        return -22; /* EINVAL: shift count out of range */
+        return -22;  
     }
 
     int32_t *ptr2 = (int32_t *)(uintptr_t)uaddr2;
@@ -586,20 +586,20 @@ static int64_t syscall_futex_wake_op(uint64_t uaddr, int32_t nr_wake,
     return woken1 + woken2;
 }
 
-/* -------------------------------------------------------------------- *
- * Priority-inheritance mutexes (FUTEX_LOCK_PI / UNLOCK_PI / TRYLOCK_PI) *
- * -------------------------------------------------------------------- *
- * TODO_Chromium_LinuxABI.md section 3.6. This scheduler has no real
- * priority inheritance (it is round-robin), so what is implemented here
- * is the PI *ownership protocol* only: the futex word carries the owner
- * TID in its low 30 bits plus FUTEX_WAITERS, LOCK_PI blocks until it
- * becomes the owner, and UNLOCK_PI hands ownership directly to one queued
- * waiter before waking it. No priority boosting happens - that is
- * acceptable here and is what glibc's PTHREAD_PRIO_INHERIT mutexes need
- * to be *functionally* correct. `timeout` (an absolute timespec for PI
- * ops) is not armed; a timed pthread_mutex_timedlock on a PI mutex will
- * block as if untimed (known limitation, mirrors the WAIT path's
- * best-effort timeout handling). */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 static int futex_uaddr_has_waiter_locked(int32_t owner_pid, uint64_t uaddr,
                                          int32_t except_slot)
@@ -631,12 +631,12 @@ static int64_t syscall_futex_lock_pi(uint64_t uaddr, int try_only)
     if (tid < 0 || owner_pid < 0) {
         return -3;
     }
-    /* The word holds TIDs the way the process sees them: glibc writes its
-     * own (gettid()) value there, and inside a PID namespace -- every
-     * Chromium renderer and the zygote -- that is not the kernel's number.
-     * Comparing against the global TID made UNLOCK_PI fail with EPERM,
-     * which glibc answers with "The futex facility returned an unexpected
-     * error code." and abort(). */
+     
+
+
+
+
+
     uint32_t self_word = (uint32_t)process_pid_as_seen_by_current(tid);
 
     futex_flags = futex_lock_irq();
@@ -684,8 +684,8 @@ static int64_t syscall_futex_lock_pi(uint64_t uaddr, int try_only)
     }
     if (slot < 0) {
         futex_unlock_irq(futex_flags);
-        /* EAGAIN, not ENOMEM: glibc retries the LOCK_PI syscall on EAGAIN,
-         * and treats an undocumented errno as fatal. */
+         
+
         return FUTEX_EAGAIN_;
     }
     g_futex_waiters[slot].used        = 1;
@@ -704,9 +704,9 @@ static int64_t syscall_futex_lock_pi(uint64_t uaddr, int try_only)
         return -3;
     }
 
-    /* Woken. UNLOCK_PI hands ownership to us before the wake, so normally
-     * the word already holds our TID. If not (spurious wake / a racing
-     * take), report EAGAIN so glibc retries the syscall. */
+     
+
+
     futex_flags = futex_lock_irq();
     g_futex_waiters[slot].used = 0;
     word = 0;
@@ -723,27 +723,27 @@ static int64_t syscall_futex_lock_pi(uint64_t uaddr, int try_only)
     return FUTEX_EAGAIN_;
 }
 
-/* The PI futex a Linux task is waiting on across restarts of its LOCK_PI,
- * or 0. Indexed by tid. */
+ 
+
 static uint64_t g_futex_pi_pending[FUTEX_WAIT_QUEUE_SIZE];
 
-/* FUTEX_LOCK_PI / LOCK_PI2 / TRYLOCK_PI for a Linux task.
- *
- * glibc's pthread_mutex_lock() only goes to the kernel when the word is
- * owned by someone else, and whatever FUTEX_LOCK_PI returns other than
- * ESRCH/EDEADLK it takes to mean "you own it now". The old implementation
- * queued the waiter, called process_block_current() -- which only marks the
- * task blocked; the sleep happens on the way out of the syscall -- then
- * looked at the word straight away, found it still owned, and returned
- * EAGAIN. So every contended lock_pi "succeeded" without the lock: two
- * threads in the critical section, and the unlock that followed read a word
- * that was not its own and got EPERM, which glibc reports as "The futex
- * facility returned an unexpected error code." and aborts on.
- *
- * Like FUTEX_WAIT, this now finishes across restarts of the syscall: a pass
- * that has to wait queues the task, blocks it and asks to be re-run. A later
- * pass sees either the word handed to it by FUTEX_UNLOCK_PI (success), a
- * free word (take it), or still someone else's (sleep again). */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
                                     int *restart_out)
 {
@@ -782,11 +782,11 @@ int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
     uint32_t cur_owner = word & FUTEX_TID_MASK;
 
     if (cur_owner == self_word && resuming) {
-        /* FUTEX_UNLOCK_PI handed it over and woke us. */
+         
         if (slot >= 0) g_futex_waiters[slot].used = 0;
         g_futex_pi_pending[tid] = 0u;
         futex_unlock_irq(futex_flags);
-        return 0; /* OWNER_DIED, if set, stays in the word for glibc to see */
+        return 0;  
     }
     if (cur_owner == self_word) {
         futex_unlock_irq(futex_flags);
@@ -802,7 +802,7 @@ int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
         g_futex_pi_pending[tid] = 0u;
         futex_unlock_irq(futex_flags);
         if (rc) return -14;
-        return 0; /* OWNER_DIED, if set, stays in the word for glibc to see */
+        return 0;  
     }
     if (try_only) {
         if (slot >= 0) g_futex_waiters[slot].used = 0;
@@ -811,7 +811,7 @@ int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
         return FUTEX_EAGAIN_;
     }
 
-    /* Owned by someone else: (stay) queued and sleep. */
+     
     if ((word & FUTEX_WAITERS) == 0u) {
         uint32_t newword = word | FUTEX_WAITERS;
         if (copy_to_user_trusted(ptr, &newword, sizeof(newword)) != 0u) {
@@ -832,7 +832,7 @@ int64_t syscall_futex_lock_pi_linux(uint64_t uaddr, int try_only,
             }
         }
         if (slot < 0) {
-            /* No room to queue: go round again rather than fail. */
+             
             futex_unlock_irq(futex_flags);
             (void)process_sleep_current_ms(1u);
             g_futex_pi_pending[tid] = uaddr;
@@ -877,12 +877,12 @@ static int64_t syscall_futex_unlock_pi(uint64_t uaddr)
     if (tid < 0 || owner_pid < 0) {
         return -3;
     }
-    /* The word holds TIDs the way the process sees them: glibc writes its
-     * own (gettid()) value there, and inside a PID namespace -- every
-     * Chromium renderer and the zygote -- that is not the kernel's number.
-     * Comparing against the global TID made UNLOCK_PI fail with EPERM,
-     * which glibc answers with "The futex facility returned an unexpected
-     * error code." and abort(). */
+     
+
+
+
+
+
     uint32_t self_word = (uint32_t)process_pid_as_seen_by_current(tid);
 
     futex_flags = futex_lock_irq();
@@ -946,7 +946,7 @@ static int64_t syscall_futex_impl(uint64_t uaddr, uint64_t op, uint64_t val,
                                   uint64_t val3)
 {
     int cmd = (int)(op & FUTEX_CMD_MASK);
-    int shared = (op & 128u /* FUTEX_PRIVATE_FLAG */) == 0u;
+    int shared = (op & 128u  ) == 0u;
 
     switch (cmd) {
         case FUTEX_WAIT:

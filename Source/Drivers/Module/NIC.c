@@ -6,14 +6,14 @@
 static volatile uint32_t g_poll_pending = 0;
 static const driver_nic_t *g_active_driver = NULL;
 
-/* The wireless half of driver_nic_t (wifi_scan_start ... wifi_get_status) is
- * the Wi-Fi panel's interface. Those calls must not be resolved through
- * g_active_driver: on a machine that has both a wireless module and a wired
- * controller the wired one can be what nic_init() picked for the data path,
- * and the panel would then be talking to a driver whose wifi_get_status is
- * NULL. So look for a NIC that actually offers the Wi-Fi interface, trying
- * the active driver first (the usual case: the wireless module is also the
- * active NIC) and the registry after. */
+ 
+
+
+
+
+
+
+
 static const driver_nic_t *nic_wifi_driver(void)
 {
     if (g_active_driver != NULL && g_active_driver->wifi_get_status != NULL) {
@@ -38,16 +38,16 @@ bool nic_init(void)
         return true;
     }
 
-    /* A wireless NIC that is attached takes precedence over everything
-     * else. Its is_ready() stays false until the user has connected it
-     * through the Wi-Fi panel, so this is not about picking "the link that
-     * works right now" -- it is about which driver this one-shot call
-     * hands the data path to. On a machine with a wireless module and a
-     * wired controller, the module is the adapter the user interacts with;
-     * a wired controller that merely exists (no cable) would otherwise win
-     * here and leave no way to get a network at all. If no wireless driver
-     * answers, the historical rule applies unchanged: the first NIC of any
-     * kind whose init() succeeds. */
+     
+
+
+
+
+
+
+
+
+
     for (uint32_t pass = 0u; pass < 2u; ++pass) {
         for (uint32_t i = 0;; ++i) {
             const device_t *dev = device_registry_find_by_index(DEVICE_TYPE_NIC, i);
@@ -109,10 +109,10 @@ void nic_poll(void)
     if (g_active_driver != NULL && g_active_driver->poll != NULL) {
         g_active_driver->poll();
     }
-    /* A wireless module that is not the data-path NIC (a wired controller
-     * won nic_init(), or the adapter was plugged in after it ran) still
-     * needs its poll: that is what loads its firmware and brings the
-     * station up, so the Wi-Fi panel finds it ready. */
+     
+
+
+
     const driver_nic_t *wifi = nic_wifi_driver();
     if (wifi != NULL && wifi != g_active_driver && wifi->poll != NULL) {
         wifi->poll();

@@ -352,26 +352,26 @@ static module_state_t g_modules[OS_CONFIG_DRIVER_MODULE_MAX_COUNT];
 static uint32_t g_module_count = 0;
 static uint8_t g_critical_init_done = 0u;
 static uint8_t g_deferred_init_done = 0u;
-/* Guards direct g_modules[]/g_module_count array mutation: growing the
- * table (register_from_memory) and the one-time reset loop in
- * driver_module_manager_init(). Deliberately NOT taken around
- * driver_module_prepare()/driver_module_activate()/driver_module_manager_unload_by_name(): those
- * recurse (activate() -> reload_by_name() -> activate() while walking a
- * module's deps[]) and call out to arbitrary, unbounded driver code
- * (ELF loading, a module's own driver_module_init(), device_registry
- * attach/detach) -- wrapping that in a non-reentrant spinlock would either
- * self-deadlock on the recursion or hold the lock across work spinlocks
- * are not meant to cover. This is safe as-is because nothing in this
- * codebase runs driver loading concurrently: today it's boot-time-only,
- * single-threaded; a Phase-4-style post-boot loader stays on the existing
- * cooperative hotplug-poll model (drained the next time a process makes a
- * syscall, see Syscall_Dispatch.c), never from a second thread or an IRQ
- * handler. If that ever changes, those functions need real reentrant
- * locking (e.g. a per-module state machine + a mutex_t), not this
- * spinlock. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 static spinlock_t g_modules_lock;
 
-/* API 2.7 disk table: disk_get_info() reduced to what a module needs. */
+ 
 static bool driver_disk_info(uint32_t index, uint32_t *sector_size,
                              uint64_t *total_bytes, uint32_t *flags)
 {
@@ -566,16 +566,16 @@ static bool driver_module_has_loaded_dependents(const char *name)
     return false;
 }
 
-/*
- * Adds one driver module's raw .ELF bytes to g_modules[] (not yet parsed --
- * that happens lazily in driver_module_prepare(), same as before). `data`
- * is copied into a fresh kernel heap buffer, so the caller's copy can be
- * freed/reused immediately after this returns.
- *
- * Originally the body of driver_module_manager_init()'s boot-ingestion
- * loop, factored out so a post-boot loader (driver_module_manager_load_from_vfs(),
- * DriverModule.c) can add a module the same way the boot path does.
- */
+ 
+
+
+
+
+
+
+
+
+
 bool driver_module_manager_register_from_memory(const char *name, const void *data, uint32_t size)
 {
     if (name == NULL || name[0] == '\0' || data == NULL || size == 0u) {
@@ -591,8 +591,8 @@ bool driver_module_manager_register_from_memory(const char *name, const void *da
     spinlock_lock(&g_modules_lock);
 
     if (driver_module_find_state(name) != NULL) {
-        /* already registered (e.g. re-run of the boot loop, or the same
-         * module requested twice post-boot) -- not an error. */
+         
+
         spinlock_unlock(&g_modules_lock);
         free(kernel_buf);
         return true;
@@ -776,9 +776,9 @@ static bool driver_module_prepare(module_state_t *state)
         descriptor->version < DRIVER_DESCRIPTOR_VERSION ||
         descriptor->driver_api == NULL ||
         descriptor->kind == DEVICE_TYPE_UNKNOWN) {
-        /* A module declines when its hardware cannot exist here (PS/2 or
-         * the CMOS clock on arm64) or when it needs a newer driver API than
-         * this kernel's. Said once, or the latter just never appears. */
+         
+
+
         if (state->declined_logged == 0u) {
             state->declined_logged = 1u;
             serial_write_string("[driver] ");
@@ -837,7 +837,7 @@ static bool driver_module_kind_is_critical(device_type_t kind)
            kind == DEVICE_TYPE_DISPLAY ||
            kind == DEVICE_TYPE_INPUT ||
            kind == DEVICE_TYPE_SERIAL ||
-           /* Before userland, so its first clock read is the RTC's. */
+            
            kind == DEVICE_TYPE_RTC;
 }
 
@@ -967,25 +967,25 @@ const driver_module_descriptor_t *driver_module_manager_descriptor_at(uint32_t i
     return g_modules[index].descriptor;
 }
 
-/*
- * Loads a driver .ELF the kernel hasn't seen before, post-boot, from a VFS
- * path (e.g. Kernel/Driver/OnDemand/, invisible to the bootloader's
- * non-recursive preloader -- see the top-level Makefile). Reuses every
- * piece of the boot path unmodified: driver_module_manager_register_from_memory()
- * for the same "raw bytes -> g_modules[] slot" step boot ingestion does,
- * then the same driver_module_prepare()/driver_module_activate() boot
- * uses (ELF load + relocation, driver_module_init(), dependency-recursive
- * driver_manager_attach()). The module's name is taken from the path's
- * basename, matching the bootloader's LOADED_FILE.Name convention.
- *
- * Called from BusRegistry.c when report_device() finds no already-loaded
- * module matching a bus device, via a hand-maintained manifest
- * (Kernel/Driver/DriverDB.txt, DriverDB.c) -- see BusRegistry.c.
- *
- * Reads the file directly via Core/vfs/VFS.h rather than through
- * driver_binary_t.fs (that indirection exists for *driver modules*, which
- * this kernel-side code is not).
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 bool driver_module_manager_load_from_vfs(const char *path)
 {
     if (path == NULL || path[0] == '\0') {

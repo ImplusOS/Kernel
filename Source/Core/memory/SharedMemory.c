@@ -13,7 +13,7 @@
 #include <string.h>
 
 #define SHARED_MEMORY_OBJECT_MAX 1024u
-#define SHARED_MEMORY_MAPPING_FIRST 4u  /* array entries an object starts with */
+#define SHARED_MEMORY_MAPPING_FIRST 4u   
 #define SHARED_MEMORY_MAX_BYTES (64u * 1024u * 1024u)
 #define SHARED_MEMORY_HANDLE_INDEX_BITS 10u
 #define SHARED_MEMORY_HANDLE_INDEX_MASK 0x3ffu
@@ -21,22 +21,22 @@
 typedef struct {
     int32_t pid;
     uint64_t address;
-    /* Byte length of the mapping (the object's page-rounded size, or less
-     * for a fixed one). Stored so munmap(2) can match a range instead of
-     * only an exact start address. */
+     
+
+
     uint64_t size;
-    /* Where in the object `address` is, in bytes (page aligned). */
+     
     uint64_t offset;
-    /* The user allocation the mapping sits in and is freed with; NULL for
-     * one at an address the caller chose (shared_memory_map_fixed()), which
-     * can be released piecemeal. */
+     
+
+
     void *allocation_base;
-    /* How many times this address space has mapped the object. A second
-     * mmap() of the same object aliases the first mapping rather than making
-     * a new one, so the range must survive until the last unmap: Chromium
-     * holds a writable and a read-only descriptor for one shared-memory
-     * region in the same process and maps both, and freeing the range on the
-     * first munmap() handed live memory back to the user allocator. */
+     
+
+
+
+
+
     uint32_t map_refs;
 } shared_mapping_t;
 
@@ -51,27 +51,27 @@ typedef struct {
     uint32_t references;
     uint32_t mapping_count;
     uint32_t mapping_capacity;
-    /* Any address space may map it (backing store of a file that anyone can
-     * open, e.g. under /dev/shm), not just the owner and its grantee. */
+     
+
     uint8_t is_public;
-    /* shared_memory_create_sparse(): pages[] may have holes, and belongs to
-     * Core/memory/SharedFile.c, which serialises every use of it. */
+     
+
     uint8_t is_sparse;
-    /* Of a sparse object: a mapping of it went away and nobody has asked
-     * yet (shared_memory_take_unmapped()). */
+     
+
     uint8_t unmapped;
-    /* Grown as needed: a file every Wine process maps (wineserver's session
-     * data, a WinINet cache index) has as many mappings as there are
-     * processes, and with a fixed table of 32 the next one got a private
-     * copy instead. */
+     
+
+
+
     shared_mapping_t *mappings;
 } shared_object_t;
 
 static shared_object_t g_shared_objects[SHARED_MEMORY_OBJECT_MAX];
 static spinlock_t g_shared_memory_lock;
 static int g_shared_memory_initialized;
-/* Mappings at addresses their callers chose, in all objects: while there are
- * none, a MAP_FIXED has nothing to look for (shared_memory_replace_range()). */
+ 
+
 static uint32_t g_shared_memory_fixed_mappings;
 
 static void shared_memory_init_once(void)
@@ -117,7 +117,7 @@ static void shared_memory_destroy_locked(shared_object_t *object)
     object->generation = generation;
 }
 
-/* Record one more mapping of `object`. 0, or -1 when out of memory. */
+ 
 static int shared_memory_add_mapping_locked(shared_object_t *object,
                                             const shared_mapping_t *mapping)
 {
@@ -150,13 +150,13 @@ static void shared_memory_drop_mapping_locked(shared_object_t *object,
     object->mappings[index] = object->mappings[--object->mapping_count];
 }
 
-/* Shared memory belongs to an address space, not to a thread. Every thread
- * has its own pid here, so comparing raw pids refused a handoff the moment a
- * process did it from a worker thread -- which is exactly what GTK3 does:
- * the wl_shm memfd is created on one thread and passed over AF_UNIX from
- * another, and shared_memory_grant() answered ACCESS_DENIED, leaving the
- * compositor with "create_pool without an fd" and the client with no
- * buffers at all. Normalise every identity to the address-space owner. */
+ 
+
+
+
+
+
+
 static int32_t shm_asid(int32_t pid)
 {
     int32_t owner = process_memory_owner_pid_of(pid);
@@ -222,9 +222,9 @@ int32_t shared_memory_create(uint32_t size)
 
     for (uint32_t i = 0u; i < page_count; ++i) free_page(pages[i]);
     free(pages);
-    /* A browser turns this into a failed mmap of a /dev/shm file and then
-     * into page loads failing with ERR_INSUFFICIENT_RESOURCES, with no
-     * message of its own. */
+     
+
+
     static uint32_t table_full;
     if (table_full++ % 256u == 0u) {
         char line[120];
@@ -253,19 +253,19 @@ int32_t shared_memory_grant(int32_t handle, int32_t pid)
     return 0;
 }
 
-/*
- * `allow_alias` decides what a second map of the same object from the same
- * address space gets.
- *
- * The native SYS_SHM_MAP contract is idempotent -- map twice, get the same
- * pointer -- and the compositor relies on it. mmap(2) is not: each call is a
- * separate mapping at its own address, and callers key off that address.
- * Chromium's base::SharedMemoryTracker records every mapping in a map keyed by
- * address and CHECKs the entry back out on unmap, so handing it the same
- * pointer twice takes the process down at
- * shared_memory_tracker.cc:62. The Linux path therefore asks for a fresh
- * mapping of the same physical pages.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
 static void *shared_memory_map_ex(int32_t handle, int allow_alias)
 {
     int32_t caller = shm_current_asid();
@@ -282,11 +282,11 @@ static void *shared_memory_map_ex(int32_t handle, int allow_alias)
     }
     for (uint32_t i = 0u; allow_alias && i < object->mapping_count; ++i) {
         if (object->mappings[i].pid == caller) {
-            /* Alias the existing mapping, but count it: every successful
-             * shared_memory_map() is matched by one shared_memory_unmap(),
-             * and each of those drops an object reference. Returning early
-             * without taking one used to let the second unmap destroy an
-             * object the first mapping was still using. */
+             
+
+
+
+
             ++object->mappings[i].map_refs;
             ++object->references;
             void *address = (void *)(uintptr_t)object->mappings[i].address;
@@ -300,11 +300,11 @@ static void *shared_memory_map_ex(int32_t handle, int allow_alias)
     uint32_t generation = object->generation;
     spinlock_unlock(&g_shared_memory_lock);
 
-    /* Reserve exactly the pages this mapping will use. The old size+0xFFF
-     * rounded up past the object on non-page-multiple sizes, and the extra
-     * tail could land in the next allocation's first page. process_user_alloc()
-     * now returns page-aligned, page-sized slots, so the address needs no
-     * further rounding either. */
+     
+
+
+
+
     uint64_t allocation_size = (uint64_t)page_count * PAGE_SIZE;
     void *allocation_base = process_user_alloc(allocation_size);
     if (!allocation_base) {
@@ -412,7 +412,7 @@ void *shared_memory_map_fixed(int32_t handle, uint64_t address,
         .address = address,
         .size = count * PAGE_SIZE,
         .offset = offset,
-        .allocation_base = NULL, /* the caller's range, not ours to free */
+        .allocation_base = NULL,  
         .map_refs = 1u,
     };
     if (mapped != count || !object || object->generation != generation ||
@@ -466,7 +466,7 @@ int32_t shared_memory_unmap(int32_t handle, void *address)
             continue;
         }
         found = 1;
-        /* Only the last unmap of an aliased mapping releases the range. */
+         
         if (mapping->map_refs > 1u) {
             --mapping->map_refs;
         } else {
@@ -492,10 +492,10 @@ int32_t shared_memory_unmap(int32_t handle, void *address)
     return 0;
 }
 
-/* Take [start, end) out of a fixed mapping (allocation_base NULL) of
- * `object`: what the range leaves of it stays mapped. The piece taken out is
- * in *cut_start / *cut_end -- all of the mapping when it would have split in
- * two and there was no memory to record the second half. */
+ 
+
+
+
 static void shared_memory_cut_fixed_locked(shared_object_t *object,
                                            uint32_t index, uint64_t start,
                                            uint64_t end, uint64_t *cut_start,
@@ -518,7 +518,7 @@ static void shared_memory_cut_fixed_locked(shared_object_t *object,
         };
         if (shared_memory_add_mapping_locked(object, &tail) == 0) {
             ++object->references;
-            object->mappings[index].size = lo - m_start; /* array may have moved */
+            object->mappings[index].size = lo - m_start;  
             *cut_start = lo;
             *cut_end = hi;
             return;
@@ -539,9 +539,9 @@ static void shared_memory_cut_fixed_locked(shared_object_t *object,
     *cut_end = hi;
 }
 
-/* Release the calling address space's mappings that meet [start, start +
- * length) -- exactly the one at `start` when length is 0. `fixed_only` looks
- * past the ones shared_memory_map() placed itself. */
+ 
+
+
 static int shared_memory_release_range(uint64_t start, uint64_t length,
                                        int fixed_only)
 {
@@ -560,13 +560,13 @@ static int shared_memory_release_range(uint64_t start, uint64_t length,
     shared_memory_init_once();
     int handled = 0;
 
-    /* A single munmap(2) may cover several adjacent shared mappings (some
-     * allocators coalesce neighbouring regions before unmapping them), so
-     * release every mapping the range touches, not just one whose start
-     * happens to equal the requested address. Leftovers kept both the
-     * address range and the object's reference alive, and the next
-     * allocation at that range then fought over the page tables with a
-     * mapping userland had already forgotten. */
+     
+
+
+
+
+
+
     for (;;) {
         shared_object_t *object = NULL;
         shared_mapping_t *mapping = NULL;
@@ -610,8 +610,8 @@ static int shared_memory_release_range(uint64_t start, uint64_t length,
         }
 
         if (mapping->map_refs > 1u) {
-            /* An aliased native SYS_SHM_MAP mapping is released one
-             * reference at a time. */
+             
+
             handled |= SHARED_MEMORY_UNMAPPED_OWN;
             --mapping->map_refs;
             --object->references;
@@ -627,12 +627,12 @@ static int shared_memory_release_range(uint64_t start, uint64_t length,
             spinlock_unlock(&g_shared_memory_lock);
             (void)process_user_free(allocation_base);
         } else {
-            /* A MAP_FIXED mapping (shared_memory_map_fixed()): the range is
-             * the caller's, so only the page-table entries go, and only
-             * those of the part being unmapped. They must, or the object's
-             * pages stay reachable after it is freed. A piece cut off one
-             * end leaves the mapping and its reference in place; take one
-             * for the time the entries are still there. */
+             
+
+
+
+
+
             handled |= SHARED_MEMORY_UNMAPPED_FIXED;
             uint64_t cut_start = 0u, cut_end = 0u;
             const uint32_t before = object->mapping_count;
@@ -648,15 +648,15 @@ static int shared_memory_release_range(uint64_t start, uint64_t length,
         }
 
         spinlock_lock(&g_shared_memory_lock);
-        /* Re-find by generation: the table may have moved under us. */
+         
         if (object->used && object->generation == generation) {
             --object->references;
             shared_memory_destroy_locked(object);
         }
         spinlock_unlock(&g_shared_memory_lock);
 
-        /* shmdt(2) names exactly one mapping; munmap(2) has to release
-         * every mapping its range covers. */
+         
+
         if (length == 0u) {
             break;
         }
@@ -728,8 +728,8 @@ uint64_t shared_memory_addr_key(uint64_t addr)
             if (mapping->pid != caller) continue;
             if (addr >= mapping->address &&
                 addr < mapping->address + mapping->size) {
-                /* Object slot + generation + offset: the same for every
-                 * process that maps the object, wherever it maps it. */
+                 
+
                 key = (1ull << 63) | ((uint64_t)o << 48) |
                       ((uint64_t)(object->generation & 0xFFFFu) << 32) |
                       ((mapping->offset + (addr - mapping->address)) & 0xFFFFFFFFu);
@@ -807,9 +807,9 @@ int32_t shared_memory_set_public(int32_t handle)
     return object ? 0 : (int32_t)OS_STATUS_NOT_FOUND;
 }
 
-/* Copy between a kernel buffer and the object's pages. The pages are
- * identity-reachable physical frames, so this needs no mapping. The object
- * stays alive for the copy because the caller holds a reference. */
+ 
+
+
 static int32_t shared_memory_copy(int32_t handle, uint32_t offset,
                                   uint8_t *buffer, uint32_t len, int to_object)
 {
@@ -918,15 +918,15 @@ void shared_memory_cleanup_process(int32_t pid)
         if (object->owner_pid == pid) {
             object->owner_pid = -1;
             object->granted_pid = -1;
-            /* A public object is kept alive by whatever published it -- a
-             * tmpfs slot or a memfd -- not by the process that happened to
-             * create it first. That publisher holds its own reference and
-             * releases it when the file dies. Dropping the reference here
-             * as well freed the pages out from under another process that
-             * still had them mapped: Chromium maps a /dev/shm file in the
-             * browser and the renderer, the browser exits first, and the
-             * renderer's next write lands in a frame the allocator has
-             * already handed to someone else. */
+             
+
+
+
+
+
+
+
+
             if (!object->is_public) {
                 --object->references;
             }
@@ -938,7 +938,7 @@ void shared_memory_cleanup_process(int32_t pid)
     spinlock_unlock(&g_shared_memory_lock);
 }
 
-/* ---- sparse objects: the shared pages of a mapped file (SharedFile.c) ---- */
+ 
 
 int32_t shared_memory_create_sparse(void)
 {
@@ -952,7 +952,7 @@ int32_t shared_memory_create_sparse(void)
         memset(object, 0, sizeof(*object));
         object->used = 1u;
         object->generation = generation;
-        object->owner_pid = -1;     /* nobody's: the creator holds the reference */
+        object->owner_pid = -1;      
         object->granted_pid = -1;
         object->references = 1u;
         object->is_public = 1u;

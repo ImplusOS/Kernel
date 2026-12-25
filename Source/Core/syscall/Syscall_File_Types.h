@@ -4,7 +4,7 @@
 #include "Core/vfs/VFS.h"
 #include "Core/sync/Spinlock.h"
 
-/* Process ABI modes (from ProcessScheduler.h). */
+ 
 #ifndef PROCESS_ABI_IMPLUS
 #define PROCESS_ABI_IMPLUS 0
 #endif
@@ -12,7 +12,7 @@
 #define PROCESS_ABI_LINUX  1
 #endif
 
-/* File table types - shared between Syscall_File.c, ProcessScheduler.h, ProcessManager_Create.c */
+ 
 
 typedef struct {
     uint8_t used;
@@ -80,7 +80,7 @@ typedef struct {
     uint64_t mask;
 } kernel_signalfd_t;
 
-/* FILE_USED_* constants for g_files[].used */
+ 
 enum {
     FILE_USED_FILE     = 1,
     FILE_USED_PIPE_R   = 2,

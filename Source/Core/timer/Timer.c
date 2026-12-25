@@ -52,12 +52,12 @@ static void timer_run_async_polls(void)
 static void timer_core_handler(void) {
     uint32_t cpu_id = smp_get_current_cpu_id();
     if (cpu_id != 0u) {
-        /* The APs keep no time, but they do run tasks, and those need their
-         * slices counted for the timer ISR's preemption check
-         * (process_preempt_from_user_irq) to ever fire there. */
+         
+
+
         if (__atomic_load_n(&g_timer_services_started, __ATOMIC_ACQUIRE) != 0u) {
             process_scheduler_tick_cpu();
-            /* Keep audio fed when CPU0 is late with its own tick. */
+             
             alsa_timer_tick_backup();
         }
         return;
@@ -96,19 +96,19 @@ static void timer_core_handler(void) {
 }
 
 #if defined(PLATFORM_X86_64)
-/* A monotonic clock that does not leave the guest.
- *
- * hpet_monotonic_ns() is an MMIO read that QEMU emulates in user space, so
- * every call is a full VM exit to the QEMU process. The scheduler and the
- * poll/futex wait paths read the clock on every syscall, usually with the
- * process table lock held, and profiling Chromium starting up found the other
- * vCPUs spinning behind that lock while its holder waited on HPET reads.
- *
- * RDTSC runs natively under KVM. It is calibrated once against HPET here and
- * then used alone. KVM keeps the vCPUs' TSCs in step, but a clock must never
- * run backwards even if two of them disagree by a few ticks, so the result is
- * clamped to the largest value any CPU has returned so far. */
-#define TIMER_TSC_CAL_WINDOW_NS 50000000ULL /* 50 ms */
+ 
+
+
+
+
+
+
+
+
+
+
+
+#define TIMER_TSC_CAL_WINDOW_NS 50000000ULL  
 
 static uint64_t g_tsc_base;
 static uint64_t g_tsc_base_ns;
@@ -136,7 +136,7 @@ static void timer_tsc_calibrate(void) {
     if (tsc1 <= tsc0) {
         return;
     }
-    /* ns1 - ns0 is about 5e7, so shifting it left by 32 cannot overflow. */
+     
     uint64_t per_tick = ((ns1 - ns0) << 32) / (tsc1 - tsc0);
     if (per_tick == 0u) {
         return;

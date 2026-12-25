@@ -1,43 +1,43 @@
-/*
- * IntelGen9.c - display driver for Intel Gen9 / Gen9.5 integrated graphics
- * (Skylake, Kaby Lake, Amber Lake, Coffee Lake, Whiskey Lake, Comet Lake,
- * Apollo Lake, Gemini Lake): module entry, device matching, and the
- * driver_display_t implementation.
- *
- * WHAT IT DOES
- *
- * The firmware (UEFI GOP) has already lit a pipe and left a linear 32-bpp
- * framebuffer on it. This driver keeps that mode - it never touches a PLL,
- * port, transcoder or plane register - and takes over everything else:
- *
- *   - It reads the display engine's state (which pipe/plane scans out the
- *     framebuffer, its tiling/format/stride, which DDI port and protocol the
- *     transcoder drives, the real refresh rate measured off the pipe's
- *     frame counter) and reports it through the monitor/mode queries.
- *   - The window manager composes into a driver-owned back buffer; each
- *     present is copied into scanout by the GPU blitter (BCS) as one
- *     XY_SRC_COPY_BLT per damaged rectangle, submitted through execlists
- *     (IG9_Engine.c). If the engine cannot be brought up, fails its
- *     self-tests or hangs, the same rectangles are copied by the CPU
- *     through a write-combining mapping, exactly like the generic driver.
- *
- * Source layout: IG9_Regs.h (registers/encodings), IG9_Uncore.c (MMIO,
- * forcewake, PCI power), IG9_Ggtt.c (GGTT), IG9_Engine.c (BCS), this file.
- * Design notes and the bring-up log to expect on hardware:
- * Docs/Architecture/IntelGen9.md.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #ifdef IMPLUS_DRIVER_MODULE
 
 #include "IG9_Private.h"
 
-/* ------------------------------------------------------------------ *
- * 1. Supported devices (i915 i915_pciids.h: SKL, KBL, AML, CFL, WHL, CML,
- *    BXT/APL, GLK)
- * ------------------------------------------------------------------ */
+ 
+
+
+
 
 static const ig9_device_t g_ig9_devices[] = {
-    /* --- Skylake (Gen9) --- */
+     
     { 0x1902u, "HD Graphics 510 (Skylake GT1 Desktop)",      IG9_GEN_SKYLAKE },
     { 0x1906u, "HD Graphics 510 (Skylake GT1 Mobile)",       IG9_GEN_SKYLAKE },
     { 0x190Bu, "HD Graphics 510 (Skylake GT1 Server)",       IG9_GEN_SKYLAKE },
@@ -57,7 +57,7 @@ static const ig9_device_t g_ig9_devices[] = {
     { 0x193Bu, "Iris Pro Graphics 580 (Skylake GT4 Mobile)", IG9_GEN_SKYLAKE },
     { 0x193Du, "Iris Pro Graphics P580 (Skylake GT4 WS)",    IG9_GEN_SKYLAKE },
 
-    /* --- Kaby Lake & Amber Lake (Gen9.5) --- */
+     
     { 0x5902u, "HD Graphics 610 (Kaby Lake GT1 Desktop)",    IG9_GEN_KABYLAKE },
     { 0x5906u, "HD Graphics 610 (Kaby Lake GT1 Mobile)",     IG9_GEN_KABYLAKE },
     { 0x5908u, "HD Graphics (Kaby Lake GT1 Halo)",           IG9_GEN_KABYLAKE },
@@ -79,7 +79,7 @@ static const ig9_device_t g_ig9_devices[] = {
     { 0x87C0u, "UHD Graphics 617 (Amber Lake Y)",            IG9_GEN_AMBERLAKE },
     { 0x87CAu, "UHD Graphics (Amber Lake Y)",                IG9_GEN_AMBERLAKE },
 
-    /* --- Coffee Lake & Whiskey Lake (Gen9.5) --- */
+     
     { 0x3E90u, "UHD Graphics 610 (Coffee Lake)",             IG9_GEN_COFFEELAKE },
     { 0x3E91u, "UHD Graphics 630 (Coffee Lake)",             IG9_GEN_COFFEELAKE },
     { 0x3E92u, "UHD Graphics 630 (Coffee Lake)",             IG9_GEN_COFFEELAKE },
@@ -101,7 +101,7 @@ static const ig9_device_t g_ig9_devices[] = {
     { 0x3EA7u, "Iris Plus Graphics 655 (Coffee Lake)",       IG9_GEN_COFFEELAKE },
     { 0x3EA8u, "Iris Plus Graphics 655 (Coffee Lake)",       IG9_GEN_COFFEELAKE },
 
-    /* --- Comet Lake (Gen9.5) --- */
+     
     { 0x9B21u, "UHD Graphics 610 (Comet Lake Mobile)",       IG9_GEN_COMETLAKE },
     { 0x9B41u, "UHD Graphics 620 (Comet Lake Mobile)",       IG9_GEN_COMETLAKE },
     { 0x9BA0u, "UHD Graphics 630 (Comet Lake Desktop)",      IG9_GEN_COMETLAKE },
@@ -118,7 +118,7 @@ static const ig9_device_t g_ig9_devices[] = {
     { 0x9BCAu, "UHD Graphics 630 (Comet Lake)",              IG9_GEN_COMETLAKE },
     { 0x9BCCu, "UHD Graphics 630 (Comet Lake)",              IG9_GEN_COMETLAKE },
 
-    /* --- Broxton / Apollo Lake & Gemini Lake (Gen9 LP) --- */
+     
     { 0x1A84u, "HD Graphics (Broxton)",                      IG9_GEN_BROXTON },
     { 0x1A85u, "HD Graphics (Broxton)",                      IG9_GEN_BROXTON },
     { 0x5A84u, "HD Graphics 505 (Apollo Lake)",              IG9_GEN_BROXTON },
@@ -146,8 +146,8 @@ static void ig9_pci_find_device(void)
             dev.vendor_id != IG9_PCI_VENDOR_INTEL) {
             continue;
         }
-        /* The allowlist decides, not the class code: firmware has been
-         * seen to enumerate the iGPU as 0x038000 instead of 0x030000. */
+         
+
         for (uint32_t d = 0; d < IG9_DEVICE_COUNT; ++d) {
             if (g_ig9_devices[d].device_id != dev.device_id) {
                 continue;
@@ -167,29 +167,29 @@ static void ig9_pci_find_device(void)
     }
 }
 
-/* ------------------------------------------------------------------ *
- * 2. Display state
- * ------------------------------------------------------------------ */
+ 
+
+
 
 #define IG9_BPP 4u
 
 typedef struct {
-    /* boot framebuffer */
+     
     uint32_t width;
     uint32_t height;
     uint32_t stride_px;
     uint64_t size_bytes;
     uint64_t phys;
-    volatile uint8_t *cpu;          /* WC (or UC) CPU mapping of scanout */
+    volatile uint8_t *cpu;           
 
-    /* driver-owned back buffer the WM draws into */
+     
     uint32_t *back;
     void *back_raw;
     uint64_t back_bytes;
     uint32_t back_ggtt;
     bool back_mapped;
 
-    /* scanout as seen by the GPU */
+     
     uint32_t fb_ggtt;
     bool fb_ggtt_ok;
 } ig9_fb_t;
@@ -208,8 +208,8 @@ typedef struct {
 
 static ig9_fb_t g_fb;
 static ig9_scanout_t g_scanout;
-static bool g_ready = false;         /* a framebuffer is set up */
-static bool g_initialized = false;   /* probe() matched and init() ran */
+static bool g_ready = false;          
+static bool g_initialized = false;    
 static bool g_hw_attempted = false;
 static uint32_t g_generation = 1u;
 static ig9_spinlock_t g_present_lock;
@@ -229,19 +229,19 @@ static void ig9_copy_string(char *dst, uint32_t dst_size, const char *src)
     dst[i] = '\0';
 }
 
-/* ------------------------------------------------------------------ *
- * 3. Reading the firmware's display configuration (read-only)
- * ------------------------------------------------------------------ */
+ 
+
+
 
 static uint32_t ig9_planes_per_pipe(void)
 {
-    /* SKL/KBL/CFL: 2 sprite + 1 primary universal planes per pipe;
-     * BXT/GLK: 3 + 1. */
+     
+
     return (g_ig9_match.gen == IG9_GEN_BROXTON ||
             g_ig9_match.gen == IG9_GEN_GEMINILAKE) ? 4u : 3u;
 }
 
-/* Which transcoder feeds `pipe`, and what kind of port does it drive? */
+ 
 static void ig9_detect_output(uint32_t pipe)
 {
     static const char ports[] = "ABCDE";
@@ -299,7 +299,7 @@ static void ig9_detect_output(uint32_t pipe)
     ig9_copy_string(g_scanout.output_name, sizeof(g_scanout.output_name), name);
 }
 
-/* Measure the refresh rate off the pipe's hardware frame counter. */
+ 
 static uint32_t ig9_measure_refresh(uint32_t pipe)
 {
     static const uint32_t common[] = {
@@ -317,8 +317,8 @@ static uint32_t ig9_measure_refresh(uint32_t pipe)
     uint32_t c0 = ig9_read32(reg);
     uint64_t t0 = 0u;
     uint32_t cs = c0;
-    /* Busy-poll: a 1 ms sleep granule would cost ~1% accuracy. Bounded to
-     * ~0.4 s even if the counter is frozen. */
+     
+
     for (;;) {
         uint64_t now = ig9_now_ns();
         cs = ig9_read32(reg);
@@ -349,7 +349,7 @@ static uint32_t ig9_measure_refresh(uint32_t pipe)
     if (mhz < 20000u || mhz > 400000u) {
         return 0u;
     }
-    /* Snap to the nearest standard rate within 0.5 %. */
+     
     uint64_t best = mhz;
     uint64_t best_diff = UINT64_MAX;
     for (uint32_t i = 0; i < sizeof(common) / sizeof(common[0]); ++i) {
@@ -363,11 +363,11 @@ static uint32_t ig9_measure_refresh(uint32_t pipe)
     return (uint32_t)best;
 }
 
-/*
- * Find the enabled universal plane whose surface is the framebuffer, and
- * check that what it scans out is what this driver will be blitting:
- * linear, XRGB8888, same stride.
- */
+ 
+
+
+
+
 static bool ig9_match_plane(uint32_t fb_ggtt, uint32_t pitch)
 {
     g_scanout.found = false;
@@ -412,11 +412,11 @@ static bool ig9_match_plane(uint32_t fb_ggtt, uint32_t pitch)
             return true;
         }
     }
-    return true;   /* not fatal: the fence check below still guards tiling */
+    return true;    
 }
 
-/* A fence register over the framebuffer would mean the CPU sees a detiled
- * view of a tiled surface; a blit into it would then be garbage. */
+ 
+
 static bool ig9_fb_fenced(uint32_t ggtt, uint64_t bytes)
 {
     uint64_t lo_addr = ggtt;
@@ -436,14 +436,14 @@ static bool ig9_fb_fenced(uint32_t ggtt, uint64_t bytes)
     return false;
 }
 
-/*
- * Where is the framebuffer in the GPU's address space?
- *
- * UEFI GOP on Intel hands out the CPU aperture address (BAR2/GMADR) of the
- * buffer it pinned in the GGTT, so for that case the answer is plain
- * arithmetic: aperture offset == GGTT offset. A framebuffer given by its
- * physical (stolen-memory) address is looked up in the GGTT instead.
- */
+ 
+
+
+
+
+
+
+
 static bool ig9_fb_locate(void)
 {
     g_fb.fb_ggtt_ok = false;
@@ -526,9 +526,9 @@ static void ig9_hw_bringup(void)
     ig9_forcewake_put(IG9_FW_GT);
 }
 
-/* ------------------------------------------------------------------ *
- * 4. driver_display_t
- * ------------------------------------------------------------------ */
+ 
+
+
 
 static void ig9_back_buffer_release(void)
 {
@@ -537,8 +537,8 @@ static void ig9_back_buffer_release(void)
     }
     bool can_free = true;
     if (g_fb.back_mapped) {
-        /* Presents are synchronous and serialized by g_present_lock, so
-         * the engine cannot be reading these pages now. */
+         
+
         can_free = ig9_ggtt_unmap(g_fb.back_ggtt);
     }
     if (can_free) {
@@ -607,7 +607,7 @@ static bool ig9_fb_set(const driver_boot_framebuffer_t *fb)
     g_fb.back_bytes = map_bytes;
 
     if (g_hw_attempted && ig9_uncore_ready()) {
-        /* A new framebuffer after bring-up: re-validate it for the GPU. */
+         
         if (ig9_forcewake_get(IG9_FW_GT)) {
             if (ig9_fb_locate() && ig9_engine_ready()) {
                 (void)ig9_back_buffer_map();
@@ -626,17 +626,17 @@ out:
 static bool ig9_probe(void)
 {
     if (!g_ig9_have_match && !g_probe_attempted) {
-        /* driver_module_init() runs before the PCI client is attached;
-         * search the (static) device list the first time probe() runs. */
+         
+
         g_probe_attempted = true;
         ig9_pci_find_device();
     }
     return g_ig9_have_match;
 }
 
-/* The display manager calls set_framebuffer() before probe()/init(), so the
- * hardware bring-up (which needs the framebuffer's address) runs here. A
- * failed bring-up only means the CPU present path is used. */
+ 
+
+
 static bool ig9_init(void)
 {
     if (!g_ready || !ig9_probe()) {
@@ -647,10 +647,10 @@ static bool ig9_init(void)
     return true;
 }
 
-/* The display selector adopts any driver whose is_ready() is true right
- * after set_framebuffer(), without calling probe(); so "ready" must mean
- * "this machine has a supported GPU and init() ran", not merely "a
- * framebuffer was handed over". */
+ 
+
+
+
 static bool ig9_is_ready(void)
 {
     return g_ready && g_initialized;
@@ -746,8 +746,8 @@ static bool ig9_get_mode_info(uint32_t monitor, uint32_t mode,
     return true;
 }
 
-/* Modesetting (DPLL, DDI buffer, link training) is deliberately not done:
- * the firmware's mode is kept. */
+ 
+
 static bool ig9_set_mode(uint32_t monitor, uint32_t mode)
 {
     (void)monitor;
@@ -846,7 +846,7 @@ static void ig9_present_chunk(const ig9_blit_rect_t *rects, uint32_t n)
 {
     if (ig9_gpu_usable()) {
         uint64_t pitch = (uint64_t)g_fb.stride_px * IG9_BPP;
-        /* The blitter reads memory, not the CPU caches. */
+         
         for (uint32_t i = 0; i < n; ++i) {
             for (uint32_t row = 0; row < rects[i].h; ++row) {
                 uint64_t off = (uint64_t)(rects[i].y + row) * pitch +
@@ -940,9 +940,9 @@ static const driver_display_t g_ig9_display = {
     .set_mode = ig9_set_mode,
 };
 
-/* ------------------------------------------------------------------ *
- * 5. Module entry
- * ------------------------------------------------------------------ */
+ 
+
+
 
 const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
 {
@@ -950,9 +950,9 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
         .magic = DRIVER_DESCRIPTOR_MAGIC,
         .version = DRIVER_DESCRIPTOR_VERSION,
         .kind = DEVICE_TYPE_DISPLAY,
-        /* Ahead of the generic framebuffer driver (90): on a supported
-         * machine probe() answers true; everywhere else it answers false
-         * before any MMIO and the generic driver is picked as before. */
+         
+
+
         .load_priority = 60u,
         .deps = { "PCI_Driver.ELF", NULL },
         .driver_api = &g_ig9_display,
@@ -970,4 +970,4 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
     return &descriptor;
 }
 
-#endif /* IMPLUS_DRIVER_MODULE */
+#endif  

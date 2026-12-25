@@ -1,19 +1,19 @@
-/*
- * VirtIO_Drm.c -- the virtio_gpu half of the Linux DRM UAPI
- * (include/uapi/drm/virtgpu_drm.h).
- *
- * The kernel's DRM layer (Core/drm/DRM_Kms.c) owns the generic part of a DRM
- * file -- GEM handles, PRIME, sync_file, modesetting -- and, as Linux's DRM
- * core hands a driver its own ioctl table, passes every driver-private
- * command (DRM_COMMAND_BASE and up) here through
- * driver_display_t.gpu_drm_ioctl. This file decodes the DRM_IOCTL_VIRTGPU_*
- * structures Mesa's virgl winsys sends, checks them against what this device
- * offers (capsets, context-init), and carries them out through the core's
- * driver_drm_services_t, which keeps the buffer objects and does the
- * locking. The command numbers, structure layouts and parameter semantics
- * are virtio_gpu's, so they live with the virtio_gpu driver rather than in
- * the kernel.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -22,7 +22,7 @@
 #include "Drivers/Module/DriverBinary.h"
 #include "VirtIO.h"
 
-/* ---- errno (negated) ---------------------------------------------------- */
+ 
 #define E_NOENT   (-2)
 #define E_NOMEM   (-12)
 #define E_FAULT   (-14)
@@ -33,7 +33,7 @@
 #define E_NOSYS   (-38)
 #define E_NOTSUPP (-95)
 
-/* ---- command numbers (virtgpu_drm.h) ------------------------------------ */
+ 
 #define DRM_COMMAND_BASE 0x40u
 #define VIRTGPU_NR_MAP                (DRM_COMMAND_BASE + 0x01u)
 #define VIRTGPU_NR_EXECBUFFER         (DRM_COMMAND_BASE + 0x02u)
@@ -73,13 +73,13 @@
 
 #define VIRTIO_GPU_CAPSET_VIRGL 1u
 
-/* Limits the kernel used to apply before this moved out of it. */
+ 
 #define VIRTGPU_EXEC_MAX_BYTES   (16u * 1024u * 1024u)
 #define VIRTGPU_EXEC_MAX_BOS     16384u
 #define VIRTGPU_CAPS_MAX_BYTES   (64u * 1024u)
 #define VIRTGPU_CAPSET_SCAN      16u
 
-/* ---- argument layouts (x86-64 and AArch64 alike) ------------------------ */
+ 
 struct drm_virtgpu_map {
     uint64_t offset;
     uint32_t handle;
@@ -120,9 +120,9 @@ struct drm_virtgpu_context_init {
     uint32_t num_params, pad;
     uint64_t ctx_set_params;
 };
-/* The current UAPI has syncobj arrays at the tail; the ioctl's encoded size
- * tells the legacy 40-byte layout from the 64-byte one, and the syncobj
- * fields of a legacy caller stay zero. */
+ 
+
+
 struct drm_virtgpu_execbuffer {
     uint32_t flags, size;
     uint64_t command, bo_handles;
@@ -144,14 +144,14 @@ _Static_assert(sizeof(struct drm_virtgpu_3d_wait) == 8u, "DRM_VIRTGPU_WAIT ABI")
 _Static_assert(sizeof(struct drm_virtgpu_get_caps) == 24u, "DRM_VIRTGPU_GET_CAPS ABI");
 _Static_assert(sizeof(struct drm_virtgpu_context_init) == 16u, "DRM_VIRTGPU_CONTEXT_INIT ABI");
 
-/* No libc in a module: byte loops the compiler cannot turn back into calls. */
+ 
 static void vdrm_zero(void *dst, size_t n)
 {
     volatile uint8_t *p = (volatile uint8_t *)dst;
     for (size_t i = 0; i < n; ++i) p[i] = 0u;
 }
 
-/* ---- capsets ------------------------------------------------------------- */
+ 
 
 static uint32_t vdrm_capset_mask(void)
 {
@@ -159,13 +159,13 @@ static uint32_t vdrm_capset_mask(void)
     for (uint32_t index = 0u; index < VIRTGPU_CAPSET_SCAN; ++index) {
         uint32_t id = 0u, version = 0u, size = 0u;
         if (!virtio_gpu_get_capset_info(index, &id, &version, &size)) break;
-        /* GETPARAM returns the mask through a 32-bit int. */
+         
         if (id < 32u) mask |= (1u << id);
     }
     return mask;
 }
 
-/* The size of capset `id` at `version` or newer, 0 when the device has none. */
+ 
 static uint32_t vdrm_capset_size(uint32_t id, uint32_t version)
 {
     for (uint32_t index = 0u; index < VIRTGPU_CAPSET_SCAN; ++index) {
@@ -176,7 +176,7 @@ static uint32_t vdrm_capset_size(uint32_t id, uint32_t version)
     return 0u;
 }
 
-/* ---- the commands -------------------------------------------------------- */
+ 
 
 static int64_t vdrm_map(const driver_drm_services_t *drm,
                         driver_drm_file_t *file, void *uarg)
@@ -218,7 +218,7 @@ static int64_t vdrm_getparam(const driver_drm_services_t *drm, void *uarg)
         value = vdrm_capset_mask();
         break;
     case VIRTGPU_PARAM_BLOB_ALIGNMENT:
-        /* RESOURCE_CREATE_BLOB is deliberately not advertised yet. */
+         
         return E_NOENT;
     default:
         return E_INVAL;
@@ -264,12 +264,12 @@ static int64_t vdrm_context_init(const driver_drm_services_t *drm,
             break;
         case VIRTGPU_CONTEXT_PARAM_NUM_RINGS:
             bit = 1u << 1;
-            /* One in-order control timeline. */
+             
             if ((seen & bit) != 0u || value > 1u) return E_INVAL;
             break;
         case VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK:
             bit = 1u << 2;
-            /* No poll ring is exposed. */
+             
             if ((seen & bit) != 0u || value != 0u) return E_INVAL;
             break;
         case VIRTGPU_CONTEXT_PARAM_DEBUG_NAME:
@@ -286,8 +286,8 @@ static int64_t vdrm_context_init(const driver_drm_services_t *drm,
         }
         seen |= bit;
     }
-    /* Without a name of its own the context is named after the caller, as
-     * Linux's virtio_gpu uses the task's comm. */
+     
+
     return drm->context_init(file, capset_id,
                              have_debug_name ? debug_name : NULL);
 }
@@ -299,16 +299,16 @@ static int64_t vdrm_resource_create(const driver_drm_services_t *drm,
     if (uarg == NULL || drm->copy_from_user(&create, uarg, sizeof(create)) != 0u) {
         return E_FAULT;
     }
-    /* target is a gallium pipe_texture_target. 0 is PIPE_BUFFER -- every
-     * vertex, index, uniform and staging buffer Mesa makes -- so it is the
-     * most common value, not an invalid one; refusing it turned each
-     * glBufferData() into GL_OUT_OF_MEMORY. 9 is PIPE_MAX_TEXTURE_TYPES. */
+     
+
+
+
     if (create.width == 0u || create.height == 0u || create.depth == 0u ||
         create.target >= 9u || create.array_size == 0u) {
         return E_INVAL;
     }
-    /* The backing is allocated together with the resource; rebinding an
-     * existing GEM handle is not implemented. */
+     
+
     if (create.bo_handle != 0u) return E_NOTSUPP;
 
     driver_drm_resource_desc_t desc;
@@ -333,7 +333,7 @@ static int64_t vdrm_resource_create(const driver_drm_services_t *drm,
     create.res_handle = resource;
     create.size = size;
     if (drm->copy_to_user(uarg, &create, sizeof(create)) != 0u) {
-        /* Nobody learnt the handle: take it back. */
+         
         (void)drm->bo_close(file, handle);
         return E_FAULT;
     }
@@ -347,10 +347,10 @@ static int64_t vdrm_resource_info(const driver_drm_services_t *drm,
     if (uarg == NULL || drm->copy_from_user(&info, uarg, sizeof(info)) != 0u) {
         return E_FAULT;
     }
-    /* An imported PRIME handle resolves to the exporter's resource. Mesa's
-     * virgl winsys calls RESOURCE_INFO on every import (DRI3 pixmaps,
-     * EGLImages), so a handle without a resource of its own must still
-     * answer. */
+     
+
+
+
     uint32_t resource = 0u;
     uint64_t size = 0u;
     if (drm->bo_query(file, info.bo_handle, &resource, &size, NULL) < 0 ||
@@ -375,9 +375,9 @@ static int64_t vdrm_execbuffer(const driver_drm_services_t *drm,
     vdrm_zero(&exec, sizeof(exec));
     if (drm->copy_from_user(&exec, uarg, arg_size) != 0u) return E_FAULT;
 
-    /* One timeline, ring zero (a selected ring zero is the implicit
-     * default). Fence fds are sync_files; DRM syncobjs are not implemented
-     * and not advertised (DRM_CAP_SYNCOBJ = 0). */
+     
+
+
     if ((exec.flags & ~VIRTGPU_EXECBUF_FLAGS) != 0u ||
         ((exec.flags & VIRTGPU_EXECBUF_RING_IDX) != 0u && exec.ring_idx != 0u) ||
         exec.num_in_syncobjs != 0u || exec.num_out_syncobjs != 0u ||
@@ -386,9 +386,9 @@ static int64_t vdrm_execbuffer(const driver_drm_services_t *drm,
         return E_NOTSUPP;
     }
     if ((exec.flags & VIRTGPU_EXECBUF_FENCE_FD_IN) != 0u) {
-        /* The in-fence must be one of this device's: every fence is on the
-         * same in-order control queue, so work queued now already runs
-         * after it and there is nothing to wait for. */
+         
+
+
         uint64_t in_fence = 0u;
         if (drm->sync_file_fence(exec.fence_fd, &in_fence) < 0) return E_INVAL;
     }
@@ -464,8 +464,8 @@ static int64_t vdrm_transfer(const driver_drm_services_t *drm,
     box.h = transfer.box.h;
     box.d = transfer.box.d;
     uint64_t fence = 0u;
-    /* Fenced: Mesa waits on the buffer (VIRTGPU_WAIT) before it reads what a
-     * TRANSFER_FROM_HOST brought back. */
+     
+
     return drm->transfer(file, transfer.bo_handle, to_host, &box,
                          (uint64_t)transfer.offset, transfer.level,
                          transfer.stride, transfer.layer_stride, &fence);
@@ -479,8 +479,8 @@ static int64_t vdrm_wait(const driver_drm_services_t *drm,
         return E_FAULT;
     }
     if ((wait.flags & ~VIRTGPU_WAIT_NOWAIT) != 0u) return E_INVAL;
-    /* NOWAIT is Mesa's "is it busy?" probe (buffer cache reuse); a blocking
-     * wait parks the thread and runs the ioctl again when fences retire. */
+     
+
     return drm->bo_wait(file, wait.handle,
                         (wait.flags & VIRTGPU_WAIT_NOWAIT) != 0u);
 }
@@ -512,7 +512,7 @@ static int64_t vdrm_get_caps(const driver_drm_services_t *drm, void *uarg)
     return rc;
 }
 
-/* driver_display_t.gpu_drm_ioctl */
+ 
 int64_t virtio_gpu_drm_ioctl(const driver_drm_services_t *drm,
                              driver_drm_file_t *file, uint32_t nr,
                              uint32_t arg_size, void *user_arg)
@@ -547,10 +547,10 @@ int64_t virtio_gpu_drm_ioctl(const driver_drm_services_t *drm,
     }
 }
 
-/* driver_display_t.gpu_drm_version: 0.1 says sync_file fence fds
- * (EXECBUFFER FENCE_FD_IN/OUT) work, which is what Mesa's virgl winsys checks
- * before using them -- and what gives EGL_ANDROID_native_fence_sync. Every
- * request this driver queues is fenced. */
+ 
+
+
+
 void virtio_gpu_drm_version(int32_t *out_major, int32_t *out_minor,
                             int32_t *out_patchlevel)
 {
@@ -559,7 +559,7 @@ void virtio_gpu_drm_version(int32_t *out_major, int32_t *out_minor,
     if (out_patchlevel != NULL) *out_patchlevel = 0;
 }
 
-/* driver_display_t.gpu_get_render_info: virgl, when the device offers it. */
+ 
 bool virtio_gpu_get_render_info(driver_gpu_render_info_t *out_info)
 {
     if (out_info == NULL || !virtio_gpu_has_3d()) return false;

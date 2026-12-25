@@ -8,19 +8,19 @@
 #include "MemoryManagement/Memory_Main.h"
 #include "Core/timer/Timer.h"
 
-/* 100% -> 150% over BOOT_ANIM_DURATION_MS, paced at ~60 Hz. The loop is
- * driven by the monotonic clock rather than by a frame counter, so a slow
- * blit (a 4K panel on a cold cache) costs frames, never wall time. */
+ 
+
+
 #define BOOT_ANIM_DURATION_MS   OS_CONFIG_BOOT_FADE_MS
 #define BOOT_ANIM_FRAME_MS      16u
-#define BOOT_ANIM_SCALE_END_Q16 98304u   /* 1.5 in Q16 */
+#define BOOT_ANIM_SCALE_END_Q16 98304u    
 #define BOOT_ANIM_PAGE_SIZE     4096u
 #define Q16_ONE                 65536u
 
-/* Cubic ease-in-out, Q16 in / Q16 out:
- *   t < 0.5 : 4t^3
- *   t >= 0.5: 1 - 4(1-t)^3
- * Both halves are evaluated in 64-bit so the cubing cannot overflow. */
+ 
+
+
+
 static uint32_t boot_anim_ease_in_out(uint32_t t_q16)
 {
     if (t_q16 >= Q16_ONE) {
@@ -39,11 +39,11 @@ static uint32_t boot_anim_ease_in_out(uint32_t t_q16)
     return (uint32_t)(Q16_ONE - cube);
 }
 
-/* Per-channel opacity table for one frame: lut[v] = v * alpha / 255.
- *
- * The old fade multiplied every channel of every pixel out of line; a 256-entry
- * table turns that into three loads per pixel and keeps the rounding identical
- * across the whole frame (no banding drift between rows). */
+ 
+
+
+
+
 static void boot_anim_build_alpha_lut(uint8_t lut[256], uint32_t alpha)
 {
     for (uint32_t v = 0; v < 256u; ++v) {
@@ -64,11 +64,11 @@ static void boot_anim_fill_black(uint32_t *fb,
     }
 }
 
-/* Draw the snapshot scaled about the screen centre by scale_q16 and dimmed to
- * `alpha`/255. Nearest-neighbour sampling: the source is only ever magnified,
- * so there is nothing to filter away, and the per-row source address plus the
- * shared x -> source-x table keep the inner loop to a load, three table
- * lookups and a store. */
+ 
+
+
+
+
 static void boot_anim_draw_frame(uint32_t *fb,
                                  uint32_t stride,
                                  const uint32_t *snapshot,
@@ -150,18 +150,18 @@ bool boot_anim_play_handoff(const BOOT_INFO *boot_info)
 
     uint32_t *fb = (uint32_t *)(uintptr_t)boot_info->FrameBufferBase;
 
-    /* The snapshot is stored packed (stride == width) so that a panel with a
-     * long scanline padding does not cost us the padding twice, and it plus
-     * the x-map share one run of whole pages taken straight from the physical
-     * allocator.
-     *
-     * Deliberately not malloc(): a panel-sized buffer is several megabytes,
-     * and this runs in the window between the last kernel service coming up
-     * and process_register_boot_process() allocating the init process's
-     * 128 KiB kernel stack. Cycling that much through the kernel heap right
-     * there re-shapes the free list the very next allocation is carved out
-     * of, for a buffer that is one-shot, page-sized by nature and wanted for
-     * under half a second. The page allocator hands it back untouched. */
+     
+
+
+
+
+
+
+
+
+
+
+
     uint64_t snapshot_bytes = (uint64_t)width * height * sizeof(uint32_t);
     uint64_t x_map_bytes = (uint64_t)width * sizeof(int32_t);
     uint64_t total_bytes = snapshot_bytes + x_map_bytes;
@@ -177,7 +177,7 @@ bool boot_anim_play_handoff(const BOOT_INFO *boot_info)
         return false;
     }
 
-    /* x_map lives in the tail of the same run, past the snapshot's own bytes. */
+     
     int32_t *x_map = (int32_t *)(void *)((uint8_t *)snapshot + snapshot_bytes);
 
     for (uint32_t y = 0; y < height; ++y) {
@@ -219,8 +219,8 @@ bool boot_anim_play_handoff(const BOOT_INFO *boot_info)
         }
     }
 
-    /* Leave the panel black: the init process picks the transition up from
-     * there with its own 50% -> 100% half. */
+     
+
     boot_anim_fill_black(fb, stride, width, height);
 
     free_contiguous_pages(snapshot, page_count);

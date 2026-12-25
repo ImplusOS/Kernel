@@ -1,15 +1,15 @@
 #include "ExtFS.h"
 
-/*
- * ext4 extent trees. The root lives in i_block (a header and 4 entries);
- * deeper nodes are blocks with a header, entries and, on metadata_csum
- * volumes, a checksum right after eh_max entries. Index entries point at
- * the child covering logical blocks from ei_block on, and -- e2fsck checks
- * this -- ei_block always equals the first key of that child.
- *
- * A node is changed in place (and written) before anything that depends on
- * it; the root's changes reach the disk when the caller writes the inode.
- */
+ 
+
+
+
+
+
+
+
+
+
 
 #define EXT_ROOT_OFFSET   offsetof(extfs_inode_t, i_block)
 #define EXT_ENTRY_SIZE    12u
@@ -17,9 +17,9 @@
 #define EXT_ROOT_MAX      4u
 
 typedef struct {
-    uint8_t *buf;       /* node bytes; for the root, inside node->raw */
-    uint64_t block;     /* 0 for the root */
-    int32_t  index;     /* entry followed (index levels) / found (leaf), -1 none */
+    uint8_t *buf;        
+    uint64_t block;      
+    int32_t  index;      
 } ext_level_t;
 
 typedef struct {
@@ -86,7 +86,7 @@ static uint32_t ext_block_capacity(const extfs_volume_t *v)
     return (v->block_size - EXT_HEADER_SIZE) / EXT_ENTRY_SIZE;
 }
 
-/* First key of a node: its first extent's or index entry's logical block. */
+ 
 static uint32_t ext_first_key(uint8_t *buf)
 {
     return ext_hdr(buf)->eh_depth == 0u ? ext_leaf(buf, 0)->ee_block
@@ -174,7 +174,7 @@ static int ext_write_level(extfs_volume_t *v, const extfs_node_t *node,
                            ext_path_t *path, uint32_t level)
 {
     if (level == 0u) {
-        return EXTFS_OK;   /* the root: written with the inode */
+        return EXTFS_OK;    
     }
     return ext_write_node(v, node, path->lv[level].block, path->lv[level].buf);
 }
@@ -187,7 +187,7 @@ static void ext_path_free(ext_path_t *path)
     }
 }
 
-/* Last entry whose key is <= lblk, or -1. */
+ 
 static int32_t ext_search(uint8_t *buf, uint64_t lblk)
 {
     extfs_extent_header_t *h = ext_hdr(buf);
@@ -249,7 +249,7 @@ static int ext_find(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return EXTFS_OK;
 }
 
-/* The first logical block mapped after the leaf position the path is at. */
+ 
 static uint64_t ext_next_key(ext_path_t *path)
 {
     uint8_t *leaf = path->lv[path->depth].buf;
@@ -308,7 +308,7 @@ int extfs_ext_map(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return EXTFS_OK;
 }
 
-/* After the first entry of path->lv[level] changed, carry its key up. */
+ 
 static int ext_fix_keys(extfs_volume_t *v, const extfs_node_t *node,
                         ext_path_t *path, uint32_t level)
 {
@@ -342,8 +342,8 @@ static int ext_new_node_block(extfs_volume_t *v, extfs_node_t *node, uint64_t go
     return rc;
 }
 
-/* The root is full: move its entries into a new block and make the root a
- * one-entry index above it. */
+ 
+
 static int ext_grow(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path)
 {
     uint8_t *root = path->lv[0].buf;
@@ -385,9 +385,9 @@ static int ext_grow(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path)
     return EXTFS_OK;
 }
 
-/* Make room in the full node path->lv[level] (for an insertion of `lblk`):
- * split it into two, or grow the tree when it is the root. The path is
- * stale afterwards; the caller finds it again. */
+ 
+
+
 static int ext_split(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path,
                      uint32_t level, uint64_t lblk)
 {
@@ -403,8 +403,8 @@ static int ext_split(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path,
     extfs_extent_header_t *h = ext_hdr(buf);
     uint32_t n = h->eh_entries;
     bool leaf = h->eh_depth == 0u;
-    /* Appending past the last extent of a full leaf: start an empty leaf
-     * for it rather than leave two half-full ones behind. */
+     
+
     bool append = leaf && n != 0u && path->lv[level].index == (int32_t)n - 1 &&
                   lblk > ext_leaf(buf, n - 1u)->ee_block;
     uint32_t move = append ? 0u : n / 2u;
@@ -455,8 +455,8 @@ static int ext_split(extfs_volume_t *v, extfs_node_t *node, ext_path_t *path,
     return ext_write_level(v, node, path, level - 1u);
 }
 
-/* Map [lblk, lblk + len) to [pstart, ...): merged into a neighbour when it
- * continues one, else a new extent, splitting nodes as needed. */
+ 
+
 static int ext_insert(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
                       uint32_t len, uint64_t pstart, bool unwritten)
 {
@@ -534,7 +534,7 @@ static int ext_insert(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return EXTFS_EUCLEAN;
 }
 
-/* Mark [lblk, lblk + n), inside one unwritten extent, written. */
+ 
 static int ext_convert(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
                        uint32_t n)
 {
@@ -632,8 +632,8 @@ int extfs_ext_alloc(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
     return EXTFS_OK;
 }
 
-/* Free everything from logical block `first` on below the node `buf`
- * (`depth` levels above its leaves); *empty when nothing is left in it. */
+ 
+
 static int ext_trunc_level(extfs_volume_t *v, extfs_node_t *node, uint8_t *buf,
                            uint32_t depth, uint64_t first, bool *empty)
 {
@@ -684,7 +684,7 @@ static int ext_trunc_level(extfs_volume_t *v, extfs_node_t *node, uint8_t *buf,
             }
             extfs_plat_free(cbuf);
             if (key < first || !child_empty) {
-                break;  /* the children before this one hold nothing past `first` */
+                break;   
             }
         }
     }

@@ -1,9 +1,9 @@
 #pragma once
 
-/*
- * Helpers shared by the Linux i386 and AArch64 front ends (see
- * Linux_CompatCore.h). Internal to Kernel/Source/Compat/Linux.
- */
+ 
+
+
+
 
 #include <stdint.h>
 #include <stddef.h>
@@ -26,8 +26,8 @@
 #define LX_ENOSYS     (-38)
 #define LX_EOVERFLOW  (-75)
 
-/* Linux x86_64 syscall numbers the front ends translate into -- the
- * numbering Syscall_LinuxCompat.c implements. */
+ 
+
 enum {
     X64_read = 0, X64_write = 1, X64_open = 2, X64_close = 3, X64_stat = 4,
     X64_fstat = 5, X64_lstat = 6, X64_poll = 7, X64_lseek = 8, X64_mmap = 9,
@@ -109,12 +109,12 @@ enum {
 #define LX_CLONE_CHILD_SETTID   0x01000000u
 #define LX_CLONE_THREAD         0x00010000u
 
-/* Scratch user memory for translated structures: carved downwards from a
- * little below the caller's stack pointer. Nothing below the stack pointer is
- * live in either ABI (neither has a red zone), the space is gone again when
- * the call returns, and a restarted call rebuilds it from the program's own
- * arguments. Living in the caller's address space, the shared implementation
- * reads and writes it exactly as it would the program's own buffers. */
+ 
+
+
+
+
+
 typedef struct {
     uint64_t cursor;
     uint64_t floor;
@@ -129,9 +129,9 @@ static inline void lx_scratch_init(lx_scratch_t *s, uint64_t user_sp,
     s->floor = floor;
 }
 
-/* Make every page of [addr, addr+len) present in the caller's address space
- * (demand-zero where it can be), so a buffer just below the stack pointer is
- * one the usercopy checks accept. */
+ 
+
+
 static inline int lx_user_prepare(uint64_t addr, uint64_t len)
 {
     uint64_t space = process_get_current_cr3();
@@ -163,8 +163,8 @@ static inline uint64_t lx_scratch_alloc(lx_scratch_t *s, uint64_t size)
     return addr;
 }
 
-/* The CLONE_*SETTID / CLONE_CHILD_CLEARTID part of creating a thread, once
- * process_create_thread_clone() has made it. */
+ 
+
 static inline int64_t lx_thread_clone_finish(int32_t tid, uint64_t flags,
                                              uint64_t ptid, uint64_t ctid)
 {
@@ -184,8 +184,8 @@ static inline int64_t lx_thread_clone_finish(int32_t tid, uint64_t flags,
     return (int64_t)process_pid_as_seen_by_current(tid);
 }
 
-/* struct stat as Linux x86_64 lays it out -- what the shared implementation
- * writes; the front ends repack it. */
+ 
+
 typedef struct {
     uint64_t st_dev;
     uint64_t st_ino;

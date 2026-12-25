@@ -7,26 +7,26 @@
 #include "Debug/serial/Serial.h"
 
 static vfs_driver_t g_vfs_drivers[16];
-/* Mounted with vfs_mount_overlay(): a writable layer over the same names on
- * the filesystems below it (tmpfs on /etc over the boot medium's /etc). */
+ 
+
 static bool g_vfs_overlay[16];
 static int g_vfs_driver_count = 0;
 static const vfs_driver_t *g_default_fs = NULL;
 
-/* A directory an overlay mount shares with the filesystems under it is
- * listed through every layer that has it, top to bottom, a name an upper
- * layer already gave being skipped -- so a file written into /etc does not
- * hide the medium's passwd, fonts, ... from a listing, as lookups already
- * fall through (vfs_resolve_candidates()). */
+ 
+
+
+
+
 #define VFS_DIR_LAYERS_MAX 4
 typedef struct {
     const vfs_driver_t *drv;
     int32_t driver_handle;
-    uint8_t layer;        /* layers[layer] == drv */
-    uint8_t layer_count;  /* 1: an ordinary directory */
-    uint8_t exhausted;    /* every layer read; driver_handle is closed */
+    uint8_t layer;         
+    uint8_t layer_count;   
+    uint8_t exhausted;     
     const vfs_driver_t *layers[VFS_DIR_LAYERS_MAX];
-    char *path;           /* heap copy, only when layer_count > 1 */
+    char *path;            
 } vfs_directory_handle_t;
 
 static vfs_directory_handle_t g_vfs_directory_handles[32];
@@ -49,16 +49,16 @@ bool vfs_mount(const char *prefix, const vfs_driver_t *driver) {
         g_vfs_driver_count++;
         return true;
     }
-    /* Mount table full: silently drop the driver.
-     * (see Docs/Others/TODO_OS_Refactor.md 7.1) and let the caller know via
-     * the return value. */
+     
+
+
     return false;
 }
 
-/* Note: selection here is purely by driver identity/name, requested
- * explicitly by a caller that already has a specific name in hand (e.g. a
- * POSIX-style mount(2)). It intentionally does NOT drive any VFS-internal
- * boot-time policy -- see vfs_set_default_fs_by_kind() for that. */
+ 
+
+
+
 bool vfs_set_default_fs(const char *fs_type) {
     for (int i = 0; i < g_vfs_driver_count; i++) {
         if (strcmp(g_vfs_drivers[i].fs_type, fs_type) == 0) {
@@ -155,37 +155,37 @@ bool vfs_set_default_fs_for_file(const char *path,
     return false;
 }
 
-/*
- * vfs_resolve_candidates() -- the one place that implements "which mounted
- * driver(s) should handle this path", replacing five near-identical copies
- * of the same prefix-matching logic that used to live separately in
- * vfs_find_file/vfs_creat/vfs_mkdir/vfs_opendir/vfs_unlink (see
- * Docs/Others/TODO_OS_Refactor.md 7.2). Rule, unchanged from before this
- * refactor apart from one fix: the longest matching non-empty prefix wins
- * and is tried FIRST (possibly more than one driver mounted at exactly that
- * prefix, tried in mount order), but is no longer the *only* candidate -- the
- * default/catch-all drivers are appended so a prefix-mounted pseudo
- * filesystem cannot hide real files on the boot medium. With no prefix
- * match, the default filesystem
- * (see vfs_set_default_fs_by_kind()) is tried first, then every
- * empty-prefix ("catch-all") driver as a fallback. Each caller still owns
- * calling its own per-driver operation and deciding what "success" means
- * for that operation (a driver leaving a field NULL is a legitimate
- * "doesn't support this op", not a fault -- callers must NULL-check before
- * calling through a candidate's function pointer).
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #define VFS_MAX_CANDIDATES 16
 #define VFS_PATH_MAX 256
 
-/* Collapse duplicate '/' and drop trailing '/' (except for bare "/"). POSIX
- * treats "/a/b/" and "/a/b" as the same object for a directory, and callers
- * rely on it: Xorg's module loader probes candidate subdirectories with
- * stat("<dir>/<name>/") -- a trailing slash -- and recurses only when that
- * reports S_ISDIR. Without normalization every filesystem's path walker ran
- * off the end of the final component and returned "not found", so
- * modules/drivers, modules/extensions and modules/input were never searched
- * ("Failed to load module ... module does not exist").
- * Returns `path` itself when no rewrite is needed, else `buf`. */
+ 
+
+
+
+
+
+
+
+
 static const char *vfs_normalize_path(const char *path, char *buf, size_t cap)
 {
     if (path == NULL) {
@@ -193,9 +193,9 @@ static const char *vfs_normalize_path(const char *path, char *buf, size_t cap)
     }
     size_t len = strlen(path);
     if (len == 0u || len >= cap) {
-        return path; /* nothing to do, or too long to rewrite safely */
+        return path;  
     }
-    /* Fast path: no "//" and no trailing '/' (or it is exactly "/"). */
+     
     bool needs_fix = (len > 1u && path[len - 1u] == '/');
     if (!needs_fix) {
         for (size_t i = 1; i < len; ++i) {
@@ -212,24 +212,24 @@ static const char *vfs_normalize_path(const char *path, char *buf, size_t cap)
     size_t out = 0;
     for (size_t i = 0; i < len; ++i) {
         if (path[i] == '/' && out > 0u && buf[out - 1u] == '/') {
-            continue; /* collapse runs of '/' */
+            continue;  
         }
         buf[out++] = path[i];
     }
     while (out > 1u && buf[out - 1u] == '/') {
-        --out; /* strip trailing '/', but keep a bare root "/" */
+        --out;  
     }
     buf[out] = '\0';
     return buf;
 }
 
-/* Fold "//", "." and ".." out of an absolute path in place, lexically: the
- * VFS drivers walk components literally and know neither "." nor "..". Wine
- * builds its data directory relative to its own binaries --
- * "/usr/lib/x86_64-linux-gnu/wine/../../wine/../../share/wine/nls/locale.nls"
- * -- and every such open came back ENOENT, so ntdll could not load its NLS
- * tables. ".." at "/" stays at "/", as on Linux. A trailing '/' is dropped
- * (the VFS strips it anyway). */
+ 
+
+
+
+
+
+
 void vfs_canonicalize_path(char *path)
 {
     if (path[0] != '/') {
@@ -256,7 +256,7 @@ void vfs_canonicalize_path(char *path)
             while (out > 0u) {
                 --out;
                 if (path[out] == '/') {
-                    break; /* out now sits on the parent's '/' */
+                    break;  
                 }
             }
             continue;
@@ -266,7 +266,7 @@ void vfs_canonicalize_path(char *path)
         out += len;
     }
     if (out == 0u) {
-        out = 1u; /* everything folded away: the root itself */
+        out = 1u;  
     }
     path[out] = '\0';
 }
@@ -293,14 +293,14 @@ static int vfs_resolve_candidates(const char *path,
                 out[n++] = &g_vfs_drivers[i];
             }
         }
-        /* Deliberately NO early return: a prefix-mounted pseudo filesystem
-         * takes priority for the names it owns but must not *hide* real files
-         * living under the same prefix on the boot medium. tmpfs is mounted
-         * at "/etc" and holds only what was written there at run time, yet
-         * the image ships /etc/X11/xorg.conf and /etc/fonts/fonts.conf --
-         * with an early return those were unreachable and Xorg fell back to
-         * its built-in config ("Unable to locate/open config file").
-         * See Docs/Others/TODO_Doom_Xorg_MethodA.md M6. */
+         
+
+
+
+
+
+
+
     }
 
     if (g_default_fs && n < VFS_MAX_CANDIDATES) {
@@ -315,7 +315,7 @@ static int vfs_resolve_candidates(const char *path,
     return n;
 }
 
-/* vfs_set_content_watch(). */
+ 
 static const vfs_content_watch_t *g_vfs_content_watch;
 
 void vfs_set_content_watch(const vfs_content_watch_t *watch)
@@ -328,7 +328,7 @@ static const vfs_content_watch_t *vfs_watch(void)
     return __atomic_load_n(&g_vfs_content_watch, __ATOMIC_ACQUIRE);
 }
 
-/* vfs_set_mapped_files(). */
+ 
 static const vfs_mapped_files_t *g_vfs_mapped_files;
 
 void vfs_set_mapped_files(const vfs_mapped_files_t *ops)
@@ -336,7 +336,7 @@ void vfs_set_mapped_files(const vfs_mapped_files_t *ops)
     __atomic_store_n(&g_vfs_mapped_files, ops, __ATOMIC_RELEASE);
 }
 
-/* The mapped-files hook when it holds anything of `drv`, else NULL. */
+ 
 static const vfs_mapped_files_t *vfs_mapped(const vfs_driver_t *drv)
 {
     const vfs_mapped_files_t *m =
@@ -344,7 +344,7 @@ static const vfs_mapped_files_t *vfs_mapped(const vfs_driver_t *drv)
     return m != NULL && drv != NULL && m->any(drv) ? m : NULL;
 }
 
-/* The same for one file, entered: *m_out is to be ended with the handle. */
+ 
 static void *vfs_mapped_begin(const vfs_file_t *file,
                               const vfs_mapped_files_t **m_out)
 {
@@ -354,9 +354,9 @@ static void *vfs_mapped_begin(const vfs_file_t *file,
     return m != NULL ? m->begin(file->fs_driver, file->internal_id) : NULL;
 }
 
-/* vfs_content_generation(): how often a file's contents changed, counted in
- * a table hashed by file -- two files may share a counter, which costs a
- * cache a reread and nothing else. */
+ 
+
+
 #define VFS_GENERATIONS 1024u
 static uint32_t g_vfs_generation[VFS_GENERATIONS];
 
@@ -383,8 +383,8 @@ static void vfs_watch_changed(const vfs_file_t *file)
         __atomic_add_fetch(vfs_generation_of(file), 1u, __ATOMIC_ACQ_REL);
     }
     const vfs_content_watch_t *w = vfs_watch();
-    /* watching() first: tmpfs takes most writes (browser caches, logs of
-     * every program) and nothing of it is ever watched. */
+     
+
     if (w != NULL && file != NULL && file->fs_driver != NULL &&
         file->internal_id != 0u && w->watching(file->fs_driver)) {
         w->changed(file->fs_driver, file->internal_id);
@@ -396,16 +396,16 @@ void vfs_note_content_changed(const vfs_file_t *file)
     vfs_watch_changed(file);
 }
 
-/* Whether somebody outside the filesystem holds bytes of `drv`'s files. */
+ 
 static bool vfs_watching(const vfs_driver_t *drv)
 {
     const vfs_content_watch_t *w = vfs_watch();
     return (w != NULL && w->watching(drv)) || vfs_mapped(drv) != NULL;
 }
 
-/* The file `path` names now, for a change about to be made by path, when
- * anybody holds bytes of the filesystem it is on. The caller passes it to
- * vfs_watch_done() once the change is made. */
+ 
+
+
 static bool vfs_watch_lookup(const char *path, vfs_file_t *out)
 {
     if (path == NULL) {
@@ -549,7 +549,7 @@ bool vfs_write_at(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint
         if (ok) m->wrote(mapped, offset, buffer, size);
         m->end(mapped);
     }
-    vfs_watch_changed(file);    /* a failed write may still have written */
+    vfs_watch_changed(file);     
     return ok;
 }
 
@@ -602,7 +602,7 @@ void vfs_release_lookup(vfs_file_t *file) {
 bool vfs_creat(const char *path) {
     char norm[VFS_PATH_MAX];
     path = vfs_normalize_path(path, norm, sizeof(norm));
-    /* creat() over an existing file empties it in place. */
+     
     vfs_file_t existing;
     bool watched = vfs_watch_lookup(path, &existing);
     bool ok = false;
@@ -626,8 +626,8 @@ bool vfs_creat(const char *path) {
 int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size) {
     char norm[VFS_PATH_MAX];
     path = vfs_normalize_path(path, norm, sizeof(norm));
-    /* Taken on any filesystem that answers for this path, not only on the
-     * one that would create it. */
+     
+
     vfs_file_t existing;
     if (vfs_find_file(path, &existing)) {
         vfs_release_lookup(&existing);
@@ -640,7 +640,7 @@ int32_t vfs_creat_excl(const char *path, const uint8_t *data, uint32_t size) {
         int32_t rc = candidates[i]->creat_excl(path, data, size);
         if (rc == 0 || rc == -17) return rc;
     }
-    /* No filesystem here can do it in one step: check, then create. */
+     
     if (!vfs_creat(path)) return -5;
     if (size != 0u) {
         vfs_file_t created;
@@ -699,8 +699,8 @@ int32_t vfs_opendir(const char *path) {
         return -1;
     }
 
-    /* Layers under an overlay are only opened once the one above runs
-     * out (vfs_readdir()). */
+     
+
     const vfs_driver_t *layers[VFS_DIR_LAYERS_MAX];
     uint8_t layer_count = 1u;
     layers[0] = drv;
@@ -717,7 +717,7 @@ int32_t vfs_opendir(const char *path) {
             if (path_copy != NULL) {
                 memcpy(path_copy, path, len + 1u);
             } else {
-                layer_count = 1u; /* list the top layer alone */
+                layer_count = 1u;  
             }
         }
     }
@@ -753,8 +753,8 @@ bool vfs_dir_is_writable(const char *path) {
         if (!candidates[i]->opendir) continue;
         int32_t handle = candidates[i]->opendir(path);
         if (handle < 0) continue;
-        /* Close through the driver, not vfs_closedir(): `handle` is the
-         * driver's own handle, never registered in g_vfs_directory_handles. */
+         
+
         if (candidates[i]->closedir) (void)candidates[i]->closedir(handle);
         return candidates[i]->creat != NULL;
     }
@@ -809,9 +809,9 @@ bool vfs_dir_takes_symlinks(const char *path) {
     return false;
 }
 
-/* Does a layer above `layer` already have `name` in directory `dir`? Asked
- * through get_mode, which looks a path up without opening it; a layer
- * without it cannot be asked and is taken not to. */
+ 
+
+
 static bool vfs_overlay_name_shadowed(const vfs_directory_handle_t *h,
                                       uint8_t layer, const char *dir,
                                       const char *name)
@@ -866,7 +866,7 @@ int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry) {
             return rc;
         }
 
-        /* This layer is done: on to the next one that has the directory. */
+         
         drv->closedir(driver_handle);
         const vfs_driver_t *next = NULL;
         int32_t next_handle = -1;
@@ -918,8 +918,8 @@ int32_t vfs_closedir(int32_t handle) {
 }
 
 bool vfs_unlink(const char *path) {
-    /* The file's identity can be handed to the next file created (FAT32's
-     * is where its directory entry is), so what was cached of it goes. */
+     
+
     vfs_file_t victim;
     bool watched = vfs_watch_lookup(path, &victim);
     bool ok = false;
@@ -932,10 +932,10 @@ bool vfs_unlink(const char *path) {
     return ok;
 }
 
-/* Symbolic links (vfs_driver_t::symlink / ::readlink). Only filesystems that
- * can hold them answer -- the read-only boot media and the generated
- * pseudo-filesystems leave both hooks NULL and are skipped, so the first
- * candidate that says yes wins, exactly like creat()/unlink(). */
+ 
+
+
+
 bool vfs_symlink(const char *target, const char *linkpath)
 {
     if (target == NULL || linkpath == NULL || linkpath[0] == '\0') {
@@ -974,8 +974,8 @@ int32_t vfs_readlink(const char *path, char *buf, uint32_t size)
     return -1;
 }
 
-/* POSIX permission bits, on the filesystems that keep them
- * (vfs_driver_t::set_mode / ::get_mode). */
+ 
+
 bool vfs_set_mode(const char *path, uint32_t mode)
 {
     if (path == NULL || path[0] == '\0') {
@@ -1042,21 +1042,21 @@ int32_t vfs_rename(const char *old_path, const char *new_path)
     new_path = vfs_normalize_path(new_path, new_norm, sizeof(new_norm));
     if (strcmp(old_path, new_path) == 0) return 0;
 
-    /* A filesystem that can move the node itself: the only way a directory
-     * can be renamed, and for a file it keeps open descriptors, links and
-     * times with it instead of a copy. */
+     
+
+
     const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
     int n = vfs_resolve_candidates(old_path, candidates);
-    /* Only the filesystem the new name belongs to can move a node there.
-     * The root filesystem is a candidate for every path (it is what lies
-     * under a prefix mount), so without this it would be asked to move
-     * /home/x to /tmp/x and make a /tmp directory on the boot disk. */
+     
+
+
+
     const vfs_driver_t *new_owner[VFS_MAX_CANDIDATES];
     int new_n = vfs_resolve_candidates(new_path, new_owner);
     for (int i = 0; i < n; i++) {
         if (candidates[i]->rename == NULL) continue;
         if (new_n <= 0 || new_owner[0] != candidates[i]) continue;
-        /* Both names' files may change identity (or stop existing). */
+         
         vfs_file_t moved, replaced;
         bool watched_old = vfs_watch_lookup(old_path, &moved);
         bool watched_new = vfs_watch_lookup(new_path, &replaced);
@@ -1066,9 +1066,9 @@ int32_t vfs_rename(const char *old_path, const char *new_path)
         if (rc != VFS_RENAME_NOT_MINE) return rc;
     }
 
-    /* Otherwise a regular file is copied to the new name and the old one
-     * removed. A directory cannot be: EXDEV, which tells mv(1) and friends
-     * to copy the tree themselves -- or ENOENT when there is nothing. */
+     
+
+
     vfs_file_t source;
     if (!vfs_find_file(old_path, &source)) {
         return vfs_get_mode(old_path) >= 0 ? VFS_RENAME_NOT_MINE : -2;
@@ -1114,10 +1114,10 @@ int32_t vfs_rename(const char *old_path, const char *new_path)
         offset += chunk;
     }
     if (ok) ok = vfs_truncate(&destination, size);
-    /* rename(2) moves the inode, times and all; this copy has just written
-     * the new name, so carry the old access and modification times over.
-     * Programs that write a temporary, set its mtime and rename it into place
-     * (rsync, tar, package managers) depend on the mtime surviving. */
+     
+
+
+
     vfs_times_t times;
     if (ok && vfs_get_times(old_path, &source, &times)) {
         (void)vfs_set_times(new_path, &destination, &times.atime, &times.mtime);
@@ -1151,9 +1151,9 @@ void vfs_time_now(vfs_timespec_t *out)
     out->nsec = (uint32_t)(ns % 1000000000LL);
 }
 
-/* Taken once: the wall clock at boot is CLOCK_REALTIME minus the time since,
- * and a later clock_settime() must not make every generated file appear to
- * change. */
+ 
+
+
 void vfs_boot_times(vfs_times_t *out)
 {
     static volatile uint8_t ready;

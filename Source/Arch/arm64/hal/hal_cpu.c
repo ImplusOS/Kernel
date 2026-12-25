@@ -228,7 +228,7 @@ void hal_io_delay(void)
 
 void hal_cpu_invalidate_caches(void)
 {
-    // TODO: set/way maintenance if needed
+     
 }
 
 void hal_arch_switch_stack(uintptr_t sp)
@@ -353,8 +353,8 @@ void hal_cpu_restore_fpu(uint8_t *state)
                      : "x9", "x10", "memory");
 }
 
-/* There is no CPUID on AArch64. Callers ask for x86 feature leaves (SSE2,
- * PAT, ...); report every leaf as empty so they take their generic path. */
+ 
+
 void hal_cpu_get_id(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx)
 {
     (void)leaf;
@@ -367,18 +367,18 @@ void hal_cpu_get_id(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *eb
 
 bool hal_cpu_random_u64(uint64_t *value_out)
 {
-    /* RNDR needs its own feature discovery and an assembler baseline newer
-     * than the one currently used for the AArch64 cross toolchain.  Do not
-     * pretend that a clock-derived value is hardware entropy: the common
-     * random service will use its conservative fallback until RNDR/virtio-rng
-     * support is added here. */
+     
+
+
+
+
     (void)value_out;
     return false;
 }
 
-/* libgcc's __clear_cache: __builtin___clear_cache() lowers to a call to it on
- * AArch64, and the kernel links without libgcc. Clean D-cache to PoU, then
- * invalidate I-cache, line by line using the sizes CTR_EL0 reports. */
+ 
+
+
 void __clear_cache(void *begin, void *end);
 void __clear_cache(void *begin, void *end)
 {

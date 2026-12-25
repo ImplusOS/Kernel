@@ -39,7 +39,7 @@ paging_init_asm:
 
     lea rax, [rel pml4]
     mov cr3, rax
-    
+
     mov rax, cr0
     and al, 0xFB
     or  al, 0x02

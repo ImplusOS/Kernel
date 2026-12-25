@@ -14,12 +14,12 @@
 #define IPV4_VERSION 4u
 #define IPV4_DEFAULT_TTL 64u
 #define IPV4_MAX_HANDLERS 16u
-#define IPV4_LOOPBACK_ADDR 0x7F000001u      /* 127.0.0.1 */
-/* Largest payload sent to ourselves, the same as on the Ethernet. */
+#define IPV4_LOOPBACK_ADDR 0x7F000001u       
+ 
 #define IPV4_LOOP_MAX_PAYLOAD (1500u - IPV4_HEADER_BYTES_MIN)
-/* Packets waiting for ipv4_loopback_deliver(). Far more than the windows of
- * the connections in use fill, as a kick follows every send; past it they are
- * dropped, as a NIC would drop them, and TCP sends them again. */
+ 
+
+
 #define IPV4_LOOP_MAX_QUEUED 2048u
 
 typedef struct {
@@ -147,8 +147,8 @@ static void ipv4_on_ethernet(const uint8_t src_mac[6],
     uint32_t src_ip = read_be32(payload + 12u);
     uint32_t dst_ip = read_be32(payload + 16u);
 
-    /* Loopback addresses never appear on a wire (RFC 1122 3.2.1.3): someone
-     * on the network would be posing as a program on this machine. */
+     
+
     if ((src_ip >> 24) == 127u || !ipv4_is_local_destination(dst_ip)) {
         return;
     }
@@ -157,7 +157,7 @@ static void ipv4_on_ethernet(const uint8_t src_mac[6],
                   (uint16_t)(total_len - header_bytes));
 }
 
-/* To the handler registered for `protocol`, if there is one. */
+ 
 static void ipv4_dispatch(uint32_t src_ip, uint32_t dst_ip, uint8_t protocol,
                           const uint8_t *l4_payload, uint16_t l4_len)
 {
@@ -205,11 +205,11 @@ void ipv4_set_address(uint32_t local_ipv4_addr,
                       uint32_t subnet_mask,
                       uint32_t gateway_ipv4_addr)
 {
-    /* Changes only the address. ipv4_init() also clears the protocol table,
-     * and DHCP used to call it on ACK: UDP, TCP and ICMP were unregistered
-     * the moment the lease arrived, so every IPv4 packet received for the
-     * rest of the session was dropped -- DNS answers and TCP handshakes
-     * reached the NIC and went nowhere. */
+     
+
+
+
+
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_ipv4_lock);
     g_ipv4_local_addr = local_ipv4_addr;
@@ -265,10 +265,10 @@ uint32_t ipv4_source_for(uint32_t dst_ipv4_addr)
                                          : ipv4_local_address();
 }
 
-/* There was no loopback at all: a packet for 127.0.0.1 went to the gateway,
- * and two programs on this machine could not talk over TCP. The Steam client
- * is two such programs -- its interface, in steamwebhelper, reaches the
- * client through ws://127.0.0.1:<port>/. */
+ 
+
+
+
 static bool ipv4_loopback_queue(uint32_t src_ip, uint32_t dst_ip,
                                 uint8_t protocol, const void *payload,
                                 uint16_t payload_len)
@@ -277,8 +277,8 @@ static bool ipv4_loopback_queue(uint32_t src_ip, uint32_t dst_ip,
         __atomic_load_n(&g_loop_count, __ATOMIC_RELAXED) >= IPV4_LOOP_MAX_QUEUED) {
         return false;
     }
-    /* malloc() takes only the heap's own, innermost lock: fine with the TCP
-     * table locked or in the timer interrupt (a retransmission). */
+     
+
     ipv4_loop_packet_t *p = malloc(sizeof(*p) + payload_len);
     if (p == NULL) {
         return false;
@@ -313,9 +313,9 @@ bool ipv4_loopback_pending(void)
 
 void ipv4_loopback_deliver(void)
 {
-    /* Answers (ACKs) join the queue while it is worked off and are delivered
-     * by the same loop. Bounded so that programs that keep sending cannot
-     * hold one CPU here; what is left is for the next poll. */
+     
+
+
     for (uint32_t n = 0; n < IPV4_LOOP_MAX_QUEUED; ++n) {
         uint64_t irq_flags = irq_save_disable();
         spinlock_lock(&g_loop_lock);
@@ -415,9 +415,9 @@ bool ipv4_send_from(uint64_t src_ipv4_addr,
     spinlock_unlock(&g_ipv4_lock);
     irq_restore(irq_flags);
 
-    /* A source given explicitly is only allowed to differ from the
-     * configured address for a limited broadcast: DHCP, before it has a
-     * lease, sends from 0.0.0.0 (RFC 2131 4.1). */
+     
+
+
     uint32_t src_ip = local_ip;
     if (src_ipv4_addr != IPV4_SRC_LOCAL) {
         if (dst_ipv4_addr != 0xFFFFFFFFu &&

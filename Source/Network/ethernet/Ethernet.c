@@ -12,11 +12,11 @@
 #define ETHERNET_MAX_HANDLERS 8u
 #define ETHERNET_MAX_FRAME_BYTES 1600u
 #define ETHERNET_RX_QUEUE_SIZE 64u
-/* NIC batches one ethernet_poll() takes at most. A driver hands up a small
- * batch per call (16 frames for VirtIONet, fewer than the queue holds); a
- * poll used to take one batch and stop, so the stack received at most 16
- * frames per timer tick -- about 23 KB every 4 ms, whatever the link could
- * do. 16 batches cover a whole 256-entry virtio ring. */
+ 
+
+
+
+
 #define ETHERNET_POLL_MAX_BATCHES 16u
 
 typedef struct {
@@ -37,8 +37,8 @@ static ethernet_rx_frame_t g_rx_queue[ETHERNET_RX_QUEUE_SIZE];
 static uint32_t g_rx_head = 0;
 static uint32_t g_rx_tail = 0;
 static uint32_t g_rx_count = 0;
-/* Frames the NIC has handed up so far (queued or dropped): ethernet_poll()
- * goes on while a batch brought any. */
+ 
+
 static uint32_t g_rx_delivered = 0;
 
 static void ethernet_dispatch_frame(const uint8_t *frame, uint16_t frame_len)

@@ -27,20 +27,20 @@
 #define ATA_CMD_READ_DMA_EXT  0x25u
 #define ATA_CMD_WRITE_DMA_EXT 0x35u
 #define ATA_CMD_FLUSH_CACHE_EXT 0xEAu
-/* Largest single transfer one command can move: the DMA window the command
- * table's one PRDT entry points at.
- *
- * This was 64 sectors (32 KiB) and that, not the media, is what an ELF load
- * was limited by. A Chromium image is ~500 MB of PT_LOAD and the loader
- * reads it in 256 KiB chunks, so every exec issued 16k ATAPI READ(10)
- * commands -- each one two busy-wait loops on the task file, a CI poll loop
- * that costs a VMEXIT per iteration, a DMA setup and an interrupt -- for a
- * measured 7 s of reading per child exec (see [elfload] in the serial log).
- * A 512 KiB window serves each of those chunks in one command, which is 16x
- * fewer round trips for the same bytes; the transfer itself was never the
- * cost. Small requests still issue small commands -- this is a ceiling, not
- * a granularity -- and the buffer only exists once, from the 8 MiB DMA pool.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
 #define AHCI_DMA_SECTORS 1024u
 #define AHCI_SECTOR_SIZE 512u
 #define AHCI_MAX_DEVICES 32u
@@ -191,20 +191,20 @@ static void port_setup(int p) {
 }
 
 
-/* Largest ATAPI READ(10) this can do in one command: the DMA window is
- * AHCI_DMA_BYTES and an optical block is 2048 bytes. */
+ 
+
 #define ATAPI_BLOCK_BYTES  2048u
 #define ATAPI_MAX_BLOCKS   (AHCI_DMA_BYTES / ATAPI_BLOCK_BYTES)
 
-/* Reads `blocks` consecutive 2048-byte blocks into s_dma.
- *
- * This used to be atapi_read_one(), fixed at a single block per command with
- * a one-block cache in front of it, and ahci_read() drove it one 512-byte
- * sector at a time. A 64 KiB read -- what the demand-paging read-ahead in
- * Core/memory/FileMap.c asks for on every shared-object page fault -- was
- * therefore 32 separate SCSI commands, each preceded by two full
- * busy-wait loops on the task file and command-issue registers. The transfer
- * itself was never the cost; the per-command turnaround was. */
+ 
+
+
+
+
+
+
+
+
 static bool atapi_read_blocks(uint32_t lba2048, uint32_t blocks) {
     if (blocks == 0u || blocks > ATAPI_MAX_BLOCKS) return false;
     if (blocks == g_cached_count && lba2048 == g_cached_block) return true;
@@ -503,8 +503,8 @@ bool ahci_read(uint64_t lba_512, uint8_t *buffer, uint32_t sectors_512) {
         return true;
     }
 
-    /* Optical media is addressed in 2048-byte blocks, so the request is
-     * rounded out to a block span and served in ATAPI_MAX_BLOCKS commands. */
+     
+
     uint64_t first_byte = lba_512 * 512u;
     uint64_t end_byte   = first_byte + (uint64_t)sectors_512 * 512u;
     uint64_t first_block = first_byte / ATAPI_BLOCK_BYTES;
@@ -519,7 +519,7 @@ bool ahci_read(uint64_t lba_512, uint8_t *buffer, uint32_t sectors_512) {
 
         if (!atapi_read_blocks((uint32_t)block, chunk)) return false;
 
-        /* Intersect [block, block+chunk) with the requested byte range. */
+         
         uint64_t chunk_start = block * ATAPI_BLOCK_BYTES;
         uint64_t chunk_end   = chunk_start + (uint64_t)chunk * ATAPI_BLOCK_BYTES;
         uint64_t copy_start  = (chunk_start > first_byte) ? chunk_start : first_byte;

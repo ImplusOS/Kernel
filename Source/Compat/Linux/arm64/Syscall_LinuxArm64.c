@@ -1,27 +1,27 @@
-/*
- * Linux AArch64 syscall ABI (arm64 kernel).
- *
- * A Linux AArch64 program traps with `svc #0`, the syscall number in x8 and
- * arguments in x0-x5, result in x0 (Arch/arm64/cpu/Exception.c hands those
- * to syscall_dispatch, which routes PROCESS_ABI_LINUX_ARM64 processes here
- * through the compat registry). The numbering is the kernel's generic table
- * (include/uapi/asm-generic/unistd.h), and the program is LP64, so nearly
- * every call is the x86_64 one under another number and goes to the shared
- * implementation unchanged (see Linux_CompatCore.h). The rest is translated
- * here:
- *   - struct stat (fstat, newfstatat) has its own AArch64 layout (struct
- *     epoll_event does too, but the kernel's epoll already uses the natural
- *     16-byte layout when built for arm64 -- Core/syscall/Syscall_Epoll.h);
- *   - four O_* flags have different values (O_DIRECTORY, O_NOFOLLOW,
- *     O_DIRECT, O_LARGEFILE);
- *   - clone() takes tls before child_tid, and a new thread must come back
- *     with all of the caller's registers (glibc keeps the thread function in
- *     x10/x11 across the svc);
- *   - rt_sigreturn restores an AArch64 signal frame;
- *   - PROT_BTI / PROT_MTE are accepted and ignored.
- * Everything the generic table has no x86_64 counterpart for -- or that the
- * shared implementation does not provide -- returns ENOSYS.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #include "Compat/Linux/Linux_FrontEnd.h"
 #include "Compat/compat_registry.h"
@@ -39,8 +39,8 @@ enum {
     A64_NR_MAX = 448,
 };
 
-/* asm-generic number -> x86_64 number, for every call whose arguments and
- * structures are identical on the two LP64 ABIs. */
+ 
+
 static const uint16_t g_a64_direct[][2] = {
     {17, X64_getcwd}, {19, X64_eventfd2}, {20, X64_epoll_create1},
     {21, X64_epoll_ctl}, {22, X64_epoll_pwait}, {441, X64_epoll_pwait2},
@@ -116,8 +116,8 @@ static const uint16_t g_a64_direct[][2] = {
 #define A64_UNMAPPED 0xFFFFu
 static uint16_t g_a64_to_x64[A64_NR_MAX];
 
-/* The four O_* flags whose values differ (arch/arm64/include/uapi/asm/
- * fcntl.h against the generic ones x86_64 uses). */
+ 
+
 #define A64_O_DIRECTORY 0040000u
 #define A64_O_NOFOLLOW  0100000u
 #define A64_O_DIRECT    0200000u
@@ -148,7 +148,7 @@ static uint64_t a64_oflags_out(uint64_t f)
     return out;
 }
 
-/* include/uapi/asm-generic/stat.h */
+ 
 typedef struct {
     uint64_t st_dev;
     uint64_t st_ino;
@@ -180,8 +180,8 @@ typedef struct {
     lx_scratch_t scratch;
 } a64_ctx_t;
 
-/* One call into the shared implementation. Returns its result; *restarted
- * (via ctx->call) tells the caller to leave the frame alone. */
+ 
+
 static int64_t a64_core(a64_ctx_t *c, uint64_t x64_num, uint64_t a1,
                         uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
                         uint64_t a6)
@@ -293,11 +293,11 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
 
     case A64_fcntl: {
         const uint32_t cmd = (uint32_t)a2;
-        if (cmd == 4u /* F_SETFL */) {
+        if (cmd == 4u  ) {
             a3 = a64_oflags_in(a3);
         }
         result = a64_core(&c, X64_fcntl, a1, a2, a3, a4, a5, a6);
-        if (!c.call.restarted && cmd == 3u /* F_GETFL */ && result >= 0) {
+        if (!c.call.restarted && cmd == 3u   && result >= 0) {
             result = (int64_t)a64_oflags_out((uint64_t)result);
         }
         break;
@@ -312,7 +312,7 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
         break;
 
     case A64_clone:
-        /* clone(flags, stack, parent_tid, tls, child_tid) */
+         
         if ((a1 & LX_CLONE_THREAD) != 0u) {
             result = a64_clone_thread(&c, a1, a2, a3, a4, a5);
         } else {
@@ -342,7 +342,7 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
     }
 
     case A64_mmap:
-        /* PROT_BTI (0x10) / PROT_MTE (0x20): no such page attributes here. */
+         
         result = a64_core(&c, X64_mmap, a1, a2, a3 & 0x7u, a4, a5, a6);
         break;
 
@@ -351,8 +351,8 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
         break;
 
     case A64_rseq:
-        /* The preemption fixup rseq needs exists only on the x86_64 side;
-         * glibc treats ENOSYS as "no rseq". */
+         
+
         result = LX_ENOSYS;
         break;
 

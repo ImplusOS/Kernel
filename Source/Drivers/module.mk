@@ -6,9 +6,9 @@ ifeq ($(ARCH),x86_64)
 CC := x86_64-elf-gcc
 LD := x86_64-elf-ld
 OBJCOPY := x86_64-elf-objcopy
-# -mgeneral-regs-only for the same reason as the kernel proper (see
-# Kernel/Source/config/arch.mk): a driver module runs in kernel context on the
-# interrupted thread's FPU/SSE registers, and nothing saves them on entry.
+
+
+
 DRIVER_ARCH_CFLAGS := -mno-red-zone -mgeneral-regs-only -DPLATFORM_X86_64
 endif
 
@@ -16,7 +16,7 @@ ifeq ($(ARCH),arm64)
 CC := aarch64-elf-gcc
 LD := aarch64-elf-ld
 OBJCOPY := aarch64-elf-objcopy
-# -mgeneral-regs-only: as on x86_64, and as for the arm64 kernel proper.
+
 DRIVER_ARCH_CFLAGS := -mstrict-align -mno-outline-atomics -mgeneral-regs-only -DPLATFORM_ARM64
 endif
 
@@ -39,8 +39,8 @@ DRIVER_MODULE_CFLAGS += $(DRIVER_BASE_CFLAGS)
 
 DRIVER_MODULE_LDFLAGS ?= -nostdlib -shared --build-id=none -Bsymbolic -e driver_module_init -z max-page-size=4096 --gc-sections
 
-# Every C file of the driver's directory, except a Tests/ directory: those
-# are host-compiled harnesses (FileSystem/FAT32/Tests/run.sh), not module code.
+
+
 DRIVER_SRCS ?= $(sort $(shell find . -type d -name Tests -prune -o -type f -name '*.c' -print | sed 's|^\./||'))
 DRIVER_BUILD_DIR ?= $(ROOT_DIR)/Build/Modules/$(ARCH)/$(DRIVER_NAME)
 DRIVER_ELF ?= $(DRIVER_BUILD_DIR)/$(DRIVER_NAME).ELF

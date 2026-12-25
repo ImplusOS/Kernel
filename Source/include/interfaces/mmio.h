@@ -2,21 +2,21 @@
 
 #include <stdint.h>
 
-/*
- * Device-register accessors.
- *
- * On AArch64 an MMIO access must be a single plain LDR/STR with an immediate
- * or register offset. Under a hypervisor (HVF, KVM) a guest access to an
- * emulated device traps as a data abort, and the hypervisor can only replay
- * it when the syndrome is valid (ESR.ISV = 1). Load/store pair, writeback
- * addressing ("str w1, [x0], #4") and SIMD forms leave ISV = 0 -- QEMU on HVF
- * aborts on them ("Assertion failed: (isv)"). A plain `volatile` dereference
- * does not prevent GCC from picking a writeback form inside a loop, so the
- * instruction is spelled out here. TCG emulates every form, which is why this
- * only shows up on real virtualization.
- *
- * x86_64 has no such restriction; there these are ordinary volatile accesses.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 static inline uint8_t mmio_read8(const volatile void *addr)
 {

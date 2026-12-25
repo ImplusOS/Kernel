@@ -11,11 +11,11 @@ typedef struct lock_node {
     file_lock_t lock;
 } lock_node_t;
 
-/* By file. Few files are locked at a time, and few ranges of each. */
+ 
 #define FILE_LOCK_BUCKETS 64u
 static lock_node_t *g_buckets[FILE_LOCK_BUCKETS];
 static uint32_t g_lock_count;
-/* Taken with interrupts off, also inside the file table's lock. */
+ 
 static spinlock_t g_lock;
 
 static lock_node_t **bucket_of(const void *mount, uint64_t id)
@@ -40,7 +40,7 @@ static bool same_owner(const file_lock_t *a, const file_lock_t *b)
     return a->kind == b->kind && a->owner == b->owner;
 }
 
-/* Whether `held` keeps `wanted` from being given. */
+ 
 static bool conflicts(const file_lock_t *held, const file_lock_t *wanted)
 {
     return same_file(held, wanted) &&
@@ -49,8 +49,8 @@ static bool conflicts(const file_lock_t *held, const file_lock_t *wanted)
            overlaps(held, wanted);
 }
 
-/* Take the range of `lock` out of its owner's locks on the file. *spare is
- * used (and set to NULL) when one of them is cut in two. */
+ 
+
 static void cut_out_locked(const file_lock_t *lock, lock_node_t **spare)
 {
     lock_node_t **link = bucket_of(lock->mount, lock->id);
@@ -64,7 +64,7 @@ static void cut_out_locked(const file_lock_t *lock, lock_node_t **spare)
         const bool head = n->lock.start < lock->start;
         const bool tail = n->lock.end > lock->end;
         if (head && tail) {
-            /* Only one can contain the whole range, so one spare will do. */
+             
             lock_node_t *rest = *spare;
             *spare = NULL;
             rest->lock = n->lock;
@@ -151,8 +151,8 @@ int file_lock_find_conflict(const file_lock_t *lock, file_lock_t *found)
     return n != NULL;
 }
 
-/* Drop every lock in *bucket that `lock` describes: its owner's, and of its
- * file unless `any_file`. */
+ 
+
 static void drop_matching_locked(lock_node_t **bucket, const file_lock_t *lock,
                                  bool any_file)
 {

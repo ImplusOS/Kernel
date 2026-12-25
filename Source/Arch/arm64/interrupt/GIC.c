@@ -60,10 +60,10 @@
 
 static volatile uint32_t *g_gicd;
 static volatile uint32_t *g_gicc;
-/* GICv3 has one redistributor per CPU; g_gicr is the first frame of the
- * redistributor region and g_gicr_cpu[] the frame each CPU found for itself
- * (gicv3_find_redistributor). Everything per-CPU -- SGIs and PPIs such as
- * the generic timer -- goes through the calling CPU's frame. */
+ 
+
+
+
 static volatile uint32_t *g_gicr;
 static volatile uint32_t *g_gicr_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static uint8_t g_gic_version;
@@ -171,7 +171,7 @@ static inline void gic_barrier(void)
     __asm__ volatile("dsb sy; isb" ::: "memory");
 }
 
-/* This CPU's redistributor frame (GICv3), or NULL before it has one. */
+ 
 static volatile uint32_t *gicr_this_cpu(void)
 {
     uint32_t cpu = smp_get_current_cpu_id();
@@ -285,9 +285,9 @@ static void gicv2_cpu_init(void)
     }
 }
 
-/* Walk the redistributor region for the frame whose GICR_TYPER affinity
- * is this CPU's. Frames are 128 KiB (256 KiB with VLPI support); the last
- * one has GICR_TYPER.Last set. */
+ 
+
+
 static volatile uint32_t *gicv3_find_redistributor(void)
 {
     if (g_gicr == 0) {
@@ -336,7 +336,7 @@ static void gicv3_redistributor_init(volatile uint32_t *gicr)
     for (uint32_t i = 0; i < 8u; ++i) {
         gic_write32(gicr, GICR_IPRIORITYR + i * 4u, GIC_PRIORITY_DEFAULT);
     }
-    /* The SGIs this kernel sends between CPUs (arm64_gic_send_sgi). */
+     
     gic_write32(gicr, GICR_ISENABLER0, 0x0000FFFFu);
     gic_barrier();
 }
@@ -401,7 +401,7 @@ int arm64_gic_init(uint64_t gicd_base, uint64_t gicr_base, uint64_t gicc_base)
     } else {
         gicd_configure_ppi_level(27u);
         gicd_configure_ppi_level(30u);
-        gic_write32(g_gicd, GICD_ISENABLER, 0x0000FFFFu); /* SGIs, banked */
+        gic_write32(g_gicd, GICD_ISENABLER, 0x0000FFFFu);  
         gic_write32(g_gicd, GICD_CTLR, GICD_CTLR_ENABLE_GRP0);
         gicd_wait_rwp();
         gicv2_cpu_init();
@@ -473,9 +473,9 @@ void arm64_gic_unmask_irq(uint32_t irq)
                  1u << (irq % 32u));
 }
 
-/* Per-CPU half of arm64_gic_init(), for a secondary CPU coming up: its
- * redistributor (GICv3) or its banked distributor registers (GICv2), and its
- * CPU interface. The distributor itself is shared and already enabled. */
+ 
+
+
 int arm64_gic_init_secondary(void)
 {
     if (!g_gic_ready) {
@@ -493,7 +493,7 @@ int arm64_gic_init_secondary(void)
         gicv3_redistributor_init(own);
         gicv3_cpu_init();
     } else {
-        /* SGI/PPI enables, priorities and configuration are banked per CPU. */
+         
         gic_write32(g_gicd, GICD_ICENABLER, 0xFFFFFFFFu);
         gic_write32(g_gicd, GICD_ICPENDR, 0xFFFFFFFFu);
         gic_write32(g_gicd, GICD_ICACTIVER, 0xFFFFFFFFu);
@@ -509,8 +509,8 @@ int arm64_gic_init_secondary(void)
     return 0;
 }
 
-/* Raise SGI `sgi` (0-15) on the CPU whose MPIDR is `target_mpidr` (GICv3)
- * / whose GIC CPU interface number is `target_iface` (GICv2). */
+ 
+
 void arm64_gic_send_sgi(uint64_t target_mpidr, uint32_t target_iface, uint32_t sgi)
 {
     if (!g_gic_ready || sgi > 15u) {
@@ -522,8 +522,8 @@ void arm64_gic_send_sgi(uint64_t target_mpidr, uint32_t target_iface, uint32_t s
         uint64_t aff1 = (target_mpidr >> 8) & 0xFFu;
         uint64_t aff2 = (target_mpidr >> 16) & 0xFFu;
         uint64_t aff3 = (target_mpidr >> 32) & 0xFFu;
-        /* TargetList covers Aff0 values 0-15 within the Aff3.Aff2.Aff1
-         * cluster; RS (bits 47:44) selects which group of 16. */
+         
+
         uint64_t rs = aff0 >> 4;
         uint64_t value = (aff3 << 48) | (rs << 44) | (aff2 << 32) |
                          ((uint64_t)sgi << 24) | (aff1 << 16) |

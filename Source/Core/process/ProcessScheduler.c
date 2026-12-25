@@ -8,14 +8,14 @@ static int32_t g_current_pid_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static int32_t g_last_pick_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static int32_t g_leaving_pid_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static uint8_t g_resched_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
-/* Ticks left in the slice of whatever this CPU is running. CPU0 accounts
- * through process_scheduler_on_tick() (under the process table lock, with
- * the per-process fields); the APs, whose timer interrupts used to be
- * dropped outright, count here without taking the lock. */
+ 
+
+
+
 static uint32_t g_slice_left_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
-/* Set while a CPU sits in hlt waiting for work (process_scheduler_idle_wait),
- * so a wakeup can kick it rather than leave the woken task waiting for that
- * CPU's next timer tick. */
+ 
+
+
 static volatile uint8_t g_cpu_idle[OS_CONFIG_SMP_MAX_CPUS];
 static uint32_t g_timeslice_ticks = 6;
 static uint64_t g_cpu_idle_ns[OS_CONFIG_SMP_MAX_CPUS];
@@ -48,18 +48,18 @@ static int scheduler_pid_running_on_other_cpu(const process_t *processes,
         if (cpu == current_cpu) {
             continue;
         }
-        /* "Leaving" counts as running. A CPU that has already picked its next
-         * task still returns out of the scheduler, through syscall_dispatch,
-         * on the previous task's kernel stack until syscall_entry loads the
-         * new RSP -- and a vCPU can be descheduled by the host for
-         * milliseconds anywhere in that stretch. Picking the task here
-         * meanwhile put two CPUs on one stack: the second one's frames
-         * overwrote the first one's return address, which then "returned" to
-         * 0x8000 and ran the SMP trampoline as 64-bit code (RSP 0, RBP still
-         * inside the other CPU's live frame) -- the reset, double fault or
-         * whole-guest hang in Chromium's first second. syscall_entry clears
-         * the marker the moment the new RSP is loaded, so this refusal lasts
-         * only for that stretch. */
+         
+
+
+
+
+
+
+
+
+
+
+
         if (g_current_pid_per_cpu[cpu] == pid ||
             g_leaving_pid_per_cpu[cpu] == pid) {
             return 1;
@@ -68,8 +68,8 @@ static int scheduler_pid_running_on_other_cpu(const process_t *processes,
     return 0;
 }
 
-/* Is `pid` a thread whose process is being forked by a different thread?
- * See process_t.fork_hold_tid. */
+ 
+
 int scheduler_pid_held_for_fork(const process_t *processes, int32_t capacity,
                                 int32_t pid)
 {
@@ -145,11 +145,11 @@ void process_scheduler_release_stale_pid(int32_t pid)
     uint32_t self = scheduler_cpu_id();
     for (uint32_t cpu = 0; cpu < OS_CONFIG_SMP_MAX_CPUS; ++cpu) {
         if (cpu != self && g_current_pid_per_cpu[cpu] == pid) {
-            /* A process runs on one CPU at a time; if another CPU still names
-             * it as current while it is exiting here, that is a stale pick.
-             * Leaving it set makes process_waitpid() refuse to reap the
-             * zombie forever -- Xorg's Pclose() then polls wait4() until the
-             * heat death of the universe instead of finishing input init. */
+             
+
+
+
+
             g_current_pid_per_cpu[cpu] = -1;
         }
         if (g_leaving_pid_per_cpu[cpu] == pid) {
@@ -171,8 +171,8 @@ void process_scheduler_set_current_pid(int32_t pid)
     smp_set_current_pid(pid);
 }
 
-/* One past the highest process slot in use, kept by find_free_slot() under
- * the process table lock (0 until the table exists). */
+ 
+
 int32_t g_process_slot_limit;
 
 int32_t process_scheduler_pick_next(process_t *processes,
@@ -182,11 +182,11 @@ int32_t process_scheduler_pick_next(process_t *processes,
     if (processes == 0 || capacity <= 0) {
         return -1;
     }
-    /* Only slots below the allocator's high-water mark can be in use (see
-     * g_process_slot_limit). process_t is ~3.7 KB, so every slot looked at is
-     * a cache miss and nearly always a TLB miss: three passes over all 1024
-     * slots took 60-90 us a pick, under the process table lock, on every
-     * context switch. */
+     
+
+
+
+
     int32_t scan = capacity;
     if (g_process_slot_limit >= 2 && g_process_slot_limit < scan) {
         scan = g_process_slot_limit;
@@ -208,11 +208,11 @@ int32_t process_scheduler_pick_next(process_t *processes,
         }
     }
 
-    /* Real-time tasks first, then tasks just woken from a block, then the
-     * ordinary round robin, each class in turn from the same rotating start
-     * so tasks within a class still take turns. One pass finds all three:
-     * the first eligible real-time task ends it, and the first woken and the
-     * first of any class are remembered on the way. */
+     
+
+
+
+
     int32_t first_woken = -1;
     int32_t first_any = -1;
     for (int32_t step = 1; step <= scan; ++step) {
@@ -223,7 +223,7 @@ int32_t process_scheduler_pick_next(process_t *processes,
         const int rt = c->rt_policy != 0u;
         const int woken = c->wake_boost != 0u;
         if (!rt && (first_woken >= 0 || !woken) && first_any >= 0) {
-            continue; /* cannot beat what is already found */
+            continue;  
         }
         if (scheduler_pid_held_for_fork(processes, capacity, idx) ||
             scheduler_pid_running_on_other_cpu(processes, capacity, idx, cpu)) {
@@ -366,14 +366,14 @@ void process_scheduler_idle_wait(void)
 {
     uint32_t cpu = scheduler_cpu_id();
     __atomic_store_n(&g_cpu_idle[cpu], 1u, __ATOMIC_SEQ_CST);
-    /* sti; hlt as one sequence: an interrupt (the kick IPI) that becomes
-     * pending between the two is taken after the hlt starts, so it wakes it
-     * instead of being consumed before the CPU goes to sleep. */
+     
+
+
 #if defined(__x86_64__)
     __asm__ volatile("sti; hlt" ::: "memory");
 #elif defined(__aarch64__)
-    /* WFI wakes on a pending IRQ even while PSTATE.I masks it, so waiting
-     * first and unmasking afterwards has the same no-lost-wakeup property. */
+     
+
     __asm__ volatile("dsb sy; wfi; msr daifclr, #2" ::: "memory");
 #endif
     __atomic_store_n(&g_cpu_idle[cpu], 0u, __ATOMIC_SEQ_CST);
@@ -408,9 +408,9 @@ void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity)
             return;
         }
     }
-    /* Nobody idle: take a CPU from a task that is not real-time. The IPI
-     * makes it reschedule on return to user mode, where the pick order puts
-     * the woken real-time task first. */
+     
+
+
     for (uint32_t c = 0; c < n; ++c) {
         if (c == me) continue;
         int32_t pid = g_current_pid_per_cpu[c];

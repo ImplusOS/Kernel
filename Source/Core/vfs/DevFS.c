@@ -13,12 +13,12 @@
 #include "Core/usercopy/Usercopy.h"
 #include "Drivers/Module/Evdev_Client.h"
 
-/* Devices exposed by this driver. Sizes are deliberately bounded (rather
- * than "infinite") because the generic VFS read path in Syscall_File.c
- * treats vfs_file_t.size as a hard EOF boundary (offset is a uint32_t).
- * A few hundred MB is far more than any realistic single fd lifetime will
- * consume (glibc/Chromium read getrandom()/tiny chunks from these, not
- * gigabytes), so this is a practical approximation of "unbounded". */
+ 
+
+
+
+
+
 typedef enum {
     DEVFS_KIND_NULL = 0,
     DEVFS_KIND_ZERO,
@@ -26,37 +26,37 @@ typedef enum {
     DEVFS_KIND_URANDOM,
     DEVFS_KIND_RANDOM,
     DEVFS_KIND_TTY,
-    /* character devices for the foreign X-server path (Method A). These use
-     * the vfs_driver_t dev_* hooks rather than read_at/write_at. */
-    DEVFS_KIND_DRM_CARD,      /* /dev/dri/card0  -> DRM/KMS shim */
-    DEVFS_KIND_DRM_RENDER,    /* /dev/dri/renderD128 -> same shim, render-only */
-    DEVFS_KIND_INPUT_EVENT0,  /* /dev/input/event0 -> evdev keyboard */
-    DEVFS_KIND_INPUT_EVENT1,  /* /dev/input/event1 -> evdev pointer */
-    /* pseudo-terminals. The pair index travels in the upper bits of
-     * driver_data (see devfs_pack/devfs_kind_of) because, unlike every other
-     * node here, these are per-open objects rather than one fixed device. */
-    DEVFS_KIND_PTMX,          /* /dev/ptmx      -> pty master */
-    DEVFS_KIND_PTS,           /* /dev/pts/N     -> pty slave */
-    /* Kernel log. Like the pty nodes this is a per-open object: each reader
-     * carries its own position in the log, packed into driver_data. */
-    DEVFS_KIND_KMSG,          /* /dev/kmsg      -> Debug/serial ring */
-    DEVFS_KIND_APPLOG,        /* /dev/applog    -> launch-log ring only */
-    DEVFS_KIND_SND_CTL,       /* /dev/snd/controlC0 -> ALSA control (Core/sound) */
-    DEVFS_KIND_SND_PCM,       /* /dev/snd/pcmC0D0p  -> ALSA playback */
-    /* A PRIME dma-buf descriptor. Not a node: there is no path to open, so
-     * DevFS builds the vfs_file_t itself and hands it to the fd layer. Like
-     * the pty kinds it is a per-open object, and the prime slot travels in
-     * driver_data's index field -- the whole identity of the descriptor. */
+     
+
+    DEVFS_KIND_DRM_CARD,       
+    DEVFS_KIND_DRM_RENDER,     
+    DEVFS_KIND_INPUT_EVENT0,   
+    DEVFS_KIND_INPUT_EVENT1,   
+     
+
+
+    DEVFS_KIND_PTMX,           
+    DEVFS_KIND_PTS,            
+     
+
+    DEVFS_KIND_KMSG,           
+    DEVFS_KIND_APPLOG,         
+    DEVFS_KIND_SND_CTL,        
+    DEVFS_KIND_SND_PCM,        
+     
+
+
+
     DEVFS_KIND_DRM_PRIME,
-    /* A sync_file: a DRM fence fd. Pathless like a dma-buf; the sync slot
-     * rides in driver_data's index field. */
+     
+
     DEVFS_KIND_DRM_SYNC,
     DEVFS_KIND_COUNT
 } devfs_kind_t;
 
-/* driver_data layout: kind in the low byte, (pty index + 1) above it, so 0
- * still means "no pty attached yet" for a /dev/ptmx node that has been looked
- * up but not opened. */
+ 
+
+
 #define DEVFS_KIND_MASK   0xFFu
 #define DEVFS_INDEX_SHIFT 8u
 
@@ -95,7 +95,7 @@ static void devfs_set_pty_index(vfs_file_t *file, devfs_kind_t kind,
 }
 
 typedef struct {
-    const char *name; /* full path, e.g. "/dev/null" */
+    const char *name;  
     devfs_kind_t kind;
     uint32_t size;
     uint8_t is_char_device;
@@ -103,7 +103,7 @@ typedef struct {
 
 #define DEVFS_STREAM_SIZE (64u * 1024u * 1024u)
 
-/* O_NOCTTY, in the flag space open(2) hands the file layer. */
+ 
 #define DEVFS_O_NOCTTY 0x0100u
 
 static const devfs_entry_t g_devfs_entries[] = {
@@ -144,18 +144,18 @@ static void devfs_fill_random(uint8_t *buffer, uint32_t length)
     kernel_random_bytes(buffer, length);
 }
 
-/* Stand-in entry for the slave nodes, which are not in the static table:
- * "/dev/pts/N" is matched by prefix, and /dev/tty resolves onto it whenever
- * the caller has a controlling terminal. */
+ 
+
+
 static const devfs_entry_t g_devfs_pts_entry = {
     "/dev/pts", DEVFS_KIND_PTS, 0u, 1u
 };
 
 static bool devfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
-    /* Slave nodes first: they are dynamic, so the static table cannot hold
-     * them. Existence is the pair being allocated and unlocked -- the same
-     * test open("/dev/pts/N") makes on Linux. */
+     
+
+
     int32_t pty_index = pty_index_from_path(path);
     if (pty_index >= 0) {
         if (!pty_slave_is_openable(pty_index)) {
@@ -173,9 +173,9 @@ static bool devfs_vfs_find_file(const char *path, vfs_file_t *out_file)
         return false;
     }
 
-    /* /dev/tty is whichever terminal the caller is sitting at: its pty when it
-     * has one (a shell under xterm), the serial console otherwise. Resolved at
-     * lookup time, which is when Linux resolves it too. */
+     
+
+
     if (entry->kind == DEVFS_KIND_TTY) {
         int32_t ctty = pty_ctty_index_for_current();
         if (ctty >= 0) {
@@ -194,38 +194,38 @@ static bool devfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 }
 
 
-/* ---- /dev/kmsg ------------------------------------------------------------
- *
- * Streams a kernel log ring (Debug/serial/Serial.c) to userland, so what
- * normally only reaches COM1 can be read from inside the OS -- the only way
- * to see it on a machine with no serial cable attached.
- *
- * Two nodes, same mechanics:
- *   /dev/kmsg    the whole kernel log
- *   /dev/applog  only the "[app] ..." Linux-program launch lines
- *
- * The split is not cosmetic. A terminal that streams the whole log into a
- * window feeds back on itself -- drawing a line is X traffic, X traffic is
- * logged, the log is drawn -- so the window that shows the log is the one
- * thing that must not read /dev/kmsg. Launch lines come only from exec and
- * exit, so nothing a terminal does can produce them.
- *
- * Each open gets its own position, so two readers do not steal bytes from
- * each other and a reader that starts late still sees the backlog. Reads are
- * "tail -f" shaped: return what is new, and when nothing is, wait rather than
- * report EOF. The wait is a plain timed sleep and deliberately *not* wired
- * into Poll_Wait.h -- serial_write_string() runs from inside interrupt
- * handlers and from under the process table lock, so waking schedulable
- * work from it would invert a lock order. 20 ms is well under the rate a
- * human reads at.
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #define DEVFS_KMSG_MAX_READERS 8u
 #define DEVFS_KMSG_POLL_MS     20u
 #define DEVFS_KMSG_BACKLOG_BYTES 4096u
 
 typedef struct {
     uint8_t  used;
-    uint8_t  applog;   /* 0 = whole kernel log, 1 = launch lines only */
+    uint8_t  applog;    
     uint64_t cursor;
 } devfs_kmsg_reader_t;
 
@@ -237,13 +237,13 @@ static int32_t devfs_kmsg_open(uint8_t applog)
         if (!g_kmsg_readers[i].used) {
             g_kmsg_readers[i].used = 1u;
             g_kmsg_readers[i].applog = applog;
-            /* Open tail-first, with a page of backlog for context. A reader
-             * is almost always opened *before* the thing it wants to watch
-             * (the terminal is up, then an app is launched), so replaying the
-             * whole 64 KiB boot log would push the interesting lines off the
-             * screen before they arrive. Pass the whole ring by seeking to 0
-             * -- lseek is not wired up for character devices, so in practice
-             * this is the one policy, and it is the useful one. */
+             
+
+
+
+
+
+
             uint64_t total = applog ? serial_applog_total() : serial_log_total();
             g_kmsg_readers[i].cursor =
                 (total > DEVFS_KMSG_BACKLOG_BYTES)
@@ -273,7 +273,7 @@ static int64_t devfs_kmsg_read(int32_t index, uint8_t *user_buffer,
 {
     if (index < 0 || (uint32_t)index >= DEVFS_KMSG_MAX_READERS ||
         !g_kmsg_readers[index].used) {
-        return -9; /* EBADF */
+        return -9;  
     }
     if (length == 0u) {
         return 0;
@@ -288,15 +288,15 @@ static int64_t devfs_kmsg_read(int32_t index, uint8_t *user_buffer,
             : serial_read_log(&g_kmsg_readers[index].cursor, staged, want);
         if (got > 0u) {
             if (copy_to_user(user_buffer, staged, got) != 0u) {
-                return -14; /* EFAULT */
+                return -14;  
             }
             return (int64_t)got;
         }
         if (nonblock != 0u) {
-            return -11; /* EAGAIN */
+            return -11;  
         }
         if (devfs_kmsg_signal_is_pending()) {
-            return -4; /* EINTR */
+            return -4;  
         }
         (void)process_sleep_current_ms(DEVFS_KMSG_POLL_MS);
     }
@@ -306,20 +306,20 @@ static uint32_t devfs_kmsg_poll(int32_t index, uint32_t events)
 {
     if (index < 0 || (uint32_t)index >= DEVFS_KMSG_MAX_READERS ||
         !g_kmsg_readers[index].used) {
-        return 0x20u; /* POLLNVAL */
+        return 0x20u;  
     }
     uint64_t total = g_kmsg_readers[index].applog ? serial_applog_total()
                                                   : serial_log_total();
     uint32_t revents = 0u;
     if (g_kmsg_readers[index].cursor < total) {
-        revents |= (events & 0x1u); /* POLLIN */
+        revents |= (events & 0x1u);  
     }
     return revents;
 }
 
-/* Second half of open(2). A /dev/ptmx open allocates the pair here rather than
- * in find_file() so that stat()/access() probes -- which never close what they
- * look up -- cannot leak pairs. */
+ 
+
+
 static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
 {
     switch (devfs_kind_of(file)) {
@@ -336,10 +336,10 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             if (index < 0 || pty_slave_acquire(index) < 0) {
                 return false;
             }
-            /* Opening a terminal without O_NOCTTY makes it the caller's
-             * controlling terminal when it has none. xterm's child does this
-             * explicitly with TIOCSCTTY, but a shell started any other way
-             * relies on the open itself. */
+             
+
+
+
             if ((flags & DEVFS_O_NOCTTY) == 0u &&
                 pty_ctty_index_for_current() < 0) {
                 pty_ctty_bind_current(index);
@@ -351,14 +351,14 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             devfs_kind_t k = devfs_kind_of(file);
             int32_t index = devfs_kmsg_open(k == DEVFS_KIND_APPLOG ? 1u : 0u);
             if (index < 0) {
-                return false; /* all reader slots taken */
+                return false;  
             }
             devfs_set_pty_index(file, k, index);
             return true;
         }
-        /* No card (no audio device with continuous playback) or every
-         * playback substream taken: refuse, and alsa-lib reports the device
-         * as missing/busy. The substream index rides in driver_data. */
+         
+
+
         case DEVFS_KIND_SND_CTL:
             return alsa_ctl_open() == 0;
         case DEVFS_KIND_SND_PCM: {
@@ -370,9 +370,9 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             return true;
         }
         case DEVFS_KIND_DRM_RENDER: {
-            /* Each open file is its own DRM client (Linux's drm_file): its
-             * render-session slot rides in driver_data, and travels with the
-             * file -- DRI3Open hands the X server's open to the client. */
+             
+
+
             int32_t slot = drm_render_open();
             if (slot < 0) {
                 return false;
@@ -381,9 +381,9 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             return true;
         }
         case DEVFS_KIND_DRM_CARD: {
-            /* card0 too: with a render engine its GEM and driver-private
-             * ioctls are served from a render session (DRM_Kms.c). A full session table
-             * is not fatal for plain dumb-buffer modesetting. */
+             
+
+
             int32_t slot = drm_render_open();
             devfs_set_pty_index(file, DEVFS_KIND_DRM_CARD, slot);
             return true;
@@ -403,7 +403,7 @@ static bool devfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
     devfs_kind_t kind = devfs_kind_of(file);
     switch (kind) {
         case DEVFS_KIND_NULL:
-            return true; /* Reader already stops at size==0 (EOF). */
+            return true;  
         case DEVFS_KIND_ZERO:
         case DEVFS_KIND_FULL:
             memset(buffer, 0, size);
@@ -413,7 +413,7 @@ static bool devfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
             devfs_fill_random(buffer, size);
             return true;
         case DEVFS_KIND_TTY:
-            return true; /* No pending input; size==0 already yields EOF. */
+            return true;  
         default:
             return false;
     }
@@ -431,7 +431,7 @@ static int64_t devfs_vfs_dev_write(vfs_file_t *file, const uint8_t *buffer,
         return pty_write(devfs_pty_index_of(file), kind == DEVFS_KIND_PTMX,
                          buffer, length, nonblock);
     }
-    /* Everything else keeps the all-or-nothing write_at path. */
+     
     return devfs_vfs_write_at(file, 0u, buffer, (uint32_t)length) ?
         (int64_t)length : -5;
 }
@@ -449,16 +449,16 @@ static bool devfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
         case DEVFS_KIND_ZERO:
         case DEVFS_KIND_URANDOM:
         case DEVFS_KIND_RANDOM:
-            return true; /* Discard silently, like Linux. */
+            return true;  
         case DEVFS_KIND_FULL:
-            return false; /* Always ENOSPC, like Linux. */
+            return false;  
         case DEVFS_KIND_INPUT_EVENT0:
         case DEVFS_KIND_INPUT_EVENT1:
-            /* Output events (EV_LED, EV_REP) written back to an evdev node.
-             * There are no LEDs to light and repeat is generated by the X
-             * server, so accept and drop them. Failing the write made
-             * xf86-input-evdev log "kbd0: Failed to set keyboard controls:
-             * Input/output error" on every keyboard (re)configuration. */
+             
+
+
+
+
             return true;
         case DEVFS_KIND_TTY:
             if (buffer != NULL) {
@@ -492,8 +492,8 @@ static bool devfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
 static uint32_t devfs_vfs_get_file_size(vfs_file_t *file)
 {
     if (file == NULL) return 0u;
-    /* A dma-buf's size comes from the prime block, not from anything a lookup
-     * recorded -- it never changes, but asking is one line and cannot drift. */
+     
+
     if (devfs_kind_of(file) == DEVFS_KIND_DRM_PRIME) {
         return drm_prime_size(devfs_pty_index_of(file));
     }
@@ -503,7 +503,7 @@ static uint32_t devfs_vfs_get_file_size(vfs_file_t *file)
 static bool devfs_vfs_creat(const char *path)
 {
     (void)path;
-    return false; /* Device nodes are fixed; no dynamic creation. */
+    return false;  
 }
 
 static bool devfs_vfs_mkdir(const char *path)
@@ -514,9 +514,9 @@ static bool devfs_vfs_mkdir(const char *path)
 
 typedef struct {
     uint8_t in_use;
-    /* 0 => this handle is "/dev" itself and keeps the original flat listing
-     * ("dri/card0", "null", ...); 1 => `dir` is a real subdirectory and only
-     * the entries directly under it are listed, by basename. */
+     
+
+
     uint8_t nested;
     char dir[32];
     uint32_t cursor;
@@ -525,16 +525,16 @@ typedef struct {
 #define DEVFS_DIR_HANDLE_MAX 8
 static devfs_dir_handle_t g_devfs_dir_handles[DEVFS_DIR_HANDLE_MAX];
 
-/* Is `path` a directory DevFS can enumerate? "/dev" always; "/dev/<x>" only
- * when at least one static entry lives directly under it (so "/dev/dri",
- * "/dev/input" and "/dev/snd" answer but "/dev/does-not-exist" does not).
- *
- * Accepting only "/dev" used to be a hard failure for libdrm: drmGetDevices2()
- * and drmGetDeviceFromDevId() both opendir(DRM_DIR_NAME) == opendir("/dev/dri")
- * and walk every name in it, so the call returned -ENOENT, Mesa's EGLDevice
- * list stayed empty, and glamor gave up with "failed to get compatible render
- * device". stat("/dev/dri") goes through the same opendir, so fixing it here
- * also gives the directory a mode. */
+ 
+
+
+
+
+
+
+
+
+
 static bool devfs_dir_prefix(const char *path, char *out, uint32_t cap)
 {
     uint32_t len = (uint32_t)strlen(path);
@@ -553,7 +553,7 @@ static bool devfs_dir_prefix(const char *path, char *out, uint32_t cap)
     for (uint32_t i = 0; i < DEVFS_ENTRY_COUNT; ++i) {
         const char *name = g_devfs_entries[i].name;
         uint32_t nlen = (uint32_t)strlen(name);
-        /* Boundary matters: "/dev/d" must not claim "/dev/dri/card0". */
+         
         if (nlen > len && strncmp(name, path, len) == 0 && name[len] == '/') {
             memcpy(out, path, len);
             out[len] = '\0';
@@ -604,14 +604,14 @@ static int32_t devfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
             }
             base_name = name + dir_len + 1u;
             if (strchr(base_name, '/') != NULL) {
-                continue; /* one level deeper than this directory */
+                continue;  
             }
         } else {
-            /* A root /dev readdir must expose immediate children, not names
-             * containing slashes such as "dri/card0". libdrm enumerates
-             * /dev/dri and then stats the returned character nodes; normal
-             * callers also expect /dev itself to contain a "dri" directory. */
-            const char *relative = entry->name + 5; /* skip "/dev/" */
+             
+
+
+
+            const char *relative = entry->name + 5;  
             const char *slash = strchr(relative, '/');
             if (slash != NULL) {
                 uint32_t component_len = (uint32_t)(slash - relative);
@@ -676,9 +676,9 @@ static bool devfs_vfs_close_file(vfs_file_t *file)
         } else if (kind == DEVFS_KIND_SND_PCM) {
             alsa_pcm_close(devfs_pty_index_of(file));
         } else if (kind == DEVFS_KIND_DRM_PRIME) {
-            /* The last descriptor naming this dma-buf: drops its reference,
-             * which frees the pages if no GEM handle and no other descriptor
-             * still holds one. */
+             
+
+
             drm_prime_close(devfs_pty_index_of(file));
         } else if (kind == DEVFS_KIND_DRM_SYNC) {
             drm_sync_file_close(devfs_pty_index_of(file));
@@ -687,7 +687,7 @@ static bool devfs_vfs_close_file(vfs_file_t *file)
     return true;
 }
 
-/* ---- character-device hooks (DRM / evdev) --------------------------------- */
+ 
 
 static int32_t devfs_evdev_fd(devfs_kind_t kind)
 {
@@ -717,12 +717,12 @@ static int64_t devfs_vfs_dev_ioctl(vfs_file_t *file, uint64_t request, uint64_t 
         case DEVFS_KIND_SND_PCM:
             return alsa_pcm_ioctl(devfs_pty_index_of(file), request, arg);
         case DEVFS_KIND_DRM_PRIME:
-            /* DMA_BUF_IOCTL_SYNC, SET_NAME, EXPORT/IMPORT_SYNC_FILE. */
+             
             return drm_prime_ioctl(devfs_pty_index_of(file), request, arg);
         case DEVFS_KIND_DRM_SYNC:
             return drm_sync_file_ioctl(devfs_pty_index_of(file), request, arg);
         default:
-            return -25; /* ENOTTY */
+            return -25;  
     }
 }
 
@@ -738,8 +738,8 @@ static int64_t devfs_vfs_dev_read(vfs_file_t *file, uint8_t *buffer,
             return drm_render_read(buffer, length, nonblock);
         case DEVFS_KIND_INPUT_EVENT0:
         case DEVFS_KIND_INPUT_EVENT1: {
-            /* evdev_read() writes its dest directly; `buffer` here is a user
-             * pointer (linux_read passes it straight through). Bounce. */
+             
+
             uint8_t tmp[24 * 32];
             uint64_t want = length < sizeof(tmp) ? length : sizeof(tmp);
             int64_t n = evdev_read(devfs_evdev_fd(kind), tmp, want);
@@ -762,13 +762,13 @@ static int64_t devfs_vfs_dev_read(vfs_file_t *file, uint8_t *buffer,
         case DEVFS_KIND_FULL:
         case DEVFS_KIND_URANDOM:
         case DEVFS_KIND_RANDOM: {
-            /* Registering dev_read for the whole driver sends every read() on
-             * a /dev node here, and these used to fall into the default case:
-             * read(/dev/urandom) was EFAULT. NSS seeds its RNG that way, so
-             * softoken failed to initialize and Chromium died with
-             * "FATAL:crypto/nss_util.cc:146 nss_error=-8023" right after its
-             * first TLS handshake. `buffer` is a user pointer: fill a bounce
-             * buffer and copy out. */
+             
+
+
+
+
+
+
             uint8_t tmp[256];
             uint64_t done = 0u;
             if (length > (1ull << 25)) {
@@ -787,8 +787,8 @@ static int64_t devfs_vfs_dev_read(vfs_file_t *file, uint8_t *buffer,
         }
         case DEVFS_KIND_DRM_PRIME:
         case DEVFS_KIND_DRM_SYNC:
-            /* Neither a dma-buf nor a sync_file has read(2); Linux answers
-             * EINVAL for the same reason -- no f_op->read. */
+             
+
             return -22;
         default:
             return -14;
@@ -805,17 +805,17 @@ static uint32_t devfs_vfs_dev_poll(vfs_file_t *file, uint32_t events)
         case DEVFS_KIND_DRM_RENDER:
             return drm_render_poll(events);
         case DEVFS_KIND_DRM_PRIME:
-            /* Ready once the buffer's implicit fence has retired. */
+             
             return drm_prime_poll(devfs_pty_index_of(file), events);
         case DEVFS_KIND_DRM_SYNC:
             return drm_sync_file_poll(devfs_pty_index_of(file), events);
         case DEVFS_KIND_INPUT_EVENT0:
         case DEVFS_KIND_INPUT_EVENT1:
-            /* Only readable when the ring actually holds an event. Claiming
-             * POLLIN unconditionally makes every select()/poll() loop that
-             * watches an input device spin: the caller is told there is data,
-             * reads, gets nothing, and immediately polls again. X's main loop
-             * (WaitForSomething) and its input thread both do exactly that. */
+             
+
+
+
+
             return (evdev_has_events(devfs_evdev_fd(kind)) != 0)
                        ? (events & 0x1u) : 0u;
         case DEVFS_KIND_PTMX:
@@ -909,11 +909,11 @@ void devfs_init(void)
 
 bool devfs_file_is_pty(const vfs_file_t *file)
 {
-    /* Identify devfs by one of its own hooks rather than by the address of
-     * g_devfs_vfs_driver: vfs_mount() stores a *copy* of the driver struct
-     * (so it can stamp the mount prefix into it), so a mounted file's
-     * fs_driver never equals the address of the original -- an identity test
-     * here silently answers "not a pty" for every pty in the system. */
+     
+
+
+
+
     if (file == NULL || file->fs_driver == NULL ||
         file->fs_driver->dev_ioctl != devfs_vfs_dev_ioctl) {
         return false;
@@ -927,32 +927,32 @@ const vfs_driver_t *devfs_vfs_get_driver(void)
     return &g_devfs_vfs_driver;
 }
 
-/* ---- PRIME dma-buf descriptors ------------------------------------------
- *
- * There is no node to open: drmPrimeHandleToFD() invents the descriptor, so
- * the file layer's open path -- vfs_find_file(), vfs_open_file(), the driver's
- * own open switch -- has nothing to run on. Build the vfs_file_t here and let
- * syscall_file_install_dev() do the fd half. From then on the descriptor is
- * an ordinary FILE_USED_FILE and inherits last-owner close, dup(), fork(),
- * SCM_RIGHTS, fstat() and process-exit cleanup for free; only the identity,
- * and the four operations that depend on it, come back through this driver.
- *
- * Deliberately NOT a resolvable path. Handing out "/dev/dri/prime<N>" would
- * mean anybody who guessed a number could open() another process's buffer --
- * there is nothing but the slot standing between them and it.
- *
- * fs_driver is DevFS's own struct rather than the copy vfs_mount() installed.
- * That only matters to code that compares driver addresses, and none of it
- * ever sees a descriptor built this way; what has to match is the dev_* hook
- * set, which is the same functions either way. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 int32_t devfs_prime_fd(int32_t slot, uint32_t size)
 {
     if (slot < 0) return -22;
 
     vfs_file_t file;
     memset(&file, 0, sizeof(file));
-    /* Distinct inode per slot so fstat() tells two exported buffers apart;
-     * the same slot exported twice correctly reports the same object. */
+     
+
     file.internal_id = 0xE0000000ull | (uint64_t)(uint32_t)slot;
     file.size = size;
     file.driver_data = devfs_pack(DEVFS_KIND_DRM_PRIME, slot);
@@ -980,7 +980,7 @@ int32_t devfs_sync_slot(const vfs_file_t *file)
     return devfs_pty_index_of(file);
 }
 
-/* Which dma-buf `file` names, or -1 when it is not one. */
+ 
 int32_t devfs_prime_slot(const vfs_file_t *file)
 {
     if (file == NULL || devfs_kind_of(file) != DEVFS_KIND_DRM_PRIME) {
@@ -994,16 +994,16 @@ bool devfs_path_is_device(const char *path)
     return devfs_lookup(path) != NULL || pty_index_from_path(path) >= 0;
 }
 
-/* The DRM major/minor numbers stat() has to report live in DevFS.h next to the
- * nodes they name: SysFS formats the same values back into
- * /sys/dev/char/<maj>:<min> and libdrm refuses to answer unless both sides
- * line up. */
+ 
+
+
+
 static uint64_t devfs_linux_makedev(uint32_t major_num, uint32_t minor_num)
 {
-    /* glibc's makedev(): minor bits 0-7 and 12-31, major bits 8-19 and
-     * 32-63. Written out because the freestanding libc has no
-     * <sys/sysmacros.h>. card0 -> 0x00000000_0000E200,
-     * renderD128 -> 0x00000000_0000E280. */
+     
+
+
+
     return (uint64_t)(minor_num & 0xFFu) |
            ((uint64_t)(major_num & 0xFFFu) << 8) |
            ((uint64_t)(minor_num & ~0xFFu) << 12) |
@@ -1024,7 +1024,7 @@ static uint64_t devfs_kind_rdev(devfs_kind_t kind)
     if (kind == DEVFS_KIND_INPUT_EVENT1) {
         return devfs_linux_makedev(DEVFS_INPUT_MAJOR, DEVFS_INPUT_EVENT1_MINOR);
     }
-    return 0x0105u; /* 1:5, the placeholder every other /dev node keeps */
+    return 0x0105u;  
 }
 
 uint64_t devfs_path_rdev(const char *path)
@@ -1035,7 +1035,7 @@ uint64_t devfs_path_rdev(const char *path)
 
 uint64_t devfs_file_rdev(const vfs_file_t *file)
 {
-    /* devfs_kind_of() answers DEVFS_KIND_COUNT for a NULL file, which falls
-     * through to the placeholder below. */
+     
+
     return devfs_kind_rdev(devfs_kind_of(file));
 }

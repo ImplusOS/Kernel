@@ -18,22 +18,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* SGI used to make another CPU look for work (process_scheduler_kick_*). */
+ 
 #define ARM64_SGI_RESCHED 1u
 
 #define AP_KERNEL_STACK_SIZE (64u * 1024u)
 #define SMP_MAX_TRACKED      64u
 
-/* Read by SecondaryEntry.S with the MMU off: keep the layout in step. */
+ 
 typedef struct {
-    uint64_t stack_top;   /*  0 */
-    uint64_t ttbr;        /*  8 */
-    uint64_t tcr;         /* 16 */
-    uint64_t mair;        /* 24 */
-    uint64_t sctlr;       /* 32 */
-    uint64_t entry;       /* 40 */
-    uint64_t cpacr;       /* 48 */
-    uint64_t cpu_index;   /* 56 */
+    uint64_t stack_top;    
+    uint64_t ttbr;         
+    uint64_t tcr;          
+    uint64_t mair;         
+    uint64_t sctlr;        
+    uint64_t entry;        
+    uint64_t cpacr;        
+    uint64_t cpu_index;    
 } __attribute__((aligned(64))) arm64_ap_boot_t;
 
 extern void arm64_secondary_entry(void);
@@ -41,8 +41,8 @@ extern void generic_timer_ap_init(void);
 extern char _kernel_start[];
 extern char _kernel_end[];
 
-static volatile uint32_t g_cpu_count = 1;     /* CPUs online */
-static volatile uint32_t g_cpu_possible = 1;  /* CPUs the firmware lists */
+static volatile uint32_t g_cpu_count = 1;      
+static volatile uint32_t g_cpu_possible = 1;   
 static volatile int32_t g_current_pid[SMP_MAX_TRACKED];
 static volatile uint64_t g_cpu_mpidr[SMP_MAX_TRACKED];
 static uint32_t g_cpu_iface[SMP_MAX_TRACKED];
@@ -62,8 +62,8 @@ static inline uint64_t mpidr_affinity(uint64_t mpidr)
     return mpidr & 0xFF00FFFFFFULL;
 }
 
-/* Clean [start, end) to the point of coherency, so a CPU running with its
- * MMU (and therefore its caches) off reads what this one wrote. */
+ 
+
 static void dcache_clean_poc(const void *start, const void *end)
 {
     uint64_t ctr;
@@ -84,21 +84,21 @@ static void smp_delay_spin(uint32_t iterations)
 
 static void arm64_resched_sgi_handler(void)
 {
-    /* Whatever this CPU was doing, have it look for other work. The IRQ
-     * exit path (arm64_exception_dispatch) preempts EL0 when it sees it. */
+     
+
     process_scheduler_request_reschedule();
 }
 
-/* C half of a secondary CPU's start-up; SecondaryEntry.S has enabled the
- * MMU and moved onto this CPU's stack. Mirrors x86's ap_entry_c(). */
+ 
+
 __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot);
 __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot)
 {
     uint32_t cpu_idx = (uint32_t)boot->cpu_index;
     (void)cpu_idx;
 
-    arm64_cpu_early_init();          /* CPACR, DAIF masked, VBAR */
-    syscall_init_per_cpu();          /* TPIDR_EL1 -> this CPU's state */
+    arm64_cpu_early_init();           
+    syscall_init_per_cpu();           
     (void)arm64_gic_init_secondary();
 
     __atomic_fetch_add(&g_cpu_count, 1u, __ATOMIC_SEQ_CST);
@@ -135,10 +135,10 @@ void smp_init(void)
                                    info->psci_compliant == 0u);
     }
 
-    /* CPU 0 is the boot CPU wherever the firmware lists it; the others keep
-     * MADT order. The table is filled before any secondary starts, so
-     * smp_get_current_cpu_id() resolves on every CPU from its first
-     * instruction of C. */
+     
+
+
+
     uint32_t possible = 1;
     if (info != NULL) {
         for (uint32_t i = 0; i < info->cpu_count && i < ACPI_MAX_CPUS; ++i) {
@@ -171,7 +171,7 @@ void smp_init(void)
     uint64_t cpacr;
     __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
 
-    /* The secondaries fetch their first instructions with the MMU off. */
+     
     dcache_clean_poc(_kernel_start, _kernel_end);
 
     uint32_t started = 0;
@@ -286,9 +286,9 @@ void smp_set_current_pid(int32_t pid)
     if (cpu < SMP_MAX_TRACKED) g_current_pid[cpu] = pid;
 }
 
-/* pages == 0 means "the whole TLB", as on x86 (SMP_Main.h there). TLBI ...IS
- * is broadcast to every CPU in the inner-shareable domain by hardware, so
- * there is no one to wait for and the address space does not narrow it. */
+ 
+
+
 void smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages)
 {
     (void)cr3;

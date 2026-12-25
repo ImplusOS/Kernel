@@ -8,60 +8,60 @@
 #include "kernel/config.h"
 
 #define BLOCK_CACHE_WAYS      4u
-#define BLOCK_CACHE_MIN_LINES 512u    /*  2 MiB */
-#define BLOCK_CACHE_MAX_LINES 8192u   /* 32 MiB */
+#define BLOCK_CACHE_MIN_LINES 512u     
+#define BLOCK_CACHE_MAX_LINES 8192u    
 
 typedef struct {
-    uint8_t *data;      /* NULL until this line has been filled once */
-    uint64_t tag;       /* line index = lba / BLOCK_CACHE_LINE_SECTORS */
-    uint64_t device;    /* opaque key from the caller; see Block_Cache.h */
+    uint8_t *data;       
+    uint64_t tag;        
+    uint64_t device;     
     uint8_t  valid;
 } block_cache_line_t;
 
 static block_cache_line_t *g_lines;
 static uint32_t            g_line_count;
 static uint32_t            g_set_count;
-static uint8_t            *g_victim;    /* round-robin cursor per set */
+static uint8_t            *g_victim;     
 static spinlock_t          g_cache_lock;
 static uint64_t            g_hits;
 static uint64_t            g_misses;
-/* Lines that have been given a page. Once this reaches g_line_count no fill
- * can ever need to allocate again, which is the steady state. */
+ 
+
 static uint32_t            g_lines_with_page;
 
-/* Sequential read-ahead. A miss whose line is exactly where the previous fill
- * stopped is part of a sweep -- a directory being scanned record by record, a
- * file being paged in -- and on this hardware the command turnaround dominates
- * the transfer, so pulling the full run costs almost nothing and saves the
- * next several commands outright. A miss anywhere else only fills what the
- * request needs, so genuinely random access does not drag 32 KiB per sector.
- * Tracked per device; the table is tiny and a wrong guess is only ever a
- * performance question, never a correctness one. */
+ 
+
+
+
+
+
+
+
 #define BLOCK_CACHE_MAX_DEVICES 8u
 static uint64_t            g_readahead_key[BLOCK_CACHE_MAX_DEVICES];
 static uint64_t            g_readahead_next_tag[BLOCK_CACHE_MAX_DEVICES];
 static uint8_t             g_readahead_valid[BLOCK_CACHE_MAX_DEVICES];
 
-/* Hashed into a slot rather than indexed: the key is opaque and sparse. A
- * collision only mispredicts read-ahead, so the slot is confirmed against the
- * stored key before it is trusted. */
+ 
+
+
 static inline uint32_t readahead_slot(uint64_t key)
 {
     return (uint32_t)((key ^ (key >> 32)) % BLOCK_CACHE_MAX_DEVICES);
 }
 
-/* How many lines one miss pulls in a single transfer. 8 lines = 32 KiB,
- * which is at most one command on every transport here: it is 16 ATAPI
- * blocks and it is well inside the AHCI DMA window (AHCI_DMA_SECTORS). Filling
- * a run rather than a line is what keeps the mmap read-ahead path (64 KiB at
- * a time) down to two commands instead of sixteen. */
+ 
+
+
+
+
 #define BLOCK_CACHE_FILL_MAX_LINES 8u
 
-/* Staging for a line fill. Not on the stack: the kernel stack is 32 KiB
- * (Arch/x86_64/linker/linker.ld) and this sits at the bottom of a
- * syscall -> VFS -> filesystem driver -> block layer chain. Safe as a single
- * shared buffer because disk_read() serialises the whole block layer on
- * g_disk_lock before calling in here. */
+ 
+
+
+
+
 static uint8_t             g_staging[BLOCK_CACHE_FILL_MAX_LINES *
                                       BLOCK_CACHE_LINE_BYTES];
 
@@ -90,7 +90,7 @@ void block_cache_flush(void)
 void block_cache_init(void)
 {
 #if defined(OS_CONFIG_BLOCK_CACHE) && OS_CONFIG_BLOCK_CACHE == 0
-    return; /* every read falls through to the medium */
+    return;  
 #else
     if (g_lines != NULL) {
         block_cache_flush();
@@ -99,15 +99,15 @@ void block_cache_init(void)
 
     spinlock_init(&g_cache_lock);
 
-    /* Take a 64th of physical memory, clamped. On the 4 GiB reference QEMU
-     * machine that is 16 MiB; a 512 MiB machine gets the 2 MiB floor, which
-     * still holds every directory the loader walks. */
+     
+
+
     uint64_t pages = get_total_memory_pages();
     uint64_t want  = pages / 64u;
     if (want < BLOCK_CACHE_MIN_LINES) want = BLOCK_CACHE_MIN_LINES;
     if (want > BLOCK_CACHE_MAX_LINES) want = BLOCK_CACHE_MAX_LINES;
 
-    /* Round down to a whole number of sets. */
+     
     uint32_t lines = (uint32_t)(want / BLOCK_CACHE_WAYS) * BLOCK_CACHE_WAYS;
     if (lines == 0u) {
         return;
@@ -116,7 +116,7 @@ void block_cache_init(void)
     block_cache_line_t *table =
         (block_cache_line_t *)calloc(lines, sizeof(block_cache_line_t));
     if (table == NULL) {
-        return; /* stays disabled: every caller falls through to a real read */
+        return;  
     }
     uint8_t *victim = (uint8_t *)calloc(lines / BLOCK_CACHE_WAYS, 1u);
     if (victim == NULL) {
@@ -141,7 +141,7 @@ void block_cache_stats(uint64_t *out_hits, uint64_t *out_misses,
     if (out_lines)  *out_lines  = g_line_count;
 }
 
-/* Caller holds the cache lock. Returns the line holding `tag`, or NULL. */
+ 
 static block_cache_line_t *lookup_locked(uint64_t device, uint64_t tag)
 {
     block_cache_line_t *set = &g_lines[(uint64_t)set_of(tag) * BLOCK_CACHE_WAYS];
@@ -153,16 +153,16 @@ static block_cache_line_t *lookup_locked(uint64_t device, uint64_t tag)
     return NULL;
 }
 
-/* Caller holds the cache lock. Picks a line to reuse and points it at `tag`,
- * leaving it invalid; the caller fills it and sets valid.
- *
- * `spare` is a page the caller allocated *outside* the lock, used only if the
- * chosen line has never had one. It is deliberately not allocated here:
- * alloc_page() can fall through to paging_swap_reclaim_one_page(), and this
- * runs underneath g_disk_lock (disk_read holds it), so an allocator that ever
- * reclaims by writing to the disc would deadlock against the very read that
- * triggered it. Returns NULL when the line needs a page and `spare` is NULL;
- * *spare_used says whether the page was taken. */
+ 
+
+
+
+
+
+
+
+
+
 static block_cache_line_t *claim_locked(uint64_t device, uint64_t tag,
                                         uint8_t *spare, int *spare_used)
 {
@@ -171,7 +171,7 @@ static block_cache_line_t *claim_locked(uint64_t device, uint64_t tag,
 
     *spare_used = 0;
 
-    /* Prefer a way that is free. */
+     
     block_cache_line_t *victim = NULL;
     for (uint32_t w = 0; w < BLOCK_CACHE_WAYS; ++w) {
         if (!set[w].valid) {
@@ -259,11 +259,11 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
         spinlock_unlock(&g_cache_lock);
         irq_restore(irq);
 
-        /* Miss. Pull an aligned *run* of lines, not just the one: reading
-         * the sectors around the one actually asked for is what makes the
-         * next record in the same directory -- and the next page of a
-         * mapped shared object -- free. The run stops at the end of the
-         * request, at the fill cap, or at a line that is already cached. */
+         
+
+
+
+
         uint32_t run = 1u;
         {
             uint32_t ra = readahead_slot(device);
@@ -288,9 +288,9 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
         uint64_t line_lba = tag * BLOCK_CACHE_LINE_SECTORS;
         uint32_t run_sectors = run * BLOCK_CACHE_LINE_SECTORS;
         if (!fill(line_lba, g_staging, run_sectors)) {
-            /* Past the end of the medium, or a transport that refuses the
-             * wider request: fall back to exactly what was asked for and do
-             * not cache it. */
+             
+
+
             if (!fill(lba + done, buffer + (uint64_t)done * 512u, take)) {
                 return false;
             }
@@ -298,7 +298,7 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
             continue;
         }
 
-        /* Hand back everything of this request the run covers. */
+         
         uint32_t copied = 0u;
         {
             uint32_t avail = run_sectors - offset;
@@ -308,9 +308,9 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
                    (size_t)copied * 512u);
         }
 
-        /* Pages for lines that have never held one, taken before the lock.
-         * Once the cache is warm g_lines_with_page == g_line_count and this
-         * whole step disappears. */
+         
+
+
         uint8_t *spares[BLOCK_CACHE_FILL_MAX_LINES] = { 0 };
         if (g_lines_with_page < g_line_count) {
             for (uint32_t i = 0; i < run; ++i) {
@@ -321,8 +321,8 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
         uint64_t irq3 = irq_save_disable();
         spinlock_lock(&g_cache_lock);
         for (uint32_t i = 0; i < run; ++i) {
-            /* Another CPU may have filled a line while the read was in
-             * flight; either copy is equally good, so just install ours. */
+             
+
             int spare_used = 0;
             block_cache_line_t *slot =
                 claim_locked(device, tag + i, spares[i], &spare_used);
@@ -330,7 +330,7 @@ bool block_cache_read(uint64_t device, uint64_t lba, uint8_t *buffer,
                 spares[i] = NULL;
             }
             if (slot == NULL) {
-                continue; /* out of pages: this line simply stays uncached */
+                continue;  
             }
             memcpy(slot->data,
                    g_staging + (uint64_t)i * BLOCK_CACHE_LINE_BYTES,

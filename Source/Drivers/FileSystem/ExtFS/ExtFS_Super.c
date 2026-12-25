@@ -2,7 +2,7 @@
 
 #include <stdarg.h>
 
-/* ---- logging ---- */
+ 
 
 static void extfs_put_u64(char *out, size_t cap, size_t *pos, uint64_t value,
                           uint32_t base)
@@ -80,11 +80,11 @@ void extfs_logf(const char *fmt, ...)
         }
     }
     va_end(ap);
-    line[pos] = '\0';   /* extfs_plat_log() ends the line */
+    line[pos] = '\0';    
     extfs_plat_log(line);
 }
 
-/* ---- checksums ---- */
+ 
 
 static uint32_t g_crc32c_table[256];
 static uint16_t g_crc16_table[256];
@@ -96,8 +96,8 @@ static void extfs_crc_init(void)
         uint32_t c = i;
         uint32_t h = i;
         for (uint32_t k = 0; k < 8u; ++k) {
-            c = (c & 1u) ? (c >> 1) ^ 0x82F63B78u : c >> 1;  /* Castagnoli */
-            h = (h & 1u) ? (h >> 1) ^ 0xA001u : h >> 1;      /* CRC-16/ARC */
+            c = (c & 1u) ? (c >> 1) ^ 0x82F63B78u : c >> 1;   
+            h = (h & 1u) ? (h >> 1) ^ 0xA001u : h >> 1;       
         }
         g_crc32c_table[i] = c;
         g_crc16_table[i] = (uint16_t)h;
@@ -105,8 +105,8 @@ static void extfs_crc_init(void)
     g_crc_ready = true;
 }
 
-/* Linux's crc32c()/ext4_chksum(): the raw reflected update, no pre- or
- * post-inversion -- ext4 seeds it with ~0 itself where it wants that. */
+ 
+
 uint32_t extfs_crc32c(uint32_t crc, const void *data, size_t len)
 {
     if (!g_crc_ready) {
@@ -136,9 +136,9 @@ static uint32_t extfs_sb_csum(const extfs_super_t *sb)
     return extfs_crc32c(~0u, sb, offsetof(extfs_super_t, s_checksum));
 }
 
-/* ---- block I/O ---- */
+ 
 
-/* Largest single request handed to the platform. */
+ 
 static uint32_t extfs_io_chunk(const extfs_volume_t *v)
 {
     uint32_t n = 131072u / v->block_size;
@@ -207,9 +207,9 @@ int extfs_write_blocks_any(extfs_volume_t *v, uint64_t block, uint32_t count,
 int extfs_write_blocks(extfs_volume_t *v, uint64_t block, uint32_t count,
                        const void *buffer)
 {
-    /* Nothing but extfs_sb_write() (and a journal replay, through
-     * extfs_write_blocks_any()) may write the block holding the superblock:
-     * a mapping bug that hands out block 0 must not take the volume with it. */
+     
+
+
     uint64_t sb_block = v->block_size == 1024u ? 1u : 0u;
     if (count != 0u && block <= sb_block) {
         extfs_logf("%s: refusing a write over the superblock (block %llu)",
@@ -246,7 +246,7 @@ int extfs_zero_blocks(extfs_volume_t *v, uint64_t block, uint32_t count)
     return rc;
 }
 
-/* ---- groups ---- */
+ 
 
 static bool extfs_is_power_of(uint32_t n, uint32_t base)
 {
@@ -274,9 +274,9 @@ bool extfs_group_has_super(const extfs_volume_t *v, uint32_t group)
            extfs_is_power_of(group, 7u);
 }
 
-/* Blocks at the start of `group` taken by a superblock copy and the
- * descriptor table (and its reserved growth room) -- Linux's
- * ext4_num_base_meta_clusters(). */
+ 
+
+
 uint32_t extfs_group_base_meta(const extfs_volume_t *v, uint32_t group)
 {
     uint32_t num = extfs_group_has_super(v, group) ? 1u : 0u;
@@ -309,7 +309,7 @@ uint32_t extfs_group_block_count(const extfs_volume_t *v, uint32_t group)
     return (uint32_t)(v->blocks_count - extfs_group_first_block(v, group));
 }
 
-/* Where descriptor block `nr` lives (Linux's descriptor_loc()). */
+ 
 static uint64_t extfs_gdt_block_loc(const extfs_volume_t *v, uint32_t nr)
 {
     uint64_t sb_block = v->block_size == 1024u ? 1u : 0u;
@@ -370,7 +370,7 @@ int extfs_gd_put(extfs_volume_t *v, uint32_t group, const extfs_group_desc_t *gd
         memcpy(slot + EXTFS_GD_CHECKSUM_OFFSET, &c, 2u);
     }
 
-    /* Patch just the sector that holds the descriptor. */
+     
     uint32_t nr = group / v->desc_per_block;
     uint32_t byte = (group % v->desc_per_block) * v->desc_size;
     uint64_t lba = v->part_lba + extfs_gdt_block_loc(v, nr) * v->sectors_per_block +
@@ -482,8 +482,8 @@ void extfs_gd_set_inode_bitmap_csum(const extfs_volume_t *v, extfs_group_desc_t 
     }
 }
 
-/* Does a bitmap read from disk match its descriptor's checksum? Only the
- * low half is compared when the descriptor has no room for the high one. */
+ 
+
 static bool extfs_bitmap_csum_ok(const extfs_volume_t *v, const uint8_t *bitmap,
                                  uint32_t bits, uint16_t lo, uint16_t hi, bool has_hi)
 {
@@ -510,7 +510,7 @@ bool extfs_gd_inode_bitmap_csum_ok(const extfs_volume_t *v, const extfs_group_de
                                 v->desc_size >= EXTFS_GD_INODE_CSUM_HI_END);
 }
 
-/* ---- superblock ---- */
+ 
 
 uint64_t extfs_sb_free_blocks(const extfs_volume_t *v)
 {
@@ -553,9 +553,9 @@ int extfs_sb_flush(extfs_volume_t *v)
     return v->sb_dirty ? extfs_sb_write(v) : EXTFS_OK;
 }
 
-/* Called before the first change of an operation: a volume with changes
- * nobody has synced yet is not clean, so e2fsck and Linux check it if the
- * machine goes down before extfs_sync(). */
+ 
+
+
 int extfs_begin_write(extfs_volume_t *v)
 {
     if (v->read_only) {
@@ -585,7 +585,7 @@ int extfs_sync(extfs_volume_t *v)
     return rc;
 }
 
-/* ---- mount ---- */
+ 
 
 static bool extfs_sb_sane(const extfs_super_t *sb, uint64_t part_sectors)
 {
@@ -598,8 +598,8 @@ static bool extfs_sb_sane(const extfs_super_t *sb, uint64_t part_sectors)
         return false;
     }
     uint32_t block_size = 1024u << sb->s_log_block_size;
-    /* A block bitmap covers a group: one bit per block -- per cluster with
-     * bigalloc, where a group is clusters_per_group << ratio blocks. */
+     
+
     uint32_t per_bitmap = sb->s_blocks_per_group;
     if (sb->s_log_cluster_size != sb->s_log_block_size) {
         if (!(sb->s_feature_ro_compat & EXTFS_RO_COMPAT_BIGALLOC) ||
@@ -624,7 +624,7 @@ static bool extfs_sb_sane(const extfs_super_t *sb, uint64_t part_sectors)
         return false;
     }
     if (part_sectors != 0u && blocks * (block_size / 512u) > part_sectors) {
-        return false;   /* larger than its partition: not this one's */
+        return false;    
     }
     return true;
 }
@@ -689,7 +689,7 @@ static int extfs_load_gdt(extfs_volume_t *v)
     return EXTFS_OK;
 }
 
-/* Everything that follows from the superblock alone. */
+ 
 static int extfs_setup_geometry(extfs_volume_t *v)
 {
     extfs_super_t *sb = &v->sb;
@@ -843,8 +843,8 @@ int extfs_mount(extfs_volume_t *v, uint32_t disk, uint64_t part_lba,
             if (rc != EXTFS_OK) {
                 extfs_go_read_only(v, "journal recovery failed");
             } else {
-                /* The replay may have rewritten the superblock and the
-                 * descriptors: start over from what is on disk now. */
+                 
+
                 rc = extfs_load_super(v);
                 if (rc == EXTFS_OK) {
                     rc = extfs_setup_geometry(v);

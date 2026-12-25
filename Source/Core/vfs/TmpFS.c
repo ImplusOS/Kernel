@@ -9,50 +9,50 @@
 #include "kernel/config.h"
 #include "MemoryManagement/Memory_Main.h"
 
-/* One table serves all four mounts below, so it has to hold everything at
- * once: Xorg's sockets and compiled keymaps, the fontconfig cache, the login
- * session files, and a whole browser profile. A Chromium boot already reaches
- * at least 224 slots, so 256 left no room for a second profile or a larger
- * cache; once full, file creation fails and the syscall layer reports EIO.
- * (The "Something went wrong when opening your profile" dialog is NOT this:
- * it still appears on boots that peak below 256.)
- *
- * 4096 did not last a session either: a Firefox profile with its HTTP cache,
- * a Chromium profile and a Wine prefix (C:\windows\system32 alone is ~750
- * DLLs) filled it, after which wineboot failed half-way through system32
- * and Xorg could no longer create /tmp/.tXn-lock -- no X program could start
- * until reboot. A slot is ~300 bytes with file data allocated separately, so
- * 16384 cost about 5 MB; lookups go through the path hash below instead of
- * scanning the table. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #define TMPFS_MAX_FILES 16384u
-/* Chains of slot indices keyed by path (tmpfs_find_locked). */
+ 
 #define TMPFS_HASH_BUCKETS 4096u
 #define TMPFS_NO_SLOT 0xFFFFFFFFu
 #define TMPFS_PATH_MAX  256u
 #define TMPFS_PREFIX    "/dev/shm"
 
-/* TmpFS backs several mount points with one flat, path-keyed namespace:
- *   /dev/shm  - POSIX shm (wl_shm, glibc)
- *   /tmp      - X server needs this writable and unchangeable: the X11 unix
- *               socket dir /tmp/.X11-unix and lock files /tmp/.X{n}-lock are
- *               compile-time paths in libX11/Xserver. Also HOME / XDG_* point
- *               here (fontconfig cache, xkb cache, ...).
- *   /run      - misc runtime state some Linux libs insist on.
- * Directories are implicit (mkdir is a no-op success); a path is a valid
- * tmpfs path iff it starts with one of these prefixes followed by '/' or end. */
-/* "/var" is here for the same reason a diskless/live Linux keeps /var on
- * tmpfs: what programs keep there is per-boot state, and the boot medium
- * (the LiveCD / install USB stick, FAT32) should not collect it -- nor can
- * FAT hold the symlinks and modes programs create under /var. Xorg
- * specifically picks its compiled-keymap output directory by probing
- * access("/var/lib/xkb", W_OK|X_OK) (ddxLoad.c OutputDirectory), and
- * without a writable one it cannot run xkbcomp at all -- which is fatal
- * ("Failed to activate virtual core keyboard"). Directories are implicit in
- * this flat namespace, so /var/lib/xkb needs no mkdir. */
-/* "/etc" is an overlay (vfs_mount_overlay()): the fixed configuration is a
- * plain file on the boot medium (Userland/RootFS/etc), and what the system
- * writes at run time -- the DHCP client's resolv.conf -- lands here, over it,
- * as on a live system with a writable /etc. */
+ 
+
+
+
+
+
+
+
+
+ 
+
+
+
+
+
+
+
+
+ 
+
+
+
 static const char *const TMPFS_PREFIXES[] = { "/dev/shm", "/tmp", "/run", "/var", "/etc" };
 
 static bool tmpfs_path_ok(const char *path)
@@ -70,51 +70,51 @@ static bool tmpfs_path_ok(const char *path)
     return false;
 }
 
-/* Default permission bits, matching what the syscall layer reported before
- * tmpfs kept modes of its own. */
+ 
+
 #define TMPFS_MODE_FILE 0644u
 #define TMPFS_MODE_DIR  0755u
 
 typedef struct {
     uint8_t in_use;
-    /* A symlink is an ordinary slot whose content is the target path. Kept in
-     * the same table (rather than a second one) so unlink/readdir/find_file
-     * need no special case, and so a link and a file can never share a name. */
+     
+
+
     uint8_t is_symlink;
-    /* mkdir() records the directory rather than succeeding blindly, because a
-     * mode has to live somewhere: mkdtemp() creates 0700 and Chromium then
-     * CHECK()s stat() reports 0700. Lookups stay independent of this -- a path
-     * under a tmpfs prefix is still a valid directory whether or not anybody
-     * mkdir'ed it -- so this only adds modes and readdir visibility. */
+     
+
+
+
+
     uint8_t is_dir;
     uint32_t mode;
     char path[TMPFS_PATH_MAX];
-    /* Contents: a heap buffer (`data`) below TMPFS_PAGE_BACKED_MIN, else
-     * TMPFS_CHUNK-sized page runs (`chunks`, capacity / TMPFS_CHUNK of them
-     * in use, room for `chunk_slots`). At most one of the two is set. */
+     
+
+
     uint8_t *data;
     uint8_t **chunks;
     uint32_t chunk_slots;
     uint32_t size;
     uint32_t capacity;
-    /* Opens not yet closed, and whether the name was unlinked while some were
-     * still open. POSIX keeps an unlinked file's data until its last close,
-     * and Chromium depends on it: every shared-memory region is a /dev/shm
-     * file that is created, opened, unlinked at once and then used through
-     * the fd. Freeing the slot on unlink let the next file created take the
-     * same slot, and two unrelated regions shared one buffer. */
+     
+
+
+
+
+
     uint32_t open_count;
     uint8_t unlinked;
-    /* > 0 once the file has been mapped MAP_SHARED: its bytes then live in
-     * this shared-memory object (shm_size bytes, >= size) instead of `data`,
-     * so read/write and every mapping see the same pages. */
+     
+
+
     int32_t shm_handle;
     uint32_t shm_size;
-    /* In the path hash (g_tmpfs_bucket): every in-use slot that has a name.
-     * `hash_next` is the next slot index in the same bucket. */
+     
+
     uint8_t hashed;
     uint32_t hash_next;
-    /* See tmpfs_stamp_new_locked(). */
+     
     vfs_times_t times;
 } tmpfs_slot_t;
 
@@ -126,7 +126,7 @@ static spinlock_t g_tmpfs_lock;
 
 static uint32_t g_tmpfs_bucket[TMPFS_HASH_BUCKETS];
 static bool g_tmpfs_hash_ready;
-/* Where the search for a free slot starts: just past the last one taken. */
+ 
 static uint32_t g_tmpfs_free_hint;
 
 static uint32_t tmpfs_hash(const char *path)
@@ -149,7 +149,7 @@ static void tmpfs_hash_init_locked(void)
     g_tmpfs_hash_ready = true;
 }
 
-/* Enter a slot whose path has just been set. */
+ 
 static void tmpfs_hash_insert_locked(tmpfs_slot_t *slot)
 {
     tmpfs_hash_init_locked();
@@ -159,7 +159,7 @@ static void tmpfs_hash_insert_locked(tmpfs_slot_t *slot)
     slot->hashed = 1u;
 }
 
-/* Take a slot out before its path is cleared or the slot is freed. */
+ 
 static void tmpfs_hash_remove_locked(tmpfs_slot_t *slot)
 {
     if (!slot->hashed) {
@@ -191,7 +191,7 @@ static tmpfs_slot_t *tmpfs_find_locked(const char *path)
     return NULL;
 }
 
-/* A free slot, wiped, or NULL when the table is full. */
+ 
 static tmpfs_slot_t *tmpfs_take_slot_locked(void)
 {
     for (uint32_t n = 0; n < TMPFS_MAX_FILES; ++n) {
@@ -206,21 +206,21 @@ static tmpfs_slot_t *tmpfs_take_slot_locked(void)
     return NULL;
 }
 
-/* Timestamps, kept where Linux's tmpfs keeps them on an inode: creating a
- * node sets all four; a write or a truncate sets mtime and ctime; chmod,
- * unlinking an open file and utimensat set ctime; adding or removing a name
- * sets the directory's mtime and ctime; the first read after a change sets
- * atime (relatime). Callers read the clock before taking g_tmpfs_lock: the
- * first clock_realtime_ns() of a boot waits up to a second for the RTC.
- *
- * The mount roots have no slot, so their times live here; a directory that
- * exists only because something was created under it (see
- * tmpfs_is_dir_locked) has none until utimensat() records it. */
+ 
+
+
+
+
+
+
+
+
+
 #define TMPFS_ROOT_COUNT (sizeof(TMPFS_PREFIXES) / sizeof(TMPFS_PREFIXES[0]))
 static vfs_times_t g_tmpfs_root_times[TMPFS_ROOT_COUNT];
 static volatile uint8_t g_tmpfs_roots_ready;
 
-/* The roots were created at boot. Call before taking g_tmpfs_lock. */
+ 
 static void tmpfs_roots_prepare(void)
 {
     if (__atomic_load_n(&g_tmpfs_roots_ready, __ATOMIC_ACQUIRE) != 0u) {
@@ -238,7 +238,7 @@ static void tmpfs_roots_prepare(void)
     spinlock_unlock(&g_tmpfs_lock);
 }
 
-/* Which mount root the first `len` bytes of `path` are, or -1. */
+ 
 static int32_t tmpfs_root_index(const char *path, size_t len)
 {
     for (uint32_t i = 0; i < TMPFS_ROOT_COUNT; ++i) {
@@ -266,7 +266,7 @@ static void tmpfs_stamp_modified_locked(vfs_times_t *times,
     times->ctime = *now;
 }
 
-/* A name was added to or removed from the directory that holds `path`. */
+ 
 static void tmpfs_parent_changed_locked(const char *path,
                                         const vfs_timespec_t *now)
 {
@@ -301,7 +301,7 @@ static bool tmpfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     tmpfs_slot_t *slot = tmpfs_find_locked(path);
     spinlock_unlock(&g_tmpfs_lock);
     if (slot == NULL || slot->is_dir) {
-        return false; /* a directory is not openable as a file */
+        return false;  
     }
     out_file->internal_id = (uint64_t)(uintptr_t)slot;
     out_file->size = slot->size;
@@ -309,16 +309,16 @@ static bool tmpfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     return true;
 }
 
-/* A vfs_file_t's driver_data is its slot. Bit 0 says open_file() counted
- * this vfs_file_t in the slot's open_count, so that close_file() undoes
- * exactly the opens that were counted. A lookup is closed as well: the VFS
- * hands every vfs_find_file() result back to close_file() when it is done
- * with it (FS_VFS_Bridge allocates in find_file, and its close frees that),
- * and vfs_unlink() looks its victim up first. That close used to take one
- * real open off the count, so an unlinked file was freed while a descriptor
- * still had it open -- Chromium's shared memory is a /dev/shm file opened
- * read-write and read-only and then unlinked, and every Electron child it
- * started mapped zeros for the pseudonymization salt and died on a CHECK. */
+ 
+
+
+
+
+
+
+
+
+
 #define TMPFS_OPENED_TAG ((uintptr_t)1u)
 
 static tmpfs_slot_t *tmpfs_slot_of(const vfs_file_t *file)
@@ -326,23 +326,23 @@ static tmpfs_slot_t *tmpfs_slot_of(const vfs_file_t *file)
     return (tmpfs_slot_t *)((uintptr_t)file->driver_data & ~TMPFS_OPENED_TAG);
 }
 
-/* Forward declaration for tmpfs_vfs_get_mode() */
+ 
 static bool tmpfs_is_dir_locked(const char *path);
 static void tmpfs_free_slot_locked(tmpfs_slot_t *slot);
 
-/* File contents. Small files live on the kernel heap; anything from
- * TMPFS_PAGE_BACKED_MIN up comes straight from the page allocator. The heap
- * is a fixed carve-out sized at boot (at most 1 GiB), while a Wine prefix
- * alone copies ~700 MB of DLLs into C:\windows\system32 -- with every byte
- * of it on the heap the kernel ran out of heap halfway through wineboot and
- * every later allocation, its own included, failed.
- *
- * Page-backed contents are a table of TMPFS_CHUNK runs, not one run: a file
- * grows by adding chunks, with nothing copied. A single run had to be found
- * contiguous at 1.25 times the file's size, next to the old run it was
- * copied from, and once free memory was fragmented no file could grow past
- * ~230 MB (an I/O error): Steam's update could not write libcef.dll
- * (~330 MB) and stopped with "Failed to unzip item". */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
 #define TMPFS_PAGE_BACKED_MIN (64u * 1024u)
 #define TMPFS_CHUNK           (64u * 1024u)
 
@@ -391,7 +391,7 @@ static bool tmpfs_ensure_capacity_locked(tmpfs_slot_t *slot, uint32_t required)
             return true;
         }
     }
-    /* Chunked from here on. */
+     
     const uint64_t want_chunks = ((uint64_t)required + TMPFS_CHUNK - 1u) / TMPFS_CHUNK;
     if (want_chunks * TMPFS_CHUNK > 0xFFFF0000ULL) {
         return false;
@@ -417,11 +417,11 @@ static bool tmpfs_ensure_capacity_locked(tmpfs_slot_t *slot, uint32_t required)
     while (have < want_chunks) {
         uint8_t *chunk = (uint8_t *)alloc_contiguous_pages(TMPFS_CHUNK / 4096u, 1u);
         if (chunk == NULL) {
-            return false;   /* what was added so far stays: capacity says so */
+            return false;    
         }
         memset(chunk, 0, TMPFS_CHUNK);
         if (have == 0u && slot->data != NULL) {
-            /* From the heap buffer (always smaller than one chunk). */
+             
             memcpy(chunk, slot->data, slot->capacity);
             free(slot->data);
             slot->data = NULL;
@@ -432,8 +432,8 @@ static bool tmpfs_ensure_capacity_locked(tmpfs_slot_t *slot, uint32_t required)
     return true;
 }
 
-/* Copy [off, off + n) of the contents out to dst, or in from src (NULL:
- * zeros). The range is within capacity. */
+ 
+
 static void tmpfs_copy_out_locked(const tmpfs_slot_t *slot, uint32_t off, uint8_t *dst, uint32_t n)
 {
     if (slot->data != NULL) {
@@ -509,8 +509,8 @@ static bool tmpfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
     } else {
         tmpfs_copy_out_locked(slot, offset, buffer, size);
     }
-    /* relatime: only the first read since the last change moves atime, so
-     * the clock is read once per change rather than on every read. */
+     
+
     bool stale_atime =
         ok && size != 0u &&
         (vfs_timespec_cmp(&slot->times.atime, &slot->times.mtime) <= 0 ||
@@ -528,7 +528,7 @@ static bool tmpfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
     return ok;
 }
 
-/* Zero [from, to) of a shared slot's object. */
+ 
 static void tmpfs_shm_zero_locked(tmpfs_slot_t *slot, uint32_t from, uint32_t to)
 {
     static const uint8_t zeros[256];
@@ -539,9 +539,9 @@ static void tmpfs_shm_zero_locked(tmpfs_slot_t *slot, uint32_t from, uint32_t to
     }
 }
 
-/* Move a shared slot's bytes back to heap storage and drop its object (the
- * pages stay alive for mappings that still hold them). Needed when the file
- * has to grow past the object. */
+ 
+
+
 static bool tmpfs_unshare_locked(tmpfs_slot_t *slot)
 {
     if (slot->shm_handle <= 0) {
@@ -597,9 +597,9 @@ static bool tmpfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
             spinlock_unlock(&g_tmpfs_lock);
             return false;
         }
-        /* A write past the end leaves a hole that must read back as zeros.
-         * Fresh capacity is zeroed when it is allocated, but bytes a truncate
-         * cut off are still in the buffer. */
+         
+
+
         if (offset > slot->size) {
             tmpfs_copy_in_locked(slot, slot->size, NULL, offset - slot->size);
         }
@@ -658,14 +658,14 @@ static bool tmpfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
     }
     slot->size = new_size;
     file->size = new_size;
-    /* Linux stamps a truncate even when the size does not change -- an
-     * open(O_TRUNC) of an empty file still counts as a modification. */
+     
+
     tmpfs_stamp_modified_locked(&slot->times, &now);
     spinlock_unlock(&g_tmpfs_lock);
     return true;
 }
 
-/* The slot's size, for a vfs_file_t known to be tmpfs's. */
+ 
 static bool tmpfs_slot_size_now(const vfs_file_t *file, uint32_t *size_out)
 {
     if (file == NULL || file->driver_data == NULL) {
@@ -699,7 +699,7 @@ static bool tmpfs_vfs_creat(const char *path)
     spinlock_lock(&g_tmpfs_lock);
     if (tmpfs_find_locked(path) != NULL) {
         spinlock_unlock(&g_tmpfs_lock);
-        return true; /* Already exists: O_CREAT without O_EXCL is fine. */
+        return true;  
     }
     tmpfs_slot_t *slot = tmpfs_take_slot_locked();
     if (slot != NULL) {
@@ -714,9 +714,9 @@ static bool tmpfs_vfs_creat(const char *path)
     return slot != NULL;
 }
 
-/* vfs_driver_t::creat_excl: open(O_CREAT|O_EXCL) and link(). The name check,
- * the new slot and its content all happen under one hold of g_tmpfs_lock, so
- * two callers cannot both create the name and no reader sees it empty. */
+ 
+
+
 static int32_t tmpfs_vfs_creat_excl(const char *path, const uint8_t *data,
                                     uint32_t size)
 {
@@ -741,7 +741,7 @@ static int32_t tmpfs_vfs_creat_excl(const char *path, const uint8_t *data,
     slot->mode = TMPFS_MODE_FILE;
     if (size != 0u) {
         if (!tmpfs_ensure_capacity_locked(slot, size)) {
-            tmpfs_free_slot_locked(slot); /* not in the hash yet: path is "" */
+            tmpfs_free_slot_locked(slot);  
             spinlock_unlock(&g_tmpfs_lock);
             return -28;
         }
@@ -758,12 +758,12 @@ static int32_t tmpfs_vfs_creat_excl(const char *path, const uint8_t *data,
 
 static bool tmpfs_vfs_mkdir(const char *path)
 {
-    /* Flat namespace: lookups treat directories as implicit, so success here
-     * never depended on a node existing -- X's mkdir("/tmp/.X11-unix", 01777)
-     * and friends must not abort. A node is still recorded when there is room,
-     * so the directory has somewhere to keep its mode and shows up in a
-     * readdir() of its parent; running out of slots degrades to the old
-     * behaviour rather than failing the call. */
+     
+
+
+
+
+
     if (!tmpfs_path_ok(path) || strlen(path) >= TMPFS_PATH_MAX) {
         return false;
     }
@@ -787,9 +787,9 @@ static bool tmpfs_vfs_mkdir(const char *path)
     return true;
 }
 
-/* chmod(2), and the mode mkdir(2)/open(O_CREAT) asked for -- the VFS create
- * hooks carry no mode, so the syscall layer applies it here afterwards.
- * fchmod(2) comes with the open file instead of a path. */
+ 
+
+
 static bool tmpfs_vfs_set_mode(const char *path, vfs_file_t *file, uint32_t mode)
 {
     if (file == NULL && !tmpfs_path_ok(path)) {
@@ -802,7 +802,7 @@ static bool tmpfs_vfs_set_mode(const char *path, vfs_file_t *file, uint32_t mode
     if (file != NULL) {
         slot = tmpfs_slot_of(file);
         if (slot != NULL && slot->in_use == 0u) {
-            slot = NULL; /* unlinked since it was opened */
+            slot = NULL;  
         }
     } else {
         slot = tmpfs_find_locked(path);
@@ -836,9 +836,9 @@ static int32_t tmpfs_vfs_get_mode(const char *path, vfs_file_t *file)
     if (slot != NULL) {
         mode = (int32_t)slot->mode;
     } else if (tmpfs_is_dir_locked(path)) {
-        /* Implicit directory (parent of an existing file/dir, or mount prefix).
-         * Return a sensible default mode (0755 for directories). */
-        mode = 0x1EDu; /* 0755 */
+         
+
+        mode = 0x1EDu;  
     } else {
         mode = -1;
     }
@@ -846,35 +846,35 @@ static int32_t tmpfs_vfs_get_mode(const char *path, vfs_file_t *file)
     return mode;
 }
 
-/* Matched to the fd layer's own directory limit (FAT32 and exFAT already size
- * their pools this way), so the fd table is the only thing that can run out.
- *
- * It was 8. Every other filesystem here allows 32-256, and Syscall_File.c hands
- * out up to FILE_MAX_DIR_HANDLE_CONFIG directory fds, so tmpfs was the one
- * mount that could be exhausted by ordinary use -- and running out is not a
- * clean failure: linux_stat_path() treats "vfs_opendir() said no" as "this
- * path does not exist", so stat() of a perfectly real /tmp directory returns
- * ENOENT as soon as eight directories under /tmp, /run, /var or /dev/shm are
- * open at once. Chromium's ProcessSingleton stats the directory mkdtemp() just
- * made for it and CHECK-fails on a stat it cannot do ("Temp directory mode is
- * not 700: 0" -- the 0 is its uninitialised local, not a mode this ever
- * stores). That needs nothing more than Xorg holding a few handles while the
- * browser starts, which is why it showed up on real hardware and not under
- * QEMU, where the X server had already died. */
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #define TMPFS_DIR_HANDLE_MAX ((uint32_t)FILE_MAX_DIR_HANDLE_CONFIG)
 static uint8_t g_tmpfs_dir_in_use[TMPFS_DIR_HANDLE_MAX];
 static uint32_t g_tmpfs_dir_cursor[TMPFS_DIR_HANDLE_MAX];
 static char g_tmpfs_dir_path[TMPFS_DIR_HANDLE_MAX][TMPFS_PATH_MAX];
 
-/* Is `path` a directory in this flat namespace? One of the mount roots, a
- * node mkdir() recorded, or an ancestor of something that exists (a file can
- * be created at /tmp/a/b without anyone mkdir'ing /tmp/a).
- *
- * Answering "yes" for every path under a tmpfs prefix -- which is what this
- * used to do -- is not a harmless simplification: opendir() is how the syscall
- * layer decides a path exists at all when find_file() misses, so stat() of any
- * absent /tmp path reported a directory, readlink() of a missing SingletonLock
- * reported EINVAL instead of ENOENT, and unlink() of one reported EIO. */
+ 
+
+
+
+
+
+
+
+
 static bool tmpfs_is_dir_locked(const char *path)
 {
     size_t len = strlen(path);
@@ -896,10 +896,10 @@ static bool tmpfs_is_dir_locked(const char *path)
             continue;
         }
         if (p[len] == '\0') {
-            return g_tmpfs_slots[i].is_dir != 0u; /* the node itself */
+            return g_tmpfs_slots[i].is_dir != 0u;  
         }
         if (p[len] == '/') {
-            return true; /* something lives under it */
+            return true;  
         }
     }
     return false;
@@ -921,7 +921,7 @@ static int32_t tmpfs_vfs_opendir(const char *path)
             g_tmpfs_dir_cursor[i] = 0;
             strncpy(g_tmpfs_dir_path[i], path, TMPFS_PATH_MAX - 1u);
             g_tmpfs_dir_path[i][TMPFS_PATH_MAX - 1u] = '\0';
-            /* strip a single trailing '/' for uniform prefix matching */
+             
             size_t l = strlen(g_tmpfs_dir_path[i]);
             if (l > 1u && g_tmpfs_dir_path[i][l - 1u] == '/') {
                 g_tmpfs_dir_path[i][l - 1u] = '\0';
@@ -930,9 +930,9 @@ static int32_t tmpfs_vfs_opendir(const char *path)
             return (int32_t)i;
         }
     }
-    /* Out of handles. Worth a line: the caller above sees only "-1", and the
-     * syscall layer turns that into ENOENT, so without this the symptom is an
-     * existing directory that stat() says is not there. */
+     
+
+
     spinlock_unlock(&g_tmpfs_lock);
     return -1;
 }
@@ -955,7 +955,7 @@ static int32_t tmpfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
             continue;
         }
         const char *p = g_tmpfs_slots[cursor].path;
-        /* direct child of `dir` only: dir + '/' + name, name has no '/' */
+         
         if (strncmp(p, dir, dirlen) != 0 || p[dirlen] != '/') {
             continue;
         }
@@ -1013,14 +1013,14 @@ static bool tmpfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
     return true;
 }
 
-/* Give back the growth slack of a page-backed file once nobody has it open.
- * tmpfs_ensure_capacity_locked() over-allocates so a file written piece by
- * piece is not copied on every write -- by up to half for a file under
- * 1 MiB, a quarter above -- and that slack used to stay for the file's
- * lifetime. Wine's prefix alone is 751 DLLs (709 MiB) copied into
- * /tmp/wine, which held ~1 GiB of RAM that way. The tail pages of the
- * contiguous run go straight back to the page allocator; a later write
- * grows the file again as usual. */
+ 
+
+
+
+
+
+
+
 static void tmpfs_trim_locked(tmpfs_slot_t *slot)
 {
     if (slot->shm_handle > 0 || slot->chunks == NULL) {
@@ -1028,7 +1028,7 @@ static void tmpfs_trim_locked(tmpfs_slot_t *slot)
     }
     uint32_t keep = (uint32_t)(((uint64_t)slot->size + TMPFS_CHUNK - 1u) / TMPFS_CHUNK);
     if (keep == 0u) {
-        keep = 1u;  /* stays chunked: see tmpfs_ensure_capacity_locked() */
+        keep = 1u;   
     }
     uint32_t have = slot->capacity / TMPFS_CHUNK;
     while (have > keep) {
@@ -1045,7 +1045,7 @@ static bool tmpfs_vfs_close_file(vfs_file_t *file)
         return true;
     }
     if (((uintptr_t)file->driver_data & TMPFS_OPENED_TAG) == 0u) {
-        return true; /* a lookup: nothing was counted for it */
+        return true;  
     }
     tmpfs_slot_t *slot = tmpfs_slot_of(file);
     file->driver_data = slot;
@@ -1064,7 +1064,7 @@ static bool tmpfs_vfs_close_file(vfs_file_t *file)
 
 bool tmpfs_file_size_now(const vfs_file_t *file, uint32_t *size_out)
 {
-    /* Recognised by its share_map hook: see tmpfs_share_mapping(). */
+     
     if (file == NULL || file->fs_driver == NULL ||
         file->fs_driver->share_map != tmpfs_share_mapping) {
         return false;
@@ -1074,14 +1074,14 @@ bool tmpfs_file_size_now(const vfs_file_t *file, uint32_t *size_out)
 
 int32_t tmpfs_share_mapping(vfs_file_t *file, uint64_t length)
 {
-    /* Identify tmpfs by its share_map hook, not by the address of
-     * g_tmpfs_vfs_driver: vfs_mount() stores a *copy* of the driver struct
-     * (so it can stamp the mount prefix into it), and a mounted file's
-     * fs_driver therefore never equals the address of the original. An
-     * identity test here made every MAP_SHARED tmpfs mapping answer "not
-     * mine" and silently become a private snapshot -- which is what broke
-     * Chromium's cross-process command buffers. See DevFS.c
-     * devfs_file_is_pty() for the same trap. */
+     
+
+
+
+
+
+
+
     if (file == NULL || file->fs_driver == NULL ||
         file->fs_driver->share_map != tmpfs_share_mapping ||
         file->driver_data == NULL) {
@@ -1104,8 +1104,8 @@ int32_t tmpfs_share_mapping(vfs_file_t *file, uint64_t length)
         return -1;
     }
 
-    /* Allocating the pages can take a while: do it unlocked, then check
-     * nobody else shared (or removed) the slot meanwhile. */
+     
+
     int32_t handle = shared_memory_create((uint32_t)want);
     if (handle <= 0) {
         return -1;
@@ -1152,9 +1152,9 @@ static bool tmpfs_vfs_unlink(const char *path)
     }
     tmpfs_parent_changed_locked(path, &now);
     if (slot->open_count > 0u) {
-        slot->times.ctime = now; /* its link count dropped */
-        /* Still open: drop the name now (lookups and a new file of the same
-         * name no longer see this slot), keep the data until the last close. */
+        slot->times.ctime = now;  
+         
+
         slot->unlinked = 1u;
         tmpfs_hash_remove_locked(slot);
         slot->path[0] = '\0';
@@ -1166,10 +1166,10 @@ static bool tmpfs_vfs_unlink(const char *path)
     return true;
 }
 
-/* symlink(2). Chromium's ProcessSingleton creates <user-data-dir>/SingletonLock
- * (-> "hostname-pid"), SingletonCookie and SingletonSocket with symlink() and
- * aborts the whole browser when that fails, so the writable tmpfs trees have
- * to carry real links rather than pretend. */
+ 
+
+
+
 static bool tmpfs_vfs_symlink(const char *target, const char *linkpath)
 {
     if (target == NULL || linkpath == NULL ||
@@ -1185,7 +1185,7 @@ static bool tmpfs_vfs_symlink(const char *target, const char *linkpath)
     vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     if (tmpfs_find_locked(linkpath) != NULL) {
-        spinlock_unlock(&g_tmpfs_lock); /* EEXIST -- symlink(2) never replaces */
+        spinlock_unlock(&g_tmpfs_lock);  
         return false;
     }
     tmpfs_slot_t *slot = tmpfs_take_slot_locked();
@@ -1195,7 +1195,7 @@ static bool tmpfs_vfs_symlink(const char *target, const char *linkpath)
     }
     slot->in_use = 1;
     slot->is_symlink = 1;
-    slot->mode = 0777u; /* symlinks are lrwxrwxrwx on Linux */
+    slot->mode = 0777u;  
     strncpy(slot->path, linkpath, TMPFS_PATH_MAX - 1u);
     tmpfs_copy_in_locked(slot, 0u, (const uint8_t *)target, (uint32_t)target_len);
     slot->size = (uint32_t)target_len;
@@ -1206,9 +1206,9 @@ static bool tmpfs_vfs_symlink(const char *target, const char *linkpath)
     return true;
 }
 
-/* readlink(2): the target is NOT NUL-terminated and the count is the return
- * value. -1 means "not a symlink here", which lets the VFS try the next
- * candidate driver rather than reporting EINVAL for someone else's path. */
+ 
+
+
 static int32_t tmpfs_vfs_readlink(const char *path, char *buf, uint32_t size)
 {
     if (path == NULL || buf == NULL || size == 0u || !tmpfs_path_ok(path)) {
@@ -1255,7 +1255,7 @@ static bool tmpfs_vfs_get_times(const char *path, vfs_file_t *file,
     } else if (root >= 0) {
         *out = g_tmpfs_root_times[root];
     } else {
-        ok = false; /* absent, or a directory nobody recorded */
+        ok = false;  
     }
     spinlock_unlock(&g_tmpfs_lock);
     return ok;
@@ -1307,8 +1307,8 @@ static bool tmpfs_vfs_set_times(const char *path, vfs_file_t *file,
             spinlock_unlock(&g_tmpfs_lock);
             return true;
         }
-        /* A directory that exists only through what is under it: record it,
-         * as mkdir() would have, so the times have somewhere to live. */
+         
+
         if (!tmpfs_is_dir_locked(path) ||
             (slot = tmpfs_take_slot_locked()) == NULL) {
             spinlock_unlock(&g_tmpfs_lock);
@@ -1340,8 +1340,8 @@ static bool tmpfs_vfs_get_case_sensitive(void)
     return true;
 }
 
-/* Drops `slot`'s name as unlink() does: freed at once, or -- still open --
- * kept nameless until its last close. */
+ 
+
 static void tmpfs_drop_name_locked(tmpfs_slot_t *slot, const vfs_timespec_t *now)
 {
     if (slot->open_count > 0u) {
@@ -1354,7 +1354,7 @@ static void tmpfs_drop_name_locked(tmpfs_slot_t *slot, const vfs_timespec_t *now
     tmpfs_free_slot_locked(slot);
 }
 
-/* Whether anything is named below directory `path` (len bytes). */
+ 
 static bool tmpfs_has_children_locked(const char *path, size_t len)
 {
     for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
@@ -1367,13 +1367,13 @@ static bool tmpfs_has_children_locked(const char *path, size_t len)
     return false;
 }
 
-/* rename(2). Every node is a slot keyed by its full path, so a rename is a
- * re-key: the slot -- and for a directory every slot below it -- keeps its
- * data, mode, times and open descriptors and only takes the new name. The
- * VFS used to copy a file's contents to the new name instead, which cannot
- * move a directory: Discord's updater unpacks the application into
- * .app-<version>.installing and renames that to app-<version>, and the
- * install failed there with EIO. */
+ 
+
+
+
+
+
+
 static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
 {
     if (!tmpfs_path_ok(old_path) || !tmpfs_path_ok(new_path)) {
@@ -1382,11 +1382,11 @@ static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
     size_t old_len = strlen(old_path);
     size_t new_len = strlen(new_path);
     if (old_len >= TMPFS_PATH_MAX || new_len >= TMPFS_PATH_MAX) {
-        return -36; /* ENAMETOOLONG */
+        return -36;  
     }
     if (tmpfs_root_index(old_path, old_len) >= 0 ||
         tmpfs_root_index(new_path, new_len) >= 0) {
-        return -16; /* EBUSY: a mount point */
+        return -16;  
     }
     vfs_timespec_t now;
     tmpfs_roots_prepare();
@@ -1394,16 +1394,16 @@ static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
     spinlock_lock(&g_tmpfs_lock);
 
     tmpfs_slot_t *src = tmpfs_find_locked(old_path);
-    /* Directories are implicit: one may exist only through what is in it. */
+     
     bool src_dir = src != NULL ? src->is_dir != 0u : tmpfs_is_dir_locked(old_path);
     if (src == NULL && !src_dir) {
         spinlock_unlock(&g_tmpfs_lock);
-        return -2; /* ENOENT */
+        return -2;  
     }
     if (src_dir && strncmp(new_path, old_path, old_len) == 0 &&
         new_path[old_len] == '/') {
         spinlock_unlock(&g_tmpfs_lock);
-        return -22; /* EINVAL: into itself */
+        return -22;  
     }
 
     tmpfs_slot_t *dst = tmpfs_find_locked(new_path);
@@ -1411,19 +1411,19 @@ static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
     if (dst != NULL || dst_dir) {
         if (src_dir && !dst_dir) {
             spinlock_unlock(&g_tmpfs_lock);
-            return -20; /* ENOTDIR */
+            return -20;  
         }
         if (!src_dir && dst_dir) {
             spinlock_unlock(&g_tmpfs_lock);
-            return -21; /* EISDIR */
+            return -21;  
         }
         if (dst_dir && tmpfs_has_children_locked(new_path, new_len)) {
             spinlock_unlock(&g_tmpfs_lock);
-            return -39; /* ENOTEMPTY */
+            return -39;  
         }
     }
 
-    /* Every new name must fit before anything is renamed. */
+     
     if (src_dir) {
         for (uint32_t i = 0; i < TMPFS_MAX_FILES; ++i) {
             const tmpfs_slot_t *s = &g_tmpfs_slots[i];
@@ -1432,7 +1432,7 @@ static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
                 s->path[old_len] == '/' &&
                 new_len + strlen(s->path + old_len) >= TMPFS_PATH_MAX) {
                 spinlock_unlock(&g_tmpfs_lock);
-                return -36; /* ENAMETOOLONG */
+                return -36;  
             }
         }
     }
@@ -1471,7 +1471,7 @@ static int32_t tmpfs_vfs_rename(const char *old_path, const char *new_path)
     return 0;
 }
 
-/* Files here are memory: all there is, and what is left of it. */
+ 
 static bool tmpfs_vfs_get_space(const char *path, vfs_file_t *file,
                                 uint64_t *total_bytes, uint64_t *free_bytes)
 {
@@ -1523,11 +1523,11 @@ void tmpfs_init(void)
     memset(g_tmpfs_dir_in_use, 0, sizeof(g_tmpfs_dir_in_use));
     memset(g_tmpfs_dir_cursor, 0, sizeof(g_tmpfs_dir_cursor));
     memset(g_tmpfs_dir_path, 0, sizeof(g_tmpfs_dir_path));
-    /* Directories are implicit in tmpfs: mkdir() succeeds even when the
-     * directory already exists, and access() on a non-existent path correctly
-     * returns ENOENT. Applications that need a specific directory should
-     * create it with mkdir(2); pre-seeding Xorg-specific paths (/tmp/.X11-unix,
-     * /var/lib/xkb) was a workaround and is no longer done. */
+     
+
+
+
+
 }
 
 const vfs_driver_t *tmpfs_vfs_get_driver(void)

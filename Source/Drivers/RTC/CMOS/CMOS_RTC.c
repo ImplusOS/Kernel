@@ -1,14 +1,14 @@
-/*
- * CMOS_RTC.c -- the PC's battery-backed real-time clock (MC146818-compatible,
- * index/data ports 0x70/0x71) as a DEVICE_TYPE_RTC driver module.
- *
- * The kernel keeps no RTC code of its own: its wall clock
- * (Core/syscall/Syscall_Clock.c) reads whichever driver_rtc_t registers,
- * once, and otherwise starts from the time the boot firmware reported
- * (BOOT_INFO.BootWallClock). AArch64 boards have no CMOS -- port I/O there
- * reads 0xFF -- so this module declines to load on them, and UEFI's clock
- * covers them.
- */
+ 
+
+
+
+
+
+
+
+
+
+
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -20,7 +20,7 @@ static const driver_binary_t *g_api = NULL;
 
 #define CMOS_ADDR 0x70u
 #define CMOS_DATA 0x71u
-#define CMOS_NMI_DISABLE 0x80u /* keep NMIs masked while a register is selected */
+#define CMOS_NMI_DISABLE 0x80u  
 
 #define CMOS_REG_SECONDS 0x00u
 #define CMOS_REG_MINUTES 0x02u
@@ -30,19 +30,19 @@ static const driver_binary_t *g_api = NULL;
 #define CMOS_REG_YEAR    0x09u
 #define CMOS_REG_A       0x0Au
 #define CMOS_REG_B       0x0Bu
-#define CMOS_REG_CENTURY 0x32u /* the de-facto location (ACPI FADT's default) */
+#define CMOS_REG_CENTURY 0x32u  
 
 #define CMOS_A_UIP     0x80u
 #define CMOS_B_24HOUR  0x02u
 #define CMOS_B_BINARY  0x04u
 
-/* An update cycle lasts under 2 ms; a port access is about a microsecond. */
+ 
 #define CMOS_UIP_SPIN_MAX 100000u
 
-/* CMOS is an index/data port pair, so two CPUs reading at once can select a
- * register and read back the one the other selected -- seconds as the month,
- * and so on (Chromium's log dates once wandered between January and
- * December, and TLS rejected certificates as expired). */
+ 
+
+
+
 static volatile uint32_t g_cmos_lock;
 
 static void cmos_lock(void)
@@ -110,8 +110,8 @@ static bool cmos_read_time(driver_rtc_time_t *out)
         return false;
     }
 
-    /* Two full readings until they agree, so an update that lands between
-     * registers cannot mix two different times. */
+     
+
     cmos_regs_t now, again;
     uint8_t reg_b;
     bool ok = false;
@@ -146,11 +146,11 @@ static bool cmos_read_time(driver_rtc_time_t *out)
         century = bcd_to_bin(century);
     }
     if ((reg_b & CMOS_B_24HOUR) == 0u) {
-        /* 12-hour mode: 12 AM is 0, 12 PM is 12. */
+         
         hour = (uint8_t)(hour % 12u);
         if (pm != 0u) hour = (uint8_t)(hour + 12u);
     }
-    /* A plausible century register (19..29) wins; otherwise 20xx. */
+     
     uint16_t full_year = (century >= 19u && century <= 29u)
                              ? (uint16_t)(century * 100u + year)
                              : (uint16_t)(2000u + year);
@@ -194,8 +194,8 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
         return NULL;
     }
     g_api = api;
-    /* No CMOS behind the ports (a floating bus reads 0xFF): stay unloaded so
-     * the firmware's clock is used. */
+     
+
     if (cmos_read(CMOS_REG_B) == 0xFFu || !cmos_wait_update_done()) {
         g_api = NULL;
         return NULL;

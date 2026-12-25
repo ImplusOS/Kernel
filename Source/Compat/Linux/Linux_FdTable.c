@@ -10,27 +10,27 @@
 #include "Core/syscall/Syscall_File.h"
 #include "Debug/serial/Serial.h"
 
-/* See Linux_FdTable.h for what this is and why. */
+ 
 
 #define LXFD_EMPTY (-1)
 
-/* RLIMIT_NOFILE. Every process starts at Linux's usual soft limit, 1024 --
- * what select()-based code copes with -- and may raise it to the hard
- * limit. Chromium's browser process does at startup
- * (base::IncreaseFdLimitTo(8192) in BrowserMainLoop) and its children
- * inherit it; with the soft limit stuck at 1024 its network service ran out
- * on the reload that follows a renderer crash: ~450 response-body data
- * pipes (/dev/shm) plus ~530 disk-cache files at once, so every further
- * "Creating shared memory in /dev/shm/..." failed with EMFILE, every
- * script of the page with net::ERR_INSUFFICIENT_RESOURCES, and Discord's
- * window stayed black. The table grows on demand, so a process that never
- * goes past 1024 keeps a 1024-entry table. */
+ 
+
+
+
+
+
+
+
+
+
+
 #define LXFD_NOFILE_DEFAULT 1024u
 
 typedef struct {
-    int32_t cap;            /* entries in global[], bits in cloexec[]; multiple of 64 */
-    uint32_t nofile_cur;    /* user fds are < this (RLIMIT_NOFILE soft) */
-    uint32_t nofile_max;    /* RLIMIT_NOFILE hard, <= LXFD_MAX */
+    int32_t cap;             
+    uint32_t nofile_cur;     
+    uint32_t nofile_max;     
     int32_t *global;
     uint8_t *cloexec;
 } lxfd_table_t;
@@ -74,7 +74,7 @@ static void lxfd_free_table(lxfd_table_t *t)
     }
 }
 
-/* An empty table of `cap` entries (a multiple of 64). */
+ 
 static lxfd_table_t *lxfd_alloc_table(int32_t cap)
 {
     lxfd_table_t *t = (lxfd_table_t *)malloc(sizeof(lxfd_table_t));
@@ -97,8 +97,8 @@ static lxfd_table_t *lxfd_alloc_table(int32_t cap)
     return t;
 }
 
-/* A fresh table: fds 0/1/2 are the console, which is what every process here
- * starts with (the console is global 0/1/2, never allocated to anything). */
+ 
+
 static lxfd_table_t *lxfd_new_table(void)
 {
     lxfd_table_t *t = lxfd_alloc_table((int32_t)LXFD_NOFILE_DEFAULT);
@@ -111,9 +111,9 @@ static lxfd_table_t *lxfd_new_table(void)
     return t;
 }
 
-/* Make room for user fd `ufd` (< nofile_cur). Doubles, so a process that
- * climbs one fd at a time copies its table only log(n) times. Caller holds
- * the lock (malloc under it is fine, see lxfd_current_locked()). */
+ 
+
+
 static int lxfd_grow_locked(lxfd_table_t *t, int32_t ufd)
 {
     if (ufd < t->cap) {
@@ -150,9 +150,9 @@ static int lxfd_grow_locked(lxfd_table_t *t, int32_t ufd)
     return 0;
 }
 
-/* The calling process's table, created on first use. Caller holds the lock.
- * malloc() under a spinlock is fine here: the kernel heap has its own lock and
- * never calls back into this module. */
+ 
+
+
 static lxfd_table_t *lxfd_current_locked(void)
 {
     int32_t owner = lxfd_owner_of(process_get_current_pid());
@@ -180,7 +180,7 @@ static void lxfd_cloexec_put(lxfd_table_t *t, int32_t ufd, int on)
     }
 }
 
-/* How many user fds of this table refer to `global`. */
+ 
 static int32_t lxfd_refs_locked(const lxfd_table_t *t, int32_t global)
 {
     int32_t n = 0;
@@ -199,7 +199,7 @@ void lxfd_fork(int32_t parent_pid, int32_t child_pid)
         child_pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) {
         return;
     }
-    /* The child gets a copy of the table and of RLIMIT_NOFILE. */
+     
     uint64_t flags = lxfd_lock();
     lxfd_table_t *stale = g_lxfd[child_pid];
     g_lxfd[child_pid] = NULL;
@@ -215,8 +215,8 @@ void lxfd_fork(int32_t parent_pid, int32_t child_pid)
         }
     }
     lxfd_unlock(flags);
-    /* No parent table (a process that never made a Linux syscall): the child
-     * gets the default one lazily, same as its parent would have. */
+     
+
     lxfd_free_table(stale);
 }
 
@@ -238,7 +238,7 @@ void lxfd_release_process(int32_t pid, void (*on_ref)(int32_t global))
             if (g == LXFD_EMPTY) {
                 continue;
             }
-            /* Once per distinct global: clear every later copy first. */
+             
             for (int32_t j = i + 1; j < t->cap; ++j) {
                 if (t->global[j] == g) {
                     t->global[j] = LXFD_EMPTY;
@@ -278,10 +278,10 @@ int32_t lxfd_get_for(int32_t pid, int32_t ufd)
     return g;
 }
 
-/* A full table (RLIMIT_NOFILE reached) is EMFILE for a Linux program, which
- * a browser turns into "Too many open files" on shared memory and then into
- * failed page loads, with nothing to say what the descriptors are. Say it
- * once per 256 failures: how many of each kind the process holds. */
+ 
+
+
+
 static int32_t g_lxfd_report_copy[LXFD_MAX];
 static volatile uint32_t g_lxfd_report_busy;
 
@@ -306,14 +306,14 @@ static void lxfd_report_full(int32_t pid)
         __atomic_store_n(&g_lxfd_report_busy, 0u, __ATOMIC_RELEASE);
         return;
     }
-    /* file, tmpfs, dir, pipe, timerfd, memfd, signalfd, other-file,
-     * inet, unix, epoll, eventfd, drm, evdev, other */
+     
+
     uint32_t n[15];
     memset(n, 0, sizeof(n));
-    /* Files by mount (first four seen) and by size. */
+     
     const char *mnt[4] = {NULL, NULL, NULL, NULL};
     uint32_t mnt_n[5] = {0u, 0u, 0u, 0u, 0u};
-    uint32_t sz_n[4] = {0u, 0u, 0u, 0u};     /* 0, <=64K, <=1M, >1M */
+    uint32_t sz_n[4] = {0u, 0u, 0u, 0u};      
     for (int32_t i = 0; i < count; ++i) {
         const int32_t g = g_lxfd_report_copy[i];
         if (g == LXFD_EMPTY) continue;
@@ -372,7 +372,7 @@ int32_t lxfd_install(int32_t global, int cloexec, int32_t min_ufd)
     }
     uint64_t flags = lxfd_lock();
     lxfd_table_t *t = lxfd_current_locked();
-    int32_t result = -24; /* EMFILE */
+    int32_t result = -24;  
     int full = 0;
     if (t != NULL && (uint32_t)min_ufd < t->nofile_cur) {
         const int32_t limit = (int32_t)t->nofile_cur;
@@ -418,15 +418,15 @@ int32_t lxfd_set(int32_t ufd, int32_t global, int cloexec,
     *replaced = -1;
     *replaced_last = 0;
     if (ufd < 0 || ufd >= (int32_t)LXFD_MAX) {
-        return -9; /* EBADF */
+        return -9;  
     }
     uint64_t flags = lxfd_lock();
     lxfd_table_t *t = lxfd_current_locked();
     if (t == NULL) {
         lxfd_unlock(flags);
-        return -12; /* ENOMEM */
+        return -12;  
     }
-    /* dup2() onto a number at or past RLIMIT_NOFILE is EBADF on Linux. */
+     
     if ((uint32_t)ufd >= t->nofile_cur) {
         lxfd_unlock(flags);
         return -9;
@@ -507,8 +507,8 @@ int lxfd_table_exists(int32_t owner_pid)
 
 void lxfd_exec_close_cloexec(void (*closer)(int32_t global))
 {
-    /* Collect under the lock, close outside it: backends take their own locks
-     * and some of them log. */
+     
+
     int32_t doomed[64];
     for (;;) {
         uint32_t count = 0;
@@ -584,17 +584,17 @@ int lxfd_get_nofile(int32_t pid, uint32_t *cur_out, uint32_t *max_out)
 int lxfd_set_nofile(uint32_t cur, uint32_t max)
 {
     if (cur > max) {
-        return -22; /* EINVAL */
+        return -22;  
     }
     if (max > LXFD_MAX) {
-        return -1;  /* EPERM: past fs.nr_open */
+        return -1;   
     }
     uint64_t flags = lxfd_lock();
     lxfd_table_t *t = lxfd_current_locked();
     int rc = -12;
     if (t != NULL) {
-        /* Lowering is allowed with descriptors open above the new limit;
-         * they stay usable, only new ones are bounded (as on Linux). */
+         
+
         t->nofile_cur = cur;
         t->nofile_max = max;
         rc = 0;

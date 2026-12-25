@@ -14,11 +14,11 @@
 static int g_network_ready = 0;
 static uint32_t g_timer_ticks_for_aging = 0u;
 
-/* Link-up transitions of the active NIC (a cable plugged in, a Wi-Fi
- * association completing). Address configuration -- DHCP -- is a userland
- * service (com.ImplusOS.dhcpclient): it watches this count through
- * SYSCALL_NET_GET_LINK and starts a fresh lease whenever it moves, so a
- * lease from one network is never kept on another. */
+ 
+
+
+
+
 static bool g_link_was_up = false;
 static volatile uint32_t g_link_generation = 0u;
 
@@ -28,10 +28,10 @@ bool network_stack_init(void)
         return true;
     }
 
-    /* Ethernet -> ARP -> IPv4 -> {ICMP,UDP,TCP}, ordered from the
-     * DEVICE_TYPE_NET_PROTOCOL layers' recorded deps[] rather than spelled
-     * out here. The kernel's network subsystem does not name or call the
-     * individual layer init functions any more. */
+     
+
+
+
     if (!network_builtin_drivers_init_all()) {
         return false;
     }
@@ -46,17 +46,17 @@ bool network_stack_is_ready(void)
     return g_network_ready != 0;
 }
 
-/* One CPU runs the receive path at a time. Two used to be able to (the
- * timer flags a poll every tick, and whichever CPU makes the next system
- * call takes it, while another may still be inside the previous one): each
- * took a batch off the NIC and pushed it through TCP on its own, so
- * segments of one connection could reach TCP out of order -- and TCP keeps
- * only the in-sequence segment, so the other one had to be resent. A CPU
- * that finds the path busy leaves a note instead, and the CPU inside takes
- * one more round for it. */
+ 
+
+
+
+
+
+
+
 static volatile uint32_t g_poll_busy = 0u;
 static volatile uint32_t g_poll_again = 0u;
-/* timer_monotonic_ns() when the last poll started (network_stack_poll_due). */
+ 
 static volatile uint64_t g_poll_last_ns = 0u;
 
 static void network_stack_receive(bool nic)
@@ -68,8 +68,8 @@ static void network_stack_receive(bool nic)
     for (;; nic = true) {
         if (__atomic_exchange_n(&g_poll_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
             __atomic_store_n(&g_poll_again, 1u, __ATOMIC_SEQ_CST);
-            /* The CPU inside may have finished between the two steps; if
-             * so it did not see the note, and the round is ours. */
+             
+
             if (__atomic_load_n(&g_poll_busy, __ATOMIC_SEQ_CST) != 0u) {
                 return;
             }
@@ -104,14 +104,14 @@ void network_stack_deliver_loopback(void)
     }
 }
 
-/* There is no receive interrupt: frames wait in the NIC's ring until a
- * poll. The timer asks for one every tick (network_stack_on_timer_tick), so
- * a frame used to wait up to a whole tick, 4 ms -- and a TCP sender that
- * has filled our window waits for our ACK, so a download received at most
- * one window per tick. Every system call now also polls when the last poll
- * is older than this; while anything runs, that is far more often than the
- * tick. */
-#define NETWORK_SYSCALL_POLL_NS 100000ULL /* 0.1 ms */
+ 
+
+
+
+
+
+
+#define NETWORK_SYSCALL_POLL_NS 100000ULL  
 
 bool network_stack_poll_due(void)
 {

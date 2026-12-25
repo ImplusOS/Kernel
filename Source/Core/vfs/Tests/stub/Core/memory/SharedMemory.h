@@ -1,5 +1,5 @@
 #pragma once
-/* Shared-memory objects for the tmpfs harness: one heap buffer per handle. */
+ 
 #include <stdint.h>
 int32_t shared_memory_create(uint32_t size);
 int32_t shared_memory_release(int32_t handle);

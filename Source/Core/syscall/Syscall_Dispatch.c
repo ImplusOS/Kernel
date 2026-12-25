@@ -32,12 +32,12 @@ typedef struct __attribute__((packed)) {
     uint8_t exists;
 } syscall_file_stat_t;
 
-/* SYSCALL_FILE_GET_INFO's record; Userland/API/Source/File.h file_info_t. */
+ 
 typedef struct {
     int64_t  atime_sec, mtime_sec, ctime_sec, btime_sec;
     uint32_t atime_nsec, mtime_nsec, ctime_nsec, btime_nsec;
-    uint32_t mode;          /* permission bits; 0 without HAS_MODE */
-    uint32_t flags;         /* SYSCALL_FILE_INFO_* */
+    uint32_t mode;           
+    uint32_t flags;          
     char     link_target[256];
 } syscall_file_info_t;
 _Static_assert(sizeof(syscall_file_info_t) == 312u,
@@ -78,15 +78,15 @@ _Static_assert(sizeof(syscall_file_info_t) == 312u,
 
 static int32_t g_audio_owner_pid = -1;
 
-/* SYSCALL_GET_DISPLAY_FRAMEBUFFER is called by the compositor and X clients
- * during normal redraws. Mapping the same physical framebuffer at a fresh
- * user VA on every call consumed virtual address space and page tables until
- * later execve() operations began failing their PT_LOAD mappings.
- *
- * Cache one mapping per process address space. A PID survives execve(), but
- * the CR3 changes; that case gets a fresh VA because the old address space has
- * already been torn down. When the physical framebuffer pointer changes while
- * the CR3 stays the same, remap the cached VA instead of leaking another one. */
+ 
+
+
+
+
+
+
+
+
 typedef struct {
     uint8_t used;
     uint8_t busy;
@@ -102,22 +102,22 @@ static syscall_display_fb_map_t
     g_display_fb_maps[OS_CONFIG_PROCESS_MAX_COUNT];
 static spinlock_t g_display_fb_map_lock;
 
-/* Unmapped gap left between the stack top and the first framebuffer
- * mapping of an address space. */
+ 
+
 #define DISPLAY_FB_GUARD_BYTES 0x200000ULL
 
-/* The lowest framebuffer VA above every mapping a live slot holds in this
- * address space (caller holds g_display_fb_map_lock).
- *
- * The VA used to come from one counter shared by every process, which only
- * ever grew: each process that mapped the framebuffer took the next few MiB
- * for good. Only one address space needs a VA to be unused -- the one it is
- * mapped into -- so a process gets the bottom of the window unless another
- * slot of the same address space (another thread, or this one before a
- * mode change grew the framebuffer) already sits there. A slot whose CR3
- * value is reused by a later address space after its process died is told
- * apart by its first page not being mapped there. The window ends at
- * USER_DISPLAY_FB_LIMIT, as far as the process page tables reach. */
+ 
+
+
+
+
+
+
+
+
+
+
+
 static uint64_t syscall_display_fb_next_va_locked(uint64_t cr3)
 {
     uint64_t next = USER_DISPLAY_FB_BASE + DISPLAY_FB_GUARD_BYTES;
@@ -127,8 +127,8 @@ static uint64_t syscall_display_fb_next_va_locked(uint64_t cr3)
             s->user_base + s->mapped_bytes <= next) {
             continue;
         }
-        /* A busy slot is being mapped right now: its range is taken even
-         * though no page of it is there yet. */
+         
+
         if (!s->busy && paging_virt_to_phys(cr3, s->user_base) == 0u) {
             continue;
         }
@@ -181,8 +181,8 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
             }
         }
 
-        /* Serialize concurrent framebuffer-map calls by threads of the
-         * same process before examining/replacing the CR3-specific cache. */
+         
+
         if (slot != NULL && slot->busy) {
             spinlock_unlock(&g_display_fb_map_lock);
             irq_restore(irq);
@@ -191,9 +191,9 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
         }
 
         if (slot == NULL && free_slot == NULL) {
-            /* Recycle records left by processes that have exited. Do not call
-             * process_is_alive() while holding this lock: it takes the process
-             * table lock and would invert the teardown lock order. */
+             
+
+
             spinlock_unlock(&g_display_fb_map_lock);
             irq_restore(irq);
 
@@ -239,8 +239,8 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
             slot->cr3 = cr3;
             newly_allocated_slot = true;
         } else if (slot->cr3 != cr3) {
-            /* The process executed a new image; its old mappings were
-             * destroyed with the previous address space. */
+             
+
             slot->cr3 = cr3;
             slot->user_base = 0u;
             slot->mapped_bytes = 0u;
@@ -250,14 +250,14 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
             newly_allocated_slot = false;
         }
 
-        /* The common path: return the exact same user pointer, without any
-         * page-table work, when the framebuffer backing has not moved. */
+         
+
         if (slot->user_base != 0u &&
             slot->kernel_base == aligned_kernel &&
             slot->mapped_bytes >= map_bytes) {
-            /* PIDs are reused. Validate the cached first PTE as well as the
-             * CR3 value before returning a mapping left by an older process
-             * that happened to receive the same CR3 page-table frame. */
+             
+
+
             uint64_t expected_phys =
                 paging_virt_to_phys(paging_get_kernel_cr3(), aligned_kernel);
             uint64_t actual_phys = paging_virt_to_phys(cr3, slot->user_base);
@@ -267,12 +267,12 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
                 irq_restore(irq);
                 return true;
             }
-            /* Stale/dead address space: remap the cached VA below. */
+             
         }
 
         if (slot->user_base == 0u || slot->mapped_bytes < map_bytes) {
-            /* A slot that grows gives up its old range: leave it out of the
-             * search so the new one does not have to start above it. */
+             
+
             slot->user_base = 0u;
             slot->mapped_bytes = 0u;
             uint64_t next = syscall_display_fb_next_va_locked(cr3);
@@ -289,8 +289,8 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
             slot->user_base = user_base;
             slot->mapped_bytes = map_bytes;
         } else {
-            /* Same-sized or smaller replacement framebuffer: keep the
-             * process's stable VA and replace only the external PTEs. */
+             
+
             user_base = slot->user_base;
         }
         slot->busy = 1u;
@@ -322,8 +322,8 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
                 slot->mapped_bytes = map_bytes;
             }
         } else {
-            /* A partial mapping cannot safely be handed to user space. The
-             * next call retries with a fresh range rather than returning it. */
+             
+
             slot->user_base = 0u;
             slot->mapped_bytes = 0u;
             slot->kernel_base = 0u;
@@ -553,7 +553,7 @@ static int64_t syscall_file_write_from_user(int32_t fd, const void *user_buffer,
         return (int64_t)OS_STATUS_FAULT;
     }
 
-    /* In bounce-buffer-sized pieces when one is free (syscall_io_bounce_get). */
+     
     uint8_t chunk[4096];
     uint64_t cap = sizeof(chunk);
     uint8_t *bounce = len > sizeof(chunk) ? syscall_io_bounce_get(&cap) : NULL;
@@ -745,13 +745,13 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                          uint64_t arg6)
 {
     syscall_arch_enable_interrupts();
-    /* Close what processes killed by a signal left open (one atomic load
-     * when there is none). */
+     
+
     process_run_pending_teardowns();
 
     int32_t current_pid = current_pid_get();
     process_perf_note_syscall(current_pid);
-    process_debug_note_syscall(current_pid, num, arg1, arg2, arg3); /* XLTDBG */
+    process_debug_note_syscall(current_pid, num, arg1, arg2, arg3);  
     
     int request_switch = 0;
 
@@ -769,32 +769,32 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         driver_manager_hotplug_poll();
     }
 
-    /* INPUT_READ_* used to poll the input drivers again here, unconditionally:
-     * the timer tick already schedules a poll (input_manager_schedule_poll at
-     * 250 Hz) that the check above consumes, and every read path ends at the
-     * driver's queue, which that poll is what fills. The extra poll made each
-     * keyboard/mouse read touch every controller (MMIO round trips per read,
-     * several per loop iteration for the window manager) for no fresher data
-     * than the queue it then read from anyway. Readers that want a guaranteed
-     * fresh sample still get one, because a read cannot happen between ticks
-     * without that tick's poll having run first. */
+     
 
-    /* Kernel-side syscall-ABI compat layer dispatch (Docs/Others/
-     * TODO_OS_Refactor.md phase P6) -- looked up by registry instead of a
-     * hardcoded "if (abi == PROCESS_ABI_LINUX) linux_syscall_dispatch(...)"
-     * so a future second compat layer doesn't require editing this file.
-     * See Kernel/Compat/compat_registry.h and Syscall_Init.c's
-     * syscall_init() (where layers actually register themselves). */
+
+
+
+
+
+
+
+
+     
+
+
+
+
+
 #if defined(__x86_64__)
-    /* `int $0x80` is the Linux i386 trap and the only one an i386 task may
-     * use; which trap a call came in by decides which registers hold its
-     * arguments, so a mismatch in either direction is refused rather than
-     * guessed at. */
+     
+
+
+
     {
         int via_int80 = syscall_consume_int80_entry();
         int is_i386 = process_get_current_abi_mode() == PROCESS_ABI_LINUX_I386;
         if (via_int80 != is_i386) {
-            set_syscall_result(saved_rsp, (uint64_t)(int64_t)-38 /* ENOSYS */);
+            set_syscall_result(saved_rsp, (uint64_t)(int64_t)-38  );
             goto pre_schedule;
         }
     }
@@ -967,11 +967,11 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                              "invalid_spawn_argument");
                 break;
             }
-            /* arg3 is a NULL-terminated array of pointers to "NAME=VALUE"
-             * strings in the caller's address space; 0 means "no extra
-             * environment". Validation and the copy both happen inside
-             * process_spawn_user_elf_with_env(), before the child's address
-             * space exists and could unmap the caller's. */
+             
+
+
+
+
             set_syscall_i32(saved_rsp, process_spawn_user_elf_with_env(
                 path, argument, (const char *const *)(uintptr_t)arg3));
             break;
@@ -1213,8 +1213,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             uint16_t dst_port = (uint16_t)(arg3 & 0xFFFF);
             const void *payload = (const void *)(uintptr_t)arg4;
             uint16_t payload_len = (uint16_t)arg5;
-            /* No forged sources: the configured address or none at all (the
-             * IPv4 layer takes 0.0.0.0 only towards the limited broadcast). */
+             
+
             if (src_ip != 0u && src_ip != network_stack_local_ipv4()) {
                 set_syscall_result(saved_rsp, 0ULL);
                 break;
@@ -1578,9 +1578,9 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_WINDOW_REGISTER_SERVICE: {
-            /* Only one process may hold exclusive raw-input ownership at a
-             * time; a live holder cannot be displaced (see
-             * Syscall_InputOwner.h). */
+             
+
+
             bool claimed = syscall_input_owner_claim(current_pid);
             set_syscall_status(saved_rsp,
                                claimed ? OS_STATUS_OK : OS_STATUS_ACCESS_DENIED);
@@ -1784,7 +1784,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 
         case SYSCALL_SYSTEM_SHUTDOWN: {
             extern void acpi_shutdown(void);
-            vfs_sync();   /* leave disk volumes marked clean */
+            vfs_sync();    
             acpi_shutdown();
             set_syscall_result(saved_rsp, 0);
             break;
@@ -1824,8 +1824,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_GET_RTC_TIME: {
-            /* The wall clock, not a hardware read: the same time
-             * clock_gettime(CLOCK_REALTIME) reports, settable with it. */
+             
+
             clock_civil_time_t *out = (clock_civil_time_t *)(uintptr_t)arg1;
             if (!user_buffer_ok(out, sizeof(clock_civil_time_t))) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_rtc_buffer");
@@ -1962,8 +1962,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             }
             bool is_dir = false;
             if (!real && link_len < 0) {
-                /* Nothing keeps times for it: a directory of a generated
-                 * tree (/proc, /dev) still exists, anything else does not. */
+                 
+
                 int32_t dh = vfs_opendir(path);
                 if (dh >= 0) {
                     (void)vfs_closedir(dh);
@@ -2344,8 +2344,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
         case SYSCALL_FILE_DEV_MMAP: {
-            /* PROT_READ|PROT_WRITE, MAP_SHARED: the only mapping a device
-             * buffer has. */
+             
+
             set_syscall_result(saved_rsp,
                 (uint64_t)syscall_file_dev_mmap((int32_t)arg1, arg2, arg3,
                                                 0x3u, 0x1u));
@@ -2430,10 +2430,10 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             int32_t target_pid = (int32_t)arg1;
             int32_t rc;
             if (target_pid < 0) {
-                /* -sid: every process of that session (and group). A
-                 * launcher ending a program takes the processes it forked
-                 * with it -- Chromium's zygote and renderers outlive the
-                 * browser otherwise. */
+                 
+
+
+
                 rc = process_signal_deliver_session(-target_pid,
                                                     (int32_t)arg2);
                 if (rc < 0) rc = -3;
@@ -2599,7 +2599,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_UNIX_BIND: {
             extern int64_t unix_socket_bind(int32_t, const char*);
             char kpath[108];
-            /* copy_user_cstring() returns 0 on success, <0 on fault. */
+             
             if (arg2 == 0 || copy_user_cstring(kpath, sizeof(kpath), (const char*)(uintptr_t)arg2) != 0) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_bind_path");
                 break;
@@ -2621,9 +2621,9 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
         case SYSCALL_DISPLAY_KMS_MIRROR: {
-            /* The buffer is only ever the caller's own WM backing store, and
-             * drm_kms_set_mirror() resolves it against the caller's page
-             * tables, so a bad pointer fails there rather than here. */
+             
+
+
             set_syscall_result(saved_rsp,
                                (uint64_t)(int64_t)drm_kms_set_mirror(
                                    arg1, (uint32_t)arg2, (uint32_t)arg3));
@@ -2647,7 +2647,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_UNIX_CONNECT: {
             extern int64_t unix_socket_connect(int32_t, const char*);
             char kpath[108];
-            /* copy_user_cstring() returns 0 on success, <0 on fault. */
+             
             if (arg2 == 0 || copy_user_cstring(kpath, sizeof(kpath), (const char*)(uintptr_t)arg2) != 0) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_connect_path");
                 break;
@@ -3130,11 +3130,11 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_READ_KERNEL_LOG: {
-            /* Copy the tail of the kernel serial log into a userland buffer so a
-             * userland viewer can show boot / driver / Linux-compat output
-             * without a serial cable. arg1 = user buffer, arg2 = its size.
-             * Returns the number of bytes written (excluding the NUL), which is
-             * <= min(arg2 - 1, live log length). */
+             
+
+
+
+
             void *ubuf = (void *)(uintptr_t)arg1;
             uint64_t ucap = arg2;
             if (ucap == 0u || !user_buffer_ok(ubuf, ucap)) {
@@ -3153,7 +3153,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             spinlock_unlock(&klog_stage_lock);
             irq_restore(f);
 
-            uint64_t copy_bytes = (uint64_t)got + 1u; /* include NUL */
+            uint64_t copy_bytes = (uint64_t)got + 1u;  
             if (copy_bytes > ucap) {
                 copy_bytes = ucap;
             }
@@ -3174,8 +3174,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_WIFI_GET_SCAN_RESULTS: {
             void *out = (void *)(uintptr_t)arg1;
             uint32_t max_count = (uint32_t)arg2;
-            /* Bounded so one call can't ask the kernel to stack-allocate an
-             * unbounded copy buffer below. */
+             
+
             if (max_count > 64u) {
                 max_count = 64u;
             }
@@ -3206,8 +3206,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_wifi_ssid");
                 break;
             }
-            /* arg2 == 0 means "open network, no password" -- the NIC
-             * layer's wifi_connect() takes a NULL psk for that case. */
+             
+
             const char *psk_ptr = NULL;
             if (arg2 != 0u) {
                 if (copy_user_cstring(psk, sizeof(psk),
@@ -3291,22 +3291,22 @@ pre_schedule:
                                                               request_switch,
                                                               &next_user_rsp);
         if (!request_switch && current_pid_get() == scheduled_from_pid) {
-            /* Same task, no switch: its frame is the one this syscall was
-             * entered on.
-             *
-             * The user stack pointer is NOT restored the same way.
-             * process_schedule_on_syscall() delivers pending signals on this
-             * path too, and a delivered signal moves the task's user stack to
-             * the rt_sigframe it just built (process_push_signal_frame_locked
-             * sets saved_user_rsp along with the frame's RIP slot). Putting
-             * current_user_rsp back here kept the new RIP and threw the new
-             * RSP away, so the handler ran on the *interrupted* stack: its
-             * first `ret` popped whatever the interrupted code had left at
-             * [rsp] -- a data pointer, or 0 -- and the process died with
-             * "RIP=0" or an instruction fetch inside its own .data. A shell
-             * reaping a background job (SIGCHLD) hit this every time the
-             * signal happened to land on a syscall that did not switch, which
-             * is what stopped xterm and /bin/sh from coming up. */
+             
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
             next_saved_rsp = saved_rsp;
             if (next_user_rsp == 0u) {
                 next_user_rsp = current_user_rsp;

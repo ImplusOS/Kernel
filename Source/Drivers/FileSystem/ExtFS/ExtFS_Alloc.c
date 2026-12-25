@@ -1,13 +1,13 @@
 #include "ExtFS.h"
 
-/*
- * Block and inode bitmaps. Every change is written straight through, bitmap
- * first and then its group descriptor, before the caller points anything at
- * what it was given: a crash in between leaks a block or an inode (e2fsck
- * gives it back) but never hands one out twice. The superblock's totals are
- * only updated in memory (sb_dirty); the operation writes them once at its
- * end (extfs_sb_flush()) -- e2fsck recomputes those from the descriptors.
- */
+ 
+
+
+
+
+
+
+
 
 static bool extfs_has_group_csum(const extfs_volume_t *v)
 {
@@ -41,11 +41,11 @@ static uint32_t extfs_count_free(const uint8_t *bitmap, uint32_t bits)
     return free;
 }
 
-/* The block bitmap of `group` into `bitmap` (one block). A BLOCK_UNINIT
- * group has none on disk yet: it is what Linux's ext4_init_block_bitmap()
- * would build -- the superblock / descriptor copies, the group's own bitmaps
- * and inode table when they live in it, and the tail past the group's last
- * block -- and *computed is set. */
+ 
+
+
+
+
 static int extfs_load_block_bitmap(extfs_volume_t *v, uint32_t group,
                                    const extfs_group_desc_t *gd,
                                    uint8_t *bitmap, bool *computed)
@@ -77,9 +77,9 @@ static int extfs_load_block_bitmap(extfs_volume_t *v, uint32_t group,
     return EXTFS_OK;
 }
 
-/* Clear BLOCK_UNINIT: write the computed bitmap out. Refuses (EUCLEAN) a
- * group whose computed bitmap disagrees with its free count -- the layout
- * is not what this driver understands, and guessing would cross-link. */
+ 
+
+
 static int extfs_materialize_block_bitmap(extfs_volume_t *v, uint32_t group,
                                           extfs_group_desc_t *gd,
                                           uint8_t *bitmap)
@@ -100,7 +100,7 @@ static int extfs_materialize_block_bitmap(extfs_volume_t *v, uint32_t group,
     return rc;
 }
 
-/* First clear bit in [from, to), or `to`. */
+ 
 static uint32_t extfs_find_zero(const uint8_t *bitmap, uint32_t from, uint32_t to)
 {
     uint32_t bit = from;
@@ -146,7 +146,7 @@ int extfs_alloc_blocks(extfs_volume_t *v, uint64_t goal, uint32_t want,
         bool computed = false;
         int lr = extfs_load_block_bitmap(v, g, &gd, bitmap, &computed);
         if (lr == EXTFS_EUCLEAN) {
-            continue;   /* a damaged group: try the next one */
+            continue;    
         }
         if (lr != EXTFS_OK) {
             rc = lr;
@@ -169,7 +169,7 @@ int extfs_alloc_blocks(extfs_volume_t *v, uint64_t goal, uint32_t want,
             }
         }
         if (bit >= count) {
-            continue;   /* the descriptor's count was stale */
+            continue;    
         }
         uint32_t n = 0;
         while (n < want && bit + n < count && !extfs_bit_test(bitmap, bit + n)) {
@@ -232,8 +232,8 @@ int extfs_free_blocks(extfs_volume_t *v, uint64_t start, uint64_t count)
         bool computed = false;
         rc = extfs_load_block_bitmap(v, g, &gd, bitmap, &computed);
         if (rc == EXTFS_EUCLEAN) {
-            /* A damaged group: leave its blocks allocated (e2fsck gives them
-             * back) rather than fail the unlink or truncate, as Linux does. */
+             
+
             rc = EXTFS_OK;
             start += n;
             count -= n;
@@ -316,14 +316,14 @@ int extfs_alloc_inode(extfs_volume_t *v, uint32_t parent_ino, bool is_dir,
         if (extfs_gd_free_inodes(v, &gd) == 0u) {
             continue;
         }
-        /* Linux sets the block bitmap of a group up before it puts the
-         * group's first inode in it; do the same, so the two never
-         * disagree about whether the group is in use. */
+         
+
+
         if (extfs_has_group_csum(v) && (gd.bg_flags & EXTFS_BG_BLOCK_UNINIT)) {
             bool computed = false;
             int lr = extfs_load_block_bitmap(v, g, &gd, block_bitmap, &computed);
             if (lr == EXTFS_EUCLEAN) {
-                continue;   /* a damaged group: try the next one */
+                continue;    
             }
             if (lr != EXTFS_OK) {
                 rc = lr;
@@ -336,7 +336,7 @@ int extfs_alloc_inode(extfs_volume_t *v, uint32_t parent_ino, bool is_dir,
         }
         int lr = extfs_load_inode_bitmap(v, &gd, bitmap);
         if (lr == EXTFS_EUCLEAN) {
-            continue;   /* a damaged group: try the next one */
+            continue;    
         }
         if (lr != EXTFS_OK) {
             rc = lr;
@@ -403,7 +403,7 @@ int extfs_free_inode(extfs_volume_t *v, uint32_t ino, bool is_dir)
     int rc = extfs_load_inode_bitmap(v, &gd, bitmap);
     if (rc == EXTFS_EUCLEAN) {
         extfs_plat_free(bitmap);
-        return EXTFS_OK;   /* damaged group: the inode stays allocated (leaked) */
+        return EXTFS_OK;    
     }
     if (rc == EXTFS_OK) {
         if (!extfs_bit_test(bitmap, bit)) {

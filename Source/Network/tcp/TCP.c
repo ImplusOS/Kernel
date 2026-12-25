@@ -33,12 +33,12 @@ typedef struct __attribute__((packed)) {
 static spinlock_t g_tcp_lock = {0};
 static tcp_connection_t g_tcp_connections[TCP_MAX_CONNECTIONS];
 
-/* Receive batches. network_stack_poll() runs the frames it takes off the
- * NIC through the stack between tcp_rx_batch_begin() and _end(); the
- * pollers parked on sockets are woken once at the end rather than after
- * every segment. A download of 45 segments per window used to wake its
- * reader 45 times, and the reader -- a translated program, for Discord's
- * updater -- took one segment per wake-up and went back to sleep. */
+ 
+
+
+
+
+
 static volatile uint32_t g_rx_batch_active = 0u;
 static volatile uint32_t g_rx_batch_notify = 0u;
 
@@ -47,10 +47,10 @@ static void tcp_wake_pollers(void)
     if (__atomic_load_n(&g_rx_batch_active, __ATOMIC_SEQ_CST) != 0u) {
         __atomic_store_n(&g_rx_batch_notify, 1u, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&g_rx_batch_active, __ATOMIC_SEQ_CST) != 0u) {
-            return; /* tcp_rx_batch_end() will see the note */
+            return;  
         }
-        /* The batch ended between the two loads and may have missed the
-         * note: whoever takes it back wakes the pollers. */
+         
+
         if (__atomic_exchange_n(&g_rx_batch_notify, 0u, __ATOMIC_SEQ_CST) == 0u) {
             return;
         }
@@ -70,14 +70,14 @@ void tcp_rx_batch_end(void)
         poll_wait_notify();
     }
 }
-/* Secret for tcp_generate_isn(), drawn once from the kernel CSPRNG. */
+ 
 static uint8_t g_tcp_isn_key[32];
 static uint8_t g_tcp_isn_key_ready;
-/* Slots in use at the last "[tcp] ... (new high)" report. */
+ 
 static uint32_t g_tcp_high_water;
-/* Kept under g_tcp_lock.  Selecting an automatic port and claiming the TCP
- * slot must be one operation: a separate "find a free port" pass lets two
- * simultaneous connect(2)s choose the same port. */
+ 
+
+
 static uint16_t g_tcp_next_ephemeral_port = 49152u;
 
 static inline uint16_t tcp_read_be16(const uint8_t *p)
@@ -107,18 +107,18 @@ static inline void tcp_write_be32(uint8_t *p, uint32_t value)
     p[3] = (uint8_t)(value & 0xFFu);
 }
 
-/* Initial sequence number per RFC 6528: a clock ticking every 4 us plus a
- * keyed hash of the connection's addresses and ports.
- *
- * The old ISN had random-looking high bits (a counter XOR a hash shifted
- * left by 16), so the ISN of a new connection was as likely to lie below
- * the last sequence number of an earlier one on the same address/port pair
- * as above it. A server that closed the earlier connection first keeps it
- * in TIME_WAIT (60 s on Linux) and accepts a new SYN for the same pair only
- * when its sequence number is higher; otherwise it answers with an ACK of
- * the old connection, and the connect stalls. Behind a NAT that keeps the
- * port (vmnet's), the pair repeats whenever this side reuses a port for the
- * same server. With a clock component the ISN only grows for a given pair. */
+ 
+
+
+
+
+
+
+
+
+
+
+
 static uint32_t tcp_generate_isn(uint32_t local_ip, uint16_t local_port,
                                  uint32_t remote_ip, uint16_t remote_port)
 {
@@ -187,9 +187,9 @@ static uint16_t tcp_checksum(uint32_t src_ip, uint32_t dst_ip,
 #define TCP_ERR_ECONNRESET   104u
 #define TCP_ERR_ETIMEDOUT    110u
 #define TCP_ERR_ECONNREFUSED 111u
-/* RFC 879: the MSS to assume when the peer's SYN carries none. */
+ 
 #define TCP_DEFAULT_PEER_MSS 536u
-/* Smallest MSS taken from a peer (Linux's TCP_MIN_MSS). */
+ 
 #define TCP_MIN_PEER_MSS     88u
 
 static bool tcp_send_segment_opts(uint32_t src_ip, uint32_t dst_ip,
@@ -230,7 +230,7 @@ static bool tcp_send_segment_opts(uint32_t src_ip, uint32_t dst_ip,
     if (cksum == 0u) cksum = 0xFFFFu;
     tcp_write_be16(segment + 16, cksum);
 
-    /* On loopback the address may be any of 127.0.0.0/8, so it is named. */
+     
     return ipv4_is_loopback(dst_ip)
         ? ipv4_send_from(src_ip, dst_ip, TCP_PROTOCOL_NUMBER, segment, total_len)
         : ipv4_send(dst_ip, TCP_PROTOCOL_NUMBER, segment, total_len);
@@ -246,8 +246,8 @@ static bool tcp_send_segment(uint32_t src_ip, uint32_t dst_ip,
                                  flags, window, NULL, 0u, data, data_len);
 }
 
-/* SYN and SYN-ACK carry our MSS. Without it the peer must assume 536 bytes
- * (RFC 879) and sends everything in small segments. */
+ 
+
 static bool tcp_send_syn(uint32_t src_ip, uint32_t dst_ip,
                          uint16_t src_port, uint16_t dst_port,
                          uint32_t seq, uint32_t ack,
@@ -262,12 +262,12 @@ static bool tcp_send_syn(uint32_t src_ip, uint32_t dst_ip,
                                  NULL, 0u);
 }
 
-/* The MSS a SYN asks us to respect (its option 2), capped at what we send
- * at most. Routers clamp it to the path: on an uplink with a smaller MTU
- * (PPPoE, IPv4-over-IPv6) a 1460-byte segment never arrives, so a request
- * larger than the clamped MSS -- a TLS ClientHello with a post-quantum key
- * share is ~1.9 KB -- was retransmitted unchanged until the connection gave
- * up. QEMU's SLIRP re-segments on the host, which hid this. */
+ 
+
+
+
+
+
 static uint16_t tcp_peer_mss(const uint8_t *tcp, uint16_t hdr_bytes)
 {
     uint16_t mss = TCP_DEFAULT_PEER_MSS;
@@ -294,17 +294,17 @@ static uint16_t tcp_conn_mss(const tcp_connection_t *c)
     return c->snd_mss != 0u ? c->snd_mss : (uint16_t)TCP_MAX_SEGMENT_DATA;
 }
 
-/* Reset in reply to a segment (RFC 793, "Reset Generation"). A segment
- * that carries an ACK is answered with <SEQ=SEG.ACK><CTL=RST>, one without
- * with <SEQ=0><ACK=SEG.SEQ+SEG.LEN><CTL=RST,ACK>.
- *
- * Every reset used to go out with SEQ=0 and the ACK bit. The peer checks a
- * reset's sequence number against its window and drops one that is out of
- * it, so a reset answering anything that carried an ACK -- a SYN-ACK for a
- * connection this side had already abandoned, data or a keep-alive probe
- * for one it had closed -- was ignored: the peer kept its half of the
- * connection and went on retransmitting into the void (QEMU's SLIRP resent
- * such SYN-ACKs for minutes). */
+ 
+
+
+
+
+
+
+
+
+
+
 static void tcp_send_rst_reply(uint32_t local_ip, uint32_t remote_ip,
                                uint16_t local_port, uint16_t remote_port,
                                uint32_t seg_seq, uint32_t seg_ack,
@@ -322,7 +322,7 @@ static void tcp_send_rst_reply(uint32_t local_ip, uint32_t remote_ip,
                      0u, ack, TCP_FLAG_RST | TCP_FLAG_ACK, 0, NULL, 0);
 }
 
-/* A pure ACK of what we have received, with our current window. */
+ 
 static void tcp_send_ack_locked(const tcp_connection_t *c)
 {
     tcp_send_segment(c->local_ip, c->remote_ip, c->local_port, c->remote_port,
@@ -375,9 +375,9 @@ static int tcp_local_port_in_use_locked(uint16_t local_port)
     return 0;
 }
 
-/* Allocate an IANA dynamic/private port while g_tcp_lock is held.  The
- * returned port is not visible as in use until tcp_connect() fills its slot,
- * so this helper is deliberately only called from that critical section. */
+ 
+
+
 static uint16_t tcp_allocate_ephemeral_port_locked(void)
 {
     const uint32_t first = 49152u;
@@ -407,9 +407,9 @@ int tcp_local_port_in_use(uint16_t local_port)
 
 #define TCP_CONN_BUFFER_BYTES ((uint64_t)TCP_RECV_BUF_SIZE + TCP_SEND_BUF_SIZE)
 
-/* Claims a free slot and gives it `buffers` (TCP_CONN_BUFFER_BYTES from
- * malloc). Returns -1 -- and leaves `buffers` to the caller -- when the
- * table is full. */
+ 
+
+
 static int32_t tcp_alloc_connection(uint8_t *buffers)
 {
     if (buffers == NULL) return -1;
@@ -426,8 +426,8 @@ static int32_t tcp_alloc_connection(uint8_t *buffers)
     return -1;
 }
 
-/* Returns the slot to the table along with its buffers. free() only takes
- * the heap's own (innermost) lock, so this is safe under g_tcp_lock. */
+ 
+
 static void tcp_slot_free_locked(tcp_connection_t *c)
 {
     uint8_t *buffers = c->recv_buf;
@@ -449,8 +449,8 @@ static uint32_t tcp_slots_in_use_locked(void)
     return used;
 }
 
-/* The connection is finished. Its slot is recycled only once no socket
- * refers to it any more (see tcp_connection_t.user_ref). */
+ 
+
 static void tcp_release_locked(tcp_connection_t *c)
 {
     c->state = TCP_STATE_CLOSED;
@@ -533,9 +533,9 @@ static int tcp_in_fin_state(const tcp_connection_t *c)
            c->state == TCP_STATE_CLOSING;
 }
 
-/* Resend the oldest unacknowledged segment: up to one MSS of data from
- * snd_una (send_buf[send_head] is the byte at snd_una), or -- with no data
- * outstanding in a state that has sent its FIN -- the FIN. */
+ 
+
+
 static void tcp_retransmit_head_locked(tcp_connection_t *c, uint64_t now)
 {
     c->last_send_tick = now;
@@ -569,13 +569,13 @@ static void tcp_retransmit_head_locked(tcp_connection_t *c, uint64_t now)
                      (uint16_t)c->rcv_wnd, retx_buf, (uint16_t)len);
 }
 
-/* The peer acknowledged everything below ack_num: advance snd_una and drop
- * the acknowledged bytes from the retransmission buffer. Nothing used to
- * release them -- send_count only ever grew -- so every connection could
- * send TCP_SEND_BUF_SIZE bytes in its whole life and then no more: an
- * HTTP/2 connection carrying request after request (and the DevTools
- * socket) went silent after its first 16 KiB of requests, and every
- * response behind them waited forever. */
+ 
+
+
+
+
+
+
 static void tcp_ack_advance(tcp_connection_t *conn, uint32_t ack_num)
 {
     int32_t ahead = (int32_t)(ack_num - conn->snd_una);
@@ -590,24 +590,24 @@ static void tcp_ack_advance(tcp_connection_t *conn, uint32_t ack_num)
     conn->snd_una = ack_num;
     conn->retransmit_count = 0;
     conn->dup_acks = 0u;
-    /* New data acknowledged: the retransmission timer restarts (RFC 6298
-     * 5.3) -- a transfer that is slow but moving is not a lost segment. */
+     
+
     uint64_t now = timer_ticks();
     conn->last_send_tick = now;
     if (conn->snd_una == conn->snd_nxt) {
         conn->recovering = 0u;
     } else if (conn->recovering != 0u) {
-        /* Partial ACK after a retransmission: the next segment was lost
-         * too (we keep no out-of-order data, and neither may the peer).
-         * Send it now rather than one retransmission timeout per segment. */
+         
+
+
         tcp_retransmit_head_locked(conn, now);
     }
 }
 
-/* An ACK in a state that can have data in flight. Three duplicates of the
- * same ACK while data is outstanding mean the segment at snd_una was lost
- * and the ones after it arrived: retransmit it at once (RFC 5681 fast
- * retransmit) instead of waiting for the retransmission timer. */
+ 
+
+
+
 static void tcp_on_ack_locked(tcp_connection_t *conn, uint32_t ack_num,
                               uint16_t window, uint8_t flags,
                               uint16_t seg_data_len)
@@ -626,17 +626,17 @@ static void tcp_on_ack_locked(tcp_connection_t *conn, uint32_t ack_num,
     conn->snd_wnd = window;
 }
 
-/* Take a data segment into the receive buffer: the part of it that starts
- * at rcv_nxt. A retransmission that overlaps bytes we already have (senders
- * merge segments when they retransmit) is trimmed to its new tail instead
- * of being dropped whole. Returns 1 when all of the segment's data is in, so
- * a FIN on it is in sequence. */
+ 
+
+
+
+
 static int tcp_take_data_locked(tcp_connection_t *conn, uint32_t seq_num,
                                 const uint8_t *data, uint16_t len)
 {
     int32_t skip = (int32_t)(conn->rcv_nxt - seq_num);
     if (skip < 0 || (uint32_t)skip > (uint32_t)len) {
-        return 0; /* past a gap, or entirely old */
+        return 0;  
     }
     uint16_t fresh = (uint16_t)(len - (uint16_t)skip);
     uint16_t space = recv_buf_free(conn);
@@ -648,11 +648,11 @@ static int tcp_take_data_locked(tcp_connection_t *conn, uint32_t seq_num,
     return take == fresh;
 }
 
-/* tcp_take_data_locked() for a connection whose socket is already closed:
- * nobody will read the data, so it is acknowledged without being stored.
- * Keeping it filled the receive buffer and shut the window on a peer that
- * still had a response to finish, which then stalled until the FIN_WAIT_2
- * timeout instead of closing. */
+ 
+
+
+
+
 static int tcp_discard_data_locked(tcp_connection_t *conn, uint32_t seq_num,
                                    uint16_t len)
 {
@@ -664,8 +664,8 @@ static int tcp_discard_data_locked(tcp_connection_t *conn, uint32_t seq_num,
     return 1;
 }
 
-/* RFC 793's acceptability test for a segment of `seg_len` sequence numbers
- * (data plus SYN/FIN) against our receive window. */
+ 
+
 static int tcp_segment_acceptable(const tcp_connection_t *c, uint32_t seq,
                                   uint32_t seg_len)
 {
@@ -682,19 +682,19 @@ static int tcp_segment_acceptable(const tcp_connection_t *c, uint32_t seq,
            (end >= 0 && (uint32_t)end < wnd);
 }
 
-/* Whether a reset is believable (RFC 793, refined by RFC 5961 3.2). In
- * SYN_SENT it has to acknowledge our SYN; otherwise its sequence number has
- * to fall in our receive window. A reset that fails is dropped: one left
- * over from an earlier connection on the same address/port pair must not
- * tear down the current one. */
+ 
+
+
+
+
 static int tcp_rst_acceptable(const tcp_connection_t *c, uint32_t seq,
                               uint32_t ack, uint8_t flags)
 {
     if (c->state == TCP_STATE_SYN_SENT) {
         return (flags & TCP_FLAG_ACK) != 0u && ack == c->snd_nxt;
     }
-    /* The whole buffer, not only the current window: data in flight when the
-     * peer gave up may already have closed the window. */
+     
+
     return (uint32_t)(seq - c->rcv_nxt) <= (uint32_t)TCP_RECV_BUF_SIZE;
 }
 
@@ -731,9 +731,9 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
             uint16_t queued = 0u;
             for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
                 const tcp_connection_t *candidate = &g_tcp_connections[i];
-                /* Those still waiting for accept(). Counting the accepted
-                 * ones too made the backlog the number of clients a server
-                 * could ever have connected. */
+                 
+
+
                 if (candidate->in_use != 0u &&
                     candidate->parent_conn_id == listen_id &&
                     candidate->accept_pending != 0u &&
@@ -750,8 +750,8 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
                 irq_restore(irq_flags);
                 return;
             }
-            /* malloc() only takes the heap's own lock, so it may be called
-             * with g_tcp_lock held (this path is rare: a listening socket). */
+             
+
             uint8_t *buffers = (uint8_t *)malloc(TCP_CONN_BUFFER_BYTES);
             int32_t child_id = tcp_alloc_connection(buffers);
             if (child_id < 0) {
@@ -791,8 +791,8 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
     }
 
     tcp_connection_t *conn = &g_tcp_connections[conn_id];
-    /* Whatever this segment does to the connection is an event for an
-     * edge-triggered poller (tcp_event_seq()). */
+     
+
     ++conn->event_seq;
 
     if (flags & TCP_FLAG_RST) {
@@ -809,14 +809,14 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
         return;
     }
 
-    /* A segment without data that lies outside our window -- a keep-alive or
-     * zero-window probe (sequence number one below what we expect), a SYN-ACK
-     * or FIN retransmitted because our ACK of it was lost -- has to be
-     * answered with an ACK (RFC 793 3.9). Nothing answered them: a server
-     * probing an idle pooled connection got no reply, declared it dead and
-     * dropped it, and the browser's next request on it failed with a reset;
-     * a sender stopped by a zero window never learned it had reopened.
-     * Data segments are acknowledged where they are taken. */
+     
+
+
+
+
+
+
+
     uint32_t seg_seq_len = (uint32_t)seg_data_len +
                            ((flags & TCP_FLAG_SYN) ? 1u : 0u) +
                            ((flags & TCP_FLAG_FIN) ? 1u : 0u);
@@ -830,11 +830,11 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
     switch (conn->state) {
     case TCP_STATE_SYN_SENT:
         if ((flags & TCP_FLAG_ACK) && ack_num != conn->snd_nxt) {
-            /* An ACK that is not for our SYN: typically a server still holding
-             * an earlier connection on this address/port pair in TIME_WAIT,
-             * answering with that connection's ACK. A reset (RFC 793) ends the
-             * stale one, and our next SYN retransmission gets through; ignoring
-             * it left the connect to time out. */
+             
+
+
+
+
             tcp_send_rst_reply(conn->local_ip, conn->remote_ip,
                                conn->local_port, conn->remote_port,
                                seq_num, ack_num, flags, seg_data_len);
@@ -864,7 +864,7 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
             conn->snd_wnd = window;
             conn->state   = TCP_STATE_ESTABLISHED;
             conn->retransmit_count = 0;
-            /* One more connection to accept(): an event on the listener. */
+             
             if (conn->parent_conn_id >= 0 &&
                 conn->parent_conn_id < (int32_t)TCP_MAX_CONNECTIONS) {
                 ++g_tcp_connections[conn->parent_conn_id].event_seq;
@@ -878,14 +878,14 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
         }
 
         {
-            /* Data. Only the in-sequence segment is taken (there is no
-             * reassembly queue), but every data segment -- early, late or
-             * duplicate -- is answered with an ACK of what we do have: that
-             * duplicate ACK is what makes the sender retransmit the missing
-             * piece at once. Dropping them silently left the sender waiting
-             * for its retransmission timer, which backs off to many seconds;
-             * a large response (YouTube's watch page) then sat half-received
-             * with the tab spinning. */
+             
+
+
+
+
+
+
+
             int fin_in_sequence = 0;
             if (seg_data_len > 0u) {
                 fin_in_sequence = tcp_take_data_locked(conn, seq_num,
@@ -901,10 +901,10 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
                 fin_in_sequence = (seq_num == conn->rcv_nxt);
             }
 
-            /* A FIN counts only in sequence and once all the data before it
-             * is in: taking one that arrived early (or whose segment did not
-             * fit) jumped rcv_nxt past bytes never received -- a response
-             * silently cut short. */
+             
+
+
+
             if ((flags & TCP_FLAG_FIN) && fin_in_sequence) {
                 conn->rcv_nxt += 1u;
                 conn->state = TCP_STATE_CLOSE_WAIT;
@@ -918,10 +918,10 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
 
     case TCP_STATE_FIN_WAIT_1:
     case TCP_STATE_FIN_WAIT_2: {
-        /* Our FIN is out; the peer may still be sending. Its data used to be
-         * ignored in FIN_WAIT_1 (and a FIN there taken without regard to
-         * the data before it), which cut short what a half-closed socket
-         * (shutdown(SHUT_WR)) was waiting to read. */
+         
+
+
+
         if (flags & TCP_FLAG_ACK) {
             tcp_ack_advance(conn, ack_num);
             if (conn->state == TCP_STATE_FIN_WAIT_1 &&
@@ -1005,8 +1005,8 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
 
-    /* A segment landed: whatever is parked in poll()/select() on this
-     * socket should see it now rather than at the end of its slice. */
+     
+
     tcp_wake_pollers();
 }
 
@@ -1026,11 +1026,11 @@ void tcp_init(void)
     (void)ipv4_register_protocol(TCP_PROTOCOL_NUMBER, tcp_on_ipv4);
 }
 
-/* Usage report for the table, built under g_tcp_lock and printed after it is
- * released: a line each time the number of slots in use reaches a new high
- * that is a multiple of 64, and one with every slot's state (at most every
- * 10 s) when the table is full -- enough to tell connections a program holds
- * open from ones the stack failed to release. */
+ 
+
+
+
+
 static void tcp_report_usage_locked(char *line, uint32_t cap, int full)
 {
     uint32_t used = tcp_slots_in_use_locked();
@@ -1079,7 +1079,7 @@ int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_por
 {
     if (remote_ip == 0u || remote_port == 0u) return -1;
 
-    /* Allocated before the lock is taken; handed to the slot, or freed. */
+     
     uint8_t *buffers = (uint8_t *)malloc(TCP_CONN_BUFFER_BYTES);
     if (buffers == NULL) return -1;
 
@@ -1146,8 +1146,8 @@ int32_t tcp_listen(uint16_t port)
         return -1;
     }
 
-    /* A listener never buffers data; the slot just needs the same buffer
-     * block as every other so that freeing it is uniform. */
+     
+
     uint8_t *buffers = (uint8_t *)malloc(TCP_CONN_BUFFER_BYTES);
     int32_t conn_id = tcp_alloc_connection(buffers);
     if (conn_id < 0) {
@@ -1258,13 +1258,13 @@ int32_t tcp_send(int32_t conn_id, const void *data, uint16_t len)
                                    TCP_FLAG_ACK | TCP_FLAG_PSH,
                                    conn->rcv_wnd,
                                    ptr + sent, chunk);
-        /* Only a transmitted chunk joins the retransmission buffer. It used
-         * to be queued before the attempt and left there when the attempt
-         * failed (no ARP entry, NIC ring full) while snd_nxt stayed put, so
-         * the caller's retry of the same bytes queued them a second time:
-         * from then on send_buf[send_head] no longer held the byte at
-         * snd_una, and every retransmission put stale bytes under the new
-         * sequence numbers -- a corrupted stream the peer's TLS rejects. */
+         
+
+
+
+
+
+
         if (!ok) break;
 
         ring_write_partial(conn->send_buf, TCP_SEND_BUF_SIZE,
@@ -1297,13 +1297,13 @@ static int32_t tcp_recv_common(int32_t conn_id, void *buf, uint16_t buf_len,
         return -1;
     }
 
-    /* Bytes already received stay readable whatever happened to the
-     * connection since, as on Linux: a reset (or the end of TIME_WAIT under
-     * a socket that shut down its write side) used to discard them, and a
-     * server that answers and then resets -- an error page for a request
-     * whose body it did not read -- lost its answer. Only once the buffer is
-     * empty does the state decide: end-of-file after the peer's FIN, an
-     * error (tcp_connection_error() says which) otherwise. */
+     
+
+
+
+
+
+
     if (conn->state != TCP_STATE_ESTABLISHED &&
         conn->state != TCP_STATE_CLOSE_WAIT &&
         conn->state != TCP_STATE_FIN_WAIT_1 &&
@@ -1327,7 +1327,7 @@ static int32_t tcp_recv_common(int32_t conn_id, void *buf, uint16_t buf_len,
 
     if (peek) {
         uint16_t n = buf_len < conn->recv_count ? buf_len : conn->recv_count;
-        uint16_t index = conn->recv_tail; /* a copy: nothing is consumed */
+        uint16_t index = conn->recv_tail;  
         if (n > 0u) {
             (void)ring_read_partial(conn->recv_buf, TCP_RECV_BUF_SIZE,
                                     &index, (uint8_t *)buf, n);
@@ -1341,12 +1341,12 @@ static int32_t tcp_recv_common(int32_t conn_id, void *buf, uint16_t buf_len,
     uint16_t n = recv_buf_read(conn, (uint8_t *)buf, buf_len);
 
     conn->rcv_wnd = recv_buf_free(conn);
-    /* Window update. The sender stops once our advertised window closes and
-     * only learns it reopened from an ACK -- which, with nothing more
-     * arriving, nobody sent: the connection sat idle until the peer's
-     * persist timer probed it (seconds, growing). Announce the reopened
-     * window as soon as it is worth a full segment again (receiver-side
-     * silly-window avoidance). */
+     
+
+
+
+
+
     if (n > 0u && conn->state == TCP_STATE_ESTABLISHED &&
         old_wnd < (uint32_t)TCP_RECV_BUF_SIZE / 2u &&
         conn->rcv_wnd >= old_wnd + TCP_MAX_SEGMENT_DATA) {
@@ -1366,22 +1366,22 @@ int32_t tcp_recv(int32_t conn_id, void *buf, uint16_t buf_len)
     return tcp_recv_common(conn_id, buf, buf_len, 0);
 }
 
-/* Chromium asks "is this connection still alive?" with recv(fd, &c, 1,
- * MSG_PEEK) (SocketPosix::IsConnected / IsConnectedAndIdle): before it hands
- * out a pooled or preconnected socket, and before it opens another HTTP/2
- * stream on a live session whose read loop is between reads. The flag used
- * to be ignored, so every such check consumed a byte of the TLS stream: the
- * record it belonged to failed to decrypt (bad_record_mac), and the session
- * failed every request it carried with ERR_SSL_PROTOCOL_ERROR -- hundreds
- * of them on a page like Discord's, which opens a few hundred streams at
- * once. */
+ 
+
+
+
+
+
+
+
+
 int32_t tcp_peek(int32_t conn_id, void *buf, uint16_t buf_len)
 {
     return tcp_recv_common(conn_id, buf, buf_len, 1);
 }
 
-/* Sends our FIN for a synchronized connection. release_ref: the socket is
- * closing (tcp_close) rather than only shutting down its write side. */
+ 
+
 static int32_t tcp_finish_sending(int32_t conn_id, int release_ref)
 {
     if (conn_id < 0 || conn_id >= (int32_t)TCP_MAX_CONNECTIONS) return -1;
@@ -1404,7 +1404,7 @@ static int32_t tcp_finish_sending(int32_t conn_id, int release_ref)
     case TCP_STATE_SYN_SENT:
     case TCP_STATE_CLOSED:
         if (!release_ref) {
-            break; /* nothing sent yet / already dead: shutdown is a no-op */
+            break;  
         }
         tcp_slot_free_locked(conn);
         break;
@@ -1448,11 +1448,11 @@ int32_t tcp_close(int32_t conn_id)
     return tcp_finish_sending(conn_id, 1);
 }
 
-/* shutdown(SHUT_WR) used to call tcp_close(), which also dropped the
- * socket's reference: once the connection finished, its slot was recycled
- * while the socket still named it, and the next connect() got the same id --
- * two sockets on one byte stream, and closing the first sent a FIN on the
- * second. */
+ 
+
+
+
+
 int32_t tcp_shutdown_write(int32_t conn_id)
 {
     return tcp_finish_sending(conn_id, 0);
@@ -1505,7 +1505,7 @@ static uint32_t tcp_proc_swap32(uint32_t v)
     return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
 }
 
-/* Linux's numbering of the states in /proc/net/tcp (include/net/tcp_states.h). */
+ 
 static uint32_t tcp_proc_state(tcp_state_t state)
 {
     switch (state) {
@@ -1546,8 +1546,8 @@ uint32_t tcp_format_proc_net(char *buf, uint32_t cap)
         spinlock_unlock(&g_tcp_lock);
         irq_restore(irq_flags);
         if (!used) continue;
-        /* Addresses as the raw network-order word, which is how Linux prints
-         * them (10.0.2.15 is 0F02000A); ports in host order. */
+         
+
         len += (uint32_t)snprintf(buf + len, cap - len,
             "%4u: %08X:%04X %08X:%04X %02X %08X:%08X 00:00000000 %08X "
             "%5u %8u %u\n",
@@ -1571,14 +1571,14 @@ int32_t tcp_connection_error(int32_t conn_id)
     return error;
 }
 
-/* Edge-triggered epoll (Syscall_Epoll.c) only samples readiness levels. A
- * segment that arrives while the socket is still readable -- after a short
- * read emptied the buffer but before the next epoll_wait() -- leaves the
- * level where it was, and without this counter that arrival was never
- * reported. tokio (Rust) treats a short read as "drained" and waits for the
- * next edge, so an HTTPS response that came in a few segments stopped
- * half-way: the Discord installer sat at "Checking for updates..." for
- * ever, holding 2.5 KB of an 8 KB manifest. */
+ 
+
+
+
+
+
+
+
 uint32_t tcp_event_seq(int32_t conn_id)
 {
     if (conn_id < 0 || conn_id >= (int32_t)TCP_MAX_CONNECTIONS) return 0u;
@@ -1602,16 +1602,16 @@ uint32_t tcp_poll(int32_t conn_id, uint32_t events)
     if (connection->in_use == 0u || connection->state == TCP_STATE_CLOSED) {
         ready = 0x0010u;
         if (connection->in_use != 0u && connection->error != 0u) {
-            ready |= 0x0008u; /* POLLERR: SO_ERROR has the reason */
+            ready |= 0x0008u;  
         }
         if (connection->in_use != 0u && connection->recv_count != 0u) {
-            ready |= 0x0001u & events; /* still readable (tcp_recv) */
+            ready |= 0x0001u & events;  
         }
     } else if (connection->state == TCP_STATE_LISTEN) {
-        /* A listening socket is readable when accept() has a connection to
-         * hand out -- the same condition tcp_accept() looks for. Without
-         * this an event-driven server (epoll/poll before accept: Chromium's
-         * DevTools server, any net::TCPServerSocket) never accepted. */
+         
+
+
+
         if ((events & 0x0001u) != 0u) {
             for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
                 const tcp_connection_t *c = &g_tcp_connections[i];
@@ -1624,8 +1624,8 @@ uint32_t tcp_poll(int32_t conn_id, uint32_t events)
             }
         }
     } else {
-        /* Readable: data, or end-of-file once the peer's FIN is in
-         * (CLOSE_WAIT, and CLOSING/LAST_ACK/TIME_WAIT after it). */
+         
+
         if ((events & 0x0001u) != 0u &&
             (connection->recv_count != 0u ||
              connection->state == TCP_STATE_CLOSE_WAIT ||
@@ -1633,10 +1633,10 @@ uint32_t tcp_poll(int32_t conn_id, uint32_t events)
              connection->state == TCP_STATE_LAST_ACK ||
              connection->state == TCP_STATE_TIME_WAIT))
             ready |= 0x0001u;
-        /* Writable while tcp_send() accepts data: also after the peer's FIN
-         * (CLOSE_WAIT), where a program waiting for POLLOUT to send its
-         * last bytes (a TLS close_notify, the rest of a request) used to
-         * wait forever. */
+         
+
+
+
         if ((events & 0x0004u) != 0u &&
             (connection->state == TCP_STATE_ESTABLISHED ||
              connection->state == TCP_STATE_CLOSE_WAIT) &&
@@ -1699,8 +1699,8 @@ void tcp_process_timer(void)
             }
         }
 
-        /* An orphaned connection (its socket is closed) whose peer never
-         * sends the FIN that ends FIN_WAIT_2 is dropped after a while. */
+         
+
         if (c->state == TCP_STATE_FIN_WAIT_2) {
             if (c->user_ref == 0u &&
                 (now - c->last_send_tick) >= fin_wait2_ticks) {
@@ -1709,15 +1709,15 @@ void tcp_process_timer(void)
             continue;
         }
 
-        /* Unacknowledged data -- in any state that can still have some,
-         * not only ESTABLISHED: data written just before close() (FIN_WAIT_1,
-         * LAST_ACK) or after the peer's FIN (CLOSE_WAIT) was never resent,
-         * and a FIN retransmitted ahead of lost data is out of sequence for
-         * the peer -- and then our FIN. tcp_retransmit_head_locked() sends
-         * whichever comes first. The timeout doubles per attempt (RFC 6298
-         * 5.5): with a fixed 1 s, five lost retransmissions -- a 5 s stall
-         * anywhere on the path -- killed the connection. See
-         * TCP_MAX_RETRANSMITS for how long it now holds on. */
+         
+
+
+
+
+
+
+
+
         int data_pending = (c->send_count > 0u && c->snd_una != c->snd_nxt);
         int can_send = (c->state == TCP_STATE_ESTABLISHED ||
                         c->state == TCP_STATE_CLOSE_WAIT ||

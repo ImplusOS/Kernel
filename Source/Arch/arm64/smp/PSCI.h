@@ -13,10 +13,10 @@
 #define PSCI_SYSTEM_RESET     0x84000009u
 #define PSCI_CPU_ON_64        0xC4000003u
 
-/* Pick the PSCI conduit: HVC when the FADT says PSCI_USE_HVC (QEMU virt
- * without EL3, the usual case), SMC otherwise. Until this is called the
- * conduit is HVC, which is also what a kernel entered at EL1 under a
- * hypervisor needs. */
+ 
+
+
+
 void arm64_psci_set_conduit_hvc(int use_hvc);
 int64_t arm64_psci_cpu_on(uint64_t mpidr, uint64_t entry, uint64_t context);
 void arm64_psci_system_off(void);

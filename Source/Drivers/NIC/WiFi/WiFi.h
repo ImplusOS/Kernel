@@ -8,11 +8,11 @@
 #define WIFI_MAX_SCAN_RESULTS 32u
 
 typedef enum {
-    WIFI_LINK_DOWN = 0,       /* radio present but not associated to any BSS */
+    WIFI_LINK_DOWN = 0,        
     WIFI_LINK_SCANNING,
     WIFI_LINK_AUTHENTICATING,
     WIFI_LINK_ASSOCIATING,
-    WIFI_LINK_ASSOCIATED,     /* usable as a NIC: send/poll pass real traffic */
+    WIFI_LINK_ASSOCIATED,      
     WIFI_LINK_DISCONNECTING,
 } wifi_link_state_t;
 
@@ -36,13 +36,13 @@ typedef struct {
 
 typedef void (*wifi_rx_callback_t)(const uint8_t *frame, uint16_t frame_len);
 
-/* --- NIC-compatible surface ---
- * Mirrors driver_nic_t (Drivers/Module/DriverBinary.h) so this driver can
- * register itself as a DEVICE_TYPE_NIC device and be picked up
- * transparently by NicManager / the network stack, exactly like a wired
- * NIC. send_frame() and poll() only move real traffic once
- * wifi_get_link_state() == WIFI_LINK_ASSOCIATED.
- */
+ 
+
+
+
+
+
+
 bool wifi_init(void);
 bool wifi_is_ready(void);
 uint16_t wifi_mtu(void);
@@ -51,14 +51,14 @@ bool wifi_send(const uint8_t *frame, uint16_t frame_len);
 void wifi_poll(void);
 void wifi_set_rx_callback(wifi_rx_callback_t cb);
 
-/* --- 802.11 management plane (foundation) ---
- * These drive the link state machine. The current build implements the
- * state transitions, the scan-result table, and 802.11 <-> Ethernet frame
- * (de)capsulation in full; only the actual over-the-air exchange (probe/
- * auth/assoc transmission, channel stepping, the WPA2 4-way handshake, and
- * the hardware TX/RX descriptor rings) are left as TODOs in WiFi.c for the
- * target chipset's command/firmware interface.
- */
+ 
+
+
+
+
+
+
+
 bool wifi_scan_start(void);
 bool wifi_scan_is_active(void);
 uint32_t wifi_scan_get_results(wifi_scan_result_t *out_results, uint32_t max_results);

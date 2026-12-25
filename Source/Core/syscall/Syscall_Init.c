@@ -56,30 +56,30 @@ static void syscall_init_fpu_for_cpu(void)
 #endif
 }
 
-/* Read by the assembly exit paths through %gs (Syscall_Entry.asm): keep the
- * field offsets in step with it. */
+ 
+
 typedef struct {
-    uint64_t user_rsp;     /* gs:0 */
-    uint64_t kernel_rsp;   /* gs:8 */
-    /* gs:16/24/32 -- set by syscall_set_full_restore() when the task about to
-     * return to user mode must get back every register, RCX and R11
-     * included: one preempted by the timer in the middle of its own code, or
-     * one resuming from a signal handler through rt_sigreturn. SYSRET cannot
-     * do that (it takes RIP from RCX and RFLAGS from R11), so the exit path
-     * sees the flag, clears it, and leaves through IRETQ with these two
-     * values loaded instead. */
+    uint64_t user_rsp;      
+    uint64_t kernel_rsp;    
+     
+
+
+
+
+
+
     uint64_t full_restore;
     uint64_t full_rcx;
     uint64_t full_r11;
-    uint64_t cpu_index_plus1; /* gs:40 -- smp_get_current_cpu_id() */
-    /* gs:48/56 -- the code and stack selectors the IRETQ exits return with:
-     * 64-bit user code, or 32-bit compatibility-mode code for a Linux i386
-     * task. Set per task by syscall_set_user_segments() on every switch. */
+    uint64_t cpu_index_plus1;  
+     
+
+
     uint64_t user_cs;
     uint64_t user_ss;
-    /* gs:64 -- set by the `int $0x80` entry, consumed by the dispatcher:
-     * which trap a syscall arrived by is what selects its argument
-     * registers. */
+     
+
+
     uint64_t int80_entry;
 } syscall_cpu_state_t;
 
@@ -196,10 +196,10 @@ void syscall_init_per_cpu(void) {
     hal_cpu_write_msr(IA32_EFER, efer);
 
     hal_cpu_write_msr(IA32_LSTAR, (uint64_t)syscall_entry);
-    /* SYSCALL from 32-bit compatibility mode (AMD only; Intel raises #UD)
-     * lands here. Linux i386 programs trap with `int $0x80`; one that uses
-     * SYSCALL anyway gets ENOSYS from the i386 layer rather than a jump to
-     * address 0 in kernel mode. */
+     
+
+
+
     hal_cpu_write_msr(IA32_CSTAR, (uint64_t)syscall_entry);
     uint64_t star =
         ((uint64_t)GDT_KERNEL_CODE << 32) |
@@ -216,11 +216,11 @@ void syscall_init_per_cpu(void) {
 void syscall_init(void) {
     syscall_init_per_cpu();
 
-    /* Kernel-side syscall-ABI compat layer registration (Docs/Others/
-     * TODO_OS_Refactor.md phase P6) -- Syscall_Dispatch.c looks these up
-     * via compat_registry_find() instead of a hardcoded
-     * "if (abi == PROCESS_ABI_LINUX)". A future second compat layer only
-     * needs its own *_compat_layer_register() call added here. */
+     
+
+
+
+
     compat_registry_init();
     linux_compat_layer_register();
 }

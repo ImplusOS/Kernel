@@ -83,13 +83,13 @@ typedef struct {
 
 #define XHCI_MAX_EP_PER_SLOT 32
 static xhci_xfer_ring_t g_xfer[XHCI_MAX_SLOTS][XHCI_MAX_EP_PER_SLOT];
-/* Whether endpoint DCI `ep` of the device currently in a slot has been through
- * Configure Endpoint. Transfer rings outlive the device (they are reused by
- * whatever device gets the slot next), so a ring existing says nothing about
- * the controller's endpoint state: a device that re-enumerates into the slot
- * its previous identity used -- the AIC8800 does exactly that when its
- * firmware starts -- would otherwise ring doorbells on endpoints the
- * controller has disabled, and its transfers would never run. */
+ 
+
+
+
+
+
+
 static uint8_t g_ep_configured[XHCI_MAX_SLOTS][XHCI_MAX_EP_PER_SLOT];
 
 static void xhci_forget_slot_endpoints(uint8_t slot_idx)
@@ -796,8 +796,8 @@ bool xhci_port_take_connect_change(uint32_t port) {
     if ((portsc & XHCI_PORTSC_CSC) == 0u) {
         return false;
     }
-    /* Write CSC back as 1 to clear it; keep the preserved RW bits and write
-     * 0 to every other RW1C bit and to PED (writing 1 there disables). */
+     
+
     g_op->ports[port].portsc = (portsc & 0x0E000200u) | XHCI_PORTSC_CSC;
     hal_cpu_memory_barrier();
     return true;
@@ -931,9 +931,9 @@ void xhci_init(void)
 
     uint8_t xhci_bus = 0, xhci_dev = 0, xhci_func = 0;
 
-    /* The kernel's PCI list, not a configuration-space sweep: see
-     * driver_pci_find_class() for why the sweep is so slow under a
-     * hypervisor and how much this saves on machines with no xHCI at all. */
+     
+
+
     if (!driver_pci_find_class(g_api, 0x0Cu, 0x03u, 0x30u,
                                &xhci_bus, &xhci_dev, &xhci_func)) {
         return;
@@ -1432,9 +1432,9 @@ static bool xhci_configure_ep(uint8_t addr, uint8_t ep_addr, uint8_t ep_type,
     if (!g_xfer[si][ep_idx].ring) {
         if (!init_xfer_ring(si, ep_idx)) return false;
     } else {
-        /* A ring left by an earlier configuration: start it over, since the
-         * endpoint context below points the controller at its first TRB
-         * with cycle state 1. */
+         
+
+
         xhci_reset_xfer_ring(si, ep_idx);
     }
     if (!g_inp_ctx[si]) return false;
@@ -1621,14 +1621,14 @@ bool xhci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
     return ok;
 }
 
-/* The caller's own deadline, in place of XHCI_BULK_TIMEOUT_MS.
- *
- * 30 s is the right order of magnitude for a mass-storage command that has to
- * complete, and completely wrong for a driver that polls an endpoint to ask
- * whether anything arrived: a device that simply NAKs (a Wi-Fi dongle with no
- * firmware loaded is the standing example) makes every such poll cost the full
- * timeout, which is indistinguishable from a hang. Those callers pass a few
- * tens of milliseconds instead. */
+ 
+
+
+
+
+
+
+
 bool xhci_submit_bulk_timeout(uint8_t addr, uint8_t endpoint,
                               uint16_t max_packet_size,
                               uint8_t pid, void *data, uint32_t length,
@@ -1706,12 +1706,12 @@ bool xhci_submit_bulk_timeout(uint8_t addr, uint8_t endpoint,
             for (uint32_t i = 0; i < length; i++) dst[i] = src[i];
         }
     } else {
-        /* The whole `length` is copied back to the caller below, but a short
-         * transfer only writes its own bytes. Without this the tail would be
-         * whatever the shared bounce buffer last held -- typically the
-         * previous OUT transfer -- and a caller that finds the end of the
-         * data by its zero terminator (AIC8800's aggregated RX) would parse
-         * that stale tail as more packets. */
+         
+
+
+
+
+
         uint8_t *dst = (uint8_t *)dma_buf;
         if (g_api && g_api->memset)
             g_api->memset(dma_buf, 0, length);

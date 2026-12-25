@@ -3,13 +3,13 @@
 
 #include <stddef.h>
 
-/*
- * AIC8800_Crypto.c -- see AIC8800_Crypto.h. All of this is straight
- * FIPS 197 / FIPS 180-4 / RFC 2104 / RFC 2898; no vendor tables are
- * involved.
- */
+ 
 
-/* ============================ SHA-1 ============================ */
+
+
+
+
+ 
 
 static uint32_t aic_rol32(uint32_t x, uint32_t n)
 {
@@ -96,7 +96,7 @@ void aic_sha1_final(aic_sha1_ctx_t *ctx, uint8_t out[20])
 {
     uint64_t bit_len = ctx->total_len * 8u;
 
-    /* Padding: 0x80, then zeros, then the 64-bit big-endian length. */
+     
     uint8_t pad = 0x80u;
     aic_sha1_update(ctx, &pad, 1u);
     uint8_t zero = 0u;
@@ -129,7 +129,7 @@ void aic_hmac_sha1(const uint8_t *key, uint32_t key_len,
         aic_sha1_ctx_t kctx;
         aic_sha1_init(&kctx);
         aic_sha1_update(&kctx, key, key_len);
-        aic_sha1_final(&kctx, k); /* first 20 bytes, rest stay zero */
+        aic_sha1_final(&kctx, k);  
     } else {
         for (uint32_t i = 0u; i < key_len; ++i) {
             k[i] = key[i];
@@ -162,18 +162,18 @@ void aic_pbkdf2_sha1(const uint8_t *pass, uint32_t pass_len,
     uint32_t block_index = 1u;
 
     while (done < out_len) {
-        /* U1 = HMAC(pass, salt || INT_BE32(block_index)) */
+         
         uint8_t u[20];
         uint8_t t[20];
 
         {
-            /* HMAC with salt||INT_BE32(i) as the message: build it in a
-             * scratch buffer (salt is the SSID here, at most 32 bytes,
-             * so this is comfortably small). */
+             
+
+
             uint8_t msg[40];
             uint32_t msg_len;
             if (salt_len > 36u) {
-                return; /* not reachable for WPA2: salt is the 32-byte SSID */
+                return;  
             }
             msg_len = salt_len + 4u;
             for (uint32_t i = 0u; i < salt_len; ++i) {
@@ -208,7 +208,7 @@ void aic_pbkdf2_sha1(const uint8_t *pass, uint32_t pass_len,
     }
 }
 
-/* ============================ AES-128 ============================ */
+ 
 
 static const uint8_t aic_aes_sbox[256] = {
     0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
@@ -280,7 +280,7 @@ void aic_aes128_init(aic_aes128_ctx_t *ctx, const uint8_t key[16])
             t[j] = ctx->round_keys[i - 4u + j];
         }
         if ((i % 16u) == 0u) {
-            /* RotWord + SubWord + Rcon */
+             
             uint8_t tmp = t[0];
             t[0] = (uint8_t)(aic_aes_sbox[t[1]] ^ aic_aes_rcon[i / 16u]);
             t[1] = aic_aes_sbox[t[2]];
@@ -315,18 +315,18 @@ static void aic_aes_inv_sub_bytes(uint8_t state[16])
     }
 }
 
-/* State bytes are stored column-major (state[r + 4c]). */
+ 
 static void aic_aes_shift_rows(uint8_t s[16])
 {
     uint8_t t;
 
-    /* row 1: <<< 1 */
+     
     t = s[1];
     s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
-    /* row 2: <<< 2 */
+     
     t = s[2]; s[2] = s[10]; s[10] = t;
     t = s[6]; s[6] = s[14]; s[14] = t;
-    /* row 3: <<< 3 */
+     
     t = s[15];
     s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
 }
@@ -335,13 +335,13 @@ static void aic_aes_inv_shift_rows(uint8_t s[16])
 {
     uint8_t t;
 
-    /* row 1: >>> 1 */
+     
     t = s[13];
     s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
-    /* row 2: >>> 2 */
+     
     t = s[2]; s[2] = s[10]; s[10] = t;
     t = s[6]; s[6] = s[14]; s[14] = t;
-    /* row 3: >>> 3 */
+     
     t = s[3];
     s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
 }
@@ -452,8 +452,8 @@ bool aic_aes128_kw_unwrap(const uint8_t kek[16],
 
     for (uint32_t j = 6u; j > 0u; --j) {
         for (uint32_t i = n; i > 0u; --i) {
-            /* RFC 3394 2.2.2: t = n*j + i for j = 5..0 (the loop variable
-             * runs 6..1 to stay unsigned). */
+             
+
             uint32_t t = (j - 1u) * n + i;
             uint8_t block_in[16];
             uint8_t block_out[16];
@@ -461,8 +461,8 @@ bool aic_aes128_kw_unwrap(const uint8_t kek[16],
             for (uint32_t k = 0u; k < 8u; ++k) {
                 block_in[k] = a[k];
             }
-            /* XOR the 64-bit counter in (t < 2^32, so the top 4 bytes
-             * are untouched). */
+             
+
             block_in[4] ^= (uint8_t)(t >> 24);
             block_in[5] ^= (uint8_t)(t >> 16);
             block_in[6] ^= (uint8_t)(t >> 8);
@@ -493,7 +493,7 @@ bool aic_aes128_kw_unwrap(const uint8_t kek[16],
     return true;
 }
 
-/* ============================ randomness ============================ */
+ 
 
 static uint64_t g_aic_rng_state = 0u;
 
@@ -519,8 +519,8 @@ void aic_random_bytes(uint8_t *out, uint32_t len)
         uint32_t hz = (g_aic_api->timer_hz != NULL) ? g_aic_api->timer_hz() : 0u;
         g_aic_rng_state ^= (ticks * 0x9E3779B97F4A7C15u) ^ (uint64_t)hz;
         if (g_aic_api->timer.monotonic_ns != NULL) {
-            /* Nanosecond jitter between calls is the best entropy a driver
-             * module can reach; mix it in on every request. */
+             
+
             g_aic_rng_state ^= g_aic_api->timer.monotonic_ns() *
                                0x94D049BB133111EBu;
         }
