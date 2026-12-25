@@ -1,23 +1,6 @@
 #include "Arch/arm64/MMU/BootMMU.h"
 
-/*
- * First code of the kernel: x0 = BOOT_INFO *, EL1, a usable stack, and the MMU
- * either off (after an EL2 firmware) or on with the firmware's identity map.
- *
- * This runs at the image's physical address, while the boot manager relocated
- * the image for its virtual one. So up to the final branch only PC-relative
- * addressing (adrp/adr) is allowed: it yields physical addresses here.
- *
- * It maps RAM 1:1 through TTBR0 and the image through TTBR1, turns the MMU on
- * and continues in kernel_main() at the virtual address. init_paging() later
- * replaces the TTBR0 side and keeps arm64_boot_high_l0 for good. The other CPUs
- * start on boot_identity_l0 too; smp_init() empties it once they run. Nothing
- * else ever maps memory both writable and executable.
- */
-
 #define DESC_TABLE        0x3
-/* 1 GiB / 2 MiB blocks: AF, nG, inner shareable, EL1 read-write, never
-   EL0-executable. nG everywhere: user mode runs under another ASID. */
 #define BLOCK_NORMAL_LO   0x0F05
 #define BLOCK_DEVICE_LO   0x0F01
 #define BLOCK_NC_LO       0x0F09
@@ -31,7 +14,6 @@
     add     \reg, \reg, :lo12:\sym
     .endm
 
-    /* clean and invalidate [\from, \to) to the point of coherency */
     .macro flush_range from, to
     mrs     x9, ctr_el0
     ubfx    x9, x9, #16, #4
@@ -58,7 +40,6 @@ arm64_kernel_entry:
     adrp    x21, boot_virt_base
     ldr     x21, [x21, :lo12:boot_virt_base]
 
-    /* Page walks and the MMU-off stretch below read RAM, not the caches. */
     flush_range x20, x22
 
     phys    x1, boot_identity_l0
@@ -68,7 +49,6 @@ arm64_kernel_entry:
     phys    x5, boot_high_l1
     phys    x6, boot_high_l2
 
-    /* 0..512 GiB: device below 1 GiB, RAM above, as in init_paging() */
     orr     x9, x2, #DESC_TABLE
     str     x9, [x1]
     movz    x10, #BLOCK_DEVICE_LO
@@ -83,8 +63,6 @@ arm64_kernel_entry:
     cmp     x9, #512
     b.ne    1b
 
-    /* 512..1024 GiB, uncached: a boot framebuffer in a high PCI BAR is drawn
-       to before init_paging() maps it */
     orr     x9, x3, #DESC_TABLE
     str     x9, [x1, #8]
     movz    x10, #BLOCK_NC_LO
@@ -98,7 +76,6 @@ arm64_kernel_entry:
     cmp     x9, #512
     b.ne    2b
 
-    /* The image. It is 2 MiB aligned and lies within one 1 GiB slot. */
     ubfx    x9, x21, #39, #9
     orr     x10, x5, #DESC_TABLE
     str     x10, [x4, x9, lsl #3]
@@ -108,8 +85,6 @@ arm64_kernel_entry:
     ubfx    x9, x21, #21, #9
     add     x6, x6, x9, lsl #3
 
-    /* First 2 MiB in pages: text, constants and the start of the data. The
-       linker script keeps everything but data within it. */
     phys    x7, boot_high_l3
     orr     x10, x7, #DESC_TABLE
     str     x10, [x6], #8
@@ -131,7 +106,6 @@ arm64_kernel_entry:
     subs    x9, x9, #1
     b.ne    3b
 
-    /* The rest is data. */
     movz    x10, #BLOCK_NORMAL_LO
     movk    x10, #BLOCK_UXN_PXN_HI, lsl #48
 5:  cmp     x12, x22
@@ -160,7 +134,6 @@ arm64_kernel_entry:
     dsb     nsh
     isb
 
-    /* M, C, I, UCT, UCI on; WXN off */
     mov     x9, #0x9005
     movk    x9, #0x0400, lsl #16
     orr     x23, x23, x9
@@ -194,9 +167,6 @@ arm64_boot_identity_l0:
 boot_identity_l0:    .skip 4096
 boot_identity_l1:    .skip 4096
 boot_identity_l1_fb: .skip 4096
-/* TTBR1 while the kernel runs, TTBR1 while user mode runs under page-table
-   isolation, and an empty table for TTBR0 while the two are exchanged. The
-   vectors step between them by adding a page. */
 arm64_boot_high_l0:  .skip 4096 * 3
 boot_high_l1:        .skip 4096
 boot_high_l2:        .skip 4096

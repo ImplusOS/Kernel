@@ -276,8 +276,6 @@ static bool check_fat_signature(const block_device_t *device,
     return false;
 }
 
-/* The module callback takes no context. Probing runs on the boot CPU only, one
-   device at a time. */
 static const block_device_t *g_probe_device;
 
 static bool probe_read_sector(uint64_t lba, uint8_t *buffer)

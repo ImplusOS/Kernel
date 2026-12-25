@@ -61,12 +61,8 @@ uint64_t paging_debug_count_user_pages(uint64_t address_space,
                                        uint64_t *shared_out,
                                        uint64_t *tables_out);
 
-/* Page-table isolation: bring the user half of address_space up to date for one
-   page. Returns 1 if that made the page reachable from user mode. */
 int paging_fault_sync(uint64_t address_space, uint64_t virt_addr);
 
-/* Kernel address of any page of RAM. Unlike the physical address itself it is
-   valid in every address space, whatever a process maps at low addresses. */
 #define ARM64_KERNEL_ALIAS 0xFFFF000000000000ULL
 static inline void *user_page_ptr(uint64_t phys)
 {

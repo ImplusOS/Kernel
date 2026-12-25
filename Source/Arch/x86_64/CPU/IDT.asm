@@ -74,11 +74,6 @@ extern resched_ipi_handler
     pop rax
 %endmacro
 
-; First thing in every handler that can interrupt user mode. %1 is the offset of
-; the saved CS: 8 without an error code, 16 with one, 24 with a vector as well.
-; From user mode with isolation on, the frame arrives on the per-CPU entry stack
-; under the user page tables; it is copied to the thread's kernel stack, where
-; TSS.rsp0 puts it directly when isolation is off.
 %macro ENTER 1
     cld
     test qword [rsp + %1], 3
@@ -102,10 +97,6 @@ extern resched_ipi_handler
 %%done:
 %endmacro
 
-; NMI, double fault and machine check never return. They can hit anywhere, also
-; between a CR3 load and its swapgs, so neither GS nor CR3 can be told from the
-; saved CS. The handlers get one large stack; a second CPU that dies meanwhile
-; just stops.
 %macro FATAL_ENTER 0
     cli
     cld
@@ -135,15 +126,12 @@ extern resched_ipi_handler
 
 SECTION .entry.text progbits alloc exec nowrite align=16
 
-; Common way out for a frame at rsp: rip, cs, rflags, rsp, ss.
 global iret_exit
 iret_exit:
     cli
     test qword [rsp + 8], 3
     jz .iret
 
-    ; iretq to a non-canonical rip faults in ring 0. No such address is
-    ; mappable, so send the thread to 0 and let it fault in user mode.
     push rax
     mov rax, [rsp + 8]
     shr rax, 47

@@ -4,10 +4,6 @@
 #include <stddef.h>
 #include <string.h>
 
-/* The one place the kernel copies through a pointer a program gave it. The
-   checks below can be out of date by the time of the access (another thread may
-   unmap the range), so a fault in here that cannot be serviced comes out as a
-   failed copy: usercopy_fixup() sends it to usercopy_raw_fault. */
 int usercopy_raw(void *dst, const void *src, uint64_t bytes);
 extern const char usercopy_raw_start[], usercopy_raw_fault[];
 
@@ -37,7 +33,6 @@ __asm__(
     ".type usercopy_raw, %function\n"
     "usercopy_raw:\n"
     "usercopy_raw_start:\n"
-    /* Wide accesses only when both sides are aligned: Device memory. */
     "    orr x3, x0, x1\n"
     "    tst x3, #7\n"
     "    b.ne 3f\n"
@@ -103,8 +98,6 @@ uint64_t copy_to_user(void *user_dst, const void *kernel_src, uint64_t bytes)
     return 0;
 }
 
-/* For callers that have checked the range already. It is checked again: a
-   caller that forgot would hand programs a write to any kernel address. */
 uint64_t copy_from_user_trusted(void *kernel_dst, const void *user_src, uint64_t bytes)
 {
     return copy_from_user(kernel_dst, user_src, bytes);

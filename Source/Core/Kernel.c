@@ -361,7 +361,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     if (display_ready) {
         (void)bgrt_logo_draw();
     }
-    /* The logo's bitmap was the last thing in there. */
     physical_memory_reclaim_boot((const void *)boot_info->MemoryMap,
                                  boot_info->MemoryMapSize,
                                  boot_info->MemoryMapDescriptorSize);

@@ -66,8 +66,6 @@ typedef struct {
 
 static const vfs_driver_t g_tmpfs_vfs_driver;
 
-/* The table grows by chunks, which stay where they are: a slot's address and
-   index are good for as long as the kernel runs. */
 #define TMPFS_CHUNK_SLOTS 128u
 static tmpfs_slot_t *g_tmpfs_chunks[TMPFS_MAX_FILES / TMPFS_CHUNK_SLOTS];
 static uint32_t g_tmpfs_slot_count;

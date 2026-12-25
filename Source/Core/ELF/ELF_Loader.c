@@ -1800,9 +1800,6 @@ bool elf_loader_load_module_from_memory(const void *file_data,
     return true;
 }
 
-/* The image was written through the read+write, no-execute identity map. Give
-   each segment its own rights. A segment asking for both write and execute is
-   refused, and so are two segments that would share a page. */
 static bool elf_module_seal(const Elf64_Phdr *phdrs, uint16_t phnum,
                             uint64_t load_bias)
 {
@@ -1838,7 +1835,6 @@ void elf_loader_free_module_image(void *load_base, uint32_t page_count)
     if (paging_map_kernel_range((uint64_t)(uintptr_t)load_base,
                                 (uint64_t)page_count * ELF_PAGE_SIZE,
                                 PAGE_RW | PAGE_NX) < 0) {
-        /* Never hand read-only or executable pages back to the allocator. */
         return;
     }
     free_contiguous_pages(load_base, page_count);

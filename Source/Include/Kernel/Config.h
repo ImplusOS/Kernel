@@ -23,14 +23,10 @@
 #define KERNEL_COW_FORK 1
 #endif
 
-/* Kernel page-table isolation (Meltdown): 0 never, 1 only on CPUs that need it,
-   2 always. */
 #ifndef OS_CONFIG_KPTI
 #define OS_CONFIG_KPTI 1
 #endif
 
-/* x86_64: keep both halves of an isolated address space in the TLB across
-   kernel entries. Off until it has run on a CPU with PCID; QEMU's TCG has none. */
 #ifndef OS_CONFIG_KPTI_PCID
 #define OS_CONFIG_KPTI_PCID 0
 #endif

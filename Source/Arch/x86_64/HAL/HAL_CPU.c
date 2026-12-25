@@ -5,9 +5,6 @@
 #define HAL_STR2(x) #x
 #define HAL_STR(x)  HAL_STR2(x)
 
-/* With PCIDs, invlpg and CR3 loads in the kernel leave the translations of the
-   user half alone. Mark them so the next return to user mode drops them. GS has
-   to point at the per-CPU state first. */
 static uint8_t g_user_tlb_tracked;
 
 void hal_cpu_user_tlb_tracking_start(void)

@@ -126,8 +126,6 @@ syscall_exit_common:
     cmp qword [gs:PERCPU_USER_CS], USER_CS64
     jne .full_restore
 
-    ; sysret to a non-canonical rcx faults in ring 0 on the user's stack.
-    ; Leave through iretq, which checks rip.
     mov rcx, [rsp + 13 * 8]
     mov r11, [rsp + 14 * 8]
     mov rax, rcx

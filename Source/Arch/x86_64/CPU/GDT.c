@@ -27,9 +27,6 @@ static ENTRY_DATA GDT_Table g_gdt[GDT_MAX_CPUS];
 static struct GDTR g_gdtr[GDT_MAX_CPUS];
 static ENTRY_DATA struct TSS g_tss[GDT_MAX_CPUS];
 
-/* One page per CPU, split into the double-fault, NMI/#MC and user-entry
-   stacks. They only ever hold one exception frame: the stubs move on to the
-   thread's kernel stack or to the fatal stack. */
 static ENTRY_PAGE_DATA uint8_t g_entry_stacks[GDT_MAX_CPUS][ENTRY_STACK_PAGE];
 
 uint64_t gdt_entry_stack_top(uint32_t cpu_id)

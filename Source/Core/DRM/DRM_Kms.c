@@ -660,7 +660,7 @@ typedef struct {
         uint32_t w, h, pitch;
     } rb_cur, rb_next;
 
-    uint64_t *mirror_pages;   /* frames, each with a reference */
+    uint64_t *mirror_pages;
     uint32_t mirror_page_count;
     uint32_t mirror_w, mirror_h;
     volatile uint32_t mirror_dirty;
@@ -1779,8 +1779,6 @@ int drm_kms_set_mirror(uint64_t pixels, uint32_t width, uint32_t height)
     uint64_t *frames = (uint64_t *)malloc(pages * sizeof(*frames));
     if (frames == NULL) return E_NOMEM;
 
-    /* The kernel writes to these frames later, whatever the owner does with its
-       mapping: they must be the owner's to write, and stay allocated. */
     uint64_t got = 0;
     for (; got < pages; ++got) {
         const uint64_t va = pixels + got * PAGE_SIZE;
@@ -1819,7 +1817,6 @@ void drm_kms_notify_process_exit(int32_t pid)
         if (!s->used) continue;
 
         if (s->owner_pid == pid) {
-            /* Its buffers may be shared with sessions other CPUs are using. */
             spinlock_lock(&g_lock);
             session_free(s);
             spinlock_unlock(&g_lock);

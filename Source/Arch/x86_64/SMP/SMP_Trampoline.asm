@@ -1,4 +1,3 @@
-; Copied to AP_BASE and run there, so the original is plain read-only data.
 section .smp_trampoline progbits alloc noexec nowrite
 
 BITS 16
@@ -107,7 +106,6 @@ entry64_kgdt:
     jmp .halt
 
 align 8
-; Accessed bits are preset: the page is read-only, the CPU could not set them.
 gdt16_table:
     dq 0x0000000000000000
     dq 0x00CF9B000000FFFF

@@ -97,8 +97,6 @@ _Static_assert(__builtin_offsetof(syscall_cpu_state_t, scratch) == 88,
                "Entry.inc PERCPU_SCRATCH");
 #endif
 
-/* kernel_rsp stays 0 until activate_process_context() names a thread's stack;
-   no CPU enters user mode before that. */
 static ENTRY_DATA syscall_cpu_state_t g_syscall_cpu_state[SYSCALL_MAX_CPUS];
 
 #if defined(__aarch64__)

@@ -15,19 +15,13 @@ void memory_init(void);
 void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size, uint64_t detected_pages);
 void physical_memory_reserve_region(uint64_t base, uint64_t size);
 
-/* Set RAM aside for user pages only: alloc_user_page() hands it out. */
 void physical_memory_add_user_pool(uint64_t base, uint64_t size);
 
-/* The firmware's boot services are gone, and once init_paging() has run nothing
-   uses their memory any more. */
 void physical_memory_reclaim_boot(const void *memory_map, size_t map_size, size_t desc_size);
 
 int  physical_memory_region_is_free(uint64_t base, uint64_t size);
 
 void* alloc_page(void);
-/* The physical address of a page meant for user mode. The kernel must not use it
-   as a pointer: a process may have its own mapping there. user_page_ptr() of the
-   architecture's paging code gives the address to use. Freed by free_page(). */
 void* alloc_user_page(void);
 void  free_page(void* addr);
 void* alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages);

@@ -5,9 +5,6 @@
 #include "Debug/Serial/Serial.h"
 #include "Kernel/Config.h"
 
-/* Low fixed addresses that programs may map: executables linked there, i386
-   programs, and data at agreed places just below 2 GiB. The RAM with the same
-   physical addresses becomes the pool for user pages. */
 void x86_64_reserve_user_windows(void)
 {
     physical_memory_add_user_pool(PAGING_LEGACY_ET_EXEC_BASE,

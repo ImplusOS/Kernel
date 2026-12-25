@@ -260,7 +260,6 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     int serviced = 0;
     if (pid >= 0 && !reentrant && !align && from_user && g_kpti_on != 0u &&
         paging_addr_is_user(far)) {
-        /* Mapped, but the user half of the tables had not heard of it. */
         serviced = paging_fault_sync(process_get_current_cr3(), far) > 0;
     }
     if (!serviced && pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {

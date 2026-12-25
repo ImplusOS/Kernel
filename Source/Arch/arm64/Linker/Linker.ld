@@ -2,12 +2,6 @@ ENTRY(arm64_kernel_entry)
 
 SECTIONS
 {
-    /* KERNEL_IMAGE_LINK_BASE. The boot manager relocates the image to a random
-       address and enters arm64_kernel_entry at its physical address.
-
-       KernelEntry.S maps three page-aligned parts with their own rights:
-       [_kernel_start, _text_end) read+execute, [_text_end, _data_start)
-       read-only, [_data_start, _kernel_end) read+write. */
     . = 0xFFFFFFFF80000000;
 
     _kernel_start = .;
@@ -41,7 +35,6 @@ SECTIONS
         *(.rela.dyn)
     }
 
-    /* Written only by the boot manager's relocation pass. */
     .data.rel.ro ALIGN(4K) : {
         *(.data.rel.ro .data.rel.ro.*)
     }

@@ -20,13 +20,6 @@ static uint8_t  *g_page_refcount   = NULL;
 static uint64_t  g_page_refcount_pages = 0;
 static spinlock_t g_page_refcount_lock;
 
-
-/* RAM behind the fixed low addresses some programs need (see UserWindows.c). A
-   process may map its own pages over those addresses, which hides the identity
-   map there, so the kernel cannot use this RAM for itself. User pages can live
-   in it: the kernel reaches those through user_page_ptr(). A set bit in
-   g_user_pool_bitmap means "not available"; g_page_bitmap has these pages as
-   used at all times. */
 #define USER_POOL_MAX_REGIONS 8U
 typedef struct {
     uint64_t first;
@@ -73,8 +66,6 @@ static uint64_t        used_memory      = 0;
 #define HEAP_INITIAL_PAGES    4096U
 #define HEAP_GROW_PAGES       2048U
 #define HEAP_MAX_REGIONS      64U
-/* Grow ahead of demand while less than this is free, and hand a region back only
-   if twice as much stays free. */
 #define HEAP_HEADROOM_BYTES   (4ULL * 1024ULL * 1024ULL)
 
 typedef struct {
@@ -339,8 +330,6 @@ typedef struct {
 #define EFI_MEMORY_RUNTIME_ATTR (1ULL << 63)
 #define LOW_MEMORY_PAGES        256ULL
 
-/* A home for the allocator's own bitmaps: free RAM above 1 MiB, clear of the
-   kernel image. */
 static uint64_t find_bitmap_pages(const uint8_t *map, size_t map_size,
                                   size_t desc_size, uint64_t pages)
 {
@@ -356,13 +345,11 @@ static uint64_t find_bitmap_pages(const uint8_t *map, size_t map_size,
         if (first < LOW_MEMORY_PAGES) first = LOW_MEMORY_PAGES;
         if (first < image_end && end > image_first) {
             if (first < image_first && image_first - first >= pages) {
-                /* fits below the image: take the top of that part */
                 if (image_first - pages > best) best = image_first - pages;
                 continue;
             }
             first = image_end;
         }
-        /* From the top of the highest range, away from the low windows. */
         if (end > first && end - first >= pages && end - pages > best &&
             end <= g_max_pages) {
             best = end - pages;
@@ -391,7 +378,6 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
 
     g_max_pages = max_pages;
 
-    /* Whole 64-bit words: the scans read the bitmaps that way. */
     const uint64_t bitmap_bytes = ((max_pages + 63ULL) >> 6) * 8ULL;
     const uint64_t bitmap_pages = (2ULL * bitmap_bytes + PAGE_SIZE - 1ULL) / PAGE_SIZE;
     const uint64_t bitmap_first = memory_map != NULL && desc_size != 0
@@ -507,8 +493,6 @@ void physical_memory_add_user_pool(uint64_t base, uint64_t size)
     irq_restore(irq_flags);
 }
 
-/* page_lock held. A page that is not allocated is left alone: handing it out
-   twice would give two owners the same memory. */
 static void release_page_locked(uint64_t page)
 {
     uint8_t *bitmap = g_page_bitmap;
@@ -616,8 +600,6 @@ static int heap_has_region_slot(void)
     return 0;
 }
 
-/* block is free. If it is a whole region that can be spared, take it out of the
-   heap; the caller frees the pages. heap_lock held. */
 static void *heap_detach_region(memory_block_t *block, uint32_t *pages_out)
 {
     memory_block_t *fence = block->prev;
@@ -652,7 +634,6 @@ static int heap_grow(uint64_t size, int must)
     if (!must && __atomic_load_n(&heap_growing, __ATOMIC_ACQUIRE) != 0u) {
         return 0;
     }
-    /* An eighth of what there is, so that the regions reach the limit. */
     uint64_t pages = have / 8u > HEAP_GROW_PAGES ? have / 8u : HEAP_GROW_PAGES;
     if (need > pages) pages = need;
     if (have + pages > heap_page_limit) {
@@ -714,7 +695,6 @@ void *malloc(uint64_t size)
 {
     if (!heap_initialized) return NULL;
     if (size == 0) return NULL;
-    /* Before rounding up, which would wrap a huge size to a small one. */
     if (size > (uint64_t)heap_page_limit * PAGE_SIZE) {
         ++g_oom_malloc;
         return NULL;
@@ -1065,7 +1045,6 @@ uint32_t pmm_page_ref_get(uint64_t phys_addr)
     return g_page_refcount[idx];
 }
 
-/* Drop one reference. Returns 1 if others remain and the page stays. */
 static int page_ref_still_held(uint64_t page_num)
 {
     if (g_page_refcount == NULL || page_num >= g_page_refcount_pages) {

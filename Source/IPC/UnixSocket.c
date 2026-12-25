@@ -93,8 +93,6 @@ typedef struct {
     spinlock_t lock;
 } unix_sock_t;
 
-/* Endpoints come in chunks, allocated when first needed and kept. A slot in a
-   chunk that is not there yet reads as unused. */
 #define USOCK_CHUNK 16
 static unix_sock_t *g_usock_chunks[UNIX_SOCK_MAX / USOCK_CHUNK];
 static unix_sock_t g_usock_absent;
@@ -940,8 +938,6 @@ static int usock_capture(int32_t global, unix_sock_t *peer,
 
 typedef struct { uint64_t base; uint64_t len; } usock_iov_t;
 
-/* The caller's message header and vectors, copied in once: everything after
-   this works on the copies, so they cannot change under the checks. */
 static int usock_msg_load(uint64_t msg_ptr, struct _kernel_msghdr *msg,
                           usock_iov_t iov[UNIX_IOV_MAX], uint32_t *iovn,
                           uint64_t *total) {
@@ -1040,7 +1036,6 @@ int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr) {
     } else if (total == 0u && nobjs == 0u) {
         return 0;
     } else if (total > UNIX_SOCK_BUF_SIZE) {
-        /* No more than this fits: a stream takes a part and says how much. */
         total = UNIX_SOCK_BUF_SIZE;
     }
     return usock_send_gathered(s, iov, iovn, total, objs, nobjs);
@@ -1101,7 +1096,6 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr) {
     unix_sock_t *s = usock_get(fd);
     if (!s) return -9;
 
-    /* Found out now, not once the message has left the queue. */
     const uint32_t recv_ctl = usock_control_len(&msg);
     uint64_t checked = 0;
     int writable =

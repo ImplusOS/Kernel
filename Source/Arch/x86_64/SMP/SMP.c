@@ -262,8 +262,6 @@ void smp_init(void)
 
     uint32_t trampoline_size = (uint32_t)(smp_trampoline_end - smp_trampoline_start);
     memcpy((void *)(uintptr_t)SMP_TRAMPOLINE_PHYS, smp_trampoline_start, trampoline_size);
-    /* The APs switch paging on while running this page at its physical address.
-       It is executable (and not writable) only until they are up. */
     if (paging_map_kernel_range(SMP_TRAMPOLINE_PHYS, PAGE_SIZE, 0u) < 0) {
         syscall_percpu_bind(0u);
         g_cpu_id_gs = true;

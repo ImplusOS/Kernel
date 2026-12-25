@@ -92,7 +92,6 @@ __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot)
     (void)boot;
 
     arm64_cpu_early_init();
-    /* Off the boot identity map, which is writable and executable. */
     paging_switch_cr3(paging_get_kernel_cr3());
     syscall_init_per_cpu();
     (void)arm64_gic_init_secondary();
@@ -112,7 +111,6 @@ __attribute__((noreturn)) void arm64_ap_entry_c(arm64_ap_boot_t *boot)
     }
 }
 
-/* The map the CPUs start on is writable and executable. */
 static void drop_boot_identity_map(void)
 {
     arm64_boot_identity_l0[0] = 0;
@@ -223,7 +221,6 @@ void smp_init(void)
     serial_write_uint32(possible);
     serial_write_string("\n");
     if (started + refused + 1u == possible) {
-        /* A CPU that is merely late would still need it. */
         drop_boot_identity_map();
     }
 }

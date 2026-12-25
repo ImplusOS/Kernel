@@ -19,7 +19,6 @@
 #define ARM64_DESC_VALID            (1ULL << 0)
 #define ARM64_DESC_TABLE_OR_PAGE    (1ULL << 1)
 #define ARM64_DESC_AF               (1ULL << 10)
-/* Everywhere: with page-table isolation user mode has an ASID of its own. */
 #define ARM64_DESC_NG               (1ULL << 11)
 #define ARM64_DESC_SH_INNER         (3ULL << 8)
 #define ARM64_DESC_AP_EL1_RW        (0ULL << 6)
@@ -36,8 +35,6 @@
 #define ARM64_DESC_COW              (1ULL << 56)
 #define ARM64_DESC_ADDR_MASK        0x0000FFFFFFFFF000ULL
 
-/* A page some process mapped, whatever its rights: PROT_NONE leaves it without
-   EL0 access, and its frame may be the one that belongs there by identity. */
 #define ARM64_DESC_OWNED            (1ULL << 57)
 
 #define ARM64_PTE_SHADOW_RESERVED   (1ULL << 58)
@@ -77,7 +74,6 @@ static uint64_t g_kernel_l1[ARM64_TABLE_ENTRIES] __attribute__((aligned(4096)));
 static uint64_t g_kernel_ttbr = 0;
 static uint64_t g_kernel_ttbr1 = 0;
 
-/* Three tables in a row: kernel, user half, empty. See KernelEntry.S. */
 extern uint64_t arm64_boot_high_l0[3u * ARM64_TABLE_ENTRIES];
 extern uint64_t arm64_boot_identity_l0[ARM64_TABLE_ENTRIES];
 extern char _data_start[];
@@ -493,13 +489,6 @@ static void free_l1_subtree(uint64_t *l1, uint32_t first, uint32_t limit)
     }
 }
 
-/* ---- page-table isolation ----
-
-   A process has two L0 tables in a row. The first maps user pages and the
-   kernel's identity map; the second, used while user mode runs, only the user
-   pages. Tables that hold nothing but user pages are shared by both, so there
-   just the entry leading to them is copied. In the first 256 GiB user pages sit
-   among the identity map; the user half has its own tables for that part. */
 static int kpti_sync_page(uint64_t address_space, uint64_t virt_addr)
 {
     if (g_kpti_on == 0u || address_space == 0u || address_space == g_kernel_ttbr) {
@@ -563,9 +552,6 @@ int paging_fault_sync(uint64_t address_space, uint64_t virt_addr)
     return kpti_sync_page(address_space, virt_addr);
 }
 
-/* Which cores leak kernel memory through a faulting user load (Meltdown). The
-   CSV3 field says a core does not; the listed ones predate it and are known to
-   be safe. */
 static int cpu_needs_kpti(void)
 {
 #if OS_CONFIG_KPTI == 0
@@ -581,12 +567,12 @@ static int cpu_needs_kpti(void)
     }
     if (((midr >> 24) & 0xFFu) == 0x41u) {
         switch ((midr >> 4) & 0xFFFu) {
-        case 0xD03: /* Cortex-A53 */
-        case 0xD04: /* Cortex-A35 */
-        case 0xD05: /* Cortex-A55 */
-        case 0xD07: /* Cortex-A57 */
-        case 0xD08: /* Cortex-A72 */
-        case 0xD09: /* Cortex-A73 */
+        case 0xD03:
+        case 0xD04:
+        case 0xD05:
+        case 0xD07:
+        case 0xD08:
+        case 0xD09:
             return 0;
         default:
             break;
@@ -596,7 +582,6 @@ static int cpu_needs_kpti(void)
 #endif
 }
 
-/* Map one page of the image in the TTBR1 table of user mode. */
 static int kpti_expose_image_page(uint64_t va)
 {
     uint64_t *table = arm64_boot_high_l0 + ARM64_TABLE_ENTRIES;
@@ -675,7 +660,6 @@ void init_paging(void)
     kpti_init();
     arm64_exception_init();
 
-    /* The same frames are also reachable through the identity map. */
     if (paging_map_kernel_range(kernel_image_phys_base(),
                                 (uint64_t)(_data_start - _kernel_start),
                                 PAGE_NX) < 0) {
@@ -695,9 +679,6 @@ static void *map_mmio_with_flags(uint64_t phys_addr, uint64_t flags)
     if (phys_addr >= ARM64_HIGH_MMIO_BASE) {
         flags |= PAGE_PCD;
     } else if (phys_addr >= ARM64_L1_BLOCK_SIZE && (flags & (PAGE_PCD | PAGE_PWT)) == 0u) {
-        /* The identity map has it with these rights already. Mapping it again
-           would undo what the pages around it have been given since: read-only
-           kernel text, executable modules. */
         return (void *)(uintptr_t)phys_addr;
     }
     if (paging_map_kernel_range(base, mmio_window_size, flags) < 0) {
@@ -837,7 +818,6 @@ static void free_l0(uint64_t *l0)
 
 uint64_t paging_create_process_space(void)
 {
-    /* Build the tables first: the slot becomes visible complete. */
     const int isolated = g_kpti_on != 0u;
     uint64_t *l0 = isolated ? (uint64_t *)alloc_contiguous_pages(2u, 1u)
                             : (uint64_t *)alloc_page();
@@ -855,7 +835,6 @@ uint64_t paging_create_process_space(void)
         spinlock_lock(&g_space_lock);
         space = find_free_space();
         if (space != NULL) {
-            /* Under the lock: paging_map_kernel_range() updates every space. */
             memcpy(l0, g_kernel_l0, sizeof(g_kernel_l0));
             memcpy(l1, g_kernel_l1, sizeof(g_kernel_l1));
             for (uint64_t i = ARM64_USER_L1_FIRST; i < ARM64_USER_L1_LIMIT; ++i) {
@@ -1409,9 +1388,6 @@ int paging_copy_present_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
     return 0;
 }
 
-/* Bring the identity map of one process up to date for the 2 MiB around va. Its
-   L1 table is a copy, and below it are tables of its own where user pages took
-   the place of identity entries; those stay as they are. */
 static void refresh_identity(uint64_t *l1, uint64_t va)
 {
     const uint64_t i1 = level_index(va, ARM64_L1_SHIFT);
@@ -1681,8 +1657,6 @@ static int cow_share_one_page(uint64_t child_ttbr0, uint64_t parent_ttbr0,
     const uint64_t phys = desc & ARM64_DESC_ADDR_MASK;
     const uint64_t rights = desc & (3ULL << 6);
     if (rights == ARM64_DESC_AP_EL1_RW || rights == ARM64_DESC_AP_EL1_RO) {
-        /* PROT_NONE keeps its contents for a later mprotect(), which sees the
-           shared frame and makes the page copy-on-write. */
         if ((desc & ARM64_DESC_EXTERNAL) != 0u) {
             return 0;
         }

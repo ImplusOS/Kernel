@@ -27,7 +27,6 @@
 #define PAGE_SIZE_BYTES 4096ULL
 #define IA32_PAT_MSR 0x277u
 
-/* User addresses below this share PML4[0] with the identity map. */
 #define USER_LOW_LIMIT 0x4000000000ULL
 #define USER_LOW_PDPT_ENTRIES (USER_LOW_LIMIT / GB)
 
@@ -36,8 +35,6 @@ typedef struct {
     uint64_t cr3;
 } paging_space_t;
 
-/* The kernel PML4 is the even page of a pair. With page-table isolation the odd
-   page is what user mode runs on; see kpti_sync_page(). */
 static uint64_t g_kernel_pml4[2 * 512] __attribute__((aligned(8192)));
 static uint64_t g_kernel_pdpt[512] __attribute__((aligned(4096)));
 static uint64_t g_mmio_pdpt[512] __attribute__((aligned(4096)));
@@ -57,8 +54,6 @@ static spinlock_t g_kpti_lock;
 ENTRY_DATA uint64_t g_kpti_user_bits;
 ENTRY_DATA uint64_t g_kpti_noflush;
 
-/* Upper levels of the kernel part of every user half: .entry.text and
-   .entry.data only, at their normal image addresses. */
 static uint64_t *g_user_image_pdpt;
 
 #include "Interfaces/HAL_CPU.h"
@@ -171,8 +166,6 @@ static int pd_is_kernel(uint64_t virt_addr, const uint64_t *pd)
     return virt_addr < USER_LOW_LIMIT && pd == kernel_pd(PDPT_INDEX(virt_addr));
 }
 
-/* A page table the identity map owns: a process PD starts as a copy of the
-   kernel's, so its entries may name tables that all spaces share. */
 static int pt_is_kernel(uint64_t virt_addr, uint64_t pde)
 {
     if (virt_addr >= USER_LOW_LIMIT) {
@@ -281,13 +274,6 @@ static uint64_t *leaf_pte(uint64_t cr3, uint64_t virt_addr)
     return &((uint64_t *)(uintptr_t)(pde & PAGE_FRAME_MASK))[PT_INDEX(virt_addr)];
 }
 
-/* Mirror what cr3 maps at virt_addr into its user half. Call after every change
-   of a user mapping and before the matching TLB invalidation.
-
-   Tables above USER_LOW_LIMIT hold user pages only, so both halves share them
-   and just the entry that leads there is copied. Below it user pages sit among
-   the identity map; the user half has its own tables there, which hold the user
-   pages and nothing else. */
 static int kpti_sync_page(uint64_t cr3, uint64_t virt_addr)
 {
     if (g_kpti_user_bits == 0 || cr3 == 0) {
@@ -586,9 +572,6 @@ uint64_t paging_debug_cow_copies(void)
     return __atomic_load_n(&g_cow_copies, __ATOMIC_RELAXED);
 }
 
-/* Calls visit(ctx, pte) for every page-table entry the space owns and returns
-   the number of tables below its PML4. With free_tables set the tables go back
-   to the page allocator on the way out. */
 static uint64_t space_walk(uint64_t cr3, void (*visit)(void *ctx, uint64_t pte),
                            void *ctx, int free_tables)
 {
@@ -909,7 +892,6 @@ static void map_kernel_image(void)
     const uint64_t virt = kernel_image_virt_base();
     const uint64_t phys = kernel_image_phys_base();
 
-    /* Linker.ld keeps everything that is not plain data in the first 2 MiB. */
     for (uint64_t i = 0; i < 512; ++i) {
         const uint64_t off = i * PAGE_SIZE_BYTES;
         g_image_pt[i] = (phys + off) | image_page_rights(virt + off);
@@ -966,8 +948,6 @@ static uint32_t cpuid7(uint32_t *edx_out)
     return ebx;
 }
 
-/* Only Intel parts read kernel memory through a user-mode fault (Meltdown), and
-   newer ones report that they no longer do. */
 static int cpu_needs_kpti(void)
 {
 #if OS_CONFIG_KPTI == 0
@@ -1077,7 +1057,6 @@ void init_paging(void)
     write_cr3(kernel_image_to_phys(g_kernel_pml4));
     paging_cpu_init();
 
-    /* The same frames are also reachable through the identity map. */
     if (paging_map_kernel_range(kernel_image_phys_base(),
                                 (uint64_t)(_data_start - _kernel_start),
                                 PAGE_NX) < 0) {
@@ -1091,9 +1070,6 @@ void init_paging(void)
                              : "[OS] [KPTI] on, without PCID\n");
 }
 
-/* Set the rights of identity-mapped kernel memory: flags is PAGE_RW and/or
-   PAGE_NX. Process spaces hold copies of identity entries for the regions where
-   they have pages of their own, so those are updated too. */
 int paging_map_kernel_range(uint64_t start, uint64_t size, uint64_t flags)
 {
     const uint64_t end = (start + size + PAGE_SIZE_BYTES - 1ULL) & PAGE_MASK;
@@ -1332,7 +1308,6 @@ void paging_switch_cr3(uint64_t cr3)
 
 uint64_t paging_create_process_space(void)
 {
-    /* Build the tables first: the slot becomes visible complete. */
     const int isolated = g_kpti_user_bits != 0u;
     const uint32_t pml4_pages = isolated ? 2u : 1u;
     uint64_t *pml4 = (uint64_t *)alloc_contiguous_pages(pml4_pages, pml4_pages);
@@ -1473,7 +1448,6 @@ static int paging_protect_user_range_locked(uint64_t cr3, uint64_t start,
             continue;
         }
         if ((pd[i2] & PAGE_PS) != 0) {
-            /* Identity map: nothing here belongs to the process. */
             address = ((address >> 21) << 21) + 0x200000ULL - PAGE_SIZE_BYTES;
             continue;
         }
@@ -1592,7 +1566,6 @@ static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size
             if ((old_pte & PAGE_EXTERNAL) == 0) {
                 deferred->frames[deferred->count++] = (void *)(uintptr_t)old_phys;
             }
-            /* A page mapped over its own identity address gives it back. */
             pt[PT_INDEX(addr)] = (addr < USER_LOW_LIMIT && old_phys == addr) ?
                 addr | PAGE_PRESENT | PAGE_RW | PAGE_NX : 0u;
             if (addr < USER_LOW_LIMIT) {
@@ -1836,7 +1809,6 @@ static int paging_map_user_page_locked(uint64_t cr3,
             old_phys == (virt_addr & PAGE_MASK) &&
             (phys_addr & PAGE_FRAME_MASK) == old_phys &&
             pmm_page_is_allocated(old_phys) == 1;
-        /* The kernel keeps nothing of its own behind the windows. */
         int can_shadow_window =
             paging_is_user_shadow_window(virt_addr) &&
             old_phys == (virt_addr & PAGE_MASK);
@@ -2051,8 +2023,6 @@ static int compat32_window_contains(uint64_t va)
            va >= USER32_WINDOW_BASE && va < USER32_WINDOW_LIMIT;
 }
 
-/* Drop the identity entries of the window from this space, so that addresses in
-   it fault until the program maps them. */
 int paging_prepare_compat32_window(uint64_t cr3)
 {
     if (!g_paging_compat32_window_ready || cr3 == 0 ||
@@ -2160,9 +2130,6 @@ int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr)
 
     const uint64_t *pte = leaf_pte(cr3, virt_addr);
     if (pte != NULL && (*pte & PAGE_PRESENT) != 0) {
-        /* Not a missing page. If another thread just mapped it, the caller's
-           check of the current rights resumes the access; otherwise this is a
-           violation, PROT_NONE included. */
         spinlock_unlock(&g_demand_fault_lock);
         irq_restore(irq);
         return 0;

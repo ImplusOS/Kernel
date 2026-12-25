@@ -676,7 +676,6 @@ int32_t page_fault_handler(uint64_t error_code,
     int pf_serviced = 0;
     if (pid >= 0 && !pf_reentrant) {
         uint64_t cr3 = process_get_current_cr3();
-        /* The user half may lack a low page the kernel half already has. */
         (void)paging_fault_sync(cr3, cr2);
 #if KERNEL_COW_FORK
         if ((error_code & PF_WRITE) != 0) {

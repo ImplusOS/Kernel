@@ -259,7 +259,6 @@ int process_set_brk(uint64_t addr);
 int process_set_heap_cursor(uint64_t addr);
 void process_set_thread_user_rsp(int32_t tid, uint64_t user_rsp);
 int process_user_free(void *ptr);
-/* Loads the first user process on this CPU, as a context switch would. */
 void process_activate_boot_process(void);
 
 void *process_user_mmap(uint64_t length, uint64_t flags);

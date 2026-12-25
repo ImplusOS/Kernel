@@ -16,8 +16,6 @@
 #define PAGE_EXTERNAL (1ULL << 10)
 
 #define PAGE_COW     (1ULL << 11)
-/* Set on every page a process space maps for user mode, also while mprotect()
-   has taken PAGE_USER away. Present entries without it are identity map. */
 #define PAGE_OWNED   (1ULL << 52)
 #define PAGE_NX      (1ULL << 63)
 #define PAGE_SIZE 4096ULL
@@ -32,8 +30,6 @@
 #define PAGING_LOW_ET_EXEC_SIZE  0x00200000ULL
 #define PAGING_LOW_ET_EXEC_LIMIT (PAGING_LOW_ET_EXEC_BASE + PAGING_LOW_ET_EXEC_SIZE)
 extern volatile int g_paging_low_et_exec_ready;
-/* Kernel address of any page of RAM. Unlike the physical address itself it is
-   valid in every address space, whatever a process maps at low addresses. */
 #define PAGING_DIRECT_MAP_BASE 0xFFFF808000000000ULL
 static inline void *user_page_ptr(uint64_t phys)
 {

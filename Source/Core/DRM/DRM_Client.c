@@ -12,8 +12,6 @@
 
 #define DRM_MAX_SIDE 16384u
 
-/* buffer is an address in owner_pid's space, so only that process may use the
-   entry. */
 typedef struct {
     uint8_t used;
     int32_t owner_pid;
@@ -77,7 +75,6 @@ static int64_t drm_ioctl_create_dumb(uint64_t arg) {
         d.height > DRM_MAX_SIDE || d.bpp < 8u || d.bpp > 32u) return -22;
     d.pitch = d.width * (d.bpp / 8u);
     d.size = (uint64_t)d.pitch * d.height;
-    /* Fresh user memory reads as zero. */
     void *buffer = process_user_alloc(d.size);
     if (buffer == NULL) return -12;
 

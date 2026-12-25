@@ -73,12 +73,8 @@ void arm64_user_windows_after_pci(void)
     serial_write_string(line);
 }
 
-/* Fixed addresses below 4 GiB, and just above, that programs may map as they
-   could on a system whose kernel lives elsewhere. Where RAM has the same
-   physical addresses, it becomes the pool for user pages. */
 void arm64_reserve_user_windows(void)
 {
-    /* As much of the end of the low 2 GiB as is free. */
     const uint64_t step = 0x10000ULL;
     uint64_t low = PAGING_UWIN_LOW_LIMIT;
     while (low > PAGING_UWIN_LOW_BASE && physical_memory_region_is_free(low - step, step)) {

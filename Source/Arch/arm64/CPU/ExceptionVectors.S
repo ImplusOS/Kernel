@@ -1,7 +1,5 @@
 #include "Arch/arm64/CPU/EntryData.h"
 
-/* .entry.text is all of the kernel's code that user mode has mapped when
-   page-table isolation is on. */
 .section .entry.text, "ax"
 
 .macro vector_entry label
@@ -9,11 +7,6 @@
     b \label
 .endm
 
-/* From EL0 with the user tables loaded. TTBR1 goes back to the kernel table and
-   ASID 0, TTBR0 to the full tables of the running address space. In between
-   TTBR0 is the empty table: a walk cached for one half must never be found by
-   the other. x30 is parked in tpidrro_el0, which user mode otherwise reads 0
-   from. */
 .macro vector_entry_kpti label
     .align 7
     msr tpidrro_el0, x30
@@ -76,7 +69,6 @@ arm64_exception_vector_table_kpti:
     vector_entry_kpti arm64_handler_14
     vector_entry_kpti arm64_handler_15
 
-/* The way back: every register but x30 already holds the user's value. */
 .align 7
 .type arm64_kpti_exit, %function
 arm64_kpti_exit:
