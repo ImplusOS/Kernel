@@ -4088,7 +4088,8 @@ static int64_t linux_socket_recvfrom(uint64_t fd, uint64_t buf, uint64_t len,
     int64_t result = (int64_t)syscall_socket_recvfrom_flags(
         (int32_t)fd, (void *)(uintptr_t)buf, (uint16_t)len,
         need_addr ? &src_ip : NULL, need_addr ? &src_port : NULL,
-        (flags & LINUX_MSG_PEEK) != 0u ? SYSCALL_SOCKET_RECV_PEEK : 0u);
+        SYSCALL_SOCKET_RECV_CALLER_WAITS |
+        ((flags & LINUX_MSG_PEEK) != 0u ? SYSCALL_SOCKET_RECV_PEEK : 0u));
 
     if (result >= 0 && need_addr) {
         linux_sockaddr_in_t addr;
@@ -4152,7 +4153,8 @@ static int64_t linux_inet_recv_iov(uint64_t fd, uint64_t iov_ptr,
     uint8_t staging[LINUX_INET_MSG_STAGING];
     int64_t got = (int64_t)syscall_socket_recvfrom_flags(
         (int32_t)fd, staging, (uint16_t)want, src_ip, src_port,
-        (flags & LINUX_MSG_PEEK) != 0u ? SYSCALL_SOCKET_RECV_PEEK : 0u);
+        SYSCALL_SOCKET_RECV_CALLER_WAITS |
+        ((flags & LINUX_MSG_PEEK) != 0u ? SYSCALL_SOCKET_RECV_PEEK : 0u));
     if (got == 0 && want != 0u && (flags & 0x40u  ) != 0u &&
         syscall_socket_get_type((int32_t)fd) == (int32_t)LINUX_SOCK_DGRAM) {
         return LINUX_EAGAIN;
@@ -7796,6 +7798,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             int should_switch = 0;
             if (syscall_socket_fd_in_range((int32_t)arg1)) {
                 result = linux_inet_recvmsg(arg1, arg2, arg3);
+                if ((arg3 & LINUX_MSG_DONTWAIT) == 0u) {
+                    linux_unix_block_retry(lx_gen, (int32_t)arg1, &result,
+                                           &should_switch, &request_restart);
+                }
             } else if (!unix_socket_fd_in_range((int32_t)arg1)) {
                 result = LINUX_ENOTSUP;
             } else if (!process_user_buffer_is_valid(

@@ -7,10 +7,13 @@
 
 #define TCP_MAX_CONNECTIONS  1024u
 
-#define TCP_RECV_BUF_SIZE    65535u
+#define TCP_RECV_BUF_SIZE     65536u
+#define TCP_RECV_BUF_MAX      1048576u
+#define TCP_RECV_WND_SHIFT    5u
+#define TCP_OOO_RANGES        8u
 #define TCP_SEND_BUF_SIZE    16384u
 #define TCP_MAX_SEGMENT_DATA 1460u
-#define TCP_DEFAULT_WINDOW   TCP_RECV_BUF_SIZE
+#define TCP_DEFAULT_WINDOW   65535u
 #define TCP_RETRANSMIT_MS    1000u
 
 #define TCP_SYN_RETRIES      6u
@@ -59,9 +62,26 @@ typedef struct {
     uint32_t irs;
 
     uint8_t *recv_buf;
-    uint16_t recv_head;
-    uint16_t recv_tail;
-    uint16_t recv_count;
+    uint32_t recv_cap;
+    uint32_t recv_head;
+    uint32_t recv_tail;
+    uint32_t recv_count;
+    struct {
+        uint32_t start;
+        uint32_t end;
+    } ooo[TCP_OOO_RANGES];
+    uint8_t  ooo_count;
+    uint8_t  ooo_latest;
+
+    uint8_t  sack_ok;
+    uint8_t  snd_wnd_shift;
+    uint8_t  rcv_wnd_shift;
+    uint8_t  ack_owed;
+
+    uint32_t rcv_adv_edge;
+
+    uint64_t grow_start_ns;
+    uint32_t grow_bytes;
 
     uint8_t *send_buf;
     uint16_t send_head;
@@ -97,7 +117,7 @@ typedef struct {
     uint16_t local_port;
     uint16_t remote_port;
     tcp_state_t state;
-    uint16_t receive_available;
+    uint32_t receive_available;
 } tcp_connection_info_t;
 
 typedef void (*tcp_accept_callback_t)(int32_t conn_id);
@@ -119,6 +139,9 @@ int32_t tcp_send(int32_t conn_id, const void *data, uint16_t len);
 int32_t tcp_recv(int32_t conn_id, void *buf, uint16_t buf_len);
 
 int32_t tcp_peek(int32_t conn_id, void *buf, uint16_t buf_len);
+
+int32_t tcp_recv_status(int32_t conn_id, void *buf, uint16_t buf_len,
+                        int peek, int *eof_out);
 
 int32_t tcp_close(int32_t conn_id);
 

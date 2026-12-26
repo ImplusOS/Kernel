@@ -197,12 +197,15 @@ void process_scheduler_prepare_run(process_t *proc);
 
 void process_scheduler_tick_cpu(void);
 
+void process_scheduler_idle_enter(void);
 void process_scheduler_idle_wait(void);
 
 extern int32_t g_process_slot_limit;
 void process_scheduler_kick_idle_cpu(void);
+void process_scheduler_kick_for_task(int32_t pid);
 
-void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity);
+void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity,
+                                   int32_t pid);
 void process_scheduler_add_idle_ns(uint64_t ns);
 uint64_t process_scheduler_get_idle_ns(uint32_t cpu);
 uint32_t process_scheduler_max_cpus(void);

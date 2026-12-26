@@ -670,19 +670,17 @@ int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
             if (src_port_out != NULL) *src_port_out = info.remote_port;
         }
     }
-    int32_t result = peek ? tcp_peek(connection_id, data, length)
-                          : tcp_recv(connection_id, data, length);
+    int eof = 0;
+    int32_t result = tcp_recv_status(connection_id, data, length, peek, &eof);
     network_stack_deliver_loopback();
     if (result < 0) {
         int32_t failure = socket_tcp_failure(connection_id);
         return failure != 0 ? failure : (int32_t)OS_STATUS_IO_ERROR;
     }
-    if (result == 0 && length != 0u && syscall_socket_is_nonblocking(fd)) {
-
-        uint32_t pr = tcp_poll(connection_id, SOCKET_POLL_IN);
-        if ((pr & (SOCKET_POLL_IN | SOCKET_POLL_HUP | SOCKET_POLL_ERR)) == 0u) {
-            return (int32_t)OS_STATUS_WOULD_BLOCK;
-        }
+    if (result == 0 && length != 0u && !eof &&
+        ((flags & SYSCALL_SOCKET_RECV_CALLER_WAITS) != 0u ||
+         syscall_socket_is_nonblocking(fd))) {
+        return (int32_t)OS_STATUS_WOULD_BLOCK;
     }
     return result;
 }

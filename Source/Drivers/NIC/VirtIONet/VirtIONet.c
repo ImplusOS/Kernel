@@ -74,7 +74,7 @@ static inline bool dma_init(void) { return true; }
 
 #define VIRTQ_USED_F_NO_NOTIFY        1u
 
-#define VIRTIO_NET_POLL_BATCH         16u
+#define VIRTIO_NET_POLL_BATCH         64u
 
 #define VIRTIO_NET_RX_QUEUE_INDEX     0u
 #define VIRTIO_NET_TX_QUEUE_INDEX     1u

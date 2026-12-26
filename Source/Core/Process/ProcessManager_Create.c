@@ -573,6 +573,7 @@ static void process_wake_sleepers_locked(uint64_t now_ns)
         proc->state = PROCESS_STATE_READY;
         process_perf_mark_ready_locked(proc, now_ns);
         process_scheduler_request_reschedule();
+        process_scheduler_kick_for_task(i);
     }
 }
 
@@ -6906,6 +6907,7 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
     while (next_pid < 0) {
 
         process_detach_dead_current_locked();
+        process_scheduler_idle_enter();
         spinlock_unlock(&g_process_table_lock);
         uint64_t idle_start_ns = timer_monotonic_ns();
         process_scheduler_idle_wait();
@@ -7286,6 +7288,7 @@ void process_preempt_from_user_irq_arm64(arm64_exception_frame_t *frame)
 int process_run_next_on_current_cpu(void)
 {
     if (!process_table_ready()) {
+        process_scheduler_idle_enter();
         return 0;
     }
 
@@ -7302,6 +7305,7 @@ int process_run_next_on_current_cpu(void)
     if (next_pid < 0) {
 
         process_detach_dead_current_locked();
+        process_scheduler_idle_enter();
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
         return 0;
@@ -8661,9 +8665,9 @@ int process_wake_pid(int32_t pid)
     irq_restore(irq_flags);
 
     if (kick == 2) {
-        process_scheduler_kick_for_rt(g_processes, g_process_capacity);
+        process_scheduler_kick_for_rt(g_processes, g_process_capacity, pid);
     } else if (kick) {
-        process_scheduler_kick_idle_cpu();
+        process_scheduler_kick_for_task(pid);
     }
     return 0;
 }

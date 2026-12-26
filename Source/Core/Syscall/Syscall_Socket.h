@@ -37,6 +37,7 @@ int32_t syscall_socket_recvfrom(int32_t fd, void *data, uint16_t length,
                                 uint32_t *src_ip_out, uint16_t *src_port_out);
 
 #define SYSCALL_SOCKET_RECV_PEEK 0x1u
+#define SYSCALL_SOCKET_RECV_CALLER_WAITS 0x2u
 int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
                                       uint32_t *src_ip_out,
                                       uint16_t *src_port_out,

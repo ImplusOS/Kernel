@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "Core/Timer/Timer.h"
+#include "Network/Network.h"
 #include "SMP/SMP.h"
 
 static int32_t g_current_pid_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
@@ -11,7 +13,15 @@ static uint8_t g_resched_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 
 static uint32_t g_slice_left_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 
+#define CPU_BUSY    0u
+#define CPU_POLLING 1u
+#define CPU_HALTED  2u
 static volatile uint8_t g_cpu_idle[OS_CONFIG_SMP_MAX_CPUS];
+
+#define IDLE_POLL_MAX_NS 200000u
+static uint32_t g_idle_poll_ns[OS_CONFIG_SMP_MAX_CPUS];
+
+static const process_t *g_scheduler_processes;
 static uint32_t g_timeslice_ticks = 6;
 static uint64_t g_cpu_idle_ns[OS_CONFIG_SMP_MAX_CPUS];
 
@@ -102,7 +112,18 @@ void process_scheduler_set_leaving_pid(int32_t pid)
 void process_scheduler_clear_leaving_pid(void)
 {
     uint32_t cpu = scheduler_cpu_id();
-    g_leaving_pid_per_cpu[cpu] = -1;
+    int32_t pid = g_leaving_pid_per_cpu[cpu];
+    if (pid < 0) {
+        return;
+    }
+    __atomic_store_n(&g_leaving_pid_per_cpu[cpu], -1, __ATOMIC_SEQ_CST);
+
+    const process_t *processes = g_scheduler_processes;
+    if (processes != NULL &&
+        __atomic_load_n(&processes[pid].state, __ATOMIC_SEQ_CST) ==
+            PROCESS_STATE_READY) {
+        process_scheduler_kick_idle_cpu();
+    }
 }
 
 int process_scheduler_pid_in_use_on_any_cpu(int32_t pid)
@@ -158,6 +179,7 @@ int32_t process_scheduler_pick_next(process_t *processes,
     if (processes == 0 || capacity <= 0) {
         return -1;
     }
+    g_scheduler_processes = processes;
 
     int32_t scan = capacity;
     if (g_process_slot_limit >= 2 && g_process_slot_limit < scan) {
@@ -270,6 +292,7 @@ void process_scheduler_prepare_run(process_t *proc)
     if (proc == 0) {
         return;
     }
+    __atomic_store_n(&g_cpu_idle[scheduler_cpu_id()], CPU_BUSY, __ATOMIC_SEQ_CST);
     proc->state = PROCESS_STATE_RUNNING;
     proc->wake_boost = 0u;
     proc->timeslice = scheduler_timeslice_for_process(proc);
@@ -329,19 +352,89 @@ void process_scheduler_debug_dump_cpus(void)
 extern void smp_send_resched_ipi(uint32_t cpu);
 #endif
 
+void process_scheduler_idle_enter(void)
+{
+    __atomic_store_n(&g_cpu_idle[scheduler_cpu_id()], CPU_POLLING,
+                     __ATOMIC_SEQ_CST);
+}
+
+#if defined(__aarch64__)
+static int idle_irq_pending(void)
+{
+    uint64_t isr;
+    __asm__ volatile("mrs %0, isr_el1" : "=r"(isr));
+    return isr != 0u;
+}
+
+static int idle_poll(uint32_t cpu, uint32_t budget_ns)
+{
+    const uint64_t start = timer_monotonic_ns();
+    do {
+        for (uint32_t i = 0; i < 16u; ++i) {
+            if (__atomic_load_n(&g_cpu_idle[cpu], __ATOMIC_ACQUIRE) == CPU_BUSY ||
+                idle_irq_pending()) {
+                return 1;
+            }
+            __asm__ volatile("yield");
+        }
+    } while (timer_monotonic_ns() - start < budget_ns);
+    return 0;
+}
+#endif
+
 void process_scheduler_idle_wait(void)
 {
     uint32_t cpu = scheduler_cpu_id();
-    __atomic_store_n(&g_cpu_idle[cpu], 1u, __ATOMIC_SEQ_CST);
 
 #if defined(__x86_64__)
-    __asm__ volatile("sti; hlt" ::: "memory");
+    __asm__ volatile("cli" ::: "memory");
 #elif defined(__aarch64__)
-
-    __asm__ volatile("dsb sy; wfi; msr daifclr, #2" ::: "memory");
+    __asm__ volatile("msr daifset, #2" ::: "memory");
 #endif
-    __atomic_store_n(&g_cpu_idle[cpu], 0u, __ATOMIC_SEQ_CST);
+    if (network_stack_check_poll()) {
+        network_stack_poll();
+    }
+
+#if defined(__aarch64__)
+    const uint64_t start = timer_monotonic_ns();
+    const uint32_t budget = g_idle_poll_ns[cpu];
+    if (budget == 0u || !idle_poll(cpu, budget)) {
+        uint8_t polling = CPU_POLLING;
+        if (__atomic_compare_exchange_n(&g_cpu_idle[cpu], &polling, CPU_HALTED,
+                                        0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+            __asm__ volatile("dsb sy; wfi" ::: "memory");
+        }
+    }
+    g_idle_poll_ns[cpu] =
+        __atomic_load_n(&g_cpu_idle[cpu], __ATOMIC_SEQ_CST) == CPU_BUSY &&
+        timer_monotonic_ns() - start <= IDLE_POLL_MAX_NS ? IDLE_POLL_MAX_NS : 0u;
+    __asm__ volatile("msr daifclr, #2; isb" ::: "memory");
+#elif defined(__x86_64__)
+    uint8_t polling = CPU_POLLING;
+    if (__atomic_compare_exchange_n(&g_cpu_idle[cpu], &polling, CPU_HALTED,
+                                    0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        __asm__ volatile("sti; hlt" ::: "memory");
+    } else {
+        __asm__ volatile("sti" ::: "memory");
+    }
+#endif
+    __atomic_store_n(&g_cpu_idle[cpu], CPU_BUSY, __ATOMIC_SEQ_CST);
 }
+
+#if defined(__x86_64__) || defined(__aarch64__)
+static int scheduler_claim_idle_cpu(uint32_t c, int halted_too)
+{
+    uint8_t seen = __atomic_load_n(&g_cpu_idle[c], __ATOMIC_SEQ_CST);
+    if (seen == CPU_BUSY || (seen == CPU_HALTED && !halted_too)) {
+        return 0;
+    }
+    seen = __atomic_exchange_n(&g_cpu_idle[c], CPU_BUSY, __ATOMIC_SEQ_CST);
+    if (seen == CPU_HALTED && c != scheduler_cpu_id()) {
+        smp_send_resched_ipi(c);
+    }
+    return seen != CPU_BUSY;
+}
+#endif
 
 void process_scheduler_kick_idle_cpu(void)
 {
@@ -349,34 +442,60 @@ void process_scheduler_kick_idle_cpu(void)
     uint32_t me = scheduler_cpu_id();
     uint32_t n = smp_get_cpu_count();
     if (n > (uint32_t)OS_CONFIG_SMP_MAX_CPUS) n = (uint32_t)OS_CONFIG_SMP_MAX_CPUS;
-    for (uint32_t c = 0; c < n; ++c) {
-        if (c == me) continue;
-        if (__atomic_exchange_n(&g_cpu_idle[c], 0u, __ATOMIC_SEQ_CST) != 0u) {
-            smp_send_resched_ipi(c);
-            return;
+
+    if (me < n && scheduler_claim_idle_cpu(me, 1)) {
+        return;
+    }
+    for (int halted = 0; halted < 2; ++halted) {
+        for (uint32_t c = 0; c < n; ++c) {
+            if (c != me && scheduler_claim_idle_cpu(c, halted)) {
+                return;
+            }
         }
     }
 #endif
 }
 
-void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity)
+void process_scheduler_kick_for_task(int32_t pid)
+{
+#if defined(__x86_64__) || defined(__aarch64__)
+    uint32_t n = smp_get_cpu_count();
+    if (n > (uint32_t)OS_CONFIG_SMP_MAX_CPUS) n = (uint32_t)OS_CONFIG_SMP_MAX_CPUS;
+    for (uint32_t c = 0; c < n; ++c) {
+        if (g_current_pid_per_cpu[c] == pid) {
+            (void)scheduler_claim_idle_cpu(c, 1);
+            return;
+        }
+    }
+#endif
+    process_scheduler_kick_idle_cpu();
+}
+
+void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity,
+                                   int32_t pid)
 {
 #if defined(__x86_64__) || defined(__aarch64__)
     uint32_t me = scheduler_cpu_id();
     uint32_t n = smp_get_cpu_count();
     if (n > (uint32_t)OS_CONFIG_SMP_MAX_CPUS) n = (uint32_t)OS_CONFIG_SMP_MAX_CPUS;
     for (uint32_t c = 0; c < n; ++c) {
+        if (g_current_pid_per_cpu[c] == pid) {
+            (void)scheduler_claim_idle_cpu(c, 1);
+            return;
+        }
+    }
+    for (uint32_t c = 0; c < n; ++c) {
         if (c == me) continue;
-        if (__atomic_exchange_n(&g_cpu_idle[c], 0u, __ATOMIC_SEQ_CST) != 0u) {
-            smp_send_resched_ipi(c);
+        if (scheduler_claim_idle_cpu(c, 1)) {
             return;
         }
     }
 
     for (uint32_t c = 0; c < n; ++c) {
         if (c == me) continue;
-        int32_t pid = g_current_pid_per_cpu[c];
-        if (pid >= 0 && pid < capacity && processes[pid].rt_policy == 0u) {
+        int32_t running = g_current_pid_per_cpu[c];
+        if (running >= 0 && running < capacity &&
+            processes[running].rt_policy == 0u) {
             smp_send_resched_ipi(c);
             return;
         }
@@ -384,5 +503,6 @@ void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity)
 #else
     (void)processes;
     (void)capacity;
+    (void)pid;
 #endif
 }

@@ -417,8 +417,7 @@ void general_protection_fault_handler(const uint64_t *gpregs,
         }
 
         while (!process_run_next_on_current_cpu()) {
-            hal_cpu_enable_interrupts();
-            hal_cpu_halt();
+            process_scheduler_idle_wait();
         }
         return;
     }
@@ -519,8 +518,7 @@ void cpu_exception_handler(uint64_t *gpregs, uint64_t vector, uint64_t *frame)
     }
 
     while (!process_run_next_on_current_cpu()) {
-        hal_cpu_enable_interrupts();
-        hal_cpu_halt();
+        process_scheduler_idle_wait();
     }
 }
 
@@ -880,8 +878,7 @@ int32_t page_fault_handler(uint64_t error_code,
         serial_write_string("[OS] [PF] Idle-waiting for scheduler...\n");
 
         while (!process_run_next_on_current_cpu()) {
-            hal_cpu_enable_interrupts();
-            hal_cpu_halt();
+            process_scheduler_idle_wait();
         }
 
         return -1;
@@ -918,8 +915,7 @@ int32_t page_fault_handler(uint64_t error_code,
             extern void process_exit_current_signaled(int32_t signum);
             process_exit_current_signaled(11  );
             while (!process_run_next_on_current_cpu()) {
-                hal_cpu_enable_interrupts();
-                hal_cpu_halt();
+                process_scheduler_idle_wait();
             }
             return -1;
         }

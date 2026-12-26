@@ -6,6 +6,7 @@
 #include "Arch/arm64/MMU/Paging.h"
 #include "Core/Memory/FileMap.h"
 #include "Core/Process/ProcessManager.h"
+#include "Core/Process/ProcessScheduler.h"
 #include "Core/Syscall/Syscall.h"
 #include "Debug/Panic/Panic.h"
 #include "Core/Usercopy/Usercopy.h"
@@ -166,8 +167,7 @@ static void terminate_current_and_reschedule(int32_t signum)
         process_exit_current_signaled(signum);
     }
     while (!process_run_next_on_current_cpu()) {
-        hal_cpu_enable_interrupts();
-        hal_cpu_halt();
+        process_scheduler_idle_wait();
         hal_cpu_disable_interrupts();
     }
 }

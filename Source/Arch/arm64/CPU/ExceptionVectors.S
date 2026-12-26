@@ -152,22 +152,28 @@ arm64_kpti_exit:
 .type arm64_restore_exception_frame, %function
 arm64_restore_exception_frame:
     ldr x0, [sp, #(33 * 8)]
-    msr spsr_el1, x0
     tst x0, #0xf
-    b.ne 1f
+    b.ne 3f
+    bl process_scheduler_clear_leaving_pid
+    ldr x0, [sp, #(33 * 8)]
+    msr spsr_el1, x0
     adrp x1, g_kpti_on
     ldr w1, [x1, :lo12:g_kpti_on]
     cbnz w1, 2f
-1:
     restore_all
     eret
 2:
     restore_all
     b arm64_kpti_exit
+3:
+    msr spsr_el1, x0
+    restore_all
+    eret
 
 .global arm64_enter_user_from_frame
 .type arm64_enter_user_from_frame, %function
 arm64_enter_user_from_frame:
+    msr daifset, #2
     mov sp, x0
     b arm64_restore_exception_frame
 
