@@ -27,6 +27,8 @@ uint32_t syscall_poll_one_fd(int32_t fd, uint32_t events);
 
 int32_t syscall_eventfd(uint64_t initval, uint64_t flags);
 int  syscall_eventfd_is_valid(int32_t fd);
+int32_t syscall_eventfd_get_status_flags(int32_t fd);
+int32_t syscall_eventfd_set_status_flags(int32_t fd, uint32_t flags);
 int64_t syscall_eventfd_read(int32_t fd, uint8_t *buffer, uint64_t len);
 int64_t syscall_eventfd_write(int32_t fd, const uint8_t *buffer, uint64_t len);
 int32_t syscall_eventfd_close(int32_t fd);

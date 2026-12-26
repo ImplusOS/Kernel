@@ -6,7 +6,13 @@
 
 #define ALSA_WOULD_BLOCK (-512)
 
+#define ALSA_MASTER_MAX 100u
+
 int alsa_card_present(void);
+
+void alsa_master_set(uint32_t percent, int muted);
+void alsa_master_get(uint32_t *percent, int *muted);
+void alsa_master_apply(int16_t *samples, uint64_t count);
 
 int alsa_ctl_open(void);
 void alsa_ctl_close(void);

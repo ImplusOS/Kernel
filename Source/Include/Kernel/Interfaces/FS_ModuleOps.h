@@ -6,26 +6,45 @@
 
 #include "Kernel/Interfaces/VFS_Dirent.h"
 #include "Kernel/Interfaces/VFS_Times.h"
+#include "Kernel/VolumeInfo.h"
+
+typedef struct {
+    uint32_t    disk;
+    uint64_t    first_sector;
+    uint64_t    sector_count;
+    bool        writable;
+    const char *name;
+} fs_volume_source_t;
+
+typedef struct {
+    bool    (*probe)(const fs_volume_source_t *source,
+                     char type_out[VOLUME_TYPE_MAX], char label_out[VOLUME_LABEL_MAX]);
+    int32_t (*mount)(const fs_volume_source_t *source, bool *read_only_out);
+    int32_t (*unmount)(const char *name);
+    int32_t (*format)(const fs_volume_source_t *source, const char *fs_type,
+                      const char *label);
+} fs_volume_ops_t;
 
 typedef struct fs_module_ops {
     const char      *fs_type;
     vfs_media_kind_t media_kind;
     uint32_t         handle_size;
+    uint64_t         max_file_size;
 
     bool (*init)(void);
 
     bool (*find_file)(const char *path, void *handle,
-                      uint64_t *out_id, uint32_t *out_size);
+                      uint64_t *out_id, uint64_t *out_size);
     bool (*creat)(const char *path);
     bool (*mkdir)(const char *path);
     bool (*unlink)(const char *path);
 
     bool     (*read_file)(void *handle, uint8_t *buffer);
     bool     (*write_file)(void *handle, const uint8_t *buffer);
-    bool     (*read_at)(void *handle, uint32_t offset, uint8_t *buffer, uint32_t size);
-    bool     (*write_at)(void *handle, uint32_t offset, const uint8_t *buffer, uint32_t size);
-    bool     (*truncate)(void *handle, uint32_t new_size);
-    uint32_t (*get_file_size)(void *handle);
+    bool     (*read_at)(void *handle, uint64_t offset, uint8_t *buffer, uint32_t size);
+    bool     (*write_at)(void *handle, uint64_t offset, const uint8_t *buffer, uint32_t size);
+    bool     (*truncate)(void *handle, uint64_t new_size);
+    uint64_t (*get_file_size)(void *handle);
     void     (*release)(void *handle);
 
     int32_t (*opendir)(const char *path);
@@ -57,6 +76,14 @@ typedef struct fs_module_ops {
 
     bool    (*get_space)(const char *path, void *handle,
                          uint64_t *total_bytes, uint64_t *free_bytes);
+
+    bool    (*get_owner)(const char *path, void *handle,
+                         uint32_t *uid_out, uint32_t *gid_out);
+    bool    (*set_owner)(const char *path, void *handle,
+                         uint32_t uid, uint32_t gid);
+
+    const fs_volume_ops_t *volumes;
+    bool    (*root_first_sector)(uint64_t *out_sector);
 } fs_module_ops_t;
 
 static inline void fs_dirent_set_name(vfs_dirent_t *out_entry, const char *name)

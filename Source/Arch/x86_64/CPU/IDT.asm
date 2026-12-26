@@ -54,6 +54,7 @@ extern resched_ipi_handler
     push r13
     push r14
     push r15
+    CLOSE_USER_ACCESS
 %endmacro
 
 %macro RESTORE_REGS 0

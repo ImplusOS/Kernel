@@ -1,15 +1,22 @@
 #pragma once
 
 #include <stdint.h>
+#include "Core/Process/Capability.h"
 #include "Kernel/Config.h"
+#include "ProcessLimits.h"
 #include "ProcessManager.h"
 
 #define PROCESS_KERNEL_STACK_SIZE (128 * 1024)
 
 #define PROCESS_KSTACK_CANARY 0x9E3779B97F4A7C15ULL
 #define PROCESS_USER_ALLOC_MAX 4096
-#define PROCESS_SIGNAL_MAX 32
+#define PROCESS_SIGNAL_MAX 65
+#define PROCESS_SIGNAL_CLASSIC 32
+#define PROCESS_SIGNAL_BIT(n) (1ULL << ((uint32_t)(n) - 1u))
 #define PROCESS_FPU_STATE_SIZE 544U
+
+#define PROCESS_GROUPS_MAX 64u
+#define PROCESS_UMASK_DEFAULT 022u
 
 #define PROCESS_STATE_UNUSED  0
 #define PROCESS_STATE_READY   1
@@ -25,6 +32,13 @@
 #ifndef PROCESS_ABI_LINUX
 #define PROCESS_ABI_LINUX  1
 #endif
+
+#define PROCESS_MMAP_HOLES 8
+
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+} user_hole_t;
 
 typedef struct {
     uint8_t used;
@@ -42,6 +56,7 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t entry;
     uint64_t saved_rsp;
     uint64_t saved_user_rsp;
+    uint64_t parked_stack;
     uint64_t main_phdr_vaddr;
     uint64_t main_phent;
     uint64_t main_phnum;
@@ -79,8 +94,11 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t user_stack_guard_page;
 
     uint64_t user_mmap_cursor;
+    user_hole_t user_mmap_holes[PROCESS_MMAP_HOLES];
     uint32_t timeslice;
     uint8_t  priority;
+    int8_t   nice;
+    uint64_t cpu_mask;
 
     uint8_t  rt_policy;
     uint8_t  rt_priority;
@@ -88,6 +106,7 @@ typedef struct __attribute__((aligned(16))) {
     uint8_t  wake_boost;
     uint64_t total_ticks;
     uint64_t runtime_ns;
+    uint64_t dead_threads_ns;
     uint64_t ready_wait_ns;
     uint64_t max_ready_wait_ns;
     uint64_t context_switches;
@@ -118,6 +137,8 @@ typedef struct __attribute__((aligned(16))) {
     char     cwd[256];
 
     char     root_path[256];
+    struct mount_table *mounts;
+    namespace_set_t namespaces;
 
     int32_t  fs_share_pid;
 
@@ -131,10 +152,25 @@ typedef struct __attribute__((aligned(16))) {
     uint32_t suid;
     uint32_t sgid;
 
+    uint32_t groups[PROCESS_GROUPS_MAX];
+    uint32_t group_count;
+    uint32_t umask;
+    process_limits_t limits;
+
     uint8_t  userns;
+    capability_set_t linux_capabilities;
+    bool uses_real_paths;
+    uint32_t outer_uid;
+    uint32_t outer_gid;
+    id_map_t uid_map;
+    id_map_t gid_map;
+    uint32_t outer_groups[PROCESS_GROUPS_MAX];
+    uint32_t outer_group_count;
 
     char     exe_path[256];
     char     launch_argument[512];
+    char    *command_line;
+    uint32_t command_line_size;
     int32_t parent_pid;
 
     int32_t pgid;
@@ -161,12 +197,27 @@ typedef struct __attribute__((aligned(16))) {
     uint64_t altstack_size;
     uint32_t altstack_flags;
     uint64_t signal_mask;
-    uint32_t pending_signals;
+    uint64_t saved_signal_mask;
+    uint8_t  signal_mask_swapped;
+    uint64_t pending_signals;
+    uint64_t shared_signals;
+    process_siginfo_t signal_info[PROCESS_SIGNAL_CLASSIC];
+    process_siginfo_t shared_info[PROCESS_SIGNAL_CLASSIC];
+    int32_t  signal_queue;
+    int32_t  shared_queue;
+
+    uint8_t  stopped;
+    uint8_t  stop_signal;
+    uint8_t  stop_report;
     uint64_t clear_child_tid;
     uint64_t robust_list_head;
     uint64_t robust_list_length;
     uint64_t rseq_area;
     uint32_t rseq_sig;
+
+    struct seccomp_filter *seccomp;
+    uint8_t  seccomp_mode;
+    uint8_t  no_new_privs;
 
     uint64_t lx_write_key;
     uint64_t lx_write_done;
@@ -187,6 +238,8 @@ void process_scheduler_set_leaving_pid(int32_t pid);
 void process_scheduler_release_stale_pid(int32_t pid);
 void process_scheduler_clear_leaving_pid(void);
 int process_scheduler_pid_in_use_on_any_cpu(int32_t pid);
+int process_scheduler_cpu_allowed(const process_t *proc, uint32_t cpu);
+void process_scheduler_kick_cpu_of(int32_t pid);
 int32_t process_scheduler_pick_next(process_t *processes,
                                     int32_t capacity,
                                     int32_t current_pid);

@@ -11,12 +11,17 @@
 
 #include "Kernel/Status.h"
 #include "Core/VFS/VFS.h"
+#include "Core/VFS/VFS_Access.h"
+#include "Core/VFS/MountTable.h"
 #include "Core/VFS/DevFS.h"
 #include "Core/VFS/ProcFS.h"
 #include "Core/VFS/TmpFS.h"
+#include "Core/VFS/FsNotify.h"
 #include "Kernel/Config.h"
+#include "Core/Usercopy/Usercopy.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
+#include "Core/Sync/SleepLock.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"
 #include "Core/Syscall/Syscall_Clock.h"
@@ -38,6 +43,9 @@ enum {
 #define FILE_SEEK_SET        0
 #define FILE_SEEK_CUR        1
 #define FILE_SEEK_END        2
+#define FILE_SEEK_DATA       3
+#define FILE_SEEK_HOLE       4
+#define FILE_NO_SUCH_OFFSET  (-6)
 #define FILE_O_ACCMODE       0x0003u
 #define FILE_O_WRONLY        0x0001u
 #define FILE_O_RDWR          0x0002u
@@ -45,6 +53,7 @@ enum {
 #define FILE_O_APPEND        0x0400u
 #define FILE_O_NONBLOCK      0x0800u
 #define FILE_O_CLOEXEC       0x80000u
+#define FILE_O_PATH          0x200000u
 
 #define FILE_SEAL_SEAL         0x0001u
 #define FILE_SEAL_SHRINK       0x0002u
@@ -75,16 +84,19 @@ typedef struct {
     uint8_t used;
     uint8_t writable;
     vfs_file_t file;
-    uint32_t offset;
+    uint64_t offset;
     uint32_t refcount;
     uint8_t cache_valid;
     uint32_t cache_generation;
-    uint32_t cache_offset;
+    uint64_t cache_offset;
     uint32_t cache_size;
 
-    spinlock_t io_lock;
+    sleep_lock_t io_lock;
 
     uint8_t *cache_data;
+
+    char *path;
+    char *real_path;
 } kernel_open_file_t;
 
 #define FILE_DIR_PATH_MAX 256u
@@ -95,6 +107,7 @@ typedef struct {
     int32_t vfs_handle;
 
     char path[FILE_DIR_PATH_MAX];
+    char real_path[FILE_DIR_PATH_MAX];
 
     uint8_t has_pending;
     vfs_dirent_t pending;
@@ -124,6 +137,7 @@ enum {
     FILE_USED_TIMERFD  = 5,
     FILE_USED_MEMFD    = 6,
     FILE_USED_SIGNALFD = 7,
+    FILE_USED_INOTIFY  = 8,
 };
 
 typedef struct {
@@ -156,6 +170,8 @@ typedef struct {
     int32_t owner_pid;
     uint64_t mask;
 } kernel_signalfd_t;
+
+#define SIGNALFD_RECORD_BYTES 128u
 
 static uint8_t g_std_closed[OS_CONFIG_PROCESS_MAX_COUNT];
 
@@ -265,7 +281,7 @@ static void open_file_sync_size(kernel_open_file_t *file)
     if (file == NULL || file->file.fs_driver == NULL) {
         return;
     }
-    uint32_t now;
+    uint64_t now;
     if (file->file.fs_driver->media_kind == VFS_MEDIA_KIND_DISK &&
         file->file.fs_driver->get_file_size != NULL) {
         now = vfs_get_file_size(&file->file);
@@ -278,7 +294,7 @@ static void open_file_sync_size(kernel_open_file_t *file)
     }
 }
 
-static int open_file_cache_refill(kernel_open_file_t *file, uint32_t offset)
+static int open_file_cache_refill(kernel_open_file_t *file, uint64_t offset)
 {
     if (file == NULL) {
         return 0;
@@ -289,11 +305,9 @@ static int open_file_cache_refill(kernel_open_file_t *file, uint32_t offset)
         return 1;
     }
 
-    uint32_t remaining = file->file.size - offset;
-    uint32_t to_cache = remaining;
-    if (to_cache > FILE_READ_CACHE_SIZE) {
-        to_cache = FILE_READ_CACHE_SIZE;
-    }
+    const uint64_t remaining = file->file.size - offset;
+    const uint32_t to_cache = remaining > FILE_READ_CACHE_SIZE ?
+        (uint32_t)FILE_READ_CACHE_SIZE : (uint32_t)remaining;
 
     if (file->cache_data == NULL) {
         file->cache_data = malloc(FILE_READ_CACHE_SIZE);
@@ -455,6 +469,14 @@ static void put_open_file_locked(int32_t open_index)
         return;
     }
     file_lock_forget_description(open_index);
+    if (open_file->path != NULL) {
+        fsnotify_emit(open_file->path,
+                      open_file->writable != 0u ? FSNOTIFY_CLOSE_WRITE
+                                                : FSNOTIFY_CLOSE_NOWRITE,
+                      false);
+        free(open_file->path);
+        free(open_file->real_path);
+    }
     vfs_close_file(&open_file->file);
     free(open_file->cache_data);
     memset(open_file, 0, sizeof(*open_file));
@@ -535,6 +557,7 @@ static void release_fd_locked(int32_t fd)
         if (dir_index >= 0 && dir_index < FILE_MAX_DIR_HANDLE &&
             g_dirs[dir_index].used != 0u) {
             (void)vfs_closedir(g_dirs[dir_index].vfs_handle);
+            fsnotify_emit(g_dirs[dir_index].path, FSNOTIFY_CLOSE_NOWRITE, true);
             memset(&g_dirs[dir_index], 0, sizeof(g_dirs[dir_index]));
         }
     } else if (g_files[fd].used == 5) {
@@ -544,6 +567,8 @@ static void release_fd_locked(int32_t fd)
         g_memfds[fd] = NULL;
     } else if (g_files[fd].used == 7) {
         memset(&g_signalfds[fd], 0, sizeof(g_signalfds[fd]));
+    } else if (g_files[fd].used == FILE_USED_INOTIFY) {
+        fsnotify_release(g_files[fd].open_index);
     }
 
     memset(&g_files[fd], 0, sizeof(g_files[fd]));
@@ -663,6 +688,8 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
         g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     } else if (g_files[newfd].used == FILE_USED_SIGNALFD) {
         g_signalfds[newfd] = g_signalfds[oldfd];
+    } else if (g_files[newfd].used == FILE_USED_INOTIFY) {
+        fsnotify_retain(g_files[newfd].open_index);
     }
 
     if (open_file != NULL) {
@@ -678,6 +705,124 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
     return newfd;
+}
+
+#define DELETED_MARK " (deleted)"
+
+static char *path_copy(const char *path)
+{
+    const size_t bytes = strlen(path) + 1u;
+    char *copy = (char *)malloc(bytes);
+    if (copy != NULL) {
+        memcpy(copy, path, bytes);
+    }
+    return copy;
+}
+
+static char *real_path_copy(const char *path)
+{
+    char moved[FILE_DIR_PATH_MAX];
+    bool read_only = false;
+    return mount_translate(path, moved, sizeof(moved), &read_only) ? path_copy(moved) : NULL;
+}
+
+bool syscall_file_get_path(int32_t fd, char *out, uint32_t size)
+{
+    char real[FILE_DIR_PATH_MAX];
+    bool found = false;
+    real[0] = '\0';
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    const kernel_open_file_t *open_file = fd_open_file(fd);
+    if (open_file != NULL && open_file->path != NULL && open_file->path[0] != '\0' &&
+        strlen(open_file->path) < size) {
+        strcpy(out, open_file->path);
+        const char *from = open_file->real_path != NULL ? open_file->real_path : out;
+        if (strlen(from) < sizeof(real)) strcpy(real, from);
+        found = true;
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    if (found) {
+        mount_express(real, out, size);
+    }
+    return found;
+}
+
+static void notify_open_file(int32_t fd, uint32_t mask)
+{
+    if (!fsnotify_active()) {
+        return;
+    }
+    char path[FILE_DIR_PATH_MAX];
+    if (syscall_file_get_path(fd, path, sizeof(path))) {
+        fsnotify_emit(path, mask, false);
+        fsnotify_wake_readers();
+    }
+}
+
+static bool path_is_dir(const char *path)
+{
+    const int32_t handle = vfs_opendir(path);
+    if (handle < 0) {
+        return false;
+    }
+    (void)vfs_closedir(handle);
+    return true;
+}
+
+static bool path_is_file(const char *path)
+{
+    vfs_file_t file;
+    if (!vfs_find_file(path, &file)) {
+        return false;
+    }
+    vfs_release_lookup(&file);
+    return true;
+}
+
+bool syscall_file_get_link(int32_t fd, char *out, uint32_t size)
+{
+    if (syscall_file_get_dir_path(fd, out, size) == 0) {
+        return true;
+    }
+    if (!syscall_file_get_path(fd, out, size)) {
+        return false;
+    }
+    const bool is_device = strncmp(out, "/dev/", 5u) == 0;
+    const size_t length = strlen(out);
+    if (!is_device && !path_is_file(out) && length + sizeof(DELETED_MARK) <= size) {
+        memcpy(out + length, DELETED_MARK, sizeof(DELETED_MARK));
+    }
+    return true;
+}
+
+static bool path_exists(const char *path)
+{
+    return path_is_file(path) || path_is_dir(path);
+}
+
+void syscall_file_notify_path(const char *path, uint32_t mask)
+{
+    if (!fsnotify_active()) {
+        return;
+    }
+    fsnotify_emit(path, mask, !path_is_file(path) && path_is_dir(path));
+    fsnotify_wake_readers();
+}
+
+void syscall_file_notify_fd(int32_t fd, uint32_t mask)
+{
+    notify_open_file(fd, mask);
+}
+
+static bool may_open(const char *path, uint64_t flags)
+{
+    if ((flags & FILE_O_PATH) != 0u) return true;
+    const uint64_t mode = flags & FILE_O_ACCMODE;
+    uint32_t want = mode == FILE_O_WRONLY ? 0u : VFS_MAY_READ;
+    if (mode != 0u || (flags & FILE_O_TRUNC) != 0u) want |= VFS_MAY_WRITE;
+    return vfs_may(path, want);
 }
 
 int32_t syscall_file_open(const char *path, uint64_t flags)
@@ -696,14 +841,23 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
         }
     }
 
+    if (!vfs_may_reach(path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
     if (!vfs_find_file(path, &file)) {
         return (int32_t)OS_STATUS_NOT_FOUND;
+    }
+    if (!may_open(path, flags)) {
+        vfs_release_lookup(&file);
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
     }
 
     if (!vfs_open_file(&file, flags)) {
         return (int32_t)OS_STATUS_IO_ERROR;
     }
 
+    char *path_kept = path_copy(path);
+    char *real_kept = real_path_copy(path);
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
 
@@ -715,6 +869,8 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
                 spinlock_unlock(&g_file_table_lock);
                 irq_restore(irq_flags);
                 (void)vfs_close_file(&file);
+                free(path_kept);
+                free(real_kept);
                 return (int32_t)OS_STATUS_LIMIT_REACHED;
             }
 
@@ -724,6 +880,8 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
             g_open_files[open_index].writable =
                 (access_mode == FILE_O_WRONLY || access_mode == FILE_O_RDWR) ? 1u : 0u;
             g_open_files[open_index].file = file;
+            g_open_files[open_index].path = path_kept;
+            g_open_files[open_index].real_path = real_kept;
             g_open_files[open_index].offset = 0;
             g_open_files[open_index].refcount = 1;
             open_file_cache_invalidate(&g_open_files[open_index]);
@@ -742,12 +900,15 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
             if (do_truncate) {
                 (void)syscall_file_truncate(fd, 0u);
             }
+            notify_open_file(fd, FSNOTIFY_OPEN);
             return fd;
         }
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
     (void)vfs_close_file(&file);
+    free(path_kept);
+    free(real_kept);
     return (int32_t)OS_STATUS_LIMIT_REACHED;
 }
 
@@ -756,9 +917,15 @@ int32_t syscall_file_creat_ex(const char *path, uint64_t flags)
     if (path == NULL || path[0] == '\0' || process_get_current_pid() < 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
+    const bool existed = path_is_file(path);
+    if (existed ? !vfs_may(path, VFS_MAY_WRITE) : !vfs_may_change_entry(path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
     if (!vfs_creat(path)) {
         return (int32_t)OS_STATUS_IO_ERROR;
     }
+    fsnotify_emit(path, existed ? FSNOTIFY_MODIFY : FSNOTIFY_CREATE, false);
+    fsnotify_wake_readers();
 
     return syscall_file_open(path, flags);
 }
@@ -768,6 +935,12 @@ int32_t syscall_file_creat_excl(const char *path, uint64_t flags)
     if (path == NULL || path[0] == '\0' || process_get_current_pid() < 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
+    if (path_exists(path)) {
+        return (int32_t)(vfs_may_reach(path) ? OS_STATUS_ALREADY_EXISTS : OS_STATUS_ACCESS_DENIED);
+    }
+    if (!vfs_may_change_entry(path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
     int32_t rc = vfs_creat_excl(path, NULL, 0u);
     if (rc == -17) {
         return (int32_t)OS_STATUS_ALREADY_EXISTS;
@@ -775,6 +948,8 @@ int32_t syscall_file_creat_excl(const char *path, uint64_t flags)
     if (rc < 0) {
         return (int32_t)OS_STATUS_IO_ERROR;
     }
+    fsnotify_emit(path, FSNOTIFY_CREATE, false);
+    fsnotify_wake_readers();
     return syscall_file_open(path, flags);
 }
 
@@ -828,11 +1003,11 @@ int32_t syscall_file_install_dev(const vfs_file_t *file)
 }
 
 static int64_t open_file_read_at_locked(kernel_open_file_t *file,
-                                        uint32_t position, uint8_t *buffer,
-                                        uint64_t len, uint32_t *end_out)
+                                        uint64_t position, uint8_t *buffer,
+                                        uint64_t len, uint64_t *end_out)
 {
     *end_out = position;
-    uint32_t live_size;
+    uint64_t live_size;
     if (tmpfs_file_size_now(&file->file, &live_size)) {
 
         file->file.size = live_size;
@@ -840,7 +1015,7 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
         if (position >= live_size) {
             return 0;
         }
-        uint64_t to_read = (uint64_t)live_size - (uint64_t)position;
+        uint64_t to_read = live_size - position;
         if (len < to_read) {
             to_read = len;
         }
@@ -857,7 +1032,7 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
                 return (int64_t)OS_STATUS_IO_ERROR;
             }
             memcpy(buffer, file->cache_data, (size_t)to_read);
-            *end_out = position + (uint32_t)to_read;
+            *end_out = position + to_read;
             return (int64_t)to_read;
         }
         uint64_t done = 0;
@@ -866,7 +1041,7 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
             if (chunk > FILE_IO_CHUNK_SIZE) {
                 chunk = FILE_IO_CHUNK_SIZE;
             }
-            if (!vfs_read_at(&file->file, position + (uint32_t)done,
+            if (!vfs_read_at(&file->file, position + done,
                              buffer + (size_t)done, (uint32_t)chunk)) {
                 break;
             }
@@ -875,7 +1050,7 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
         if (done == 0u) {
             return (int64_t)OS_STATUS_IO_ERROR;
         }
-        *end_out = position + (uint32_t)done;
+        *end_out = position + done;
         return (int64_t)done;
     }
     open_file_sync_size(file);
@@ -889,18 +1064,18 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
         return 0;
     }
 
-    uint64_t remaining = (uint64_t)file->file.size - (uint64_t)position;
+    uint64_t remaining = file->file.size - position;
     uint64_t to_read = (len < remaining) ? len : remaining;
     uint64_t read_total = 0;
-    uint32_t cursor = position;
+    uint64_t cursor = position;
 
     while (read_total < to_read) {
-        uint32_t cache_end = file->cache_offset + file->cache_size;
+        const uint64_t cache_end = file->cache_offset + file->cache_size;
         if (file->cache_valid != 0 &&
             cursor >= file->cache_offset &&
             cursor < cache_end) {
-            uint32_t cache_index = cursor - file->cache_offset;
-            uint32_t available = cache_end - cursor;
+            const uint32_t cache_index = (uint32_t)(cursor - file->cache_offset);
+            const uint32_t available = (uint32_t)(cache_end - cursor);
             uint64_t remaining_request = to_read - read_total;
             uint32_t chunk = available;
             if (remaining_request < (uint64_t)chunk) {
@@ -971,6 +1146,9 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
     if (g_files[fd].used == 7) {
         return syscall_signalfd_read(fd, buffer, len);
     }
+    if (g_files[fd].used == FILE_USED_INOTIFY) {
+        return fsnotify_read(g_files[fd].open_index, buffer, len);
+    }
     if (g_files[fd].used != 1) {
         return (int64_t)OS_STATUS_ACCESS_DENIED;
     }
@@ -986,13 +1164,16 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
         return vfs_dev_read(&file->file, buffer, len, nonblock);
     }
 
-    spinlock_lock(&file->io_lock);
-    uint32_t end = file->offset;
+    sleep_lock_take(&file->io_lock);
+    uint64_t end = file->offset;
     int64_t rc = open_file_read_at_locked(file, file->offset, buffer, len, &end);
     if (rc >= 0) {
         file->offset = end;
     }
-    spinlock_unlock(&file->io_lock);
+    sleep_lock_drop(&file->io_lock);
+    if (rc > 0) {
+        notify_open_file(fd, FSNOTIFY_ACCESS);
+    }
     return rc;
 }
 
@@ -1022,11 +1203,14 @@ int64_t syscall_file_pread(int32_t fd, uint8_t *buffer, uint64_t len,
     if (len == 0 || position >= (uint64_t)file->file.size) {
         return 0;
     }
-    uint32_t end = 0;
-    spinlock_lock(&file->io_lock);
-    int64_t rc = open_file_read_at_locked(file, (uint32_t)position, buffer, len,
+    uint64_t end = 0;
+    sleep_lock_take(&file->io_lock);
+    int64_t rc = open_file_read_at_locked(file, position, buffer, len,
                                           &end);
-    spinlock_unlock(&file->io_lock);
+    sleep_lock_drop(&file->io_lock);
+    if (rc > 0) {
+        notify_open_file(fd, FSNOTIFY_ACCESS);
+    }
     return rc;
 }
 
@@ -1118,9 +1302,16 @@ static os_status_t open_file_write_error(kernel_open_file_t *file, uint64_t byte
 }
 
 static int64_t open_file_write_at_locked(kernel_open_file_t *file,
-                                         uint32_t position,
+                                         uint64_t position,
                                          const uint8_t *buffer, uint64_t len)
 {
+    const uint64_t limit = vfs_max_file_size(&file->file);
+    if (position >= limit) {
+        return (int64_t)OS_STATUS_FILE_TOO_LARGE;
+    }
+    if (len > limit - position) {
+        len = limit - position;
+    }
     uint64_t write_total = 0;
 
     while (write_total < len) {
@@ -1130,7 +1321,7 @@ static int64_t open_file_write_at_locked(kernel_open_file_t *file,
         }
 
         uint32_t chunk = (uint32_t)chunk64;
-        uint32_t write_offset = position + (uint32_t)write_total;
+        const uint64_t write_offset = position + write_total;
         if (!vfs_write_at(&file->file,
                             write_offset,
                             buffer + (size_t)write_total,
@@ -1182,23 +1373,23 @@ int64_t syscall_file_write(int32_t fd, const uint8_t *buffer, uint64_t len)
             (g_files[fd].status_flags & FILE_O_NONBLOCK) ? 1u : 0u;
         return vfs_dev_write(&file->file, buffer, len, nonblock);
     }
-    if ((uint64_t)file->offset + len > 0xFFFFFFFFull) {
-        return (int64_t)OS_STATUS_INVALID_ARG;
-    }
-    spinlock_lock(&file->io_lock);
+    sleep_lock_take(&file->io_lock);
     if ((g_files[fd].status_flags & FILE_O_APPEND) != 0u) {
         open_file_sync_size(file);
         file->offset = file->file.size;
     }
-    uint32_t write_start = file->offset;
+    const uint64_t write_start = file->offset;
     int64_t rc = open_file_write_at_locked(file, write_start, buffer, len);
     if (rc > 0) {
-        file->offset = write_start + (uint32_t)rc;
+        file->offset = write_start + (uint64_t)rc;
     }
-    spinlock_unlock(&file->io_lock);
+    sleep_lock_drop(&file->io_lock);
     file_write_observer_t observer = g_file_write_observer;
     if (rc > 0 && observer != NULL) {
         observer(fd, write_start, buffer, (uint64_t)rc);
+    }
+    if (rc > 0) {
+        notify_open_file(fd, FSNOTIFY_MODIFY);
     }
     return rc;
 }
@@ -1231,17 +1422,25 @@ int64_t syscall_file_pwrite(int32_t fd, const uint8_t *buffer, uint64_t len,
     if (vfs_file_has_dev_write(&file->file)) {
         return (int64_t)OS_STATUS_NOT_SUPPORTED;
     }
-    if (position + len > 0xFFFFFFFFull) {
-        return (int64_t)OS_STATUS_INVALID_ARG;
-    }
-    spinlock_lock(&file->io_lock);
-    int64_t rc = open_file_write_at_locked(file, (uint32_t)position, buffer, len);
-    spinlock_unlock(&file->io_lock);
+    sleep_lock_take(&file->io_lock);
+    int64_t rc = open_file_write_at_locked(file, position, buffer, len);
+    sleep_lock_drop(&file->io_lock);
     file_write_observer_t observer = g_file_write_observer;
     if (rc > 0 && observer != NULL) {
-        observer(fd, (uint32_t)position, buffer, (uint64_t)rc);
+        observer(fd, position, buffer, (uint64_t)rc);
+    }
+    if (rc > 0) {
+        notify_open_file(fd, FSNOTIFY_MODIFY);
     }
     return rc;
+}
+
+static int64_t seek_in_solid_file(uint64_t size, int64_t offset, int32_t whence)
+{
+    if (offset < 0 || (uint64_t)offset >= size) {
+        return FILE_NO_SUCH_OFFSET;
+    }
+    return whence == FILE_SEEK_DATA ? offset : (int64_t)size;
 }
 
 int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
@@ -1269,6 +1468,13 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
             case FILE_SEEK_END:
                 base = (int64_t)memfd->size;
                 break;
+            case FILE_SEEK_DATA:
+            case FILE_SEEK_HOLE:
+                offset = seek_in_solid_file(memfd->size, offset, whence);
+                if (offset < 0) {
+                    return offset;
+                }
+                break;
             default:
                 return (int64_t)OS_STATUS_INVALID_ARG;
         }
@@ -1285,7 +1491,7 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
 
-    spinlock_lock(&file->io_lock);
+    sleep_lock_take(&file->io_lock);
     int64_t base = 0;
     switch (whence) {
         case FILE_SEEK_SET:
@@ -1298,19 +1504,28 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
             open_file_sync_size(file);
             base = (int64_t)file->file.size;
             break;
+        case FILE_SEEK_DATA:
+        case FILE_SEEK_HOLE:
+            open_file_sync_size(file);
+            offset = seek_in_solid_file(file->file.size, offset, whence);
+            if (offset < 0) {
+                sleep_lock_drop(&file->io_lock);
+                return offset;
+            }
+            break;
         default:
-            spinlock_unlock(&file->io_lock);
+            sleep_lock_drop(&file->io_lock);
             return (int64_t)OS_STATUS_INVALID_ARG;
     }
 
     int64_t next = base + offset;
-    if (next < 0 || (uint64_t)next > 0xFFFFFFFFull) {
-        spinlock_unlock(&file->io_lock);
+    if (next < 0) {
+        sleep_lock_drop(&file->io_lock);
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
 
-    file->offset = (uint32_t)next;
-    spinlock_unlock(&file->io_lock);
+    file->offset = (uint64_t)next;
+    sleep_lock_drop(&file->io_lock);
     return next;
 }
 
@@ -1423,6 +1638,7 @@ int32_t syscall_file_close(int32_t fd)
     release_fd_locked_for(fd, self);
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
+    fsnotify_wake_readers();
     return 0;
 }
 
@@ -1457,7 +1673,15 @@ int32_t syscall_file_mkdir(const char *path)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
 
+    if (path_exists(path)) {
+        return (int32_t)(vfs_may_reach(path) ? OS_STATUS_ALREADY_EXISTS : OS_STATUS_ACCESS_DENIED);
+    }
+    if (!vfs_may_change_entry(path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
     if (vfs_mkdir(path)) {
+        fsnotify_emit(path, FSNOTIFY_CREATE, true);
+        fsnotify_wake_readers();
         return 0;
     }
 
@@ -1496,9 +1720,16 @@ int32_t syscall_file_opendir(const char *path)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
 
+    if (!vfs_may_reach(path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
     int32_t vfs_handle = vfs_opendir(path);
     if (vfs_handle < 0) {
         return (int32_t)OS_STATUS_NOT_FOUND;
+    }
+    if (!vfs_may(path, VFS_MAY_READ)) {
+        (void)vfs_closedir(vfs_handle);
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
     }
 
     int32_t current_pid = process_get_current_pid();
@@ -1557,7 +1788,45 @@ int32_t syscall_file_unlink(const char *path)
     if (path == NULL || path[0] == '\0' || process_get_current_pid() < 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    return vfs_unlink(path) ? 0 : (int32_t)OS_STATUS_IO_ERROR;
+    const bool is_dir = fsnotify_active() && !path_is_file(path) && path_is_dir(path);
+    if (!vfs_may_change_entry(path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
+    if (!vfs_unlink(path)) {
+        return (int32_t)OS_STATUS_IO_ERROR;
+    }
+    fsnotify_emit_removed(path, is_dir);
+    fsnotify_wake_readers();
+    return 0;
+}
+
+static void open_files_renamed(const char *old_path, const char *new_path)
+{
+    const size_t old_len = strlen(old_path);
+    const size_t new_len = strlen(new_path);
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    for (int32_t i = 0; i < FILE_MAX_FD; ++i) {
+        kernel_open_file_t *open_file = &g_open_files[i];
+        if (open_file->used == 0u || open_file->path == NULL ||
+            strncmp(open_file->path, old_path, old_len) != 0 ||
+            (open_file->path[old_len] != '\0' && open_file->path[old_len] != '/')) {
+            continue;
+        }
+        const size_t rest = strlen(open_file->path + old_len);
+        char *moved = (char *)malloc(new_len + rest + 1u);
+        if (moved == NULL) {
+            continue;
+        }
+        memcpy(moved, new_path, new_len);
+        memcpy(moved + new_len, open_file->path + old_len, rest + 1u);
+        free(open_file->path);
+        free(open_file->real_path);
+        open_file->path = moved;
+        open_file->real_path = NULL;
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
 }
 
 int32_t syscall_file_rename(const char *old_path, const char *new_path)
@@ -1568,7 +1837,18 @@ int32_t syscall_file_rename(const char *old_path, const char *new_path)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
 
-    return vfs_rename(old_path, new_path);
+    const bool is_dir =
+        fsnotify_active() && !path_is_file(old_path) && path_is_dir(old_path);
+    if (!vfs_may_change_entry(old_path) || !vfs_may_change_entry(new_path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
+    const int32_t rc = vfs_rename(old_path, new_path);
+    if (rc == 0) {
+        open_files_renamed(old_path, new_path);
+        fsnotify_emit_renamed(old_path, new_path, is_dir);
+        fsnotify_wake_readers();
+    }
+    return rc;
 }
 
 #define SYSCALL_LINK_MAX_BYTES 65536u
@@ -1581,15 +1861,28 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
 
+    if (!vfs_may(old_path, VFS_MAY_READ) || !vfs_may_change_entry(new_path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
+    const int32_t linked = vfs_link(old_path, new_path);
+    if (linked != VFS_LINK_NOT_SUPPORTED) {
+        if (linked == 0) {
+            fsnotify_emit(new_path, FSNOTIFY_CREATE, false);
+            fsnotify_emit(old_path, FSNOTIFY_ATTRIB, false);
+            fsnotify_wake_readers();
+        }
+        return linked;
+    }
+
     vfs_file_t src;
     if (!vfs_find_file(old_path, &src)) {
         return (int32_t)OS_STATUS_NOT_FOUND;
     }
-    uint32_t size = src.size;
-    if (size > SYSCALL_LINK_MAX_BYTES) {
+    if (src.size > SYSCALL_LINK_MAX_BYTES) {
         vfs_release_lookup(&src);
         return (int32_t)OS_STATUS_IO_ERROR;
     }
+    const uint32_t size = (uint32_t)src.size;
 
     uint8_t *buf = NULL;
     if (size > 0u) {
@@ -1618,6 +1911,10 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
         }
     }
     vfs_release_lookup(&src);
+    if (rc == 0) {
+        fsnotify_emit(new_path, FSNOTIFY_CREATE, false);
+        fsnotify_wake_readers();
+    }
     return rc < 0 ? (int32_t)OS_STATUS_IO_ERROR : 0;
 }
 
@@ -1653,6 +1950,7 @@ void syscall_file_close_all_for_pid(int32_t pid, uint32_t *closed_fds_out, uint3
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
     file_lock_forget_process(pid);
+    fsnotify_wake_readers();
 
     irq_flags = irq_save_disable();
     spinlock_lock(&g_dir_table_lock);
@@ -1692,6 +1990,7 @@ void syscall_file_close_cloexec_for_pid(int32_t pid)
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
+    fsnotify_wake_readers();
 
     irq_flags = irq_save_disable();
     spinlock_lock(&g_dir_table_lock);
@@ -1841,6 +2140,17 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
     }
 }
 
+#define PIPE_SIGNAL_BROKEN 13
+
+static int64_t pipe_broken(void)
+{
+    const int32_t self = process_get_current_pid();
+    if (self >= 0 && PROCESS_ABI_IS_LINUX(process_get_current_abi_mode())) {
+        (void)process_signal_deliver(self, PIPE_SIGNAL_BROKEN);
+    }
+    return (int64_t)OS_STATUS_BROKEN_PIPE;
+}
+
 static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
                                        const uint8_t *buffer, uint64_t len)
 {
@@ -1871,11 +2181,7 @@ static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
         if (pipe->reader_count == 0u) {
             spinlock_unlock(&pipe->lock);
             irq_restore(irq_flags);
-            int32_t self = process_get_current_pid();
-            if (self >= 0) {
-                (void)process_signal_deliver(self, 13  );
-            }
-            return (int64_t)OS_STATUS_BROKEN_PIPE;
+            return pipe_broken();
         }
 
         uint64_t bytes_written = 0;
@@ -1910,11 +2216,7 @@ static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t le
 
         spinlock_unlock(&pipe->lock);
         irq_restore(irq_flags);
-        int32_t self = process_get_current_pid();
-        if (self >= 0) {
-            (void)process_signal_deliver(self, 13  );
-        }
-        return (int64_t)OS_STATUS_BROKEN_PIPE;
+        return pipe_broken();
     }
 
     uint64_t bytes_written = 0;
@@ -2045,7 +2347,7 @@ int64_t syscall_file_mmap_read(int32_t handle, uint64_t offset,
     if (length == 0u) {
         return 0;
     }
-    if (!vfs_read_at(&open_file->file, (uint32_t)offset, kernel_buffer, length)) {
+    if (!vfs_read_at(&open_file->file, offset, kernel_buffer, length)) {
         return -1;
     }
     return (int64_t)length;
@@ -2143,6 +2445,9 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
         POLL_ERROR = 0x0008u,
         POLL_INVALID = 0x0020u
     };
+    if (syscall_file_std_is_console(fd)) {
+        return events & (fd == 0 ? POLL_IN : POLL_OUT);
+    }
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used == 0 ||
         !fd_is_owned_by_current_process(fd))
         return POLL_INVALID;
@@ -2193,6 +2498,10 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
             }
         }
         return ready;
+    }
+    if (g_files[fd].used == FILE_USED_INOTIFY) {
+        return (events & POLL_IN) != 0u &&
+               fsnotify_pending_bytes(g_files[fd].open_index) != 0u ? POLL_IN : 0u;
     }
 
     int is_read_end = 0;
@@ -2260,6 +2569,7 @@ int32_t syscall_file_dup(int32_t oldfd)
     if (g_files[newfd].used == 5) g_timerfds[newfd] = g_timerfds[oldfd];
     else if (g_files[newfd].used == 6) g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     else if (g_files[newfd].used == 7) g_signalfds[newfd] = g_signalfds[oldfd];
+    else if (g_files[newfd].used == FILE_USED_INOTIFY) fsnotify_retain(g_files[newfd].open_index);
     if (open_file != NULL) {
         open_file->refcount++;
     } else {
@@ -2340,6 +2650,7 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
     if (g_files[newfd].used == 5) g_timerfds[newfd] = g_timerfds[oldfd];
     else if (g_files[newfd].used == 6) g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     else if (g_files[newfd].used == 7) g_signalfds[newfd] = g_signalfds[oldfd];
+    else if (g_files[newfd].used == FILE_USED_INOTIFY) fsnotify_retain(g_files[newfd].open_index);
     if (open_file != NULL) {
         open_file->refcount++;
     } else {
@@ -2400,6 +2711,12 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
     } else if (g_files[newfd].used == FILE_USED_MEMFD) {
 
         g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
+    } else if (g_files[newfd].used == FILE_USED_TIMERFD) {
+        g_timerfds[newfd] = g_timerfds[oldfd];
+    } else if (g_files[newfd].used == FILE_USED_SIGNALFD) {
+        g_signalfds[newfd] = g_signalfds[oldfd];
+    } else if (g_files[newfd].used == FILE_USED_INOTIFY) {
+        fsnotify_retain(g_files[newfd].open_index);
     } else {
         kernel_pipe_t *pipe = find_pipe_for_fd(newfd, NULL);
         if (pipe != NULL) {
@@ -2415,14 +2732,16 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
 
 int32_t syscall_file_truncate(int32_t fd, uint64_t length)
 {
-    if (length > UINT32_MAX || fd < 0 || fd >= FILE_MAX_FD ||
-        g_files[fd].used == 0 || !fd_is_owned_by_current_process(fd)) {
+    if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used == 0 || !fd_is_owned_by_current_process(fd)) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     if (g_files[fd].used == 6) {
         kernel_memfd_t *memfd = g_memfds[fd];
         if (memfd == NULL) {
             return (int32_t)OS_STATUS_INVALID_ARG;
+        }
+        if (length > UINT32_MAX) {
+            return (int32_t)OS_STATUS_FILE_TOO_LARGE;
         }
         uint32_t new_size = (uint32_t)length;
         if ((new_size < memfd->size && (memfd->seals & FILE_SEAL_SHRINK) != 0u) ||
@@ -2471,14 +2790,18 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
     if (file == NULL || file->writable == 0u) {
         return (int32_t)OS_STATUS_ACCESS_DENIED;
     }
-    if (!vfs_truncate(&file->file, (uint32_t)length)) {
+    if (length > vfs_max_file_size(&file->file)) {
+        return (int32_t)OS_STATUS_FILE_TOO_LARGE;
+    }
+    if (!vfs_truncate(&file->file, length)) {
         return length > file->file.size
                    ? (int32_t)open_file_write_error(file, length - file->file.size)
                    : (int32_t)OS_STATUS_IO_ERROR;
     }
-    file->file.size = (uint32_t)length;
+    file->file.size = length;
     if (file->offset > file->file.size) file->offset = file->file.size;
     open_file_cache_invalidate(file);
+    notify_open_file(fd, FSNOTIFY_MODIFY);
     return 0;
 }
 
@@ -2600,6 +2923,9 @@ int64_t syscall_file_available(int32_t fd)
             return 1;
         }
         return 0;
+    }
+    if (g_files[fd].used == FILE_USED_INOTIFY) {
+        return (int64_t)fsnotify_pending_bytes(g_files[fd].open_index);
     }
     int is_read_end = 0;
     kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read_end);
@@ -2740,33 +3066,29 @@ int64_t syscall_memfd_pwrite(int32_t fd, const uint8_t *buffer, uint64_t len,
 
 int64_t syscall_signalfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
 {
-    kernel_signalfd_t *signalfd = &g_signalfds[fd];
-    if (len < 128u) {
+    if (len < SIGNALFD_RECORD_BYTES) {
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
-
-    uint64_t pending = process_get_current_pending_signals() & signalfd->mask;
-    int32_t signum = -1;
-    for (uint32_t bit = 1; bit < 64u; ++bit) {
-        if ((pending & (1u << bit)) != 0u) {
-            signum = (int32_t)bit;
+    uint64_t done = 0u;
+    while (len - done >= SIGNALFD_RECORD_BYTES) {
+        process_siginfo_t info;
+        const int signum = process_signal_take(g_signalfds[fd].mask, &info);
+        if (signum == 0) {
             break;
         }
+        uint32_t record[SIGNALFD_RECORD_BYTES / sizeof(uint32_t)];
+        memset(record, 0, sizeof(record));
+        record[0] = (uint32_t)signum;
+        record[2] = (uint32_t)info.code;
+        record[3] = (uint32_t)info.pid;
+        record[4] = info.uid;
+        record[10] = (uint32_t)info.value;
+        record[11] = (uint32_t)info.value;
+        memcpy(&record[12], &info.value, sizeof(info.value));
+        memcpy(buffer + done, record, sizeof(record));
+        done += SIGNALFD_RECORD_BYTES;
     }
-    if (signum < 0) {
-        return (int64_t)OS_STATUS_WOULD_BLOCK;
-    }
-    (void)process_consume_pending_signal(signum);
-
-    memset(buffer, 0, 128u);
-    uint32_t *fields = (uint32_t *)(void *)buffer;
-    fields[0] = (uint32_t)signum;
-    fields[1] = 0;
-    fields[2] = 1;
-    fields[3] = (uint32_t)process_get_current_pid();
-    fields[4] = 0;
-    fields[6] = (uint32_t)process_get_current_tid();
-    return 128;
+    return done != 0u ? (int64_t)done : (int64_t)OS_STATUS_WOULD_BLOCK;
 }
 
 int32_t syscall_file_register_dir(const char *path)
@@ -2774,11 +3096,23 @@ int32_t syscall_file_register_dir(const char *path)
     if (path == NULL || path[0] == '\0' || process_get_current_pid() < 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
+    if (!vfs_may_reach(path)) {
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
     int32_t vfs_handle = vfs_opendir(path);
     if (vfs_handle < 0) {
         return (int32_t)OS_STATUS_NOT_FOUND;
     }
+    if (!vfs_may(path, VFS_MAY_READ)) {
+        (void)vfs_closedir(vfs_handle);
+        return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
 
+    char real_path[FILE_DIR_PATH_MAX];
+    bool read_only = false;
+    if (!mount_translate(path, real_path, sizeof(real_path), &read_only)) {
+        real_path[0] = '\0';
+    }
     int32_t current_pid = process_get_current_pid();
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
@@ -2806,11 +3140,14 @@ int32_t syscall_file_register_dir(const char *path)
                 g_dirs[i].vfs_handle = vfs_handle;
                 strncpy(g_dirs[i].path, path, FILE_DIR_PATH_MAX - 1u);
                 g_dirs[i].path[FILE_DIR_PATH_MAX - 1u] = '\0';
+                strcpy(g_dirs[i].real_path, real_path);
                 spinlock_lock(&g_file_table_lock);
                 g_files[result].open_index = i;
                 spinlock_unlock(&g_file_table_lock);
                 spinlock_unlock(&g_dir_table_lock);
                 irq_restore(dir_irq);
+                fsnotify_emit(path, FSNOTIFY_OPEN, true);
+                fsnotify_wake_readers();
                 return result;
             }
         }
@@ -2840,10 +3177,14 @@ int32_t syscall_file_get_dir_path(int32_t fd, char *out, uint32_t size)
     }
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_dir_table_lock);
+    char real[FILE_DIR_PATH_MAX];
     strncpy(out, g_dirs[dir_index].path, size - 1u);
     out[size - 1u] = '\0';
+    strcpy(real, g_dirs[dir_index].real_path[0] != '\0' ? g_dirs[dir_index].real_path
+                                                        : g_dirs[dir_index].path);
     spinlock_unlock(&g_dir_table_lock);
     irq_restore(irq_flags);
+    mount_express(real, out, size);
     return 0;
 }
 
@@ -3051,7 +3392,7 @@ int32_t syscall_file_create_memfd(const char *name)
     return result;
 }
 
-char syscall_file_debug_kind(int32_t fd, const char **prefix_out, uint32_t *size_out)
+char syscall_file_debug_kind(int32_t fd, const char **prefix_out, uint64_t *size_out)
 {
     if (prefix_out != NULL) *prefix_out = NULL;
     if (size_out != NULL) *size_out = 0u;
@@ -3191,6 +3532,66 @@ int32_t syscall_file_signalfd_set_mask(int32_t fd, uint64_t mask)
     return 0;
 }
 
+int32_t syscall_file_create_inotify(uint32_t status_flags)
+{
+    const int32_t instance = fsnotify_create();
+    if (instance < 0) {
+        return instance;
+    }
+    const int32_t current_pid = process_get_current_pid();
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    const int32_t fd = allocate_fd_locked(3, current_pid);
+    if (fd >= 0) {
+        g_files[fd].used = FILE_USED_INOTIFY;
+        g_files[fd].owner_pid = current_pid;
+        g_files[fd].open_index = instance;
+        g_files[fd].status_flags = status_flags;
+        g_files[fd].descriptor_flags = 0u;
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    if (fd < 0) {
+        fsnotify_release(instance);
+        return (int32_t)OS_STATUS_LIMIT_REACHED;
+    }
+    return fd;
+}
+
+int32_t syscall_file_inotify_instance(int32_t fd)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_INOTIFY ||
+        !fd_is_owned_by_current_process(fd)) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    return g_files[fd].open_index;
+}
+
+bool syscall_file_takes_messages(int32_t fd)
+{
+    const kernel_open_file_t *file =
+        fd >= 0 && fd < FILE_MAX_FD && g_files[fd].used == FILE_USED_FILE ? fd_open_file(fd)
+                                                                          : NULL;
+    return file != NULL && vfs_file_takes_messages(&file->file);
+}
+
+int64_t syscall_file_wait_message(int32_t fd)
+{
+    kernel_open_file_t *file = syscall_file_takes_messages(fd) ? fd_open_file(fd) : NULL;
+    if (file == NULL || !fd_is_owned_by_current_process(fd)) {
+        return (int64_t)OS_STATUS_INVALID_ARG;
+    }
+    return (g_files[fd].status_flags & FILE_O_NONBLOCK) != 0u ? 0 : vfs_dev_wait(&file->file);
+}
+
+bool syscall_file_is_event_source(int32_t fd)
+{
+    return fd >= 0 && fd < FILE_MAX_FD &&
+           (g_files[fd].used == FILE_USED_TIMERFD ||
+            g_files[fd].used == FILE_USED_SIGNALFD ||
+            g_files[fd].used == FILE_USED_INOTIFY);
+}
+
 int32_t syscall_file_is_pty(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != 1 ||
@@ -3199,6 +3600,17 @@ int32_t syscall_file_is_pty(int32_t fd)
     }
     kernel_open_file_t *file = fd_open_file(fd);
     return (file != NULL && devfs_file_is_pty(&file->file)) ? 1 : 0;
+}
+
+int32_t syscall_file_is_block(int32_t fd)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != 1 ||
+        !fd_is_owned_by_current_process(fd)) {
+        return 0;
+    }
+    const kernel_open_file_t *file = fd_open_file(fd);
+    return file != NULL && file->file.fs_driver != NULL &&
+           file->file.fs_driver->block_device ? 1 : 0;
 }
 
 int32_t syscall_file_is_chardev(int32_t fd)
@@ -3211,8 +3623,28 @@ int32_t syscall_file_is_chardev(int32_t fd)
     return (file != NULL && vfs_file_is_chardev(&file->file)) ? 1 : 0;
 }
 
+#define FILE_IOCTL_NONBLOCK 0x5421u
+
+static int64_t pipe_set_nonblock(int32_t fd, uint64_t arg)
+{
+    int32_t on = 0;
+    if (copy_from_user(&on, (const void *)(uintptr_t)arg, sizeof(on)) != 0u) {
+        return (int64_t)OS_STATUS_FAULT;
+    }
+    if (on != 0) {
+        g_files[fd].status_flags |= FILE_O_NONBLOCK;
+    } else {
+        g_files[fd].status_flags &= ~FILE_O_NONBLOCK;
+    }
+    return 0;
+}
+
 int64_t syscall_file_ioctl(int32_t fd, uint64_t request, uint64_t arg)
 {
+    if (request == FILE_IOCTL_NONBLOCK && find_pipe_for_fd(fd, NULL) != NULL &&
+        fd_is_owned_by_current_process(fd)) {
+        return pipe_set_nonblock(fd, arg);
+    }
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != 1 ||
         !fd_is_owned_by_current_process(fd)) {
         return (int64_t)OS_STATUS_INVALID_ARG;
@@ -3236,6 +3668,28 @@ int64_t syscall_file_dev_mmap(int32_t fd, uint64_t offset, uint64_t length,
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
     return vfs_dev_mmap(&file->file, offset, length, prot, flags);
+}
+
+int32_t syscall_file_share_with(int32_t fd, int32_t pid)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD) return (int32_t)OS_STATUS_INVALID_ARG;
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    const int allowed = g_files[fd].used != 0 && fd_is_owned_by_current_process(fd);
+    if (allowed) fd_extra_owner_set(&g_files[fd], pid);
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return allowed ? 0 : (int32_t)OS_STATUS_ACCESS_DENIED;
+}
+
+void syscall_file_unshare_with(int32_t fd, int32_t pid)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD) return;
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    fd_extra_owner_clear(&g_files[fd], pid);
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
 }
 
 void syscall_file_fork_inherit(int32_t parent_pid, int32_t child_pid)

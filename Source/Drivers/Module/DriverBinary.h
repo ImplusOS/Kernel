@@ -8,8 +8,8 @@
 #include "Kernel/PnP.h"
 #include "Kernel/Interfaces/VFS_File.h"
 
-#define DRIVER_API_VERSION_MAJOR 2u
-#define DRIVER_API_VERSION_MINOR 8u
+#define DRIVER_API_VERSION_MAJOR 3u
+#define DRIVER_API_VERSION_MINOR 0u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -79,8 +79,8 @@ typedef struct {
 
 typedef struct {
     bool (*find_file)(const char *path, vfs_file_t *out_file);
-    bool (*read_at)(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size);
-    uint32_t (*get_file_size)(vfs_file_t *file);
+    bool (*read_at)(vfs_file_t *file, uint64_t offset, uint8_t *buffer, uint32_t size);
+    uint64_t (*get_file_size)(vfs_file_t *file);
     bool (*close_file)(vfs_file_t *file);
 } driver_api_fs_t;
 

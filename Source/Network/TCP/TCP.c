@@ -8,6 +8,9 @@
 #include <string.h>
 
 #include "Network/IPv4.h"
+#include "Network/Firewall.h"
+#include "Network/IPv6/IPv6.h"
+#include "Network/NetworkErrors.h"
 #include "Network/NetworkUtils.h"
 #include "Core/Random/Random.h"
 #include "Core/Sync/Spinlock.h"
@@ -32,6 +35,23 @@ typedef struct __attribute__((packed)) {
 
 static spinlock_t g_tcp_lock = {0};
 static tcp_connection_t g_tcp_connections[TCP_MAX_CONNECTIONS];
+
+static uint32_t g_tcp_live;
+
+static uint64_t tcp_now_ms(void)
+{
+    return timer_monotonic_ns() / 1000000ull;
+}
+
+void tcp_options_init(tcp_options_t *options)
+{
+    memset(options, 0, sizeof(*options));
+    options->syn_retries = (uint8_t)TCP_SYN_RETRIES;
+    options->keep_idle_s = TCP_KEEP_IDLE_S;
+    options->keep_interval_s = TCP_KEEP_INTERVAL_S;
+    options->keep_count = TCP_KEEP_COUNT;
+    options->receive_low = 1u;
+}
 
 static volatile uint32_t g_rx_batch_active = 0u;
 static volatile uint32_t g_rx_batch_notify = 0u;
@@ -120,58 +140,18 @@ static uint32_t tcp_generate_isn(uint32_t local_ip, uint16_t local_port,
     return clock + tcp_read_be32(digest);
 }
 
-static uint32_t checksum_accumulate(uint32_t sum, const uint8_t *data, uint16_t len)
-{
-    if (data == NULL) return sum;
-    uint16_t i = 0;
-    while ((uint16_t)(i + 1u) < len) {
-        uint16_t word = (uint16_t)(((uint16_t)data[i] << 8) | (uint16_t)data[i + 1u]);
-        sum += (uint32_t)word;
-        i = (uint16_t)(i + 2u);
-    }
-    if ((len & 1u) != 0u) {
-        sum += (uint32_t)((uint16_t)data[len - 1u] << 8);
-    }
-    return sum;
-}
-
-static uint16_t checksum_finalize(uint32_t sum)
-{
-    while ((sum >> 16) != 0u) {
-        sum = (sum & 0xFFFFu) + (sum >> 16);
-    }
-    return (uint16_t)~(sum & 0xFFFFu);
-}
-
 static uint16_t tcp_checksum(uint32_t src_ip, uint32_t dst_ip,
                              const uint8_t *tcp_segment, uint16_t tcp_len)
 {
-    uint32_t sum = 0u;
-    uint8_t pseudo[12];
-    pseudo[0]  = (uint8_t)((src_ip >> 24) & 0xFFu);
-    pseudo[1]  = (uint8_t)((src_ip >> 16) & 0xFFu);
-    pseudo[2]  = (uint8_t)((src_ip >> 8)  & 0xFFu);
-    pseudo[3]  = (uint8_t)(src_ip & 0xFFu);
-    pseudo[4]  = (uint8_t)((dst_ip >> 24) & 0xFFu);
-    pseudo[5]  = (uint8_t)((dst_ip >> 16) & 0xFFu);
-    pseudo[6]  = (uint8_t)((dst_ip >> 8)  & 0xFFu);
-    pseudo[7]  = (uint8_t)(dst_ip & 0xFFu);
-    pseudo[8]  = 0u;
-    pseudo[9]  = TCP_PROTOCOL_NUMBER;
-    tcp_write_be16(&pseudo[10], tcp_len);
-
-    sum = checksum_accumulate(sum, pseudo, (uint16_t)sizeof(pseudo));
-    sum = checksum_accumulate(sum, tcp_segment, tcp_len);
-    return checksum_finalize(sum);
+    const uint32_t pseudo = net_sum_pseudo(src_ip, dst_ip, TCP_PROTOCOL_NUMBER,
+                                           tcp_len);
+    return net_sum_finish(net_sum_bytes(pseudo, tcp_segment, tcp_len));
 }
 
 #define TCP_OPT_MSS_BYTES 4u
 #define TCP_OPT_SYN_BYTES 12u
 #define TCP_OPT_MAX_BYTES 36u
 #define TCP_SACK_BLOCKS   4u
-#define TCP_ERR_ECONNRESET   104u
-#define TCP_ERR_ETIMEDOUT    110u
-#define TCP_ERR_ECONNREFUSED 111u
 
 #define TCP_DEFAULT_PEER_MSS 536u
 
@@ -182,7 +162,8 @@ static bool tcp_send_segment_opts(uint32_t src_ip, uint32_t dst_ip,
                                   uint32_t seq, uint32_t ack,
                                   uint8_t flags, uint16_t window,
                                   const uint8_t *opts, uint8_t opts_len,
-                                  const void *data, uint16_t data_len)
+                                  const void *data, uint16_t data_len,
+                                  const tcp_options_t *options)
 {
     uint16_t header_len = (uint16_t)(TCP_HEADER_BYTES_MIN + opts_len);
     uint16_t total_len = (uint16_t)(header_len + data_len);
@@ -210,14 +191,20 @@ static bool tcp_send_segment_opts(uint32_t src_ip, uint32_t dst_ip,
         memcpy(segment + header_len, data, data_len);
     }
 
-    if (src_ip == 0u) src_ip = ipv4_local_address();
+    if (src_ip == 0u) src_ip = ipv4_source_for(dst_ip);
     uint16_t cksum = tcp_checksum(src_ip, dst_ip, segment, total_len);
     if (cksum == 0u) cksum = 0xFFFFu;
     tcp_write_be16(segment + 16, cksum);
 
-    return ipv4_is_loopback(dst_ip)
-        ? ipv4_send_from(src_ip, dst_ip, TCP_PROTOCOL_NUMBER, segment, total_len)
-        : ipv4_send(dst_ip, TCP_PROTOCOL_NUMBER, segment, total_len);
+    const ipv4_send_options_t how = {
+        .ttl = options != NULL ? options->ttl : 0u,
+        .tos = options != NULL ? options->tos : 0u,
+        .dont_fragment = 1u,
+    };
+    const bool named = net_address_is_v6(dst_ip) || ipv4_is_loopback(dst_ip);
+    return ipv4_send_packet(named ? src_ip : IPV4_SRC_LOCAL,
+                            dst_ip, TCP_PROTOCOL_NUMBER, &how, segment,
+                            total_len) == 0;
 }
 
 static bool tcp_send_segment(uint32_t src_ip, uint32_t dst_ip,
@@ -227,14 +214,29 @@ static bool tcp_send_segment(uint32_t src_ip, uint32_t dst_ip,
                              const void *data, uint16_t data_len)
 {
     return tcp_send_segment_opts(src_ip, dst_ip, src_port, dst_port, seq, ack,
-                                 flags, window, NULL, 0u, data, data_len);
+                                 flags, window, NULL, 0u, data, data_len, NULL);
+}
+
+static uint32_t tcp_header_overhead(uint32_t remote_ip)
+{
+    return TCP_HEADER_BYTES_MIN + (net_address_is_v6(remote_ip) ? IPV6_HEADER_BYTES
+                                                                : 20u);
+}
+
+static uint16_t tcp_largest_segment(uint32_t remote_ip)
+{
+    if (!net_address_is_v6(remote_ip)) {
+        return (uint16_t)TCP_MAX_SEGMENT_DATA;
+    }
+    return (uint16_t)(ipv6_path_mtu(remote_ip) - tcp_header_overhead(remote_ip));
 }
 
 static bool tcp_send_syn(const tcp_connection_t *c, uint32_t ack, uint8_t flags)
 {
+    const uint32_t mss = c->options.mss != 0u ? c->options.mss
+                                              : tcp_largest_segment(c->remote_ip);
     uint8_t opts[TCP_OPT_SYN_BYTES] = {
-        2u, 4u, (uint8_t)(TCP_MAX_SEGMENT_DATA >> 8),
-        (uint8_t)(TCP_MAX_SEGMENT_DATA & 0xFFu),
+        2u, 4u, (uint8_t)(mss >> 8), (uint8_t)(mss & 0xFFu),
         1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u,
     };
     const int answer = (flags & TCP_FLAG_ACK) != 0u;
@@ -250,8 +252,9 @@ static bool tcp_send_syn(const tcp_connection_t *c, uint32_t ack, uint8_t flags)
     return tcp_send_segment_opts(c->local_ip, c->remote_ip,
                                  c->local_port, c->remote_port,
                                  c->iss, ack, flags,
-                                 (uint16_t)TCP_DEFAULT_WINDOW,
-                                 opts, TCP_OPT_SYN_BYTES, NULL, 0u);
+                                 (uint16_t)c->rcv_wnd,
+                                 opts, TCP_OPT_SYN_BYTES, NULL, 0u,
+                                 &c->options);
 }
 
 typedef struct {
@@ -291,7 +294,11 @@ static void tcp_take_syn_options(tcp_connection_t *c, const uint8_t *tcp,
                                  uint16_t hdr_bytes)
 {
     const tcp_syn_options_t o = tcp_syn_options(tcp, hdr_bytes);
-    c->snd_mss = o.mss;
+    const uint16_t largest = tcp_largest_segment(c->remote_ip);
+    c->snd_mss = o.mss < largest ? o.mss : largest;
+    if (c->options.mss != 0u && c->snd_mss > c->options.mss) {
+        c->snd_mss = c->options.mss;
+    }
     c->sack_ok = o.sack_ok;
     c->snd_wnd_shift = o.has_wscale != 0u ? o.wscale : 0u;
     c->rcv_wnd_shift = o.has_wscale != 0u ? (uint8_t)TCP_RECV_WND_SHIFT : 0u;
@@ -326,12 +333,12 @@ static bool tcp_send_conn(tcp_connection_t *c, uint32_t seq, uint8_t flags,
     return tcp_send_segment_opts(c->local_ip, c->remote_ip,
                                  c->local_port, c->remote_port,
                                  seq, c->rcv_nxt, flags, (uint16_t)field,
-                                 opts, opts_len, data, data_len);
+                                 opts, opts_len, data, data_len, &c->options);
 }
 
 static uint16_t tcp_conn_mss(const tcp_connection_t *c)
 {
-    return c->snd_mss != 0u ? c->snd_mss : (uint16_t)TCP_MAX_SEGMENT_DATA;
+    return c->snd_mss != 0u ? c->snd_mss : tcp_largest_segment(c->remote_ip);
 }
 
 static void tcp_send_rst_reply(uint32_t local_ip, uint32_t remote_ip,
@@ -414,19 +421,59 @@ static int32_t tcp_find_connection(uint32_t local_ip, uint16_t local_port,
     return -1;
 }
 
-static int32_t tcp_find_listener(uint16_t local_port)
+static int32_t tcp_find_listener(uint32_t local_ip, uint16_t local_port,
+                                 uint32_t remote_ip, uint16_t remote_port)
 {
+    const uint32_t mixed = ((remote_ip * 2654435761u) ^
+                            ((uint32_t)remote_port * 40503u)) >> 8;
+    int32_t best = -1;
+    uint32_t equals = 0u;
+    int best_exact = 0;
     for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
-        if (g_tcp_connections[i].in_use == 0u) continue;
-        if (g_tcp_connections[i].state == TCP_STATE_LISTEN &&
-            g_tcp_connections[i].local_port == local_port) {
-            return (int32_t)i;
+        const tcp_connection_t *c = &g_tcp_connections[i];
+        if (c->in_use == 0u || c->state != TCP_STATE_LISTEN ||
+            c->local_port != local_port ||
+            !net_address_accepts(c->local_ip, local_ip)) {
+            continue;
+        }
+        const int exact = !net_address_is_any(c->local_ip);
+        if (best < 0 || (exact && !best_exact)) {
+            best = (int32_t)i;
+            best_exact = exact;
+            equals = 1u;
+        } else if (exact == best_exact && mixed % ++equals == 0u) {
+            best = (int32_t)i;
         }
     }
-    return -1;
+    return best;
 }
 
-static int tcp_local_port_in_use_locked(uint16_t local_port)
+static int tcp_listener_conflicts_locked(uint32_t local_ip, uint16_t port,
+                                         int shared)
+{
+    for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
+        const tcp_connection_t *c = &g_tcp_connections[i];
+        if (c->in_use != 0u && c->state == TCP_STATE_LISTEN &&
+            c->local_port == port &&
+            net_address_overlaps(c->local_ip, local_ip) &&
+            !(shared && c->listen_shared != 0u)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int tcp_port_has_listener(uint32_t local_ip, uint16_t port)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_tcp_lock);
+    const int found = tcp_listener_conflicts_locked(local_ip, port, 0);
+    spinlock_unlock(&g_tcp_lock);
+    irq_restore(irq_flags);
+    return found;
+}
+
+static int tcp_local_port_in_use_locked(uint32_t local_ip, uint16_t local_port)
 {
     if (local_port == 0u) {
         return 1;
@@ -436,7 +483,8 @@ static int tcp_local_port_in_use_locked(uint16_t local_port)
         const tcp_connection_t *c = &g_tcp_connections[i];
         if (c->in_use != 0u &&
             c->state != TCP_STATE_CLOSED &&
-            c->local_port == local_port) {
+            c->local_port == local_port &&
+            net_address_overlaps(c->local_ip, local_ip)) {
             return 1;
         }
     }
@@ -451,7 +499,7 @@ static uint16_t tcp_allocate_ephemeral_port_locked(void)
 
     for (uint32_t attempt = 0u; attempt < count; ++attempt) {
         uint16_t candidate = (uint16_t)(first + ((start + attempt) % count));
-        if (!tcp_local_port_in_use_locked(candidate)) {
+        if (!tcp_local_port_in_use_locked(NET_ANY_DUAL, candidate)) {
             g_tcp_next_ephemeral_port = (uint16_t)(candidate == 65535u ?
                                                        first : candidate + 1u);
             return candidate;
@@ -460,11 +508,11 @@ static uint16_t tcp_allocate_ephemeral_port_locked(void)
     return 0u;
 }
 
-int tcp_local_port_in_use(uint16_t local_port)
+int tcp_local_port_in_use(uint32_t local_ip, uint16_t local_port)
 {
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_tcp_lock);
-    int in_use = tcp_local_port_in_use_locked(local_port);
+    int in_use = tcp_local_port_in_use_locked(local_ip, local_port);
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
     return in_use;
@@ -475,10 +523,29 @@ typedef struct {
     uint8_t *recv;
 } tcp_buffers_t;
 
-static tcp_buffers_t tcp_buffers_alloc(void)
+static uint32_t tcp_buffer_size(uint32_t asked, uint32_t normal, uint32_t limit)
 {
-    tcp_buffers_t b = { (uint8_t *)malloc(TCP_SEND_BUF_SIZE),
-                        (uint8_t *)malloc(TCP_RECV_BUF_SIZE) };
+    if (asked == 0u) return normal;
+    if (asked < TCP_BUF_MIN) return TCP_BUF_MIN;
+    return asked > limit ? limit : asked;
+}
+
+static uint32_t tcp_send_size(const tcp_options_t *options)
+{
+    return tcp_buffer_size(options->send_buffer, TCP_SEND_BUF_SIZE,
+                           TCP_SEND_BUF_MAX);
+}
+
+static uint32_t tcp_receive_size(const tcp_options_t *options)
+{
+    return tcp_buffer_size(options->receive_buffer, TCP_RECV_BUF_SIZE,
+                           TCP_RECV_BUF_MAX);
+}
+
+static tcp_buffers_t tcp_buffers_alloc(const tcp_options_t *options)
+{
+    tcp_buffers_t b = { (uint8_t *)malloc(tcp_send_size(options)),
+                        (uint8_t *)malloc(tcp_receive_size(options)) };
     if (b.send == NULL || b.recv == NULL) {
         free(b.send);
         free(b.recv);
@@ -494,7 +561,8 @@ static void tcp_buffers_free(tcp_buffers_t b)
     free(b.recv);
 }
 
-static int32_t tcp_alloc_connection(tcp_buffers_t buffers)
+static int32_t tcp_alloc_connection(tcp_buffers_t buffers,
+                                    const tcp_options_t *options)
 {
     if (buffers.send == NULL) return -1;
     for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
@@ -502,9 +570,17 @@ static int32_t tcp_alloc_connection(tcp_buffers_t buffers)
             tcp_connection_t *c = &g_tcp_connections[i];
             memset(c, 0, sizeof(tcp_connection_t));
             c->in_use = 1u;
+            c->options = *options;
             c->recv_buf = buffers.recv;
-            c->recv_cap = TCP_RECV_BUF_SIZE;
+            c->recv_cap = tcp_receive_size(options);
             c->send_buf = buffers.send;
+            c->send_cap = tcp_send_size(options);
+            c->rcv_wnd = c->recv_cap < TCP_DEFAULT_WINDOW ? c->recv_cap
+                                                          : TCP_DEFAULT_WINDOW;
+            c->rto_ms = TCP_RTO_INITIAL_MS;
+            c->ssthresh = TCP_CWND_MAX;
+            c->last_received_ms = tcp_now_ms();
+            ++g_tcp_live;
             return (int32_t)i;
         }
     }
@@ -514,6 +590,9 @@ static int32_t tcp_alloc_connection(tcp_buffers_t buffers)
 static void tcp_slot_free_locked(tcp_connection_t *c)
 {
     tcp_buffers_t buffers = { c->send_buf, c->recv_buf };
+    if (c->in_use != 0u && g_tcp_live != 0u) {
+        --g_tcp_live;
+    }
     c->state = TCP_STATE_CLOSED;
     c->in_use = 0u;
     c->recv_buf = NULL;
@@ -568,6 +647,26 @@ static void recv_buf_copy_out(const tcp_connection_t *c, uint8_t *dst,
 
 #define TCP_GROW_NS 100000000ull
 
+static void tcp_recv_resize_locked(tcp_connection_t *c, uint32_t capacity)
+{
+    if (capacity > TCP_RECV_BUF_MAX) {
+        capacity = TCP_RECV_BUF_MAX;
+    }
+    if (capacity <= c->recv_cap) {
+        return;
+    }
+    uint8_t *bigger = (uint8_t *)malloc(capacity);
+    if (bigger == NULL) {
+        return;
+    }
+    recv_buf_copy_out(c, bigger, c->recv_cap);
+    free(c->recv_buf);
+    c->recv_buf = bigger;
+    c->recv_tail = 0u;
+    c->recv_head = c->recv_count;
+    c->recv_cap = capacity;
+}
+
 static void tcp_recv_grow_locked(tcp_connection_t *c, uint32_t taken)
 {
     const uint64_t now = timer_monotonic_ns();
@@ -582,40 +681,44 @@ static void tcp_recv_grow_locked(tcp_connection_t *c, uint32_t taken)
     const int fast = now - c->grow_start_ns <= TCP_GROW_NS;
     c->grow_start_ns = now;
     c->grow_bytes = 0u;
-    if (!fast || c->rcv_wnd_shift == 0u || c->recv_cap >= TCP_RECV_BUF_MAX) {
+    if (!fast || c->rcv_wnd_shift == 0u || c->options.receive_buffer != 0u ||
+        c->recv_cap >= TCP_RECV_BUF_MAX) {
         return;
     }
-    uint8_t *bigger = (uint8_t *)malloc((uint64_t)c->recv_cap * 2u);
+    tcp_recv_resize_locked(c, c->recv_cap * 2u);
+}
+
+static void tcp_send_resize_locked(tcp_connection_t *c, uint32_t capacity)
+{
+    if (capacity > TCP_SEND_BUF_MAX) {
+        capacity = TCP_SEND_BUF_MAX;
+    }
+    if (capacity <= c->send_cap) {
+        return;
+    }
+    uint8_t *bigger = (uint8_t *)malloc(capacity);
     if (bigger == NULL) {
         return;
     }
-    recv_buf_copy_out(c, bigger, c->recv_cap);
-    free(c->recv_buf);
-    c->recv_buf = bigger;
-    c->recv_tail = 0u;
-    c->recv_head = c->recv_count;
-    c->recv_cap *= 2u;
+    uint32_t first = c->send_cap - c->send_head;
+    if (first > c->send_count) first = c->send_count;
+    memcpy(bigger, c->send_buf + c->send_head, first);
+    memcpy(bigger + first, c->send_buf, c->send_count - first);
+    free(c->send_buf);
+    c->send_buf = bigger;
+    c->send_head = 0u;
+    c->send_cap = capacity;
 }
 
-static uint16_t ring_write_partial(uint8_t *ring, uint16_t ring_size,
-                                   uint16_t *index, const uint8_t *data,
-                                   uint16_t len)
+static void tcp_send_store_locked(tcp_connection_t *c, const uint8_t *data,
+                                  uint32_t len)
 {
-    uint16_t written = 0;
-    uint16_t first = (uint16_t)(ring_size - *index);
+    const uint32_t tail = (c->send_head + c->send_count) % c->send_cap;
+    uint32_t first = c->send_cap - tail;
     if (first > len) first = len;
-    if (first > 0u) {
-        memcpy(ring + *index, data, first);
-        *index = (uint16_t)((*index + first) % ring_size);
-        written = first;
-    }
-    if (len > written) {
-        uint16_t rest = (uint16_t)(len - written);
-        memcpy(ring, data + written, rest);
-        *index = rest;
-        written = len;
-    }
-    return written;
+    memcpy(c->send_buf + tail, data, first);
+    memcpy(c->send_buf, data + first, len - first);
+    c->send_count += len;
 }
 
 static uint32_t recv_buf_read(tcp_connection_t *c, uint8_t *buf, uint32_t len)
@@ -628,79 +731,314 @@ static uint32_t recv_buf_read(tcp_connection_t *c, uint8_t *buf, uint32_t len)
     return len;
 }
 
-static int tcp_in_fin_state(const tcp_connection_t *c)
+static int tcp_may_transmit(const tcp_connection_t *c)
 {
-    return c->state == TCP_STATE_FIN_WAIT_1 ||
-           c->state == TCP_STATE_LAST_ACK ||
-           c->state == TCP_STATE_CLOSING;
+    return c->in_use != 0u &&
+           (c->state == TCP_STATE_ESTABLISHED ||
+            c->state == TCP_STATE_CLOSE_WAIT ||
+            c->state == TCP_STATE_FIN_WAIT_1 ||
+            c->state == TCP_STATE_CLOSING ||
+            c->state == TCP_STATE_LAST_ACK);
 }
 
-static void tcp_retransmit_head_locked(tcp_connection_t *c, uint64_t now)
+static bool tcp_send_range_locked(tcp_connection_t *c, uint32_t offset,
+                                  uint32_t len, uint8_t flags)
 {
-    c->last_send_tick = now;
-    if (c->send_count == 0u) {
-        if (tcp_in_fin_state(c)) {
-            tcp_send_conn(c, c->snd_nxt - 1u, TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0);
+    const uint32_t at = (c->send_head + offset) % c->send_cap;
+    const uint32_t first = c->send_cap - at;
+    if (len <= first) {
+        return tcp_send_conn(c, c->snd_una + offset, flags,
+                             c->send_buf + at, (uint16_t)len);
+    }
+    uint8_t joined[TCP_MAX_SEGMENT_DATA];
+    memcpy(joined, c->send_buf + at, first);
+    memcpy(joined + first, c->send_buf, len - first);
+    return tcp_send_conn(c, c->snd_una + offset, flags, joined, (uint16_t)len);
+}
+
+static int tcp_partial_allowed(const tcp_connection_t *c, uint32_t flight,
+                               uint64_t now)
+{
+    if (c->fin_queued != 0u) {
+        return 1;
+    }
+    if (c->options.cork != 0u || c->more_coming != 0u) {
+        return flight == 0u && now - c->queued_ms >= TCP_CORK_MS;
+    }
+    return c->options.nodelay != 0u || flight == 0u ||
+           (int32_t)(c->small_end - c->snd_una) <= 0;
+}
+
+static void tcp_sent_locked(tcp_connection_t *c, uint32_t end, uint64_t now)
+{
+    if (c->snd_una == c->snd_nxt) {
+        c->timer_start_ms = now;
+    }
+    if ((int32_t)(end - c->snd_max) > 0) {
+        if (c->rtt_timing == 0u) {
+            c->rtt_timing = 1u;
+            c->rtt_seq = end;
+            c->rtt_start_ms = now;
         }
-        return;
+        c->snd_max = end;
     }
-
-    uint32_t len = c->snd_nxt - c->snd_una;
-    if (len > c->send_count) len = c->send_count;
-    if (len > tcp_conn_mss(c)) len = tcp_conn_mss(c);
-    if (len == 0u) return;
-
-    uint8_t retx_buf[TCP_MAX_SEGMENT_DATA];
-    uint16_t first = (uint16_t)(TCP_SEND_BUF_SIZE - c->send_head);
-    if (first > (uint16_t)len) first = (uint16_t)len;
-    memcpy(retx_buf, c->send_buf + c->send_head, first);
-    if ((uint16_t)len > first) {
-        memcpy(retx_buf + first, c->send_buf, (uint16_t)len - first);
-    }
-    tcp_send_conn(c, c->snd_una, TCP_FLAG_ACK | TCP_FLAG_PSH, retx_buf, (uint16_t)len);
+    c->snd_nxt = end;
 }
 
-static void tcp_ack_advance(tcp_connection_t *conn, uint32_t ack_num)
+static void tcp_output_locked(tcp_connection_t *c)
 {
-    int32_t ahead = (int32_t)(ack_num - conn->snd_una);
-    int32_t beyond = (int32_t)(ack_num - conn->snd_nxt);
-    if (ahead <= 0 || beyond > 0) {
+    if (!tcp_may_transmit(c)) {
         return;
     }
-    uint32_t acked = (uint32_t)ahead;
-    uint32_t data = acked < conn->send_count ? acked : conn->send_count;
-    conn->send_head = (uint16_t)((conn->send_head + data) % TCP_SEND_BUF_SIZE);
-    conn->send_count = (uint16_t)(conn->send_count - data);
-    conn->snd_una = ack_num;
-    conn->retransmit_count = 0;
-    conn->dup_acks = 0u;
+    const uint64_t now = tcp_now_ms();
+    const uint32_t mss = tcp_conn_mss(c);
+    if (c->snd_una == c->snd_max && now - c->timer_start_ms > c->rto_ms &&
+        c->cwnd > TCP_INITIAL_SEGMENTS * mss) {
+        c->cwnd = TCP_INITIAL_SEGMENTS * mss;
+        c->cubic_epoch_ms = 0u;
+    }
+    c->window_limited = 0u;
 
-    uint64_t now = timer_ticks();
-    conn->last_send_tick = now;
-    if (conn->snd_una == conn->snd_nxt) {
-        conn->recovering = 0u;
-    } else if (conn->recovering != 0u) {
+    for (;;) {
+        const uint32_t flight = c->snd_nxt - c->snd_una;
+        if (flight >= c->send_count) {
+            break;
+        }
+        const uint32_t unsent = c->send_count - flight;
+        const uint32_t window = c->cwnd < c->snd_wnd ? c->cwnd : c->snd_wnd;
+        const uint32_t room = window > flight ? window - flight : 0u;
+        uint32_t len = unsent < mss ? unsent : mss;
+        if (len > room) {
+            c->window_limited = c->cwnd <= c->snd_wnd ? 1u : 0u;
+            if (flight != 0u || room == 0u) {
+                break;
+            }
+            len = room;
+        } else if (len == unsent && len < mss &&
+                   !tcp_partial_allowed(c, flight, now)) {
+            break;
+        }
+        const uint8_t flags = (uint8_t)(TCP_FLAG_ACK |
+                                        (len == unsent ? TCP_FLAG_PSH : 0u));
+        if (!tcp_send_range_locked(c, flight, len, flags)) {
+            return;
+        }
+        const uint32_t end = c->snd_nxt + len;
+        if (len < mss) {
+            c->small_end = end;
+        }
+        tcp_sent_locked(c, end, now);
+    }
 
-        tcp_retransmit_head_locked(conn, now);
+    if (c->fin_queued != 0u && c->fin_acked == 0u &&
+        c->snd_nxt - c->snd_una == c->send_count &&
+        tcp_send_conn(c, c->snd_nxt, TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0u)) {
+        tcp_sent_locked(c, c->snd_nxt + 1u, now);
     }
 }
 
-static void tcp_on_ack_locked(tcp_connection_t *conn, uint32_t ack_num,
+static void tcp_retransmit_head_locked(tcp_connection_t *c)
+{
+    uint32_t len = c->send_count;
+    if (len > tcp_conn_mss(c)) len = tcp_conn_mss(c);
+    c->rtt_timing = 0u;
+    ++c->retransmitted;
+    if (len != 0u) {
+        (void)tcp_send_range_locked(c, 0u, len, TCP_FLAG_ACK | TCP_FLAG_PSH);
+        if ((int32_t)(c->snd_una + len - c->snd_nxt) > 0) {
+            c->snd_nxt = c->snd_una + len;
+        }
+    } else if (c->fin_queued != 0u && c->fin_acked == 0u) {
+        (void)tcp_send_conn(c, c->snd_una, TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0u);
+        c->snd_nxt = c->snd_una + 1u;
+    }
+}
+
+static uint32_t tcp_cube_root(uint64_t value)
+{
+    uint64_t root = 0u;
+    for (int32_t bit = 20; bit >= 0; --bit) {
+        const uint64_t guess = root | (1ull << bit);
+        if (guess * guess * guess <= value) {
+            root = guess;
+        }
+    }
+    return (uint32_t)root;
+}
+
+static void tcp_reduce_window_locked(tcp_connection_t *c)
+{
+    const uint32_t mss = tcp_conn_mss(c);
+    const uint32_t flight = c->snd_max - c->snd_una;
+    const uint32_t used = flight < c->cwnd ? flight : c->cwnd;
+    c->cubic_max = c->cwnd < c->cubic_max ? c->cwnd / 20u * 17u : c->cwnd;
+    c->cubic_epoch_ms = 0u;
+    c->ssthresh = used / 10u * 7u;
+    if (c->ssthresh < 2u * mss) {
+        c->ssthresh = 2u * mss;
+    }
+}
+
+static void tcp_cubic_grow_locked(tcp_connection_t *c, uint32_t acked,
+                                  uint64_t now)
+{
+    const uint32_t mss = tcp_conn_mss(c);
+    if (c->cubic_epoch_ms == 0u) {
+        c->cubic_epoch_ms = now;
+        c->cubic_friendly = c->cwnd;
+        if (c->cwnd < c->cubic_max) {
+            const uint64_t missing = (c->cubic_max - c->cwnd) / mss;
+            c->cubic_k_ms = tcp_cube_root(missing * 2500000000ull);
+            c->cubic_origin = c->cubic_max;
+        } else {
+            c->cubic_k_ms = 0u;
+            c->cubic_origin = c->cwnd;
+        }
+    }
+    const uint64_t t = now - c->cubic_epoch_ms + c->srtt8_ms / 8u;
+    uint64_t away = t > c->cubic_k_ms ? t - c->cubic_k_ms : c->cubic_k_ms - t;
+    if (away > 100000u) away = 100000u;
+    const uint64_t delta = away * away * away / 1000u * mss / 2500000u;
+    uint64_t target;
+    if (t > c->cubic_k_ms) {
+        target = (uint64_t)c->cubic_origin + delta;
+    } else {
+        target = c->cubic_origin > delta ? c->cubic_origin - delta : 0u;
+    }
+    const uint64_t most = (uint64_t)c->cwnd + c->cwnd / 2u;
+    if (target > most) target = most;
+    if (target > c->cwnd) {
+        c->cwnd += (uint32_t)((target - c->cwnd) * acked / c->cwnd);
+    }
+    c->cubic_friendly += (uint32_t)((uint64_t)mss * acked * 53u /
+                                    (100u * (uint64_t)c->cwnd));
+    if (c->cubic_friendly > c->cwnd) {
+        c->cwnd = c->cubic_friendly;
+    }
+}
+
+static void tcp_rtt_sample_locked(tcp_connection_t *c, uint64_t now)
+{
+    uint32_t sample = (uint32_t)(now - c->rtt_start_ms);
+    if (sample == 0u) sample = 1u;
+    if (c->srtt8_ms == 0u) {
+        c->srtt8_ms = sample * 8u;
+        c->rttvar4_ms = sample * 2u;
+    } else {
+        const uint32_t smooth = c->srtt8_ms / 8u;
+        const uint32_t error = sample > smooth ? sample - smooth : smooth - sample;
+        c->rttvar4_ms = c->rttvar4_ms - c->rttvar4_ms / 4u + error;
+        c->srtt8_ms = c->srtt8_ms - smooth + sample;
+    }
+    uint32_t rto = c->srtt8_ms / 8u + c->rttvar4_ms;
+    if (rto < TCP_RTO_MIN_MS) rto = TCP_RTO_MIN_MS;
+    if (rto > TCP_RTO_MAX_MS) rto = TCP_RTO_MAX_MS;
+    c->rto_ms = rto;
+}
+
+static void tcp_ack_advance(tcp_connection_t *c, uint32_t ack_num)
+{
+    const uint64_t now = tcp_now_ms();
+    const uint32_t acked = ack_num - c->snd_una;
+    const uint32_t data = acked < c->send_count ? acked : c->send_count;
+    c->send_head = (c->send_head + data) % c->send_cap;
+    c->send_count -= data;
+    if (acked > data && c->fin_queued != 0u) {
+        c->fin_acked = 1u;
+    }
+    c->snd_una = ack_num;
+    if ((int32_t)(c->snd_nxt - ack_num) < 0) {
+        c->snd_nxt = ack_num;
+    }
+    c->backoff = 0u;
+    c->dup_acks = 0u;
+    c->waiting_since_ms = 0u;
+    c->timer_start_ms = now;
+    if (c->rtt_timing != 0u && (int32_t)(ack_num - c->rtt_seq) >= 0) {
+        c->rtt_timing = 0u;
+        tcp_rtt_sample_locked(c, now);
+    }
+
+    const uint32_t mss = tcp_conn_mss(c);
+    if (c->recovering != 0u) {
+        if ((int32_t)(ack_num - c->recover) >= 0) {
+            c->recovering = 0u;
+            c->cwnd = c->ssthresh;
+        } else {
+            c->cwnd = (c->cwnd > acked ? c->cwnd - acked : 0u) + mss;
+            tcp_retransmit_head_locked(c);
+        }
+    } else if (c->window_limited != 0u && c->cwnd < TCP_CWND_MAX) {
+        if (c->cwnd < c->ssthresh) {
+            c->cwnd += acked < 2u * mss ? acked : 2u * mss;
+        } else {
+            tcp_cubic_grow_locked(c, acked, now);
+        }
+    }
+}
+
+static void tcp_on_ack_locked(tcp_connection_t *c, uint32_t ack_num,
                               uint32_t window, uint8_t flags,
                               uint16_t seg_data_len)
 {
-    if (ack_num == conn->snd_una && seg_data_len == 0u &&
-        (flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) == 0u &&
-        conn->send_count > 0u && conn->snd_una != conn->snd_nxt &&
-        window == conn->snd_wnd) {
-        if (++conn->dup_acks == TCP_DUPACK_THRESHOLD) {
-            conn->recovering = 1u;
-            tcp_retransmit_head_locked(conn, timer_ticks());
-        }
-    } else {
-        tcp_ack_advance(conn, ack_num);
+    if ((int32_t)(ack_num - c->snd_max) > 0) {
+        tcp_send_ack_locked(c);
+        return;
     }
-    conn->snd_wnd = window;
+    const int32_t ahead = (int32_t)(ack_num - c->snd_una);
+    if (ahead < 0) {
+        return;
+    }
+    const int same_window = window == c->snd_wnd;
+    c->snd_wnd = window;
+    if (ahead > 0) {
+        tcp_ack_advance(c, ack_num);
+        return;
+    }
+    if (seg_data_len != 0u || !same_window || c->snd_max == c->snd_una ||
+        (flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) != 0u) {
+        return;
+    }
+    const uint32_t mss = tcp_conn_mss(c);
+    if (c->recovering != 0u) {
+        if (c->cwnd < TCP_CWND_MAX) {
+            c->cwnd += mss;
+        }
+        return;
+    }
+    if (c->dup_acks < TCP_DUPACK_THRESHOLD) {
+        ++c->dup_acks;
+    }
+    if (c->dup_acks == TCP_DUPACK_THRESHOLD &&
+        (int32_t)(c->snd_una - c->recover) > 0) {
+        tcp_reduce_window_locked(c);
+        c->recovering = 1u;
+        c->recover = c->snd_max;
+        c->cwnd = c->ssthresh + TCP_DUPACK_THRESHOLD * mss;
+        c->timer_start_ms = tcp_now_ms();
+        tcp_retransmit_head_locked(c);
+    }
+}
+
+static void tcp_established_locked(tcp_connection_t *c, uint32_t ack_num,
+                                   uint32_t window)
+{
+    const uint64_t now = tcp_now_ms();
+    c->snd_una = ack_num;
+    c->snd_nxt = ack_num;
+    c->snd_max = ack_num;
+    c->small_end = ack_num;
+    c->recover = c->iss;
+    c->snd_wnd = window;
+    c->state = TCP_STATE_ESTABLISHED;
+    c->cwnd = TCP_INITIAL_SEGMENTS * tcp_conn_mss(c);
+    if (c->backoff == 0u) {
+        c->rtt_start_ms = c->timer_start_ms;
+        tcp_rtt_sample_locked(c, now);
+    }
+    c->backoff = 0u;
+    c->waiting_since_ms = 0u;
+    c->timer_start_ms = now;
 }
 
 static int tcp_ooo_note(tcp_connection_t *c, uint32_t start, uint32_t end)
@@ -822,9 +1160,11 @@ static int tcp_rst_acceptable(const tcp_connection_t *c, uint32_t seq,
     return (uint32_t)(seq - c->rcv_nxt) <= c->recv_cap;
 }
 
-static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
+static void tcp_on_ipv4(const ipv4_packet_info_t *info,
                         const uint8_t *payload, uint16_t payload_len)
 {
+    const uint32_t src_ip = info->src;
+    const uint32_t dst_ip = info->dst;
     if (payload == NULL || payload_len < TCP_HEADER_BYTES_MIN) return;
 
     uint16_t src_port  = tcp_read_be16(payload + 0);
@@ -838,6 +1178,8 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
 
     if (hdr_bytes < TCP_HEADER_BYTES_MIN || hdr_bytes > payload_len) return;
 
+    if (!ipv4_is_own_address(dst_ip)) return;
+
     if (tcp_checksum(src_ip, dst_ip, payload, payload_len) != 0u) return;
 
     const uint8_t *seg_data = payload + hdr_bytes;
@@ -849,7 +1191,8 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
     int32_t conn_id = tcp_find_connection(dst_ip, dst_port, src_ip, src_port);
 
     if (conn_id < 0) {
-        int32_t listen_id = tcp_find_listener(dst_port);
+        int32_t listen_id = tcp_find_listener(dst_ip, dst_port,
+                                              src_ip, src_port);
 
         if (listen_id >= 0 && (flags & TCP_FLAG_SYN) && !(flags & TCP_FLAG_ACK)) {
             uint16_t queued = 0u;
@@ -873,8 +1216,9 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
                 return;
             }
 
-            tcp_buffers_t buffers = tcp_buffers_alloc();
-            int32_t child_id = tcp_alloc_connection(buffers);
+            const tcp_options_t inherited = g_tcp_connections[listen_id].options;
+            tcp_buffers_t buffers = tcp_buffers_alloc(&inherited);
+            int32_t child_id = tcp_alloc_connection(buffers, &inherited);
             if (child_id < 0) {
                 tcp_buffers_free(buffers);
             } else {
@@ -886,7 +1230,6 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
                 child->state       = TCP_STATE_SYN_RECEIVED;
                 child->irs         = seq_num;
                 child->rcv_nxt     = seq_num + 1u;
-                child->rcv_wnd     = TCP_DEFAULT_WINDOW;
                 child->iss         = tcp_generate_isn(dst_ip, dst_port,
                                                       src_ip, src_port);
                 child->snd_una     = child->iss;
@@ -894,7 +1237,7 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
                 child->snd_wnd     = window;
                 child->parent_conn_id = listen_id;
                 child->accept_pending = 1u;
-                child->last_send_tick = timer_ticks();
+                child->timer_start_ms = tcp_now_ms();
                 tcp_take_syn_options(child, payload, hdr_bytes);
 
                 tcp_send_syn(child, child->rcv_nxt, TCP_FLAG_SYN | TCP_FLAG_ACK);
@@ -914,6 +1257,8 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
                               window : (uint32_t)window << conn->snd_wnd_shift;
 
     ++conn->event_seq;
+    conn->last_received_ms = tcp_now_ms();
+    conn->keep_probes = 0u;
 
     if (flags & TCP_FLAG_RST) {
         if (!tcp_rst_acceptable(conn, seq_num, ack_num, flags)) {
@@ -922,7 +1267,7 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
             return;
         }
         conn->error = (uint8_t)(conn->state == TCP_STATE_SYN_SENT ?
-                                TCP_ERR_ECONNREFUSED : TCP_ERR_ECONNRESET);
+                                NET_ECONNREFUSED : NET_ECONNRESET);
         tcp_release_locked(conn);
         spinlock_unlock(&g_tcp_lock);
         irq_restore(irq_flags);
@@ -939,6 +1284,15 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
         conn->state != TCP_STATE_TIME_WAIT &&
         !tcp_segment_acceptable(conn, seq_num, seg_seq_len);
 
+    if (conn->state == TCP_STATE_SYN_RECEIVED && (flags & TCP_FLAG_ACK) != 0u &&
+        ack_num == conn->snd_nxt) {
+        tcp_established_locked(conn, ack_num, peer_wnd);
+        if (conn->parent_conn_id >= 0 &&
+            conn->parent_conn_id < (int32_t)TCP_MAX_CONNECTIONS) {
+            ++g_tcp_connections[conn->parent_conn_id].event_seq;
+        }
+    }
+
     switch (conn->state) {
     case TCP_STATE_SYN_SENT:
         if ((flags & TCP_FLAG_ACK) && ack_num != conn->snd_nxt) {
@@ -952,11 +1306,8 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
             if (ack_num == conn->snd_nxt) {
                 conn->irs     = seq_num;
                 conn->rcv_nxt = seq_num + 1u;
-                conn->snd_una = ack_num;
-                conn->snd_wnd = peer_wnd;
                 tcp_take_syn_options(conn, payload, hdr_bytes);
-                conn->state   = TCP_STATE_ESTABLISHED;
-                conn->retransmit_count = 0;
+                tcp_established_locked(conn, ack_num, peer_wnd);
 
                 tcp_send_conn(conn, conn->snd_nxt, TCP_FLAG_ACK, NULL, 0);
             }
@@ -964,16 +1315,8 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
         break;
 
     case TCP_STATE_SYN_RECEIVED:
-        if ((flags & TCP_FLAG_ACK) && ack_num == conn->snd_nxt) {
-            conn->snd_una = ack_num;
-            conn->snd_wnd = peer_wnd;
-            conn->state   = TCP_STATE_ESTABLISHED;
-            conn->retransmit_count = 0;
-
-            if (conn->parent_conn_id >= 0 &&
-                conn->parent_conn_id < (int32_t)TCP_MAX_CONNECTIONS) {
-                ++g_tcp_connections[conn->parent_conn_id].event_seq;
-            }
+        if ((flags & TCP_FLAG_SYN) != 0u && seq_num == conn->irs) {
+            tcp_send_syn(conn, conn->rcv_nxt, TCP_FLAG_SYN | TCP_FLAG_ACK);
         }
         break;
 
@@ -1008,12 +1351,9 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
     case TCP_STATE_FIN_WAIT_2: {
 
         if (flags & TCP_FLAG_ACK) {
-            tcp_ack_advance(conn, ack_num);
-            if (conn->state == TCP_STATE_FIN_WAIT_1 &&
-                ack_num == conn->snd_nxt) {
-                conn->snd_una = ack_num;
+            tcp_on_ack_locked(conn, ack_num, peer_wnd, flags, seg_data_len);
+            if (conn->state == TCP_STATE_FIN_WAIT_1 && conn->fin_acked != 0u) {
                 conn->state = TCP_STATE_FIN_WAIT_2;
-                conn->last_send_tick = timer_ticks();
             }
         }
         int fin_ok = (seq_num == conn->rcv_nxt);
@@ -1033,7 +1373,7 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
             conn->rcv_nxt += 1u;
             if (conn->state == TCP_STATE_FIN_WAIT_2) {
                 conn->state = TCP_STATE_TIME_WAIT;
-                conn->time_wait_start = timer_ticks();
+                conn->time_wait_start_ms = tcp_now_ms();
             } else {
                 conn->state = TCP_STATE_CLOSING;
             }
@@ -1044,19 +1384,19 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
 
     case TCP_STATE_CLOSING:
         if (flags & TCP_FLAG_ACK) {
-            tcp_ack_advance(conn, ack_num);
+            tcp_on_ack_locked(conn, ack_num, peer_wnd, flags, seg_data_len);
         }
-        if ((flags & TCP_FLAG_ACK) && ack_num == conn->snd_nxt) {
+        if (conn->fin_acked != 0u) {
             conn->state = TCP_STATE_TIME_WAIT;
-            conn->time_wait_start = timer_ticks();
+            conn->time_wait_start_ms = tcp_now_ms();
         }
         break;
 
     case TCP_STATE_LAST_ACK:
         if (flags & TCP_FLAG_ACK) {
-            tcp_ack_advance(conn, ack_num);
+            tcp_on_ack_locked(conn, ack_num, peer_wnd, flags, seg_data_len);
         }
-        if ((flags & TCP_FLAG_ACK) && ack_num == conn->snd_nxt) {
+        if (conn->fin_acked != 0u) {
             tcp_release_locked(conn);
             ack_unacceptable = 0;
         }
@@ -1071,7 +1411,7 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
     case TCP_STATE_TIME_WAIT:
         if (flags & TCP_FLAG_FIN) {
             tcp_send_conn(conn, conn->snd_nxt, TCP_FLAG_ACK, NULL, 0);
-            conn->time_wait_start = timer_ticks();
+            conn->time_wait_start_ms = tcp_now_ms();
         }
         break;
 
@@ -1083,6 +1423,7 @@ static void tcp_on_ipv4(uint32_t src_ip, uint32_t dst_ip,
         conn->state != TCP_STATE_CLOSED) {
         tcp_send_ack_locked(conn);
     }
+    tcp_output_locked(conn);
 
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
@@ -1152,9 +1493,33 @@ static void tcp_report_usage_locked(char *line, uint32_t cap, int full)
 
 int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_port)
 {
-    if (remote_ip == 0u || remote_port == 0u) return -1;
+    return tcp_connect_with(0u, remote_ip, remote_port, local_port, NULL);
+}
 
-    tcp_buffers_t buffers = tcp_buffers_alloc();
+int32_t tcp_connect_with(uint32_t local_ip, uint32_t remote_ip, uint16_t remote_port,
+                         uint16_t local_port, const tcp_options_t *options)
+{
+    if (remote_ip == 0u || remote_port == 0u ||
+        ipv4_is_multicast(remote_ip) || ipv4_is_broadcast(remote_ip)) {
+        return -1;
+    }
+    if (net_address_is_any(local_ip) ||
+        net_address_is_v6(local_ip) != net_address_is_v6(remote_ip)) {
+        local_ip = ipv4_source_for(remote_ip);
+    }
+    if (local_ip == 0u && net_address_is_v6(remote_ip)) {
+        return -1;
+    }
+    if (!firewall_allows_outgoing(TCP_PROTOCOL_NUMBER, remote_ip, remote_port)) {
+        return -NET_EACCES;
+    }
+
+    tcp_options_t defaults;
+    if (options == NULL) {
+        tcp_options_init(&defaults);
+        options = &defaults;
+    }
+    tcp_buffers_t buffers = tcp_buffers_alloc(options);
     if (buffers.send == NULL) return -1;
 
     char report[256];
@@ -1163,12 +1528,12 @@ int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_por
 
     if (local_port == 0u) {
         local_port = tcp_allocate_ephemeral_port_locked();
-    } else if (tcp_local_port_in_use_locked(local_port)) {
+    } else if (tcp_local_port_in_use_locked(local_ip, local_port)) {
         local_port = 0u;
     }
     int32_t conn_id = -1;
     if (local_port != 0u) {
-        conn_id = tcp_alloc_connection(buffers);
+        conn_id = tcp_alloc_connection(buffers, options);
     }
     tcp_report_usage_locked(report, sizeof(report),
                             local_port != 0u && conn_id < 0);
@@ -1181,7 +1546,7 @@ int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_por
     }
 
     tcp_connection_t *conn = &g_tcp_connections[conn_id];
-    conn->local_ip    = ipv4_source_for(remote_ip);
+    conn->local_ip    = local_ip;
     conn->remote_ip   = remote_ip;
     conn->local_port  = local_port;
     conn->remote_port = remote_port;
@@ -1189,10 +1554,9 @@ int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_por
                                          remote_ip, remote_port);
     conn->snd_una     = conn->iss;
     conn->snd_nxt     = conn->iss + 1u;
-    conn->rcv_wnd     = TCP_DEFAULT_WINDOW;
     conn->snd_wnd     = TCP_DEFAULT_WINDOW;
     conn->state       = TCP_STATE_SYN_SENT;
-    conn->last_send_tick = timer_ticks();
+    conn->timer_start_ms = tcp_now_ms();
     conn->parent_conn_id = -1;
     conn->user_ref    = 1u;
 
@@ -1206,19 +1570,27 @@ int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_por
 
 int32_t tcp_listen(uint16_t port)
 {
+    return tcp_listen_with(0u, port, 1u, 0, NULL);
+}
+
+int32_t tcp_listen_with(uint32_t local_ip, uint16_t port, uint16_t backlog,
+                        int shared, const tcp_options_t *options)
+{
     if (port == 0u) return -1;
 
+    tcp_options_t defaults;
+    if (options == NULL) {
+        tcp_options_init(&defaults);
+        options = &defaults;
+    }
+    tcp_buffers_t buffers = tcp_buffers_alloc(options);
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_tcp_lock);
 
-    if (tcp_find_listener(port) >= 0) {
-        spinlock_unlock(&g_tcp_lock);
-        irq_restore(irq_flags);
-        return -1;
+    int32_t conn_id = -1;
+    if (!tcp_listener_conflicts_locked(local_ip, port, shared)) {
+        conn_id = tcp_alloc_connection(buffers, options);
     }
-
-    tcp_buffers_t buffers = tcp_buffers_alloc();
-    int32_t conn_id = tcp_alloc_connection(buffers);
     if (conn_id < 0) {
         spinlock_unlock(&g_tcp_lock);
         irq_restore(irq_flags);
@@ -1227,12 +1599,13 @@ int32_t tcp_listen(uint16_t port)
     }
 
     tcp_connection_t *conn = &g_tcp_connections[conn_id];
-    conn->local_ip    = 0u;
+    conn->local_ip    = local_ip;
     conn->local_port  = port;
     conn->state       = TCP_STATE_LISTEN;
     conn->parent_conn_id = -1;
     conn->user_ref    = 1u;
-    conn->listen_backlog = 1u;
+    conn->listen_backlog = backlog != 0u ? backlog : 1u;
+    conn->listen_shared = shared ? 1u : 0u;
 
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
@@ -1295,6 +1668,12 @@ int32_t tcp_accept(int32_t listen_conn_id)
 
 int32_t tcp_send(int32_t conn_id, const void *data, uint16_t len)
 {
+    return tcp_send_bytes(conn_id, data, len, 0u);
+}
+
+int32_t tcp_send_bytes(int32_t conn_id, const void *data, uint32_t len,
+                       uint32_t flags)
+{
     if (conn_id < 0 || conn_id >= (int32_t)TCP_MAX_CONNECTIONS) return -1;
     if (data == NULL && len != 0u) return -1;
 
@@ -1302,43 +1681,199 @@ int32_t tcp_send(int32_t conn_id, const void *data, uint16_t len)
     spinlock_lock(&g_tcp_lock);
 
     tcp_connection_t *conn = &g_tcp_connections[conn_id];
-    if (conn->in_use == 0u || (conn->state != TCP_STATE_ESTABLISHED &&
-                               conn->state != TCP_STATE_CLOSE_WAIT)) {
+    if (conn->in_use == 0u || conn->fin_queued != 0u ||
+        (conn->state != TCP_STATE_ESTABLISHED &&
+         conn->state != TCP_STATE_CLOSE_WAIT)) {
         spinlock_unlock(&g_tcp_lock);
         irq_restore(irq_flags);
         return -1;
     }
 
-    const uint8_t *ptr = (const uint8_t *)data;
-    uint16_t sent = 0u;
-
-    while (sent < len) {
-        uint16_t chunk = (uint16_t)(len - sent);
-        if (chunk > tcp_conn_mss(conn)) chunk = tcp_conn_mss(conn);
-
-        uint16_t buf_avail = (uint16_t)(TCP_SEND_BUF_SIZE - conn->send_count);
-        if (chunk > buf_avail) chunk = buf_avail;
-        if (chunk == 0u) break;
-
-        bool ok = tcp_send_conn(conn, conn->snd_nxt, TCP_FLAG_ACK | TCP_FLAG_PSH, ptr + sent, chunk);
-
-        if (!ok) break;
-
-        ring_write_partial(conn->send_buf, TCP_SEND_BUF_SIZE,
-                           &conn->send_tail, ptr + sent, chunk);
-        conn->send_count = (uint16_t)(conn->send_count + chunk);
-        conn->snd_nxt += chunk;
-        conn->last_send_tick = timer_ticks();
-        conn->retransmit_count = 0;
-        sent += chunk;
+    const uint64_t now = tcp_now_ms();
+    while (conn->options.send_buffer == 0u &&
+           conn->send_cap - conn->send_count < len &&
+           conn->send_cap < TCP_SEND_BUF_MAX &&
+           conn->send_cap < 2u * conn->cwnd) {
+        const uint32_t before = conn->send_cap;
+        tcp_send_resize_locked(conn, conn->send_cap * 2u);
+        if (conn->send_cap == before) break;
     }
+    const uint32_t room = conn->send_cap - conn->send_count;
+    const uint32_t taken = len < room ? len : room;
+    if (taken != 0u) {
+        if (conn->send_count == 0u) {
+            conn->queued_ms = now;
+            if (conn->snd_una == conn->snd_max) {
+                conn->timer_start_ms = now;
+            }
+        }
+        tcp_send_store_locked(conn, (const uint8_t *)data, taken);
+    }
+    conn->more_coming = (flags & TCP_SEND_MORE) != 0u ? 1u : 0u;
+    tcp_output_locked(conn);
 
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
-    return (int32_t)sent;
+    return (int32_t)taken;
 }
 
-int32_t tcp_recv_status(int32_t conn_id, void *buf, uint16_t buf_len,
+static tcp_connection_t *tcp_enter(int32_t conn_id, uint64_t *irq_flags)
+{
+    if (conn_id < 0 || conn_id >= (int32_t)TCP_MAX_CONNECTIONS) return NULL;
+    *irq_flags = irq_save_disable();
+    spinlock_lock(&g_tcp_lock);
+    if (g_tcp_connections[conn_id].in_use != 0u) {
+        return &g_tcp_connections[conn_id];
+    }
+    spinlock_unlock(&g_tcp_lock);
+    irq_restore(*irq_flags);
+    return NULL;
+}
+
+static void tcp_leave(uint64_t irq_flags)
+{
+    spinlock_unlock(&g_tcp_lock);
+    irq_restore(irq_flags);
+}
+
+int32_t tcp_set_options(int32_t conn_id, const tcp_options_t *options)
+{
+    uint64_t irq_flags = 0u;
+    tcp_connection_t *conn = tcp_enter(conn_id, &irq_flags);
+    if (conn == NULL) return -1;
+    conn->options = *options;
+    if (options->mss != 0u && conn->snd_mss > options->mss) {
+        conn->snd_mss = options->mss;
+    }
+    if (options->send_buffer != 0u) {
+        tcp_send_resize_locked(conn, options->send_buffer);
+    }
+    if (options->receive_buffer != 0u && conn->state != TCP_STATE_LISTEN) {
+        tcp_recv_resize_locked(conn, options->receive_buffer);
+        if (conn->state != TCP_STATE_SYN_SENT) {
+            conn->rcv_wnd = recv_buf_free(conn);
+        }
+    }
+    tcp_output_locked(conn);
+    tcp_leave(irq_flags);
+    return 0;
+}
+
+int32_t tcp_get_metrics(int32_t conn_id, tcp_metrics_t *out)
+{
+    uint64_t irq_flags = 0u;
+    const tcp_connection_t *c = tcp_enter(conn_id, &irq_flags);
+    if (c == NULL) return -1;
+    const uint32_t mss = tcp_conn_mss(c);
+    const uint32_t flight = c->snd_nxt - c->snd_una;
+    memset(out, 0, sizeof(*out));
+    out->state = c->state;
+    out->backoff = c->backoff;
+    out->rto_ms = c->rto_ms;
+    out->rtt_ms = c->srtt8_ms / 8u;
+    out->rttvar_ms = c->rttvar4_ms / 4u;
+    out->send_mss = mss;
+    out->cwnd_segments = c->cwnd / mss;
+    out->ssthresh_segments = c->ssthresh / mss;
+    out->unacked_segments = (flight + mss - 1u) / mss;
+    out->retransmitted = c->retransmitted;
+    out->idle_ms = (uint32_t)(tcp_now_ms() - c->last_received_ms);
+    out->unacked_bytes = c->send_count;
+    out->unsent_bytes = flight < c->send_count ? c->send_count - flight : 0u;
+    out->send_capacity = c->send_cap;
+    out->receive_capacity = c->recv_cap;
+    out->receive_window = c->rcv_wnd;
+    out->send_scale = c->snd_wnd_shift;
+    out->receive_scale = c->rcv_wnd_shift;
+    out->sack_ok = c->sack_ok;
+    tcp_leave(irq_flags);
+    return 0;
+}
+
+int tcp_all_acknowledged(int32_t conn_id)
+{
+    uint64_t irq_flags = 0u;
+    const tcp_connection_t *c = tcp_enter(conn_id, &irq_flags);
+    if (c == NULL) return 1;
+    const int done = !tcp_may_transmit(c) ||
+                     (c->send_count == 0u &&
+                      (c->fin_queued == 0u || c->fin_acked != 0u));
+    tcp_leave(irq_flags);
+    return done;
+}
+
+static void tcp_reset_locked(tcp_connection_t *c)
+{
+    if (c->state != TCP_STATE_CLOSED && c->state != TCP_STATE_LISTEN &&
+        c->state != TCP_STATE_SYN_SENT && c->state != TCP_STATE_TIME_WAIT) {
+        (void)tcp_send_conn(c, c->snd_nxt, TCP_FLAG_RST | TCP_FLAG_ACK, NULL, 0u);
+    }
+}
+
+int32_t tcp_abort(int32_t conn_id)
+{
+    uint64_t irq_flags = 0u;
+    tcp_connection_t *c = tcp_enter(conn_id, &irq_flags);
+    if (c == NULL) return -1;
+    if (c->state == TCP_STATE_LISTEN) {
+        tcp_leave(irq_flags);
+        return tcp_close(conn_id);
+    }
+    tcp_reset_locked(c);
+    tcp_slot_free_locked(c);
+    tcp_leave(irq_flags);
+    return 0;
+}
+
+bool tcp_uses_address(uint32_t address)
+{
+    bool found = false;
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_tcp_lock);
+    for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS && !found; ++i) {
+        const tcp_connection_t *c = &g_tcp_connections[i];
+        found = c->in_use != 0u && (c->remote_ip == address || c->local_ip == address);
+    }
+    spinlock_unlock(&g_tcp_lock);
+    irq_restore(irq_flags);
+    return found;
+}
+
+void tcp_on_unreachable(uint32_t remote_ip, uint16_t remote_port,
+                        uint16_t local_port, int32_t error, uint32_t mtu)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_tcp_lock);
+    for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
+        tcp_connection_t *c = &g_tcp_connections[i];
+        if (c->in_use == 0u || c->remote_ip != remote_ip ||
+            c->remote_port != remote_port || c->local_port != local_port) {
+            continue;
+        }
+        if (mtu != 0u) {
+            const uint32_t overhead = tcp_header_overhead(remote_ip);
+            const uint32_t mss = mtu > overhead + TCP_MIN_PEER_MSS
+                                     ? mtu - overhead : TCP_MIN_PEER_MSS;
+            if (tcp_may_transmit(c) && mss < tcp_conn_mss(c)) {
+                c->snd_mss = (uint16_t)mss;
+                c->snd_nxt = c->snd_una;
+                c->recover = c->snd_max;
+                c->rtt_timing = 0u;
+                tcp_output_locked(c);
+            }
+        } else if (c->state == TCP_STATE_SYN_SENT) {
+            c->error = (uint8_t)error;
+            ++c->event_seq;
+            tcp_release_locked(c);
+        }
+        break;
+    }
+    spinlock_unlock(&g_tcp_lock);
+    irq_restore(irq_flags);
+    tcp_wake_pollers();
+}
+
+int32_t tcp_recv_status(int32_t conn_id, void *buf, uint32_t buf_len,
                         int peek, int *eof_out)
 {
     if (eof_out != NULL) *eof_out = 0;
@@ -1417,6 +1952,18 @@ int32_t tcp_peek(int32_t conn_id, void *buf, uint16_t buf_len)
     return tcp_recv_status(conn_id, buf, buf_len, 1, NULL);
 }
 
+static void tcp_drop_pending_locked(int32_t listener)
+{
+    for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
+        tcp_connection_t *c = &g_tcp_connections[i];
+        if (c->in_use != 0u && c->accept_pending != 0u &&
+            c->parent_conn_id == listener) {
+            tcp_reset_locked(c);
+            tcp_slot_free_locked(c);
+        }
+    }
+}
+
 static int32_t tcp_finish_sending(int32_t conn_id, int release_ref)
 {
     if (conn_id < 0 || conn_id >= (int32_t)TCP_MAX_CONNECTIONS) return -1;
@@ -1441,24 +1988,30 @@ static int32_t tcp_finish_sending(int32_t conn_id, int release_ref)
         if (!release_ref) {
             break;
         }
+        if (conn->state == TCP_STATE_LISTEN) {
+            tcp_drop_pending_locked(conn_id);
+        }
         tcp_slot_free_locked(conn);
         break;
 
     case TCP_STATE_SYN_RECEIVED:
-    case TCP_STATE_ESTABLISHED:
-
-        tcp_send_conn(conn, conn->snd_nxt, TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0);
-        conn->snd_nxt++;
-        conn->state = TCP_STATE_FIN_WAIT_1;
-        conn->last_send_tick = timer_ticks();
+        tcp_reset_locked(conn);
+        tcp_release_locked(conn);
         break;
 
+    case TCP_STATE_ESTABLISHED:
     case TCP_STATE_CLOSE_WAIT:
+        conn->fin_queued = 1u;
+        conn->state = conn->state == TCP_STATE_ESTABLISHED
+                          ? TCP_STATE_FIN_WAIT_1 : TCP_STATE_LAST_ACK;
+        if (conn->snd_una == conn->snd_max) {
+            conn->timer_start_ms = tcp_now_ms();
+        }
+        tcp_output_locked(conn);
+        break;
 
-        tcp_send_conn(conn, conn->snd_nxt, TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0);
-        conn->snd_nxt++;
-        conn->state = TCP_STATE_LAST_ACK;
-        conn->last_send_tick = timer_ticks();
+    case TCP_STATE_FIN_WAIT_2:
+        conn->timer_start_ms = tcp_now_ms();
         break;
 
     default:
@@ -1545,7 +2098,20 @@ static uint32_t tcp_proc_state(tcp_state_t state)
     }
 }
 
-uint32_t tcp_format_proc_net(char *buf, uint32_t cap)
+static uint32_t tcp_proc_address(char *out, uint32_t cap, uint32_t address, bool v6)
+{
+    if (!v6) {
+        return (uint32_t)snprintf(out, cap, "%08X", tcp_proc_swap32(address));
+    }
+    uint8_t bytes[NET_ADDRESS_BYTES];
+    uint32_t words[4];
+    (void)net_address_get(address, bytes);
+    memcpy(words, bytes, sizeof(words));
+    return (uint32_t)snprintf(out, cap, "%08X%08X%08X%08X", words[0], words[1],
+                              words[2], words[3]);
+}
+
+uint32_t tcp_format_proc_net(char *buf, uint32_t cap, bool v6)
 {
     if (buf == NULL || cap == 0u) {
         return 0u;
@@ -1563,15 +2129,19 @@ uint32_t tcp_format_proc_net(char *buf, uint32_t cap)
         const uint16_t lport = c->local_port, rport = c->remote_port;
         const tcp_state_t state = c->state;
         const uint32_t tx = c->send_count, rx = c->recv_count;
-        const uint32_t retrans = c->retransmit_count;
+        const uint32_t retrans = c->backoff;
         spinlock_unlock(&g_tcp_lock);
         irq_restore(irq_flags);
-        if (!used) continue;
+        if (!used || v6 != (net_address_is_v6(lip) || net_address_is_v6(rip))) continue;
+        char local[40];
+        char remote[40];
+        (void)tcp_proc_address(local, sizeof(local), lip, v6);
+        (void)tcp_proc_address(remote, sizeof(remote), rip, v6);
 
         len += (uint32_t)snprintf(buf + len, cap - len,
-            "%4u: %08X:%04X %08X:%04X %02X %08X:%08X 00:00000000 %08X "
+            "%4u: %s:%04X %s:%04X %02X %08X:%08X 00:00000000 %08X "
             "%5u %8u %u\n",
-            line, tcp_proc_swap32(lip), (unsigned)lport, tcp_proc_swap32(rip),
+            line, local, (unsigned)lport, remote,
             (unsigned)rport, tcp_proc_state(state), tx, rx, retrans,
             0u, 0u, 0u);
         ++line;
@@ -1591,6 +2161,17 @@ int32_t tcp_connection_error(int32_t conn_id)
     return error;
 }
 
+int32_t tcp_take_error(int32_t conn_id)
+{
+    uint64_t irq_flags = 0u;
+    tcp_connection_t *c = tcp_enter(conn_id, &irq_flags);
+    if (c == NULL) return 0;
+    const int32_t error = (int32_t)c->error;
+    c->error = 0u;
+    tcp_leave(irq_flags);
+    return error;
+}
+
 uint32_t tcp_event_seq(int32_t conn_id)
 {
     if (conn_id < 0 || conn_id >= (int32_t)TCP_MAX_CONNECTIONS) return 0u;
@@ -1601,6 +2182,26 @@ uint32_t tcp_event_seq(int32_t conn_id)
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
     return seq;
+}
+
+static uint32_t tcp_receive_low(const tcp_connection_t *c)
+{
+    const uint32_t most = c->recv_cap / 2u;
+    const uint32_t low = c->options.receive_low;
+    if (low <= 1u) return 1u;
+    return low < most ? low : most;
+}
+
+static int tcp_send_ready(const tcp_connection_t *c)
+{
+    if (c->options.unsent_low != 0u) {
+        const uint32_t flight = c->snd_nxt - c->snd_una;
+        if (c->send_count > flight &&
+            c->send_count - flight >= c->options.unsent_low) {
+            return 0;
+        }
+    }
+    return c->send_cap - c->send_count >= c->send_count / 2u + 1u;
 }
 
 uint32_t tcp_poll(int32_t conn_id, uint32_t events)
@@ -1635,7 +2236,7 @@ uint32_t tcp_poll(int32_t conn_id, uint32_t events)
     } else {
 
         if ((events & 0x0001u) != 0u &&
-            (connection->recv_count != 0u ||
+            (connection->recv_count >= tcp_receive_low(connection) ||
              connection->state == TCP_STATE_CLOSE_WAIT ||
              connection->state == TCP_STATE_CLOSING ||
              connection->state == TCP_STATE_LAST_ACK ||
@@ -1645,86 +2246,198 @@ uint32_t tcp_poll(int32_t conn_id, uint32_t events)
         if ((events & 0x0004u) != 0u &&
             (connection->state == TCP_STATE_ESTABLISHED ||
              connection->state == TCP_STATE_CLOSE_WAIT) &&
-            connection->send_count < TCP_SEND_BUF_SIZE)
+            tcp_send_ready(connection))
             ready |= 0x0004u;
+
+        const int peer_done = connection->state == TCP_STATE_CLOSE_WAIT ||
+                              connection->state == TCP_STATE_CLOSING ||
+                              connection->state == TCP_STATE_LAST_ACK ||
+                              connection->state == TCP_STATE_TIME_WAIT;
+        if (peer_done) {
+            ready |= 0x2000u & events;
+            if (connection->state != TCP_STATE_CLOSE_WAIT) {
+                ready |= 0x0010u;
+            }
+        }
     }
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
     return ready;
 }
 
+static void tcp_fail_locked(tcp_connection_t *c, int32_t error)
+{
+    c->error = (uint8_t)error;
+    ++c->event_seq;
+    tcp_release_locked(c);
+}
+
+static uint32_t tcp_wait_ms(const tcp_connection_t *c)
+{
+    const uint32_t shift = c->backoff < TCP_MAX_BACKOFF_SHIFT
+                               ? c->backoff : TCP_MAX_BACKOFF_SHIFT;
+    const uint32_t wait = c->rto_ms << shift;
+    return wait < TCP_RTO_MAX_MS ? wait : TCP_RTO_MAX_MS;
+}
+
+static int tcp_timer_syn_locked(tcp_connection_t *c, uint64_t now)
+{
+    const uint32_t shift = c->backoff < TCP_MAX_BACKOFF_SHIFT
+                               ? c->backoff : TCP_MAX_BACKOFF_SHIFT;
+    if (now - c->timer_start_ms < ((uint64_t)TCP_SYN_TIMEOUT_MS << shift)) {
+        return 0;
+    }
+    if (++c->backoff > c->options.syn_retries) {
+        tcp_fail_locked(c, NET_ETIMEDOUT);
+        return 1;
+    }
+    c->timer_start_ms = now;
+    if (c->state == TCP_STATE_SYN_SENT) {
+        (void)tcp_send_syn(c, 0u, TCP_FLAG_SYN);
+    } else {
+        (void)tcp_send_syn(c, c->rcv_nxt, TCP_FLAG_SYN | TCP_FLAG_ACK);
+    }
+    return 0;
+}
+
+static int tcp_gave_up_locked(tcp_connection_t *c, uint64_t now, int probing)
+{
+    if (c->waiting_since_ms == 0u) {
+        c->waiting_since_ms = c->timer_start_ms;
+    }
+    uint64_t since = c->waiting_since_ms;
+    if (probing && c->user_ref != 0u && c->last_received_ms > since) {
+        since = c->last_received_ms;
+    }
+    uint32_t limit = c->user_ref != 0u ? TCP_GIVE_UP_MS : TCP_ORPHAN_GIVE_UP_MS;
+    if (c->options.user_timeout_ms != 0u) {
+        limit = c->options.user_timeout_ms;
+    }
+    if (now - since < limit) {
+        return 0;
+    }
+    tcp_reset_locked(c);
+    tcp_fail_locked(c, NET_ETIMEDOUT);
+    return 1;
+}
+
+static int tcp_timer_data_locked(tcp_connection_t *c, uint64_t now)
+{
+    if (c->snd_max != c->snd_una) {
+        if (now - c->timer_start_ms < tcp_wait_ms(c)) {
+            return 0;
+        }
+        if (tcp_gave_up_locked(c, now, c->snd_wnd == 0u)) {
+            return 1;
+        }
+        if (c->backoff == 0u) {
+            tcp_reduce_window_locked(c);
+        }
+        ++c->backoff;
+        c->cwnd = tcp_conn_mss(c);
+        c->recovering = 0u;
+        c->dup_acks = 0u;
+        c->recover = c->snd_max;
+        c->snd_nxt = c->snd_una;
+        c->window_limited = 1u;
+        c->timer_start_ms = now;
+        tcp_retransmit_head_locked(c);
+        return 0;
+    }
+    if (c->send_count == 0u) {
+        tcp_output_locked(c);
+        return 0;
+    }
+    tcp_output_locked(c);
+    if (c->snd_max != c->snd_una || now - c->timer_start_ms < tcp_wait_ms(c)) {
+        return 0;
+    }
+    if (tcp_gave_up_locked(c, now, 1)) {
+        return 1;
+    }
+    ++c->backoff;
+    c->timer_start_ms = now;
+    if (c->snd_wnd == 0u) {
+        (void)tcp_send_conn(c, c->snd_una - 1u, TCP_FLAG_ACK, NULL, 0u);
+    }
+    return 0;
+}
+
+static int tcp_timer_keepalive_locked(tcp_connection_t *c, uint64_t now)
+{
+    if (c->options.keepalive == 0u || c->snd_max != c->snd_una ||
+        c->send_count != 0u) {
+        return 0;
+    }
+    if (c->keep_probes == 0u) {
+        if (now - c->last_received_ms < (uint64_t)c->options.keep_idle_s * 1000u) {
+            return 0;
+        }
+    } else if (now - c->keep_sent_ms <
+               (uint64_t)c->options.keep_interval_s * 1000u) {
+        return 0;
+    } else if (c->keep_probes >= c->options.keep_count) {
+        tcp_reset_locked(c);
+        tcp_fail_locked(c, NET_ETIMEDOUT);
+        return 1;
+    }
+    ++c->keep_probes;
+    c->keep_sent_ms = now;
+    (void)tcp_send_conn(c, c->snd_una - 1u, TCP_FLAG_ACK, NULL, 0u);
+    return 0;
+}
+
 void tcp_process_timer(void)
 {
-    uint32_t hz = timer_hz();
-    if (hz == 0u) hz = 60u;
-
-    uint64_t now = timer_ticks();
-    uint64_t retransmit_ticks = ((uint64_t)TCP_RETRANSMIT_MS * (uint64_t)hz + 999u) / 1000u;
-    uint64_t time_wait_ticks  = ((uint64_t)TCP_TIME_WAIT_MS * (uint64_t)hz + 999u) / 1000u;
-    uint64_t fin_wait2_ticks  = ((uint64_t)TCP_FIN_WAIT2_MS * (uint64_t)hz + 999u) / 1000u;
-
+    int failed = 0;
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_tcp_lock);
+    const uint64_t now = tcp_now_ms();
+    uint32_t left = g_tcp_live;
 
-    for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
+    for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS && left != 0u; ++i) {
         tcp_connection_t *c = &g_tcp_connections[i];
         if (c->in_use == 0u) continue;
+        --left;
 
-        if (c->state == TCP_STATE_TIME_WAIT) {
-            if ((now - c->time_wait_start) >= time_wait_ticks) {
+        switch (c->state) {
+        case TCP_STATE_TIME_WAIT:
+            if (now - c->time_wait_start_ms >= TCP_TIME_WAIT_MS) {
                 tcp_release_locked(c);
             }
-            continue;
-        }
-
-        if (c->state == TCP_STATE_SYN_SENT || c->state == TCP_STATE_SYN_RECEIVED) {
-            uint32_t syn_shift = c->retransmit_count < TCP_MAX_BACKOFF_SHIFT ?
-                                 c->retransmit_count : TCP_MAX_BACKOFF_SHIFT;
-            if ((now - c->last_send_tick) >= (retransmit_ticks << syn_shift)) {
-                c->retransmit_count++;
-                if (c->retransmit_count > TCP_SYN_RETRIES) {
-                    c->error = (uint8_t)TCP_ERR_ETIMEDOUT;
+            break;
+        case TCP_STATE_SYN_SENT:
+        case TCP_STATE_SYN_RECEIVED:
+            failed |= tcp_timer_syn_locked(c, now);
+            break;
+        case TCP_STATE_FIN_WAIT_2:
+            if (c->user_ref == 0u) {
+                if (now - c->timer_start_ms >= TCP_FIN_WAIT2_MS) {
                     tcp_release_locked(c);
-                    continue;
                 }
-                c->last_send_tick = now;
-                if (c->state == TCP_STATE_SYN_SENT) {
-                    tcp_send_syn(c, 0u, TCP_FLAG_SYN);
-                } else {
-                    tcp_send_syn(c, c->rcv_nxt, TCP_FLAG_SYN | TCP_FLAG_ACK);
-                }
+            } else {
+                failed |= tcp_timer_keepalive_locked(c, now);
             }
-        }
-
-        if (c->state == TCP_STATE_FIN_WAIT_2) {
-            if (c->user_ref == 0u &&
-                (now - c->last_send_tick) >= fin_wait2_ticks) {
-                tcp_release_locked(c);
+            break;
+        case TCP_STATE_ESTABLISHED:
+        case TCP_STATE_CLOSE_WAIT:
+        case TCP_STATE_FIN_WAIT_1:
+        case TCP_STATE_CLOSING:
+        case TCP_STATE_LAST_ACK:
+            if (tcp_timer_data_locked(c, now)) {
+                failed = 1;
+            } else {
+                failed |= tcp_timer_keepalive_locked(c, now);
             }
-            continue;
-        }
-
-        int data_pending = (c->send_count > 0u && c->snd_una != c->snd_nxt);
-        int can_send = (c->state == TCP_STATE_ESTABLISHED ||
-                        c->state == TCP_STATE_CLOSE_WAIT ||
-                        tcp_in_fin_state(c));
-        if (can_send && (data_pending || tcp_in_fin_state(c))) {
-            uint32_t shift = c->retransmit_count < TCP_MAX_BACKOFF_SHIFT ?
-                             c->retransmit_count : TCP_MAX_BACKOFF_SHIFT;
-            if ((now - c->last_send_tick) >= (retransmit_ticks << shift)) {
-                c->retransmit_count++;
-                if (c->retransmit_count >= TCP_MAX_RETRANSMITS) {
-                    c->error = (uint8_t)TCP_ERR_ETIMEDOUT;
-                    tcp_release_locked(c);
-                    continue;
-                }
-                c->recovering = 1u;
-                c->dup_acks = 0u;
-                tcp_retransmit_head_locked(c, now);
-            }
+            break;
+        default:
+            break;
         }
     }
 
     spinlock_unlock(&g_tcp_lock);
     irq_restore(irq_flags);
+    if (failed) {
+        tcp_wake_pollers();
+    }
 }

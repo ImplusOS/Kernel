@@ -8,6 +8,8 @@
 #include "MemoryManagement/Memory.h"
 #include "MemoryManagement/KernelImage.h"
 #include "MMU/Paging.h"
+#include "Core/Memory/FileMap.h"
+#include "Core/Memory/Vma.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Platform/Interrupt/Interrupts.h"
@@ -213,11 +215,11 @@ static void panic_exception(const char *name,
         extern void serial_write_string(const char *str);
         extern void serial_write_uint64(uint64_t value);
         serial_write_string("[OS] [PANIC] rip bytes:");
-        if (paging_is_user_range_mapped(cr3, rip & ~0x7ULL, 16u)) {
-            const uint8_t *p = (const uint8_t *)(uintptr_t)(rip & ~0x7ULL);
-            for (uint32_t i = 0; i < 16; ++i) {
+        uint8_t code[16];
+        if (user_space_read(code, rip & ~0x7ULL, sizeof(code))) {
+            for (uint32_t b = 0; b < sizeof(code); ++b) {
                 serial_write_string(" ");
-                serial_write_uint64(p[i]);
+                serial_write_uint64(code[b]);
             }
         } else {
             serial_write_string(" unmapped");
@@ -225,26 +227,7 @@ static void panic_exception(const char *name,
         serial_write_string("\n");
     }
 
-    if ((cs & 3) == 3) {
-        extern void serial_write_string(const char *str);
-        extern void serial_write_uint64(uint64_t value);
-        serial_write_string("[OS] [PANIC] user-rip bytes: ");
-        if (paging_is_user_range_mapped(cr3, rip & ~0x7ULL, 16u)) {
-            const uint8_t *p = (const uint8_t *)(uintptr_t)(rip & ~0x7ULL);
-            for (uint32_t i = 0; i < 16; ++i) {
-                uint32_t b = p[i];
-                serial_write_string(" ");
-                serial_write_uint64(b);
-            }
-        } else {
-            serial_write_string(" unmapped");
-        }
-        serial_write_string("\n");
-    }
-
-    while (1) {
-        hal_cpu_halt();
-    }
+    kernel_panic("cpu_exception", name);
 }
 
 IDT_Ptr *idt_get_ptr(void)
@@ -376,9 +359,10 @@ void general_protection_fault_handler(const uint64_t *gpregs,
             serial_write_string("\n");
         }
 
+        uint8_t code[16];
         if (rip >= 0x1000u &&
-            process_user_buffer_is_valid((const void *)(uintptr_t)rip, 16u)) {
-            const uint8_t *code = (const uint8_t *)(uintptr_t)rip;
+            process_user_buffer_is_valid((const void *)(uintptr_t)rip, sizeof(code)) &&
+            user_space_read(code, rip, sizeof(code))) {
             serial_write_string("[OS] [#GP] code:");
             for (int i = 0; i < 16; ++i) {
                 serial_write_string(" ");
@@ -389,10 +373,11 @@ void general_protection_fault_handler(const uint64_t *gpregs,
         {
 
             uint64_t urs = frame[4];
+            uint64_t ustack[64];
             if (urs >= 0x1000u && (urs & 7u) == 0u &&
                 process_user_buffer_is_valid((const void *)(uintptr_t)urs,
-                                             8u * 64u)) {
-                const uint64_t *ustack = (const uint64_t *)(uintptr_t)urs;
+                                             sizeof(ustack)) &&
+                user_space_read(ustack, urs, sizeof(ustack))) {
                 for (int i = 0; i < 64; ++i) {
                     if ((i & 7) == 0) {
                         serial_write_string("[OS] [#GP] ustack+");
@@ -637,6 +622,8 @@ void init_idt_per_cpu(void)
     load_idt(&idt_ptr);
 }
 
+#define RFLAGS_AC (1ULL << 18)
+
 int32_t page_fault_handler(uint64_t error_code,
                            uint64_t rip,
                            uint64_t frame_rsp,
@@ -661,6 +648,14 @@ int32_t page_fault_handler(uint64_t error_code,
         }
     }
 
+    const bool guarded = (error_code & (PF_USER | PF_INSTR)) == 0u && (error_code & 1u) != 0u &&
+                         frame_rsp != 0u && user_guard_is_on() && paging_addr_is_user(cr2) &&
+                         (((uint64_t *)(uintptr_t)frame_rsp)[3] & RFLAGS_AC) == 0u;
+    if (guarded && user_guard_forgives(rip, *(uint64_t *)(uintptr_t)((uint64_t *)(uintptr_t)frame_rsp)[4], cr2)) {
+        ((uint64_t *)(uintptr_t)frame_rsp)[3] |= RFLAGS_AC;
+        return 0;
+    }
+
     int32_t pid = process_get_current_pid();
 
     static volatile uint8_t g_pf_depth[OS_CONFIG_SMP_MAX_CPUS];
@@ -672,7 +667,7 @@ int32_t page_fault_handler(uint64_t error_code,
     }
 
     int pf_serviced = 0;
-    if (pid >= 0 && !pf_reentrant) {
+    if (pid >= 0 && !pf_reentrant && !guarded) {
         uint64_t cr3 = process_get_current_cr3();
         (void)paging_fault_sync(cr3, cr2);
 #if KERNEL_COW_FORK
@@ -684,12 +679,10 @@ int32_t page_fault_handler(uint64_t error_code,
         }
 #endif
 
-        if (!pf_serviced) {
-            extern int filemap_handle_fault(int32_t pid, uint64_t cr3,
-                                            uint64_t fault_addr);
-            if (filemap_handle_fault(pid, cr3, cr2) > 0) {
-                pf_serviced = 1;
-            }
+        const bool refused = !pf_serviced && (error_code & 1u) == 0u &&
+                             vma_refuses(pid, cr2, error_code);
+        if (!pf_serviced && !refused && filemap_handle_fault(pid, cr3, cr2) > 0) {
+            pf_serviced = 1;
         }
 
         if (!pf_serviced &&
@@ -697,7 +690,7 @@ int32_t page_fault_handler(uint64_t error_code,
             paging_invalidate_page(cr2);
             pf_serviced = 1;
         }
-        if (!pf_serviced && paging_handle_swap_fault(cr3, cr2) > 0) {
+        if (!pf_serviced && !refused && vma_fault_in(pid, cr3, cr2) > 0) {
             extern void process_record_page_fault(int32_t pid, uint64_t fault_addr,
                                                   uint64_t rip, uint32_t error_code,
                                                   int is_guard);
@@ -796,10 +789,11 @@ int32_t page_fault_handler(uint64_t error_code,
             serial_write_string(" (mode=user)\n");
         }
 
+        uint64_t ustack[PANIC_STACK_DUMP_QWORDS];
         if (user_rsp >= 0x1000u && (user_rsp & 7u) == 0u &&
             process_user_buffer_is_valid((const void *)(uintptr_t)user_rsp,
-                                         8u * PANIC_STACK_DUMP_QWORDS)) {
-            const uint64_t *ustack = (const uint64_t *)(uintptr_t)user_rsp;
+                                         sizeof(ustack)) &&
+            user_space_read(ustack, user_rsp, sizeof(ustack))) {
             serial_write_string("[OS] [PF] user stack:");
             for (int i = 0; i < PANIC_STACK_DUMP_QWORDS; ++i) {
                 serial_write_string(" ");
@@ -827,9 +821,10 @@ int32_t page_fault_handler(uint64_t error_code,
                     serial_write_uint64(kregs[i]);
                 }
                 serial_write_string("\n");
+                uint8_t insn[16];
                 if (process_user_buffer_is_valid((const void *)(uintptr_t)rip,
-                                                  16u)) {
-                    const uint8_t *insn = (const uint8_t *)(uintptr_t)rip;
+                                                 sizeof(insn)) &&
+                    user_space_read(insn, rip, sizeof(insn))) {
                     serial_write_string("[OS] [PF] insn:");
                     for (uint32_t i = 0; i < 16u; ++i) {
                         serial_write_string(" ");

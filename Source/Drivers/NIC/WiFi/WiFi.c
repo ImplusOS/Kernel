@@ -441,6 +441,11 @@ static bool hw_enqueue_tx(const uint8_t *frame80211, uint16_t len)
     return false;
 }
 
+static bool hw_has_firmware_interface(void)
+{
+    return false;
+}
+
 static void wifi_process_rx_frame_locked(const uint8_t *frame, uint16_t len, int8_t rssi_dbm,
                                           uint8_t *out_eth, uint16_t out_eth_cap,
                                           uint16_t *out_eth_len, bool *out_got_data)
@@ -491,6 +496,13 @@ bool wifi_init(void)
     if (!find_wifi_controller(&dev)) {
         spinlock_unlock(&g_wifi.lock);
         irq_restore(irq_flags);
+        return false;
+    }
+
+    if (!hw_has_firmware_interface()) {
+        spinlock_unlock(&g_wifi.lock);
+        irq_restore(irq_flags);
+        serial_write_string("[wifi] PCI adapter found, but this driver cannot start it\n");
         return false;
     }
 
@@ -714,7 +726,7 @@ bool wifi_connect(const char *ssid, const char *psk)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_wifi.lock);
 
-    if (g_wifi.hw_ready == 0u) {
+    if (g_wifi.hw_ready == 0u || !hw_has_firmware_interface()) {
         spinlock_unlock(&g_wifi.lock);
         irq_restore(irq_flags);
         return false;

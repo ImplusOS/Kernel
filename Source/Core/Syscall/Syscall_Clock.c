@@ -194,6 +194,17 @@ static void clock_realtime_now(kernel_timespec_t *out)
     out->tv_nsec = ns % 1000000000LL;
 }
 
+#define CPU_CLOCK_KIND_MASK 3
+#define CPU_CLOCK_SCHEDULED 2
+#define CPU_CLOCK_THREAD    4
+#define CPU_CLOCK_PID_SHIFT 3
+
+static void clock_from_ns(uint64_t ns, kernel_timespec_t *out)
+{
+    out->tv_sec = (int64_t)(ns / 1000000000u);
+    out->tv_nsec = (int64_t)(ns % 1000000000u);
+}
+
 int64_t syscall_clock_gettime(int32_t clk_id, uint64_t tp_ptr)
 {
     kernel_timespec_t *tp = (kernel_timespec_t *)(uintptr_t)tp_ptr;
@@ -214,12 +225,27 @@ int64_t syscall_clock_gettime(int32_t clk_id, uint64_t tp_ptr)
             clock_monotonic_now(&value);
             break;
         case CLOCK_PROCESS_CPUTIME_ID:
-        case CLOCK_THREAD_CPUTIME_ID:
-
-            clock_monotonic_now(&value);
+            clock_from_ns(process_group_cpu_ns(process_get_current_pid()), &value);
             break;
-        default:
-            return -22;
+        case CLOCK_THREAD_CPUTIME_ID:
+            clock_from_ns(process_thread_cpu_ns(process_get_current_tid()), &value);
+            break;
+        default: {
+            if (clk_id >= 0 || (clk_id & CPU_CLOCK_KIND_MASK) != CPU_CLOCK_SCHEDULED) {
+                return -22;
+            }
+            const bool one_thread = (clk_id & CPU_CLOCK_THREAD) != 0;
+            const int32_t shown = ~(clk_id >> CPU_CLOCK_PID_SHIFT);
+            const int32_t id = shown != 0 ? process_pid_from_current_view(shown)
+                             : one_thread ? process_get_current_tid()
+                                          : process_get_current_pid();
+            if (id < 0) {
+                return -22;
+            }
+            clock_from_ns(one_thread ? process_thread_cpu_ns(id) : process_group_cpu_ns(id),
+                          &value);
+            break;
+        }
     }
     return (copy_to_user(tp, &value, sizeof(value)) == 0u) ? 0 : -14;
 }

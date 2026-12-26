@@ -2,6 +2,8 @@
 
 #include <stdint.h>
 
+#include "Network/RawSocket.h"
+
 #define SOCKET_FD_BASE 512
 #define SOCKET_LOW_MAX 256
 #define SOCKET_HIGH_FD_BASE 0x9000
@@ -16,7 +18,15 @@ typedef struct {
     int32_t error;
 } syscall_socket_info_t;
 
+#define SOCKET_FAMILY_INET  2
+#define SOCKET_FAMILY_INET6 10
+#define SOCKET_FAMILY_PACKET 17
+
 int32_t syscall_socket_create(int32_t type);
+int32_t syscall_socket_create_family(int32_t family, int32_t type);
+int32_t syscall_socket_create_raw(int32_t family, raw_kind_t kind, uint16_t protocol);
+int32_t syscall_socket_attach_filter(int32_t fd, const bpf_insn_t *program, uint32_t count);
+int32_t syscall_socket_get_family(int32_t fd, int *only_v6_out);
 int32_t syscall_socket_get_type(int32_t fd);
 int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port);
 int32_t syscall_socket_bind(int32_t fd, uint16_t port);
@@ -25,23 +35,49 @@ int32_t syscall_socket_bind_addr(int32_t fd, uint32_t ip, uint16_t port);
 int32_t syscall_socket_listen(int32_t fd);
 int32_t syscall_socket_listen_with_backlog(int32_t fd, int32_t backlog);
 int32_t syscall_socket_accept(int32_t fd);
+
+typedef struct {
+    uint32_t remote_ip;
+    uint16_t remote_port;
+    uint32_t local_ip;
+    uint32_t full_length;
+    uint8_t  ttl;
+    uint8_t  tos;
+    uint8_t  has_ttl;
+    uint8_t  has_tos;
+    raw_link_t link;
+} socket_message_t;
+
+#define SOCKET_MSG_PEEK 0x1u
+#define SOCKET_MSG_MORE 0x2u
+
+int64_t syscall_socket_send_message(int32_t fd, const void *data,
+                                    uint32_t length,
+                                    const socket_message_t *message,
+                                    uint32_t flags);
+int64_t syscall_socket_receive_message(int32_t fd, void *data,
+                                       uint32_t length,
+                                       socket_message_t *message,
+                                       uint32_t flags);
+
+int32_t syscall_socket_setsockopt(int32_t fd, int32_t level, int32_t option,
+                                  const void *value, uint32_t length);
+int32_t syscall_socket_getsockopt(int32_t fd, int32_t level, int32_t option,
+                                  void *value, uint32_t *length);
+uint32_t syscall_socket_timeout_ms(int32_t fd, int sending);
+
+typedef struct {
+    uint8_t packet_info;
+    uint8_t ttl;
+    uint8_t tos;
+} socket_ancillary_t;
+void syscall_socket_ancillary(int32_t fd, socket_ancillary_t *out);
+
+int32_t syscall_socket_linger(int32_t fd, uint32_t *timeout_ms_out);
+int64_t syscall_socket_unsent(int32_t fd);
+
 int32_t syscall_socket_send(int32_t fd, const void *data, uint16_t length);
 int32_t syscall_socket_recv(int32_t fd, void *data, uint16_t length);
-int32_t syscall_socket_sendto(int32_t fd, const void *data, uint16_t length,
-                              uint32_t dst_ip, uint16_t dst_port);
-
-int32_t syscall_socket_sendto_kernel(int32_t fd, const void *data,
-                                     uint16_t length, uint32_t dst_ip,
-                                     uint16_t dst_port);
-int32_t syscall_socket_recvfrom(int32_t fd, void *data, uint16_t length,
-                                uint32_t *src_ip_out, uint16_t *src_port_out);
-
-#define SYSCALL_SOCKET_RECV_PEEK 0x1u
-#define SYSCALL_SOCKET_RECV_CALLER_WAITS 0x2u
-int32_t syscall_socket_recvfrom_flags(int32_t fd, void *data, uint16_t length,
-                                      uint32_t *src_ip_out,
-                                      uint16_t *src_port_out,
-                                      uint32_t flags);
 int32_t syscall_socket_close(int32_t fd);
 
 uint32_t syscall_socket_event_seq(int32_t fd);

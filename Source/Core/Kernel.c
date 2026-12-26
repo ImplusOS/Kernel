@@ -36,6 +36,7 @@
 #include "IPC/IPC.h"
 #include "Debug/Printf/Printf.h"
 #include "Debug/Panic/Panic.h"
+#include "Debug/Panic/CrashLog.h"
 #include "Network/Network.h"
 #include "Debug/Serial/Serial.h"
 #include <stdio.h>
@@ -353,6 +354,7 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     }
 
     serial_enable_file_logging("/Kernel.log");
+    crash_log_open("/Crash.log");
     phase_ns = boot_profile_begin();
     bool display_ready = driver_manager_display_init();
     bool debug_display_ready = debugger_display_init();

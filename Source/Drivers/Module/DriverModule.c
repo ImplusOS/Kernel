@@ -878,11 +878,12 @@ bool driver_module_manager_load_from_vfs(const char *path)
         return false;
     }
 
-    uint32_t size = vfs_get_file_size(&file);
-    if (size == 0u || size > (uint32_t)DRIVER_MODULE_MAX_FILE_SIZE) {
+    const uint64_t file_size = vfs_get_file_size(&file);
+    if (file_size == 0u || file_size > DRIVER_MODULE_MAX_FILE_SIZE) {
         vfs_close_file(&file);
         return false;
     }
+    const uint32_t size = (uint32_t)file_size;
 
     uint8_t *buf = (uint8_t *)malloc((size_t)size);
     if (buf == NULL) {

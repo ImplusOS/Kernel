@@ -37,9 +37,9 @@ typedef struct {
 
 bool     udf_init(void);
 bool     udf_find_file(const char *path, UDF_FILE *out);
-bool     udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t size);
+bool     udf_read_at(UDF_FILE *file, uint64_t offset, uint8_t *buf, uint32_t size);
 bool     udf_read_file(UDF_FILE *file, uint8_t *buf);
-uint32_t udf_get_file_size(UDF_FILE *file);
+uint64_t udf_get_file_size(UDF_FILE *file);
 int32_t  udf_opendir(const char *path);
 int32_t  udf_readdir(int32_t handle, UDF_DIRENT *out);
 int32_t  udf_closedir(int32_t handle);

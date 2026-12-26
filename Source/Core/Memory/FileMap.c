@@ -1,4 +1,5 @@
 #include "FileMap.h"
+#include "Vma.h"
 
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/Sync/Spinlock.h"
@@ -57,12 +58,21 @@ static void filemap_init_once(void)
 typedef struct {
     uint64_t mount;
     uint64_t id;
-    uint64_t page;
+    uint32_t page;
+    uint32_t recent;
     uint64_t phys;
 } fmc_entry_t;
 
 static fmc_entry_t *g_fmc;
 static uint32_t     g_fmc_used;
+static uint32_t     g_fmc_hand;
+static uint32_t     g_fmc_since_balance;
+
+#define FMC_BALANCE_INTERVAL 1024u
+#define FMC_RESERVE_DIVISOR  8u
+#define FMC_RECLAIM_MIN      4096u
+#define FMC_READAHEAD_PAGES  64u
+#define FMC_COUNT_TTL_NS     500000000ull
 
 #define FMC_FILE_BITS 14u
 #define FMC_FILE_SIZE (1u << FMC_FILE_BITS)
@@ -178,19 +188,25 @@ static void fmc_delete_locked(uint32_t i)
     --g_fmc_used;
 }
 
-static uint64_t fmc_reclaim_locked(void)
+static uint64_t fmc_reclaim_locked(uint64_t target)
 {
     const uint64_t t0 = timer_monotonic_ns();
     uint64_t freed = 0;
-    for (uint32_t i = 0; i < FMC_SIZE;) {
+    uint32_t i = g_fmc_hand;
+    for (uint32_t seen = 0; seen < 2u * FMC_SIZE && freed < target;) {
         if (g_fmc[i].mount != 0u && pmm_page_ref_get(g_fmc[i].phys) <= 1u) {
-            free_page((void *)(uintptr_t)g_fmc[i].phys);
-            fmc_delete_locked(i);
-            ++freed;
-            continue;
+            if (g_fmc[i].recent == 0u) {
+                free_page((void *)(uintptr_t)g_fmc[i].phys);
+                fmc_delete_locked(i);
+                ++freed;
+                continue;
+            }
+            g_fmc[i].recent = 0u;
         }
-        ++i;
+        i = (i + 1u) & FMC_MASK;
+        ++seen;
     }
+    g_fmc_hand = i;
     ++g_fmc_stat_sweeps;
     g_fmc_stat_freed += freed;
     g_fmc_stat_sweep_ns += timer_monotonic_ns() - t0;
@@ -224,8 +240,9 @@ static int fmc_ready(void)
             memset(ft, 0, (size_t)file_pages * PAGE_SIZE);
             g_fmc_files = ft;
 
-            vfs_set_content_watch(&g_fmc_watch);
             __atomic_store_n(&g_fmc, t, __ATOMIC_RELEASE);
+            vfs_set_content_watch(&g_fmc_watch);
+            memory_set_page_reclaimer(filemap_reclaim_shared_pages);
         }
     }
     spinlock_unlock(&g_fmc_lock);
@@ -241,6 +258,7 @@ static uint64_t fmc_get(uint64_t mount, uint64_t id, uint64_t page)
     const uint32_t i = fmc_slot_locked(mount, id, page);
     if (g_fmc[i].mount != 0u) {
         phys = g_fmc[i].phys;
+        g_fmc[i].recent = 1u;
         pmm_page_ref_inc(phys);
         ++g_fmc_stat_hits;
     }
@@ -264,7 +282,7 @@ static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page,
     }
     uint32_t i = fmc_slot_locked(mount, id, page);
     if (g_fmc[i].mount == 0u && g_fmc_used >= FMC_LIMIT &&
-        fmc_reclaim_locked() > 0u) {
+        fmc_reclaim_locked(FMC_RECLAIM_MIN) > 0u) {
         i = fmc_slot_locked(mount, id, page);
     }
     uint32_t f = fmc_file_slot_locked(mount, id);
@@ -275,7 +293,8 @@ static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page,
                (g_fmc_files[f].mount != 0u || g_fmc_files_used < FMC_FILE_LIMIT)) {
         g_fmc[i].mount = mount;
         g_fmc[i].id = id;
-        g_fmc[i].page = page;
+        g_fmc[i].page = (uint32_t)page;
+        g_fmc[i].recent = 0u;
         g_fmc[i].phys = frame;
         ++g_fmc_used;
         if (g_fmc_files[f].mount == 0u) {
@@ -300,7 +319,8 @@ static uint64_t fmc_put(uint64_t mount, uint64_t id, uint64_t page,
     return out;
 }
 
-static void fmc_file_changed(const vfs_driver_t *drv, uint64_t internal_id)
+static void fmc_drop_pages(const vfs_driver_t *drv, uint64_t internal_id,
+                           uint64_t first, uint64_t end)
 {
     const uint64_t mount = (uint64_t)(uintptr_t)drv;
     if (g_fmc == NULL || mount == 0u) {
@@ -311,7 +331,10 @@ static void fmc_file_changed(const vfs_driver_t *drv, uint64_t internal_id)
     ++*fmc_gen_of(mount, internal_id);
     uint32_t f = fmc_file_slot_locked(mount, internal_id);
     const uint32_t span = g_fmc_files[f].mount != 0u ? g_fmc_files[f].span : 0u;
-    for (uint32_t page = 0; page < span; ++page) {
+    if (end > span) {
+        end = span;
+    }
+    for (uint64_t page = first; page < end; ++page) {
         const uint32_t i = fmc_slot_locked(mount, internal_id, page);
         if (g_fmc[i].mount == 0u) {
             continue;
@@ -330,6 +353,153 @@ static void fmc_file_changed(const vfs_driver_t *drv, uint64_t internal_id)
     irq_restore(irq);
 }
 
+static void fmc_file_changed(const vfs_driver_t *drv, uint64_t internal_id)
+{
+    fmc_drop_pages(drv, internal_id, 0u, UINT64_MAX);
+}
+
+static void fmc_file_written(const vfs_driver_t *drv, uint64_t internal_id,
+                             uint64_t offset, uint32_t size)
+{
+    const uint64_t end = (offset + size + PAGE_SIZE - 1u) / PAGE_SIZE;
+    fmc_drop_pages(drv, internal_id, offset / PAGE_SIZE, end);
+}
+
+static void fmc_balance(void)
+{
+    if (g_fmc == NULL) {
+        return;
+    }
+    const uint64_t reserve = get_total_memory_pages() / FMC_RESERVE_DIVISOR;
+    const uint64_t free_now = memory_free_pages();
+    if (free_now >= reserve) {
+        return;
+    }
+    uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_fmc_lock);
+    (void)fmc_reclaim_locked(reserve - free_now + FMC_RECLAIM_MIN);
+    spinlock_unlock(&g_fmc_lock);
+    irq_restore(irq);
+}
+
+static uint32_t fmc_missing_run(uint64_t mount, uint64_t id, uint32_t first,
+                                uint32_t want, uint32_t limit)
+{
+    uint32_t run = 0;
+    uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_fmc_lock);
+    if (first != 0u && want < limit &&
+        g_fmc[fmc_slot_locked(mount, id, first - 1u)].mount != 0u) {
+        want = limit;
+    }
+    while (run < want &&
+           g_fmc[fmc_slot_locked(mount, id, (uint64_t)first + run)].mount == 0u) {
+        ++run;
+    }
+    spinlock_unlock(&g_fmc_lock);
+    irq_restore(irq);
+    return run;
+}
+
+static uint64_t fmc_size_of(vfs_file_t *file)
+{
+    return file->fs_driver->get_file_size != NULL ? vfs_get_file_size(file) : file->size;
+}
+
+static bool fmc_fill(vfs_file_t *file, uint32_t first, uint32_t want)
+{
+    const uint64_t mount = (uint64_t)(uintptr_t)file->fs_driver;
+    const uint64_t id = file->internal_id;
+    const uint32_t gen = __atomic_load_n(fmc_gen_of(mount, id), __ATOMIC_ACQUIRE);
+    const uint64_t file_size = fmc_size_of(file);
+    const uint64_t file_pages = (file_size + PAGE_SIZE - 1u) / PAGE_SIZE;
+    if (first >= file_pages) {
+        return false;
+    }
+    uint32_t limit = FMC_READAHEAD_PAGES;
+    if (limit > file_pages - first) limit = (uint32_t)(file_pages - first);
+    if (want > limit) want = limit;
+
+    uint32_t pages = fmc_missing_run(mount, id, first, want, limit);
+    if (pages == 0u) {
+        return true;
+    }
+    if (__atomic_add_fetch(&g_fmc_since_balance, pages, __ATOMIC_RELAXED) >=
+        FMC_BALANCE_INTERVAL) {
+        __atomic_store_n(&g_fmc_since_balance, 0u, __ATOMIC_RELAXED);
+        fmc_balance();
+    }
+
+    uint8_t *frames = (uint8_t *)alloc_contiguous_pages(pages, 1u);
+    while (frames == NULL && pages > 1u) {
+        pages /= 2u;
+        frames = (uint8_t *)alloc_contiguous_pages(pages, 1u);
+    }
+    if (frames == NULL) {
+        return false;
+    }
+
+    const uint64_t offset = (uint64_t)first * PAGE_SIZE;
+    const uint64_t span = (uint64_t)pages * PAGE_SIZE;
+    const uint64_t bytes = span < file_size - offset ? span : file_size - offset;
+    const uint64_t t0 = timer_monotonic_ns();
+    const bool ok = vfs_read_at_direct(file, offset, frames, (uint32_t)bytes);
+    __atomic_add_fetch(&g_fm_stat_faults, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_fm_stat_read_pages, pages, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_fm_stat_read_ns, timer_monotonic_ns() - t0, __ATOMIC_RELAXED);
+    if (ok) {
+        memset(frames + bytes, 0, (size_t)(span - bytes));
+    }
+
+    for (uint32_t i = 0; i < pages; ++i) {
+        uint8_t *frame = frames + (uint64_t)i * PAGE_SIZE;
+        const uint64_t kept =
+            ok ? fmc_put(mount, id, (uint64_t)first + i, (uint64_t)(uintptr_t)frame, gen)
+               : 0u;
+        if (kept != 0u) {
+            free_page((void *)(uintptr_t)kept);
+        }
+        if (kept != (uint64_t)(uintptr_t)frame) {
+            free_page(frame);
+        }
+    }
+    return ok;
+}
+
+static bool fmc_read(vfs_file_t *file, uint64_t offset, uint8_t *buffer,
+                     uint32_t size)
+{
+    const uint64_t mount = (uint64_t)(uintptr_t)file->fs_driver;
+    const uint64_t id = file->internal_id;
+    if (offset + size > fmc_size_of(file)) {
+        return vfs_read_at_direct(file, offset, buffer, size);
+    }
+
+    uint32_t done = 0;
+    while (done < size) {
+        const uint64_t at = offset + done;
+        const uint32_t page = (uint32_t)(at / PAGE_SIZE);
+        const uint32_t skip = (uint32_t)(at % PAGE_SIZE);
+        uint32_t chunk = PAGE_SIZE - skip;
+        if (chunk > size - done) chunk = size - done;
+
+        uint64_t phys = fmc_get(mount, id, page);
+        if (phys == 0u) {
+            const uint32_t last = (uint32_t)((offset + size - 1u) / PAGE_SIZE);
+            if (fmc_fill(file, page, last - page + 1u)) {
+                phys = fmc_get(mount, id, page);
+            }
+        }
+        if (phys == 0u) {
+            return vfs_read_at_direct(file, at, buffer + done, size - done);
+        }
+        memcpy(buffer + done, (const uint8_t *)(uintptr_t)phys + skip, chunk);
+        free_page((void *)(uintptr_t)phys);
+        done += chunk;
+    }
+    return true;
+}
+
 static bool fmc_watching(const vfs_driver_t *drv)
 {
     return g_fmc != NULL && drv != NULL &&
@@ -340,6 +510,8 @@ static bool fmc_watching(const vfs_driver_t *drv)
 static const vfs_content_watch_t g_fmc_watch = {
     .watching = fmc_watching,
     .changed  = fmc_file_changed,
+    .written  = fmc_file_written,
+    .read     = fmc_read,
 };
 
 uint64_t filemap_reclaim_shared_pages(void)
@@ -349,10 +521,25 @@ uint64_t filemap_reclaim_shared_pages(void)
     }
     uint64_t irq = irq_save_disable();
     spinlock_lock(&g_fmc_lock);
-    const uint64_t freed = fmc_reclaim_locked();
+    const uint64_t freed = fmc_reclaim_locked(FMC_SIZE);
     spinlock_unlock(&g_fmc_lock);
     irq_restore(irq);
     return freed;
+}
+
+uint64_t filemap_reclaimable_pages(void)
+{
+    static uint64_t counted_ns;
+    static uint32_t counted;
+    const uint64_t now = timer_monotonic_ns();
+    const uint64_t last = __atomic_load_n(&counted_ns, __ATOMIC_ACQUIRE);
+    if (last == 0u || now - last >= FMC_COUNT_TTL_NS) {
+        uint32_t unmapped = 0;
+        (void)filemap_debug_shared_pages(&unmapped);
+        __atomic_store_n(&counted, unmapped, __ATOMIC_RELAXED);
+        __atomic_store_n(&counted_ns, now, __ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&counted, __ATOMIC_RELAXED);
 }
 
 void filemap_debug_read_stats(uint64_t out[3])
@@ -497,7 +684,7 @@ int filemap_addr_is_file_backed(int32_t pid, uint64_t addr)
     return file_backed;
 }
 
-int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
+static int filemap_service_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
 {
     if (pid < 0 || cr3 == 0u || g_filemap_ready == 0u) {
         return 0;
@@ -545,16 +732,27 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         return 0;
     }
 
-    uint64_t share_mount = 0, share_id = 0;
-    int share = FILEMAP_SHARE_PAGES && fmc_ready() &&
-                syscall_file_mmap_identity(handle, &share_mount, &share_id);
-    const uint64_t first_index = file_offset / PAGE_SIZE;
+    vma_t area;
+    if (vma_find(pid, page, &area)) {
+        page_flags = vma_page_flags(area.flags);
+        if (window_end > area.end) window_end = area.end;
+    }
 
-    const uint32_t share_gen =
-        share ? __atomic_load_n(fmc_gen_of(share_mount, share_id), __ATOMIC_ACQUIRE)
-              : 0u;
-    if (share) {
+    uint64_t share_mount = 0, share_id = 0;
+    const vfs_file_t *mapped_file = syscall_file_mmap_file(handle);
+    if (FILEMAP_SHARE_PAGES && mapped_file != NULL && fmc_ready() &&
+        (file_offset & (PAGE_SIZE - 1u)) == 0u &&
+        syscall_file_mmap_identity(handle, &share_mount, &share_id) &&
+        vfs_content_generation(mapped_file) != 0u) {
+        const uint64_t first_index = file_offset / PAGE_SIZE;
         uint64_t phys = fmc_get(share_mount, share_id, first_index);
+        if (phys == 0u) {
+            vfs_file_t file = *mapped_file;
+            if (fmc_fill(&file, (uint32_t)first_index,
+                         (uint32_t)((window_end - page) / PAGE_SIZE))) {
+                phys = fmc_get(share_mount, share_id, first_index);
+            }
+        }
         if (phys != 0u) {
             if (!filemap_install(cr3, page, phys, page_flags, 1)) {
                 return 0;
@@ -603,32 +801,6 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
         return 0;
     }
 
-    if (share) {
-        int serviced = 0;
-        for (uint64_t i = 0; i < pages; ++i) {
-            uint64_t frame = (uint64_t)(uintptr_t)(frames + i * PAGE_SIZE);
-            uint64_t phys = fmc_put(share_mount, share_id, first_index + i,
-                                    frame, share_gen);
-            int shared = phys != 0u;
-            if (!shared) {
-                phys = frame;
-            } else if (phys != frame) {
-                pmm_free_pages((void *)(uintptr_t)frame, 1);
-            }
-            if (filemap_install(cr3, page + i * PAGE_SIZE, phys, page_flags, shared)) {
-                if (i == 0u) serviced = 1;
-            } else if (i == 0u) {
-
-                for (uint64_t j = 1; j < pages; ++j) {
-                    uint64_t f = (uint64_t)(uintptr_t)(frames + j * PAGE_SIZE);
-                    pmm_free_pages((void *)(uintptr_t)f, 1);
-                }
-                return 0;
-            }
-        }
-        return serviced;
-    }
-
     uint64_t map_irq = irq_save_disable();
     spinlock_lock(&g_filemap_fault_lock);
     int serviced = 0;
@@ -653,6 +825,22 @@ int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
     spinlock_unlock(&g_filemap_fault_lock);
     irq_restore(map_irq);
     return serviced;
+}
+
+int filemap_handle_fault(int32_t pid, uint64_t cr3, uint64_t fault_addr)
+{
+    const uint64_t before = vma_changes(pid);
+    const int rc = filemap_service_fault(pid, cr3, fault_addr);
+    if (rc > 0 && vma_changes(pid) != before) {
+        const uint64_t page = fault_addr & ~((uint64_t)PAGE_SIZE - 1u);
+        for (uint64_t va = page; va < page + FILEMAP_READAHEAD_PAGES * (uint64_t)PAGE_SIZE; va += PAGE_SIZE) {
+            vma_t area;
+            if (vma_find(pid, va, &area)) {
+                (void)paging_protect_user_range(cr3, va, PAGE_SIZE, vma_page_flags(area.flags));
+            }
+        }
+    }
+    return rc;
 }
 
 void filemap_unregister_range(int32_t pid, uint64_t start, uint64_t length)
@@ -721,6 +909,7 @@ uint32_t filemap_debug_capacity(void)
 
 void filemap_release_pid(int32_t pid)
 {
+    vma_release(pid);
     if (pid < 0 || g_filemap_ready == 0u) {
         return;
     }
@@ -749,12 +938,18 @@ void filemap_release_pid(int32_t pid)
         }
     }
 
-    (void)filemap_reclaim_shared_pages();
+    fmc_balance();
 }
 
 int filemap_clone_for_fork(int32_t parent_pid, int32_t child_pid)
 {
-    if (parent_pid < 0 || child_pid < 0 || g_filemap_ready == 0u) {
+    if (parent_pid < 0 || child_pid < 0) {
+        return 0;
+    }
+    if (vma_clone(parent_pid, child_pid) < 0) {
+        return -1;
+    }
+    if (g_filemap_ready == 0u) {
         return 0;
     }
 

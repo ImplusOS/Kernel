@@ -57,11 +57,17 @@ typedef struct {
     int32_t last_sender_pid;
 
     int32_t owner_pid;
+    uint32_t owner_uid;
     uint8_t refs[OS_CONFIG_PROCESS_MAX_COUNT];
 
     uint16_t inflight;
 
     uint8_t seqpacket;
+    uint8_t type;
+    uint8_t read_shut;
+    uint8_t write_shut;
+    uint32_t receive_timeout_ms;
+    uint32_t send_timeout_ms;
 
     uint8_t dying;
 
@@ -389,6 +395,7 @@ static unix_sock_t *usock_take_slot_locked(int32_t type, int low_only,
         s->low_only = low_only ? 1u : 0u;
 
         s->seqpacket = ((type & 0xF) == 2 || (type & 0xF) == 5) ? 1u : 0u;
+        s->type = (uint8_t)(type & 0xF);
         s->used = 1;
         return s;
     }
@@ -432,6 +439,7 @@ int64_t unix_socket_create(int32_t type) {
         return -23;
     }
     s->owner_pid = process_get_current_pid();
+    s->owner_uid = process_access_uid(s->owner_pid);
     usock_owner_set(s, s->owner_pid);
     const uint32_t high = usock_new_high_locked();
     usock_table_unlock(flags);
@@ -465,6 +473,23 @@ int unix_socket_set_passcred(int32_t fd, int on) {
     if (!s) return -1;
     s->passcred = on ? 1u : 0u;
     return 0;
+}
+
+int64_t unix_socket_peer_uid(int32_t fd)
+{
+    int64_t uid = -107;
+    const uint64_t flags = usock_table_lock();
+    const unix_sock_t *s = usock_get(fd);
+    const unix_sock_t *peer = s != NULL && s->connected ? usock_get(s->peer_fd) : NULL;
+    if (peer != NULL) uid = (int64_t)peer->owner_uid;
+    usock_table_unlock(flags);
+    return uid;
+}
+
+int unix_socket_is_mine(int32_t fd)
+{
+    const unix_sock_t *s = usock_get(fd);
+    return s != NULL && usock_owner_test(s, process_get_current_pid());
 }
 
 int unix_socket_peer_pid(int32_t fd, int32_t *pid_out) {
@@ -522,6 +547,7 @@ int64_t unix_socket_accept(int32_t fd) {
 
         usock_owner_set(oldest, pid);
         oldest->owner_pid = pid;
+        oldest->owner_uid = process_access_uid(pid);
         oldest->embryo = 0;
         oldest->listener_fd = -1;
         --s->backlog_count;
@@ -562,6 +588,7 @@ int64_t unix_socket_connect(int32_t fd, const char *path) {
             buf = NULL;
 
             end->owner_pid = l->owner_pid;
+            end->owner_uid = l->owner_uid;
             end->connected = 1;
             end->peer_fd = fd;
             end->listener_fd = usock_slot_fd(i);
@@ -599,13 +626,13 @@ static int64_t usock_enqueue(unix_sock_t *s, const uint8_t *data, uint64_t len,
                    : -95;
     }
     unix_sock_t *peer = NULL;
-    if (s && s->connected) {
+    if (s && s->connected && s->write_shut == 0u) {
         const int32_t pfd = s->peer_fd;
         unix_sock_t *p = usock_get(pfd);
         if (p != NULL) {
             spinlock_lock(&p->lock);
             if (p->used && !p->dying && s->peer_fd == pfd &&
-                p->peer_fd == self) {
+                p->peer_fd == self && p->read_shut == 0u) {
                 peer = p;
             } else {
                 spinlock_unlock(&p->lock);
@@ -827,7 +854,8 @@ static int64_t usock_dequeue(unix_sock_t *s, uint8_t *dst, uint64_t len,
     if (!have) {
 
         unix_sock_t *peer = (s->connected) ? usock_get(s->peer_fd) : NULL;
-        int is_eof = (s->connected && !peer);
+        int is_eof = s->read_shut != 0u ||
+                     (s->connected && (!peer || peer->write_shut != 0u));
         return is_eof ? 0 : -11;
     }
 
@@ -1385,6 +1413,13 @@ uint32_t unix_socket_poll(int32_t fd, uint32_t events) {
     }
     if (s->connected) {
         unix_sock_t *peer = usock_get(s->peer_fd);
+        if (peer != NULL) {
+            const int input_done = s->read_shut != 0u || peer->write_shut != 0u;
+            const int output_done = s->write_shut != 0u || peer->read_shut != 0u;
+            if (input_done) r |= events & (0x1u | 0x2000u);
+            if (output_done) r |= events & 0x4u;
+            if (input_done && output_done) r |= 0x10u;
+        }
         if (!peer) {
 
             r |= 0x10u;
@@ -1393,4 +1428,51 @@ uint32_t unix_socket_poll(int32_t fd, uint32_t events) {
         }
     }
     return r;
+}
+
+int32_t unix_socket_get_state(int32_t fd, unix_socket_state_t *out) {
+    const unix_sock_t *s = usock_get(fd);
+    if (s == NULL) return -1;
+    out->type = s->type != 0u ? (int32_t)s->type : (s->seqpacket ? 5 : 1);
+    out->listening = s->listening;
+    out->connected = s->connected;
+    out->passcred = s->passcred;
+    out->netlink = s->netlink;
+    return 0;
+}
+
+int64_t unix_socket_shutdown(int32_t fd, int32_t how) {
+    unix_sock_t *s = usock_get(fd);
+    if (s == NULL) return -9;
+    if (how < 0 || how > 2) return -22;
+    if (!s->connected) return -107;
+    spinlock_lock(&s->lock);
+    if (how != 1) s->read_shut = 1u;
+    if (how != 0) s->write_shut = 1u;
+    ++s->rx_seq;
+    spinlock_unlock(&s->lock);
+    unix_sock_t *peer = usock_get(s->peer_fd);
+    if (peer != NULL) {
+        spinlock_lock(&peer->lock);
+        ++peer->rx_seq;
+        spinlock_unlock(&peer->lock);
+    }
+    poll_wait_notify();
+    return 0;
+}
+
+void unix_socket_set_timeout(int32_t fd, int sending, uint32_t ms) {
+    unix_sock_t *s = usock_get(fd);
+    if (s == NULL) return;
+    if (sending) {
+        s->send_timeout_ms = ms;
+    } else {
+        s->receive_timeout_ms = ms;
+    }
+}
+
+uint32_t unix_socket_timeout_ms(int32_t fd, int sending) {
+    const unix_sock_t *s = usock_get(fd);
+    if (s == NULL) return 0u;
+    return sending ? s->send_timeout_ms : s->receive_timeout_ms;
 }

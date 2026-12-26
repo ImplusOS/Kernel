@@ -18,6 +18,11 @@ typedef struct {
     void (*reserve_user_windows)(void);
 
     void (*user_windows_after_pci)(void);
+
+    void (*run_on_stack)(uint64_t stack_top, void (*entry)(void));
+
+    void (*park_context)(uint64_t *saved_stack, void (*entry)(void));
+    void (*resume_context)(uint64_t saved_stack);
 } arch_ops_t;
 
 const arch_ops_t *arch_ops_get(void);

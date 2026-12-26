@@ -4,6 +4,7 @@
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/DeviceRegistry.h"
 #include "Core/VFS/VFS.h"
+#include "Core/VFS/Volume.h"
 #include "Kernel/Interfaces/FS_ModuleOps.h"
 #include "Debug/Serial/Serial.h"
 
@@ -55,6 +56,9 @@ static bool fs_bridge_ensure(fs_bridge_state_t *state)
         return false;
     }
     if (state->initialized) {
+        if (state->mounted && ops->volumes != NULL) {
+            volume_ensure_scanned();
+        }
         return true;
     }
     if (ops->init == NULL || !ops->init()) {
@@ -99,7 +103,7 @@ static bool thunk_write_file(vfs_file_t *file, const uint8_t *buffer)
     return ok;
 }
 
-static bool thunk_read_at(vfs_file_t *file, uint32_t offset,
+static bool thunk_read_at(vfs_file_t *file, uint64_t offset,
                           uint8_t *buffer, uint32_t size)
 {
     fs_open_t *open = fs_open_of(file);
@@ -109,7 +113,7 @@ static bool thunk_read_at(vfs_file_t *file, uint32_t offset,
     return open->state->ops->read_at(open->handle, offset, buffer, size);
 }
 
-static bool thunk_write_at(vfs_file_t *file, uint32_t offset,
+static bool thunk_write_at(vfs_file_t *file, uint64_t offset,
                            const uint8_t *buffer, uint32_t size)
 {
     fs_open_t *open = fs_open_of(file);
@@ -123,7 +127,7 @@ static bool thunk_write_at(vfs_file_t *file, uint32_t offset,
     return ok;
 }
 
-static bool thunk_truncate(vfs_file_t *file, uint32_t new_size)
+static bool thunk_truncate(vfs_file_t *file, uint64_t new_size)
 {
     fs_open_t *open = fs_open_of(file);
     if (!open || !fs_bridge_ensure(open->state) || !open->state->ops->truncate) {
@@ -136,7 +140,7 @@ static bool thunk_truncate(vfs_file_t *file, uint32_t new_size)
     return ok;
 }
 
-static uint32_t thunk_get_file_size(vfs_file_t *file)
+static uint64_t thunk_get_file_size(vfs_file_t *file)
 {
     fs_open_t *open = fs_open_of(file);
     if (!open || !fs_bridge_ensure(open->state) || !open->state->ops->get_file_size) {
@@ -199,7 +203,7 @@ static bool bridge_find_file(fs_bridge_state_t *state,
     }
 
     uint64_t internal_id = 0;
-    uint32_t size = 0;
+    uint64_t size = 0;
     if (!state->ops->find_file(path, open->handle, &internal_id, &size)) {
         free(open->handle);
         free(open);
@@ -288,6 +292,35 @@ static bool bridge_set_mode(fs_bridge_state_t *state, const char *path,
     return fs_bridge_ensure(state) && state->ops->set_mode &&
            state->ops->set_mode(open != NULL ? NULL : path,
                                 open != NULL ? open->handle : NULL, mode);
+}
+
+static bool bridge_get_owner(fs_bridge_state_t *state, const char *path,
+                             vfs_file_t *file, uint32_t *uid_out, uint32_t *gid_out)
+{
+    fs_open_t *open = fs_open_of(file);
+    if (open != NULL) {
+        state = open->state;
+    } else if (file != NULL) {
+        return false;
+    }
+    return fs_bridge_ensure(state) && state->ops->get_owner &&
+           state->ops->get_owner(open != NULL ? NULL : path,
+                                 open != NULL ? open->handle : NULL,
+                                 uid_out, gid_out);
+}
+
+static bool bridge_set_owner(fs_bridge_state_t *state, const char *path,
+                             vfs_file_t *file, uint32_t uid, uint32_t gid)
+{
+    fs_open_t *open = fs_open_of(file);
+    if (open != NULL) {
+        state = open->state;
+    } else if (file != NULL) {
+        return false;
+    }
+    return fs_bridge_ensure(state) && state->ops->set_owner &&
+           state->ops->set_owner(open != NULL ? NULL : path,
+                                 open != NULL ? open->handle : NULL, uid, gid);
 }
 
 static bool bridge_get_space(fs_bridge_state_t *state, const char *path,
@@ -416,6 +449,12 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
     { return bridge_readlink(&g_fs_bridges[id], p, b, n); }                          \
     static bool    tag##_set_mode(const char *p, vfs_file_t *f, uint32_t m)         \
     { return bridge_set_mode(&g_fs_bridges[id], p, f, m); }                          \
+    static bool    tag##_get_owner(const char *p, vfs_file_t *f, uint32_t *u,       \
+                                   uint32_t *g)                                     \
+    { return bridge_get_owner(&g_fs_bridges[id], p, f, u, g); }                      \
+    static bool    tag##_set_owner(const char *p, vfs_file_t *f, uint32_t u,        \
+                                   uint32_t g)                                      \
+    { return bridge_set_owner(&g_fs_bridges[id], p, f, u, g); }                      \
     static bool    tag##_get_space(const char *p, vfs_file_t *f, uint64_t *t,       \
                                    uint64_t *a)                                     \
     { return bridge_get_space(&g_fs_bridges[id], p, f, t, a); }                      \
@@ -432,6 +471,7 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.fs_type    = s->ops ? s->ops->fs_type : #tag;                        \
         s->vfs.prefix     = NULL;                                                   \
         s->vfs.media_kind = s->ops ? s->ops->media_kind : VFS_MEDIA_KIND_UNKNOWN;   \
+        s->vfs.max_file_size = s->ops ? s->ops->max_file_size : 0u;                 \
         s->vfs.find_file      = tag##_find_file;                                    \
         s->vfs.read_file      = thunk_read_file;                                    \
         s->vfs.write_file     = thunk_write_file;                                   \
@@ -461,6 +501,8 @@ static bool bridge_get_case_sensitive(fs_bridge_state_t *state)
         s->vfs.creat_excl = (o && o->creat_excl) ? tag##_creat_excl    : NULL;      \
         s->vfs.sync       = (o && o->sync)       ? tag##_sync          : NULL;      \
         s->vfs.get_space  = (o && o->get_space)  ? tag##_get_space     : NULL;      \
+        s->vfs.get_owner  = (o && o->get_owner)  ? tag##_get_owner     : NULL;      \
+        s->vfs.set_owner  = (o && o->set_owner)  ? tag##_set_owner     : NULL;      \
     }
 
 FS_BRIDGE_DEFINE_ENTRY(fs_slot0, 0)
@@ -549,7 +591,10 @@ bool fs_bridge_mount_all(void)
             serial_write_string(st->ops->fs_type != NULL ? st->ops->fs_type : st->name);
             serial_write_string(" at ");
             serial_write_string(prefix[0] != '\0' ? prefix : "/ (root candidate)");
-            if (vfs_mount(prefix, &st->vfs)) {
+            const bool placed = st->ops->volumes != NULL
+                                    ? vfs_mount_overlay(prefix, &st->vfs)
+                                    : vfs_mount(prefix, &st->vfs);
+            if (placed) {
                 st->mounted = true;
                 any = true;
                 serial_write_string("\n");
@@ -566,6 +611,29 @@ bool fs_bridge_mount_all(void)
     if (!vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_OPTICAL)) {
         (void)vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_DISK);
     }
+    volume_enable_scan();
 
     return true;
+}
+
+const fs_volume_ops_t *fs_bridge_volume_ops(uint32_t index)
+{
+    for (uint32_t i = 0; i < g_fs_bridge_count; ++i) {
+        const fs_bridge_state_t *st = &g_fs_bridges[i];
+        if (st->mounted && st->ops != NULL && st->ops->volumes != NULL && index-- == 0u) {
+            return st->ops->volumes;
+        }
+    }
+    return NULL;
+}
+
+bool fs_bridge_root_first_sector(uint64_t *out_sector)
+{
+    for (uint32_t i = 0; i < g_fs_bridge_count; ++i) {
+        const fs_bridge_state_t *st = &g_fs_bridges[i];
+        if (st->mounted && st->ops != NULL && st->ops->root_first_sector != NULL) {
+            return st->ops->root_first_sector(out_sector);
+        }
+    }
+    return false;
 }

@@ -12,6 +12,7 @@
 #include "CPU/EntryData.h"
 #include "Debug/Serial/Serial.h"
 #include "Kernel/Config.h"
+#include "Core/Usercopy/Usercopy.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -344,7 +345,7 @@ static int is_user_virtual_address(uint64_t virt_addr)
     return ((virt_addr >= USER_CODE_BASE && virt_addr < USER_CODE_LIMIT) ||
             (virt_addr >= USER_HEAP_BASE && virt_addr < USER_HEAP_LIMIT) ||
             (virt_addr >= USER_STACK_BASE && virt_addr < USER_STACK_TOP) ||
-            (virt_addr >= USER_MMAP_BASE  && virt_addr < USER_MMAP_LIMIT));
+            (virt_addr >= USER_MMAP_BASE  && virt_addr < USER_MMAP_FIXED_LIMIT));
 }
 
 static int is_user_cow_address(uint64_t virt_addr)
@@ -454,6 +455,10 @@ static int cow_share_one_page(uint64_t child_cr3, uint64_t parent_cr3,
     const int no_access = (pte & PAGE_USER) == 0u;
 
     if ((pte & PAGE_EXTERNAL) != 0u) {
+        const uint64_t *shared = leaf_pte(child_cr3, v);
+        if (shared != NULL && (*shared & PAGE_PRESENT) != 0u) {
+            return 0;
+        }
         if (copy_present_page(child_cr3, v, phys) < 0) {
             return -1;
         }
@@ -656,6 +661,20 @@ uint64_t paging_debug_leaf_pte(uint64_t cr3, uint64_t virt_addr)
         return 0;
     }
     return *pte;
+}
+
+uint64_t paging_unmapped_span_end(uint64_t cr3, uint64_t va)
+{
+    static const unsigned shifts[] = { 39u, 30u, 21u };
+    const uint64_t *table = (const uint64_t *)(uintptr_t)(cr3 & PAGE_FRAME_MASK);
+    for (unsigned level = 0u; level < 3u; ++level) {
+        const uint64_t entry = table[(va >> shifts[level]) & 0x1FFu];
+        if ((entry & PAGE_PRESENT) == 0u || (level > 0u && (entry & PAGE_PS) != 0u)) {
+            return ((va >> shifts[level]) + 1u) << shifts[level];
+        }
+        table = (const uint64_t *)(uintptr_t)(entry & PAGE_FRAME_MASK);
+    }
+    return va + PAGE_SIZE_BYTES;
 }
 
 static spinlock_t g_cow_fault_lock;
@@ -929,6 +948,7 @@ static int user_image_map_page(uint64_t virt)
 }
 
 #define CPUID_7_EBX_SMEP     (1u << 7)
+#define CPUID_7_EBX_SMAP     (1u << 20)
 #define CPUID_7_EDX_ARCHCAP  (1u << 29)
 #define CPUID_1_ECX_PCID     (1u << 17)
 #define IA32_ARCH_CAPABILITIES 0x10Au
@@ -936,6 +956,7 @@ static int user_image_map_page(uint64_t virt)
 #define CR0_WP               (1ULL << 16)
 #define CR4_PCIDE            (1ULL << 17)
 #define CR4_SMEP             (1ULL << 20)
+#define CR4_SMAP             (1ULL << 21)
 
 static uint32_t cpuid7(uint32_t *edx_out)
 {
@@ -1003,6 +1024,10 @@ void paging_cpu_init(void)
     uint64_t cr4 = hal_cpu_read_cr(4);
     if ((cpuid7(&edx) & CPUID_7_EBX_SMEP) != 0u) {
         cr4 |= CR4_SMEP;
+    }
+    if (OS_CONFIG_USER_GUARD != 0 && (cpuid7(&edx) & CPUID_7_EBX_SMAP) != 0u) {
+        cr4 |= CR4_SMAP;
+        user_guard_enable();
     }
     if (g_kpti_noflush != 0u) {
         cr4 |= CR4_PCIDE;
@@ -1519,6 +1544,7 @@ int paging_protect_user_range(uint64_t cr3, uint64_t start, uint64_t size,
 typedef struct {
     void    *frames[PAGING_DEFERRED_FREE_MAX];
     uint32_t count;
+    uint32_t changed;
 } paging_deferred_frees_t;
 
 static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size,
@@ -1563,6 +1589,7 @@ static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size
         const uint64_t old_pte = pt[PT_INDEX(addr)];
         if ((old_pte & (PAGE_PRESENT | PAGE_OWNED)) == (PAGE_PRESENT | PAGE_OWNED)) {
             const uint64_t old_phys = old_pte & PAGE_FRAME_MASK;
+            deferred->changed = 1u;
             if ((old_pte & PAGE_EXTERNAL) == 0) {
                 deferred->frames[deferred->count++] = (void *)(uintptr_t)old_phys;
             }
@@ -1588,6 +1615,7 @@ static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size
         if (!any_present) {
             deferred->frames[deferred->count++] = pt;
             pd_table[pd_index] = 0;
+            deferred->changed = 1u;
         }
         if (refresh_pdpt_entry(cr3, addr, pd_table) < 0) {
             return -1;
@@ -1608,6 +1636,7 @@ int paging_unmap_range(uint64_t cr3, uint64_t start, uint64_t size)
     for (;;) {
         paging_deferred_frees_t deferred;
         deferred.count = 0u;
+        deferred.changed = 0u;
         uint64_t resume = end;
 
         uint64_t irq = irq_save_disable();
@@ -1617,7 +1646,9 @@ int paging_unmap_range(uint64_t cr3, uint64_t start, uint64_t size)
         spinlock_unlock(&g_page_table_lock);
         irq_restore(irq);
 
-        smp_tlb_shootdown_cr3(cr3, 0u, 0u);
+        if (deferred.changed != 0u) {
+            smp_tlb_shootdown_cr3(cr3, 0u, 0u);
+        }
         for (uint32_t i = 0; i < deferred.count; ++i) {
             free_page(deferred.frames[i]);
         }

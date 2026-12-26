@@ -90,3 +90,12 @@ void kernel_random_bytes(uint8_t *out, size_t len)
     spinlock_unlock(&g_random_lock);
     irq_restore(irq_flags);
 }
+
+uint64_t kernel_random_slide(uint64_t range, uint64_t step)
+{
+    const uint64_t choices = step != 0u ? range / step : 0u;
+    if (choices == 0u) return 0u;
+    uint64_t value;
+    kernel_random_bytes((uint8_t *)&value, sizeof(value));
+    return (value % choices) * step;
+}

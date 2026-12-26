@@ -14,3 +14,11 @@
 
 extern g_kpti_user_bits
 extern g_kpti_noflush
+extern g_user_guard_on
+
+%macro CLOSE_USER_ACCESS 0
+    cmp byte [rel g_user_guard_on], 0
+    je %%off
+    clac
+%%off:
+%endmacro

@@ -1682,9 +1682,9 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
 }
 
-int64_t drm_render_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
+int64_t drm_render_read(uint8_t *kernel_buf, uint64_t len, uint32_t nonblock)
 {
-    (void)user_buf; (void)len; (void)nonblock;
+    (void)kernel_buf; (void)len; (void)nonblock;
     return E_AGAIN;
 }
 
@@ -2943,7 +2943,7 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
     }
 }
 
-int64_t drm_kms_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
+int64_t drm_kms_read(uint8_t *kernel_buf, uint64_t len, uint32_t nonblock)
 {
     ensure_init();
     drm_session_t *sess = session_for_current();
@@ -2961,10 +2961,7 @@ int64_t drm_kms_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock)
         struct drm_event_vblank *e = &sess->evq[sess->evq_tail];
         uint64_t need = e->base.length;
         if (written + need > len) break;
-        if (copy_to_user(user_buf + written, e, need) != 0u) {
-            spinlock_unlock(&g_lock);
-            return written ? (int64_t)written : E_FAULT;
-        }
+        memcpy(kernel_buf + written, e, need);
         written += need;
         sess->evq_tail = (sess->evq_tail + 1u) % DRM_EVQ_MAX;
     }

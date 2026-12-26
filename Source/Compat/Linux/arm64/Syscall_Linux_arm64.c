@@ -38,6 +38,9 @@ enum {
 };
 
 static const uint16_t g_a64_direct[][2] = {
+    {5, X64_setxattr + 0}, {6, X64_setxattr + 1}, {7, X64_setxattr + 2}, {8, X64_setxattr + 3},
+    {9, X64_setxattr + 4}, {10, X64_setxattr + 5}, {11, X64_setxattr + 6}, {12, X64_setxattr + 7},
+    {13, X64_setxattr + 8}, {14, X64_setxattr + 9}, {15, X64_setxattr + 10}, {16, X64_setxattr + 11},
     {17, X64_getcwd}, {19, X64_eventfd2}, {20, X64_epoll_create1},
     {21, X64_epoll_ctl}, {22, X64_epoll_pwait}, {441, X64_epoll_pwait2},
     {23, X64_dup}, {24, X64_dup3}, {26, X64_inotify_init1},
@@ -62,7 +65,9 @@ static const uint16_t g_a64_direct[][2] = {
     {94, X64_exit_group}, {95, X64_waitid}, {96, X64_set_tid_address},
     {97, X64_unshare}, {98, X64_futex}, {99, X64_set_robust_list},
     {100, X64_get_robust_list}, {101, X64_nanosleep},
-    {102, X64_getitimer}, {103, X64_setitimer},
+    {102, X64_getitimer}, {103, X64_setitimer}, {107, X64_timer_create},
+    {108, X64_timer_gettime}, {109, X64_timer_getoverrun},
+    {110, X64_timer_settime}, {111, X64_timer_delete},
     {113, X64_clock_gettime}, {114, X64_clock_getres},
     {115, X64_clock_nanosleep}, {116, X64_syslog}, {117, X64_ptrace},
     {118, X64_sched_setparam}, {119, X64_sched_setscheduler},
@@ -81,7 +86,7 @@ static const uint16_t g_a64_direct[][2] = {
     {151, X64_setfsuid}, {152, X64_setfsgid}, {153, X64_times},
     {154, X64_setpgid}, {155, X64_getpgid}, {156, X64_getsid},
     {157, X64_setsid}, {158, X64_getgroups}, {159, X64_setgroups},
-    {160, X64_uname}, {163, X64_getrlimit}, {164, X64_setrlimit},
+    {160, X64_uname}, {161, X64_sethostname}, {162, X64_setdomainname}, {163, X64_getrlimit}, {164, X64_setrlimit},
     {165, X64_getrusage}, {166, X64_umask}, {167, X64_prctl},
     {168, X64_getcpu}, {169, X64_gettimeofday}, {170, X64_settimeofday},
     {172, X64_getpid}, {173, X64_getppid}, {174, X64_getuid},

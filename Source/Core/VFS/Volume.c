@@ -1,0 +1,713 @@
+#include "Core/VFS/Volume.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "Core/VFS/BlockFS.h"
+#include "Core/VFS/MountTable.h"
+#include "Core/VFS/VFS.h"
+#include "Core/VFS/VolumeForeign.h"
+#include "Debug/Serial/Serial.h"
+#include "Drivers/Module/FS_VFS_Bridge.h"
+#include "Interfaces/HAL_CPU.h"
+#include "Platform/IO/IO.h"
+
+#define VOLUME_MAX          64u
+#define VOLUME_SECTOR       512u
+#define VOLUME_LOGICAL_MAX  128u
+#define VOLUME_GPT_ENTRIES  1024u
+#define VOLUME_GPT_ENTRY_MAX 4096u
+#define VOLUME_NAME_TRIES   100u
+
+typedef struct {
+    volume_info_t          info;
+    const fs_volume_ops_t *ops;
+    bool                   seen;
+    bool                   keep_unmounted;
+    bool                   rewritten;
+} volume_entry_t;
+
+typedef struct {
+    uint32_t disk;
+    uint32_t scale;
+    uint64_t sectors;
+    bool     writable;
+    bool     boot;
+} volume_disk_t;
+
+typedef enum {
+    VOLUME_SCAN_OFF,
+    VOLUME_SCAN_DUE,
+    VOLUME_SCAN_DONE,
+} volume_scan_state_t;
+
+static volume_entry_t g_volumes[VOLUME_MAX];
+static uint32_t       g_volume_count;
+static uint32_t       g_volume_next_id = 1u;
+static uint32_t       g_volume_lock;
+static uint32_t       g_volume_scan_state = VOLUME_SCAN_OFF;
+
+static const uint8_t g_efi_partition_type[16] = {
+    0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
+    0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B
+};
+
+static void volume_lock(void)
+{
+    while (__atomic_exchange_n(&g_volume_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        while (__atomic_load_n(&g_volume_lock, __ATOMIC_RELAXED) != 0u) {
+            smp_tlb_poll();
+            hal_cpu_pause();
+        }
+    }
+}
+
+static void volume_unlock(void)
+{
+    __atomic_store_n(&g_volume_lock, 0u, __ATOMIC_RELEASE);
+}
+
+static uint32_t load_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
+           (uint32_t)p[3] << 24;
+}
+
+static uint64_t load_u64(const uint8_t *p)
+{
+    return (uint64_t)load_u32(p) | (uint64_t)load_u32(p + 4) << 32;
+}
+
+static void append_text(char *out, size_t cap, const char *text)
+{
+    size_t pos = strlen(out);
+    while (*text != '\0' && pos + 1u < cap) {
+        out[pos++] = *text++;
+    }
+    out[pos] = '\0';
+}
+
+static void append_number(char *out, size_t cap, uint32_t value)
+{
+    char digits[11];
+    size_t i = sizeof(digits) - 1u;
+    digits[i] = '\0';
+    do {
+        digits[--i] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value != 0u);
+    append_text(out, cap, digits + i);
+}
+
+static bool volume_name_taken(const volume_entry_t *self, const char *name)
+{
+    for (uint32_t i = 0; i < g_volume_count; ++i) {
+        if (&g_volumes[i] != self && strcmp(g_volumes[i].info.name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void volume_device_name(const volume_info_t *info, char out[VOLUME_NAME_MAX])
+{
+    out[0] = '\0';
+    append_text(out, VOLUME_NAME_MAX, "disk");
+    append_number(out, VOLUME_NAME_MAX, info->disk);
+    if (info->partition != 0u) {
+        append_text(out, VOLUME_NAME_MAX, "p");
+        append_number(out, VOLUME_NAME_MAX, info->partition);
+    }
+}
+
+static void volume_choose_name(volume_entry_t *v)
+{
+    char base[VOLUME_NAME_MAX - 4u];
+    size_t pos = 0;
+    bool useful = false;
+    for (const char *s = v->info.label; *s != '\0' && pos + 1u < sizeof(base); ++s) {
+        const uint8_t c = (uint8_t)*s;
+        const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                           (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 0x80u;
+        useful = useful || plain;
+        base[pos++] = plain || c == '.' ? (char)c : '_';
+    }
+    while (pos != 0u && ((uint8_t)v->info.label[pos] & 0xC0u) == 0x80u) {
+        --pos;
+    }
+    base[pos] = '\0';
+    if (useful && pos != 0u) {
+        for (uint32_t n = 1; n < VOLUME_NAME_TRIES; ++n) {
+            v->info.name[0] = '\0';
+            append_text(v->info.name, VOLUME_NAME_MAX, base);
+            if (n > 1u) {
+                append_text(v->info.name, VOLUME_NAME_MAX, "-");
+                append_number(v->info.name, VOLUME_NAME_MAX, n);
+            }
+            if (!volume_name_taken(v, v->info.name)) {
+                return;
+            }
+        }
+    }
+    volume_device_name(&v->info, v->info.name);
+}
+
+static fs_volume_source_t volume_source(const volume_entry_t *v)
+{
+    return (fs_volume_source_t){
+        .disk = v->info.disk,
+        .first_sector = v->info.first_sector,
+        .sector_count = v->info.sector_count,
+        .writable = (v->info.flags & VOLUME_FLAG_DISK_WRITABLE) != 0u,
+        .name = v->info.name,
+    };
+}
+
+static void volume_log(const volume_entry_t *v, const char *what)
+{
+    serial_write_string("[volume] ");
+    serial_write_string(v->info.name);
+    serial_write_string(": ");
+    serial_write_string(v->info.fs_type[0] != '\0' ? v->info.fs_type : "unknown");
+    serial_write_string(what);
+    serial_write_string("\n");
+}
+
+static void volume_identify(volume_entry_t *v)
+{
+    v->ops = NULL;
+    v->rewritten = false;
+    v->info.fs_type[0] = '\0';
+    v->info.label[0] = '\0';
+    v->info.flags &= ~(VOLUME_FLAG_CAN_MOUNT | VOLUME_FLAG_FOREIGN);
+    const fs_volume_source_t source = volume_source(v);
+    const fs_volume_ops_t *ops;
+    for (uint32_t i = 0; (ops = fs_bridge_volume_ops(i)) != NULL; ++i) {
+        if (ops->probe(&source, v->info.fs_type, v->info.label)) {
+            v->ops = ops;
+            v->info.flags |= VOLUME_FLAG_CAN_MOUNT;
+            return;
+        }
+        v->info.fs_type[0] = '\0';
+        v->info.label[0] = '\0';
+    }
+    bool can_mount = false;
+    if (volume_foreign_probe(&source, v->info.fs_type, v->info.label, &can_mount)) {
+        v->info.flags |= VOLUME_FLAG_FOREIGN | (can_mount ? VOLUME_FLAG_CAN_MOUNT : 0u);
+    }
+}
+
+static os_status_t volume_mount_locked(volume_entry_t *v, uint32_t mount_flags)
+{
+    if ((v->info.flags & VOLUME_FLAG_MOUNTED) != 0u) {
+        return OS_STATUS_ALREADY_EXISTS;
+    }
+    if ((v->info.flags & VOLUME_FLAG_SYSTEM) != 0u) {
+        return OS_STATUS_BUSY;
+    }
+    if (blockfs_has_writer(v->info.disk, v->info.first_sector, v->info.sector_count)) {
+        return OS_STATUS_BUSY;
+    }
+    if (v->rewritten || v->ops == NULL) {
+        volume_identify(v);
+        volume_choose_name(v);
+    }
+    if (v->ops == NULL) {
+        return OS_STATUS_NOT_SUPPORTED;
+    }
+    fs_volume_source_t source = volume_source(v);
+    if ((mount_flags & VOLUME_MOUNT_READ_ONLY) != 0u) {
+        source.writable = false;
+    }
+    bool read_only = !source.writable;
+    int32_t rc = v->ops->mount(&source, &read_only);
+    if (rc != 0) {
+        volume_log(v, ": not mounted");
+        return rc < 0 ? (os_status_t)rc : OS_STATUS_IO_ERROR;
+    }
+    v->keep_unmounted = false;
+    v->info.flags |= VOLUME_FLAG_MOUNTED;
+    v->info.flags &= ~VOLUME_FLAG_READ_ONLY;
+    if (read_only) {
+        v->info.flags |= VOLUME_FLAG_READ_ONLY;
+    }
+    volume_log(v, read_only ? " mounted read-only under /mnt" : " mounted under /mnt");
+    return OS_STATUS_OK;
+}
+
+static bool volume_holds(const volume_info_t *info, uint64_t sector)
+{
+    return sector >= info->first_sector &&
+           sector - info->first_sector < info->sector_count;
+}
+
+static void volume_found(const volume_disk_t *disk, uint32_t partition, uint64_t first,
+                         uint64_t count, bool efi)
+{
+    if (count == 0u || first >= disk->sectors || count > disk->sectors - first) {
+        return;
+    }
+    for (uint32_t i = 0; i < g_volume_count; ++i) {
+        volume_entry_t *v = &g_volumes[i];
+        if (v->info.disk == disk->disk && v->info.first_sector == first &&
+            v->info.sector_count == count) {
+            v->seen = true;
+            v->info.partition = partition;
+            if ((v->info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) == 0u) {
+                volume_identify(v);
+                volume_choose_name(v);
+            }
+            return;
+        }
+    }
+    if (g_volume_count >= VOLUME_MAX) {
+        serial_write_string("[volume] no room for another volume\n");
+        return;
+    }
+    volume_entry_t *v = &g_volumes[g_volume_count++];
+    memset(v, 0, sizeof(*v));
+    v->seen = true;
+    v->info.id = g_volume_next_id++;
+    v->info.disk = disk->disk;
+    v->info.partition = partition;
+    v->info.first_sector = first;
+    v->info.sector_count = count;
+    v->info.total_bytes = count * VOLUME_SECTOR;
+    v->info.flags = (disk->writable ? VOLUME_FLAG_DISK_WRITABLE : 0u) |
+                    (efi ? VOLUME_FLAG_EFI : 0u) |
+                    (partition == 0u ? VOLUME_FLAG_WHOLE_DISK : 0u);
+    if (disk->boot) {
+        uint64_t root = 0;
+        if (!fs_bridge_root_first_sector(&root) || volume_holds(&v->info, root) || efi) {
+            v->info.flags |= VOLUME_FLAG_SYSTEM;
+        }
+    }
+    volume_identify(v);
+    volume_choose_name(v);
+}
+
+static void scan_logical(const volume_disk_t *disk, uint8_t *sector, uint64_t base)
+{
+    uint64_t record = base;
+    uint32_t partition = 5u;
+    for (uint32_t guard = 0; guard < VOLUME_LOGICAL_MAX; ++guard) {
+        if ((record + 1u) * disk->scale > disk->sectors ||
+            !disk_read_on(disk->disk, record * disk->scale, sector, 1u) ||
+            sector[510] != 0x55u || sector[511] != 0xAAu) {
+            return;
+        }
+        const uint8_t type = sector[446 + 4];
+        const uint64_t first = record + load_u32(sector + 446 + 8);
+        const uint64_t count = load_u32(sector + 446 + 12);
+        const uint8_t next_type = sector[462 + 4];
+        const uint64_t next = base + load_u32(sector + 462 + 8);
+        if (type != 0u) {
+            volume_found(disk, partition, first * disk->scale, count * disk->scale, false);
+        }
+        ++partition;
+        if (!(next_type == 0x05u || next_type == 0x0Fu || next_type == 0x85u) ||
+            next <= record) {
+            return;
+        }
+        record = next;
+    }
+}
+
+static bool scan_gpt(const volume_disk_t *disk, uint8_t *sector)
+{
+    if (!disk_read_on(disk->disk, disk->scale, sector, 1u) ||
+        memcmp(sector, "EFI PART", 8u) != 0) {
+        return false;
+    }
+    const uint64_t entries = load_u64(sector + 72) * disk->scale;
+    const uint32_t count = load_u32(sector + 80);
+    const uint32_t entry_size = load_u32(sector + 84);
+    if (count > VOLUME_GPT_ENTRIES || entry_size < 128u ||
+        entry_size > VOLUME_GPT_ENTRY_MAX || entry_size % 128u != 0u) {
+        return true;
+    }
+    static const uint8_t unused[16];
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint64_t byte = (uint64_t)i * entry_size;
+        if (!disk_read_on(disk->disk, entries + byte / VOLUME_SECTOR, sector, 1u)) {
+            return true;
+        }
+        const uint8_t *entry = sector + byte % VOLUME_SECTOR;
+        const uint64_t first = load_u64(entry + 32);
+        const uint64_t last = load_u64(entry + 40);
+        if (memcmp(entry, unused, sizeof(unused)) == 0 || last < first ||
+            last >= disk->sectors / disk->scale) {
+            continue;
+        }
+        const bool efi = memcmp(entry, g_efi_partition_type, 16u) == 0;
+        volume_found(disk, i + 1u, first * disk->scale, (last - first + 1u) * disk->scale,
+                     efi);
+    }
+    return true;
+}
+
+static bool scan_mbr(const volume_disk_t *disk, uint8_t *sector)
+{
+    uint8_t table[64];
+    memcpy(table, sector + 446, sizeof(table));
+    bool found = false;
+    for (uint32_t i = 0; i < 4u; ++i) {
+        const uint8_t *entry = table + 16u * i;
+        if ((entry[0] & 0x7Fu) != 0u) {
+            return false;
+        }
+        const uint64_t end = (uint64_t)load_u32(entry + 8) + load_u32(entry + 12);
+        if (entry[4] != 0u && end * disk->scale > disk->sectors) {
+            return false;
+        }
+        found = found || (entry[4] != 0u && load_u32(entry + 12) != 0u);
+    }
+    for (uint32_t i = 0; found && i < 4u; ++i) {
+        const uint8_t *entry = table + 16u * i;
+        const uint64_t first = load_u32(entry + 8);
+        const uint64_t count = load_u32(entry + 12);
+        if (entry[4] == 0u || count == 0u) {
+            continue;
+        }
+        if (entry[4] == 0x05u || entry[4] == 0x0Fu || entry[4] == 0x85u) {
+            scan_logical(disk, sector, first);
+        } else {
+            volume_found(disk, i + 1u, first * disk->scale, count * disk->scale,
+                         entry[4] == 0xEFu);
+        }
+    }
+    return found;
+}
+
+static bool whole_disk_has_filesystem(const volume_disk_t *disk)
+{
+    const fs_volume_source_t source = {
+        .disk = disk->disk,
+        .first_sector = 0u,
+        .sector_count = disk->sectors,
+        .writable = false,
+        .name = "",
+    };
+    char type[VOLUME_TYPE_MAX];
+    char label[VOLUME_LABEL_MAX];
+    const fs_volume_ops_t *ops;
+    for (uint32_t i = 0; (ops = fs_bridge_volume_ops(i)) != NULL; ++i) {
+        if (ops->probe(&source, type, label)) {
+            return true;
+        }
+    }
+    bool can_mount = false;
+    return volume_foreign_probe(&source, type, label, &can_mount);
+}
+
+static void scan_disk(uint32_t index, uint8_t *sector)
+{
+    io_disk_info_t info;
+    if (!disk_get_info(index, &info) || info.total_bytes < VOLUME_SECTOR) {
+        return;
+    }
+    volume_disk_t disk = {
+        .disk = index,
+        .scale = info.sector_size >= VOLUME_SECTOR && info.sector_size % VOLUME_SECTOR == 0u
+                     ? info.sector_size / VOLUME_SECTOR : 1u,
+        .sectors = info.total_bytes / VOLUME_SECTOR,
+        .writable = (info.flags & IO_DISK_FLAG_WRITABLE) != 0u,
+        .boot = (info.flags & IO_DISK_FLAG_BOOT) != 0u,
+    };
+    if (!disk_read_on(index, 0u, sector, 1u)) {
+        return;
+    }
+    const bool marked = sector[510] == 0x55u && sector[511] == 0xAAu;
+    bool protective = false;
+    for (uint32_t i = 0; i < 4u; ++i) {
+        protective = protective || sector[446u + 16u * i + 4u] == 0xEEu;
+    }
+    uint8_t first[VOLUME_SECTOR];
+    memcpy(first, sector, sizeof(first));
+    if ((!marked || protective) && scan_gpt(&disk, sector)) {
+        return;
+    }
+    memcpy(sector, first, sizeof(first));
+    if (whole_disk_has_filesystem(&disk) || !marked || !scan_mbr(&disk, sector)) {
+        volume_found(&disk, 0u, 0u, disk.sectors, false);
+    }
+}
+
+static void volume_forget_missing(void)
+{
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < g_volume_count; ++i) {
+        volume_entry_t *v = &g_volumes[i];
+        if (!v->seen && (v->info.flags & VOLUME_FLAG_MOUNTED) == 0u) {
+            continue;
+        }
+        if (kept != i) {
+            g_volumes[kept] = *v;
+        }
+        ++kept;
+    }
+    g_volume_count = kept;
+}
+
+static void volume_scan_locked(bool mount_new)
+{
+    uint8_t *sector = (uint8_t *)malloc(VOLUME_SECTOR);
+    if (sector == NULL) {
+        return;
+    }
+    for (uint32_t i = 0; i < g_volume_count; ++i) {
+        g_volumes[i].seen = false;
+    }
+    const uint32_t disks = disk_get_count();
+    for (uint32_t d = 0; d < disks; ++d) {
+        scan_disk(d, sector);
+    }
+    free(sector);
+    volume_forget_missing();
+    for (uint32_t i = 0; mount_new && i < g_volume_count; ++i) {
+        volume_entry_t *v = &g_volumes[i];
+        const uint32_t skip = VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI;
+        if ((v->info.flags & skip) == 0u && v->ops != NULL && !v->keep_unmounted) {
+            (void)volume_mount_locked(v, 0u);
+        }
+    }
+}
+
+void volume_enable_scan(void)
+{
+    __atomic_store_n(&g_volume_scan_state, (uint32_t)VOLUME_SCAN_DUE, __ATOMIC_RELEASE);
+}
+
+void volume_ensure_scanned(void)
+{
+    if (__atomic_load_n(&g_volume_scan_state, __ATOMIC_ACQUIRE) != VOLUME_SCAN_DUE) {
+        return;
+    }
+    volume_lock();
+    if (g_volume_scan_state == VOLUME_SCAN_DUE) {
+        volume_scan_locked(true);
+        __atomic_store_n(&g_volume_scan_state, (uint32_t)VOLUME_SCAN_DONE, __ATOMIC_RELEASE);
+    }
+    volume_unlock();
+}
+
+os_status_t volume_rescan(bool mount_new)
+{
+    if (__atomic_load_n(&g_volume_scan_state, __ATOMIC_ACQUIRE) == VOLUME_SCAN_OFF) {
+        return OS_STATUS_WOULD_BLOCK;
+    }
+    volume_lock();
+    volume_scan_locked(mount_new);
+    __atomic_store_n(&g_volume_scan_state, (uint32_t)VOLUME_SCAN_DONE, __ATOMIC_RELEASE);
+    volume_unlock();
+    return OS_STATUS_OK;
+}
+
+void volume_device_path(const volume_info_t *info, char *out, uint32_t cap)
+{
+    char name[VOLUME_NAME_MAX];
+    volume_device_name(info, name);
+    out[0] = '\0';
+    append_text(out, cap, "/dev/");
+    append_text(out, cap, name);
+}
+
+uint32_t volume_count(void)
+{
+    volume_ensure_scanned();
+    return __atomic_load_n(&g_volume_count, __ATOMIC_ACQUIRE);
+}
+
+static bool volume_is_covered(const volume_info_t *info, bool *read_only)
+{
+    char path[sizeof(VOLUME_MOUNT_ROOT) + VOLUME_NAME_MAX];
+    path[0] = '\0';
+    append_text(path, sizeof(path), VOLUME_MOUNT_ROOT "/");
+    append_text(path, sizeof(path), info->name);
+    return mount_is_target(path, read_only);
+}
+
+bool volume_get(uint32_t index, volume_info_t *out)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    const bool ok = index < g_volume_count;
+    if (ok) {
+        volume_entry_t *v = &g_volumes[index];
+        if (v->rewritten && (v->info.flags & VOLUME_FLAG_MOUNTED) == 0u &&
+            !blockfs_has_writer(v->info.disk, v->info.first_sector, v->info.sector_count)) {
+            volume_identify(v);
+            volume_choose_name(v);
+        }
+        *out = g_volumes[index].info;
+        bool read_only = false;
+        if ((out->flags & VOLUME_FLAG_FOREIGN) != 0u && volume_is_covered(out, &read_only)) {
+            out->flags |= VOLUME_FLAG_MOUNTED | (read_only ? VOLUME_FLAG_READ_ONLY : 0u);
+        }
+    }
+    volume_unlock();
+    return ok;
+}
+
+bool volume_get_usage(volume_info_t *info)
+{
+    char path[sizeof(VOLUME_MOUNT_ROOT) + VOLUME_NAME_MAX];
+    path[0] = '\0';
+    if ((info->flags & VOLUME_FLAG_MOUNTED) != 0u) {
+        append_text(path, sizeof(path), VOLUME_MOUNT_ROOT "/");
+        append_text(path, sizeof(path), info->name);
+    } else if ((info->flags & VOLUME_FLAG_SYSTEM) != 0u) {
+        append_text(path, sizeof(path), "/");
+    } else {
+        return false;
+    }
+    uint64_t total = 0u;
+    uint64_t left = 0u;
+    if (!vfs_get_space(path, &total, &left) || total == 0u) {
+        return false;
+    }
+    info->total_bytes = total;
+    info->free_bytes = left;
+    return true;
+}
+
+bool volume_find_name(const char *name, volume_info_t *out)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    bool found = false;
+    for (uint32_t i = 0; i < g_volume_count && !found; ++i) {
+        char device[VOLUME_NAME_MAX];
+        volume_device_name(&g_volumes[i].info, device);
+        if (strcmp(device, name) == 0 || strcmp(g_volumes[i].info.name, name) == 0) {
+            *out = g_volumes[i].info;
+            found = true;
+        }
+    }
+    volume_unlock();
+    return found;
+}
+
+static volume_entry_t *volume_by_id(uint32_t id)
+{
+    for (uint32_t i = 0; i < g_volume_count; ++i) {
+        if (g_volumes[i].info.id == id) {
+            return &g_volumes[i];
+        }
+    }
+    return NULL;
+}
+
+os_status_t volume_mount(uint32_t id, uint32_t mount_flags)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    volume_entry_t *v = volume_by_id(id);
+    const os_status_t status = v != NULL ? volume_mount_locked(v, mount_flags)
+                                         : OS_STATUS_NOT_FOUND;
+    volume_unlock();
+    return status;
+}
+
+os_status_t volume_unmount(uint32_t id)
+{
+    volume_ensure_scanned();
+    vfs_sync();
+    volume_lock();
+    volume_entry_t *v = volume_by_id(id);
+    os_status_t status = OS_STATUS_NOT_FOUND;
+    if (v != NULL && (v->info.flags & VOLUME_FLAG_MOUNTED) == 0u) {
+        status = OS_STATUS_INVALID_ARG;
+    } else if (v != NULL) {
+        const int32_t rc = v->ops->unmount(v->info.name);
+        status = rc == 0 ? OS_STATUS_OK : (os_status_t)rc;
+        if (rc == 0) {
+            v->info.flags &= ~(VOLUME_FLAG_MOUNTED | VOLUME_FLAG_READ_ONLY);
+            v->info.total_bytes = v->info.sector_count * VOLUME_SECTOR;
+            v->keep_unmounted = true;
+            volume_log(v, " unmounted");
+        }
+    }
+    volume_unlock();
+    return status;
+}
+
+os_status_t volume_format(uint32_t id, const char *fs_type, const char *label)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    volume_entry_t *v = volume_by_id(id);
+    os_status_t status = OS_STATUS_NOT_FOUND;
+    if (v != NULL && (v->info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) != 0u) {
+        status = OS_STATUS_BUSY;
+    } else if (v != NULL && blockfs_has_writer(v->info.disk, v->info.first_sector,
+                                               v->info.sector_count)) {
+        status = OS_STATUS_BUSY;
+    } else if (v != NULL && (v->info.flags & VOLUME_FLAG_DISK_WRITABLE) == 0u) {
+        status = OS_STATUS_ACCESS_DENIED;
+    } else if (v != NULL) {
+        const fs_volume_source_t source = volume_source(v);
+        const fs_volume_ops_t *ops;
+        status = OS_STATUS_NOT_SUPPORTED;
+        for (uint32_t i = 0; status == OS_STATUS_NOT_SUPPORTED &&
+                             (ops = fs_bridge_volume_ops(i)) != NULL; ++i) {
+            if (ops->format != NULL) {
+                const int32_t rc = ops->format(&source, fs_type, label);
+                status = rc == 0 ? OS_STATUS_OK : (os_status_t)rc;
+            }
+        }
+        if (status != OS_STATUS_NOT_SUPPORTED) {
+            volume_identify(v);
+            volume_choose_name(v);
+        }
+    }
+    volume_unlock();
+    return status;
+}
+
+void volume_note_written(uint32_t disk, uint64_t first_sector, uint64_t sector_count)
+{
+    volume_lock();
+    for (uint32_t i = 0; i < g_volume_count; ++i) {
+        volume_entry_t *v = &g_volumes[i];
+        if (v->info.disk == disk && v->info.first_sector < first_sector + sector_count &&
+            first_sector < v->info.first_sector + v->info.sector_count) {
+            v->rewritten = true;
+        }
+    }
+    volume_unlock();
+}
+
+static bool volume_range_in_use_locked(uint32_t disk, uint64_t first_sector,
+                                       uint64_t sector_count)
+{
+    bool used = false;
+    for (uint32_t i = 0; i < g_volume_count && !used; ++i) {
+        const volume_info_t *info = &g_volumes[i].info;
+        used = info->disk == disk &&
+               (info->flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) != 0u &&
+               info->first_sector < first_sector + sector_count &&
+               first_sector < info->first_sector + info->sector_count;
+    }
+    return used;
+}
+
+bool volume_disk_in_use(uint32_t disk, uint64_t first_sector, uint64_t sector_count)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    const bool used = volume_range_in_use_locked(disk, first_sector, sector_count);
+    volume_unlock();
+    return used;
+}
+
+bool volume_begin_raw_write(uint32_t disk, uint64_t first_sector, uint64_t sector_count)
+{
+    volume_lock();
+    const bool used = volume_range_in_use_locked(disk, first_sector, sector_count);
+    volume_unlock();
+    if (!used) {
+        volume_note_written(disk, first_sector, sector_count);
+    }
+    return !used;
+}

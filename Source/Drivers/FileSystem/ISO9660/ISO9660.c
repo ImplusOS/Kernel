@@ -771,7 +771,7 @@ int32_t iso9660_closedir(int32_t handle) {
 #ifdef IMPLUS_DRIVER_MODULE
 
 static bool iso9660_ops_find_file(const char *path, void *handle,
-                                  uint64_t *out_id, uint32_t *out_size)
+                                  uint64_t *out_id, uint64_t *out_size)
 {
     ISO9660_FILE *file = (ISO9660_FILE *)handle;
     if (!iso9660_find_file(path, file)) {
@@ -818,13 +818,14 @@ static bool iso9660_ops_read_file(void *handle, uint8_t *buffer)
     return iso9660_read_file((ISO9660_FILE *)handle, buffer);
 }
 
-static bool iso9660_ops_read_at(void *handle, uint32_t offset,
+static bool iso9660_ops_read_at(void *handle, uint64_t offset,
                                 uint8_t *buffer, uint32_t size)
 {
-    return iso9660_read_at((ISO9660_FILE *)handle, offset, buffer, size);
+    return offset <= VFS_FILE_SIZE_4GIB &&
+           iso9660_read_at((ISO9660_FILE *)handle, (uint32_t)offset, buffer, size);
 }
 
-static uint32_t iso9660_ops_get_file_size(void *handle)
+static uint64_t iso9660_ops_get_file_size(void *handle)
 {
     return iso9660_get_file_size((ISO9660_FILE *)handle);
 }
@@ -863,6 +864,7 @@ static bool iso9660_get_case_sensitive_lookup(void);
 
 static const fs_module_ops_t g_iso9660_driver = {
     .fs_type            = "iso9660",
+    .max_file_size      = VFS_FILE_SIZE_4GIB,
     .media_kind         = VFS_MEDIA_KIND_OPTICAL,
     .handle_size        = (uint32_t)sizeof(ISO9660_FILE),
     .init               = iso9660_init,

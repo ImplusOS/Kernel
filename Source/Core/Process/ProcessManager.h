@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "Kernel/Config.h"
+#include "Core/Process/Capability.h"
+#include "Core/Process/Namespace.h"
 
 #define USER_FOREIGN_BASE 0x0000000000001000ULL
 
@@ -22,6 +24,12 @@
 #endif
 
 #define USER_BRK_WINDOW_SIZE (8ULL * 1024ULL * 1024ULL * 1024ULL)
+#define USER_BRK_SLIDE       (1ULL << 30)
+#define USER_STACK_SLIDE     (16ULL << 20)
+#define USER_MMAP_SLIDE      (1ULL << 40)
+#define USER_MMAP_SLIDE_STEP (2ULL << 20)
+#define USER_IMAGE_SLIDE     (1ULL << 30)
+#define USER_INTERP_SLIDE    (64ULL << 20)
 
 #define USER_MMAP_BASE    0x0000010000000000ULL
 #define USER_MMAP_LIMIT   0x0000100000000000ULL
@@ -29,7 +37,7 @@
 #if defined(PLATFORM_ARM64)
 #define USER_MMAP_FIXED_LIMIT 0x0000800000000000ULL
 #else
-#define USER_MMAP_FIXED_LIMIT USER_MMAP_LIMIT
+#define USER_MMAP_FIXED_LIMIT 0x00007FFFFFFFF000ULL
 #endif
 
 #if (USER_CODE_BASE >= USER_CODE_LIMIT)
@@ -183,6 +191,11 @@ int32_t process_spawn_user_elf_with_env(const char *path,
                                         const char *launch_argument,
                                         const char *const *user_envp);
 
+int32_t process_spawn_user_elf_with_stdio(const char *path,
+                                          const char *launch_argument,
+                                          const char *const *user_envp,
+                                          const int32_t stdio[3]);
+
 typedef void (*process_lifecycle_hook_t)(int32_t pid, int32_t other);
 void process_register_lifecycle_hooks(process_lifecycle_hook_t on_fork,
                                       process_lifecycle_hook_t on_exit);
@@ -191,6 +204,12 @@ int32_t process_fork_with_stack(uint64_t child_user_rsp);
 #define PROCESS_FORK_NEWPID   0x1u
 #define PROCESS_FORK_SHARE_FS 0x2u
 #define PROCESS_FORK_NEWUSER  0x4u
+#define PROCESS_FORK_NEWNS    0x8u
+#define PROCESS_FORK_NEWUTS   0x10u
+#define PROCESS_FORK_NEWIPC   0x20u
+#define PROCESS_FORK_NEWNET   0x40u
+#define PROCESS_NEW_NAMESPACES (PROCESS_FORK_NEWPID | PROCESS_FORK_NEWUSER | PROCESS_FORK_NEWNS | \
+                                PROCESS_FORK_NEWUTS | PROCESS_FORK_NEWIPC | PROCESS_FORK_NEWNET)
 int32_t process_fork_ex(uint64_t child_user_rsp, uint32_t opts);
 
 int32_t process_fork_ex_tid(uint64_t child_user_rsp, uint32_t opts,
@@ -204,6 +223,7 @@ int32_t process_execve(const char *path, const char *const *argv,
 int32_t process_copy_launch_argument(char *out, uint32_t capacity);
 int32_t process_copy_exe_path(char *out, uint32_t capacity);
 int32_t process_copy_launch_argument_of(int32_t pid, char *out, uint32_t capacity);
+uint32_t process_copy_command_line_of(int32_t pid, char *out, uint32_t capacity);
 int32_t process_copy_exe_path_of(int32_t pid, char *out, uint32_t capacity);
 
 int32_t process_debug_name_state_of(int32_t pid, char *out, uint32_t capacity);
@@ -232,7 +252,6 @@ uint64_t process_get_current_rseq_area(void);
 
 uint64_t process_take_current_write_progress(uint64_t key);
 void process_set_current_write_progress(uint64_t key, uint64_t done);
-void process_rseq_update_on_preempt_locked(int32_t pid, uint32_t cpu_id);
 uint8_t process_get_current_abi_mode(void);
 void process_set_current_abi_mode(uint8_t mode);
 uint64_t process_get_current_saved_rsp(void);
@@ -270,8 +289,30 @@ int process_user_arena_fixed(uint64_t addr, uint64_t length, int noreplace);
 void process_user_arena_released(int32_t pid, uint64_t start, uint64_t end);
 int   process_user_addr_in_mmap_arena(uint64_t addr, uint64_t length);
 int process_user_munmap(void *ptr, uint64_t length);
+typedef struct {
+    int32_t  code;
+    int32_t  pid;
+    uint32_t uid;
+    int32_t  errnum;
+    uint64_t value;
+} process_siginfo_t;
+
+#define PROCESS_SI_USER          0
+#define PROCESS_SI_KERNEL        0x80
+#define PROCESS_SI_QUEUE         (-1)
+#define PROCESS_SI_TIMER         (-2)
+#define PROCESS_SI_TKILL         (-6)
+#define PROCESS_CLD_EXITED       1
+#define PROCESS_CLD_KILLED       2
+#define PROCESS_CLD_DUMPED       3
+#define PROCESS_CLD_STOPPED      5
+#define PROCESS_CLD_CONTINUED    6
+
 uint64_t process_signal_set_handler(int32_t signum, uint64_t handler);
 uint64_t process_signal_get_handler(int32_t signum);
+int process_signal_get_action(int32_t signum, uint64_t *handler_out,
+                              uint64_t *flags_out, uint64_t *mask_out,
+                              uint64_t *restorer_out);
 int process_signal_set_handler_ex(int32_t signum, uint64_t handler,
                                   uint64_t flags, uint64_t mask,
                                   uint64_t restorer,
@@ -314,11 +355,28 @@ uint64_t process_signal_get_mask(void);
 int process_signal_set_mask(uint64_t mask);
 int process_signal_deliver(int32_t pid, int32_t signum);
 int process_signal_deliver_group(int32_t pid, int32_t signum);
+int process_signal_send(int32_t pid, int32_t signum,
+                        const process_siginfo_t *info, int whole_group);
+int process_signal_take(uint64_t set, process_siginfo_t *info_out);
+void process_signal_force_current(int32_t signum, const process_siginfo_t *info, bool fatal);
+
+struct seccomp_filter;
+uint8_t process_seccomp_mode(void);
+struct seccomp_filter *process_seccomp_filter(void);
+int process_seccomp_set_strict(void);
+int32_t process_seccomp_install(struct seccomp_filter *filter, bool whole_group);
+bool process_no_new_privs(void);
+void process_set_no_new_privs(void);
+void process_seccomp_describe(int32_t pid, uint8_t *mode, bool *no_new_privs);
+void process_signal_mask_swap_begin(uint64_t mask);
+void process_signal_mask_swap_end(void);
 
 int process_set_pdeath_signal(int32_t signum);
 int32_t process_get_pdeath_signal(void);
 int process_signal_deliver_pgrp(int32_t pid, int32_t signum);
 int process_signal_deliver_session(int32_t sid, int32_t signum);
+void process_signal_group_members(int32_t group, int32_t signum);
+int32_t process_session_of_group(int32_t group);
 void process_run_pending_teardowns(void);
 int32_t process_get_pgid(int32_t pid);
 int32_t process_get_sid(int32_t pid);
@@ -328,7 +386,6 @@ int process_signal_maybe_self_terminate(int32_t signum);
 int process_signal_validate_group(int32_t tgid, int32_t tid);
 int process_is_current_thread(void);
 uint64_t process_get_current_pending_signals(void);
-int process_consume_pending_signal(int32_t signum);
 int process_set_current_name(const char *name, uint32_t max_len);
 int process_get_current_name(char *out, uint32_t capacity);
 int process_set_current_cwd(const char *cwd);
@@ -347,6 +404,26 @@ int process_get_saved_credentials(int32_t pid, uint32_t *suid, uint32_t *sgid);
 int process_linux_set_ids(bool is_uid, uint32_t r, uint32_t e, uint32_t s, bool is_setuid);
 
 void process_enter_userns(void);
+bool process_read_capability_set(int32_t pid, capability_set_t *out);
+void process_store_capability_set(const capability_set_t *set);
+bool process_has_capability(uint32_t capability);
+namespace_set_t *process_namespaces(void);
+bool process_namespaces_of(int32_t pid, namespace_set_t *out);
+bool process_split_namespaces(uint32_t options);
+bool process_ipc_namespace_is_used(uint32_t id, int32_t except_pid);
+int32_t process_join_namespace(int32_t pid, uint32_t option);
+bool process_may_administer(void);
+bool process_in_userns(void);
+struct mount_table *process_current_mounts(void);
+bool process_uses_real_paths(void);
+bool process_get_id_map(int32_t pid, bool is_gid, id_map_t *out);
+int32_t process_set_id_map(int32_t pid, bool is_gid, const id_map_t *wanted);
+bool process_groups_are_fixed(int32_t pid);
+void process_use_real_paths(bool enable);
+void process_replace_mounts(struct mount_table *table);
+uint32_t process_access_uid(int32_t pid);
+uint32_t process_access_gid(int32_t pid);
+bool process_may_signal(int32_t pid);
 int32_t process_pid_as_seen_by_current(int32_t real);
 
 int process_set_rt_policy(int32_t tid, uint8_t policy, uint8_t priority);
@@ -354,6 +431,26 @@ int process_get_rt_policy(int32_t tid, uint8_t *policy, uint8_t *priority);
 int32_t process_pid_from_current_view(int32_t seen);
 int process_current_is_pidns_init(void);
 int32_t process_waitpid(int32_t pid, int32_t *status_out, int32_t options);
+
+#define PROCESS_WAIT_ANY   0
+#define PROCESS_WAIT_PID   1
+#define PROCESS_WAIT_GROUP 2
+
+#define PROCESS_WAIT_EXITED    0x1u
+#define PROCESS_WAIT_STOPPED   0x2u
+#define PROCESS_WAIT_CONTINUED 0x4u
+#define PROCESS_WAIT_KEEP      0x8u
+
+typedef struct {
+    int32_t  pid;
+    uint32_t uid;
+    int32_t  code;
+    int32_t  status;
+    uint64_t runtime_ns;
+} process_wait_result_t;
+
+int32_t process_wait_child(int kind, int32_t id, uint32_t what,
+                           process_wait_result_t *out);
 
 int32_t process_waitpid_ex(int32_t pid, int32_t *status_out, int32_t options,
                            int32_t *term_signal_out);
@@ -366,7 +463,27 @@ int process_current_has_capability(process_capability_mask_t capability);
 int process_set_capabilities(int32_t pid, process_capability_mask_t capabilities);
 int process_get_capabilities(int32_t pid, process_capability_mask_t *capabilities_out);
 int process_set_priority(int32_t pid, uint8_t priority);
+
+enum {
+    PROCESS_NICE_OF_THREAD,
+    PROCESS_NICE_OF_GROUP,
+    PROCESS_NICE_OF_USER,
+};
+int process_get_nice(int kind, uint32_t id, int *nice_out);
+int process_set_nice(int kind, uint32_t id, int nice);
+
+int process_get_affinity(int32_t tid, uint64_t *mask_out);
+int process_set_affinity(int32_t tid, uint64_t mask);
+
+int process_set_groups(const uint32_t *groups, uint32_t count);
+uint32_t process_get_groups(int32_t pid, uint32_t *groups, uint32_t capacity);
+bool process_in_group(uint32_t gid);
+uint32_t process_get_umask(int32_t pid);
+uint32_t process_set_umask(uint32_t mask);
+int process_is_stopped(int32_t pid);
 void process_on_timer_tick(void);
+uint64_t process_group_cpu_ns(int32_t pid);
+uint64_t process_thread_cpu_ns(int32_t tid);
 int  process_timeslice_expired(void);
 int process_run_next_on_current_cpu(void);
 void process_debug_dump_slot_no_lock(int32_t pid);
@@ -376,6 +493,9 @@ int32_t current_pid_get(void);
 int process_is_alive(int32_t pid);
 
 int process_sleep_current_ms(uint64_t ms);
+int process_park_current(void);
+int process_task_is_live(int32_t tid);
+int process_fatal_signal_waits(void);
 int process_block_current(void);
 int process_wake_pid(int32_t pid);
 

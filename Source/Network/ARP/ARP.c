@@ -2,10 +2,14 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "Network/Ethernet/Ethernet.h"
+#include "Network/NetworkErrors.h"
 #include "Network/NetworkUtils.h"
+#include "Network/TCP/TCP.h"
+#include "Network/UDP/UDP.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"
 #include "Debug/Serial/Serial.h"
@@ -20,6 +24,12 @@
 #define ARP_ENTRY_TTL_SECONDS 300u
 
 #define ARP_ENTRY_STALE_GRACE_SECONDS 60u
+
+#define ARP_SEARCHES_MAX 32u
+#define ARP_SEARCH_PACKETS_MAX 48u
+#define ARP_SEARCH_REQUESTS_MAX 3u
+#define ARP_SEARCH_INTERVAL_MS 1000u
+#define ARP_IPV4_HEADER_BYTES 20u
 
 typedef struct __attribute__((packed)) {
     uint16_t htype;
@@ -41,13 +51,185 @@ typedef struct {
     uint64_t last_probe_tick;
 } arp_entry_t;
 
+typedef struct arp_waiting {
+    struct arp_waiting *next;
+    uint16_t length;
+    uint8_t  packet[];
+} arp_waiting_t;
+
+typedef struct {
+    uint32_t       address;
+    uint32_t       requests;
+    uint32_t       count;
+    uint64_t       asked_ms;
+    arp_waiting_t *first;
+} arp_search_t;
+
 static spinlock_t g_arp_lock = {0};
+static arp_search_t g_searches[ARP_SEARCHES_MAX];
 static arp_entry_t g_arp_table[ARP_TABLE_MAX_ENTRIES];
 
 static uint32_t g_local_ipv4_addr = 0;
 
 static uint32_t g_arp_pending_ip = 0;
 static uint64_t g_arp_pending_tick = 0;
+
+static uint64_t now_ms(void)
+{
+    return timer_monotonic_ns() / 1000000ull;
+}
+
+static arp_waiting_t *take_search_locked(uint32_t address)
+{
+    for (uint32_t i = 0u; address != 0u && i < ARP_SEARCHES_MAX; ++i) {
+        if (g_searches[i].address == address) {
+            arp_waiting_t *waiting = g_searches[i].first;
+            g_searches[i] = (arp_search_t){ 0 };
+            return waiting;
+        }
+    }
+    return NULL;
+}
+
+static void send_waiting(arp_waiting_t *waiting, const uint8_t mac[6])
+{
+    while (waiting != NULL) {
+        arp_waiting_t *next = waiting->next;
+        (void)ethernet_send(ETHERNET_TYPE_IPV4, mac, waiting->packet, waiting->length);
+        free(waiting);
+        waiting = next;
+    }
+}
+
+static uint16_t packet_be16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static void report_unreachable(arp_waiting_t *waiting)
+{
+    while (waiting != NULL) {
+        arp_waiting_t *next = waiting->next;
+        const uint8_t *header = waiting->packet;
+        const uint8_t *ports = header + ARP_IPV4_HEADER_BYTES;
+        if (waiting->length >= ARP_IPV4_HEADER_BYTES + 4u) {
+            const uint32_t remote = ((uint32_t)packet_be16(header + 16) << 16) |
+                                    packet_be16(header + 18);
+            if (header[9] == TCP_PROTOCOL_NUMBER) {
+                tcp_on_unreachable(remote, packet_be16(ports + 2), packet_be16(ports),
+                                   NET_EHOSTUNREACH, 0u);
+            } else if (header[9] == UDP_PROTOCOL_NUMBER) {
+                udp_on_unreachable(remote, packet_be16(ports + 2), packet_be16(ports),
+                                   NET_EHOSTUNREACH);
+            }
+        }
+        free(waiting);
+        waiting = next;
+    }
+}
+
+static arp_search_t *search_for_locked(uint32_t address, bool *fresh)
+{
+    arp_search_t *empty = NULL;
+    for (uint32_t i = 0u; i < ARP_SEARCHES_MAX; ++i) {
+        if (g_searches[i].address == address) {
+            *fresh = false;
+            return &g_searches[i];
+        }
+        if (g_searches[i].address == 0u && empty == NULL) {
+            empty = &g_searches[i];
+        }
+    }
+    *fresh = true;
+    return empty;
+}
+
+bool arp_send_packet(uint32_t next_hop, const void *packet, uint16_t length)
+{
+    uint8_t mac[6];
+    if (arp_lookup(next_hop, mac)) {
+        return ethernet_send(ETHERNET_TYPE_IPV4, mac, packet, length);
+    }
+    arp_waiting_t *waiting = malloc(sizeof(*waiting) + length);
+    if (waiting == NULL) {
+        return false;
+    }
+    waiting->next = NULL;
+    waiting->length = length;
+    memcpy(waiting->packet, packet, length);
+
+    bool fresh = false;
+    arp_waiting_t *dropped = NULL;
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_arp_lock);
+    arp_search_t *search = search_for_locked(next_hop, &fresh);
+    if (search == NULL) {
+        dropped = waiting;
+    } else {
+        if (fresh) {
+            *search = (arp_search_t){
+                .address = next_hop, .requests = 1u, .asked_ms = now_ms(),
+            };
+        }
+        arp_waiting_t **link = &search->first;
+        while (*link != NULL) {
+            link = &(*link)->next;
+        }
+        *link = waiting;
+        if (++search->count > ARP_SEARCH_PACKETS_MAX) {
+            dropped = search->first;
+            search->first = dropped->next;
+            --search->count;
+        }
+    }
+    spinlock_unlock(&g_arp_lock);
+    irq_restore(irq_flags);
+    free(dropped);
+
+    if (search != NULL && arp_lookup(next_hop, mac)) {
+        const uint64_t again = irq_save_disable();
+        spinlock_lock(&g_arp_lock);
+        waiting = take_search_locked(next_hop);
+        spinlock_unlock(&g_arp_lock);
+        irq_restore(again);
+        send_waiting(waiting, mac);
+    } else if (search != NULL && fresh) {
+        (void)arp_send_request(next_hop);
+    }
+    return search != NULL;
+}
+
+static void repeat_searches(void)
+{
+    uint32_t ask[ARP_SEARCHES_MAX];
+    uint32_t ask_count = 0u;
+    arp_waiting_t *failed[ARP_SEARCHES_MAX];
+    uint32_t failed_count = 0u;
+    const uint64_t now = now_ms();
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_arp_lock);
+    for (uint32_t i = 0u; i < ARP_SEARCHES_MAX; ++i) {
+        arp_search_t *search = &g_searches[i];
+        if (search->address == 0u || now - search->asked_ms < ARP_SEARCH_INTERVAL_MS) {
+            continue;
+        }
+        if (search->requests >= ARP_SEARCH_REQUESTS_MAX) {
+            failed[failed_count++] = take_search_locked(search->address);
+        } else {
+            ++search->requests;
+            search->asked_ms = now;
+            ask[ask_count++] = search->address;
+        }
+    }
+    spinlock_unlock(&g_arp_lock);
+    irq_restore(irq_flags);
+    for (uint32_t i = 0u; i < ask_count; ++i) {
+        (void)arp_send_request(ask[i]);
+    }
+    for (uint32_t i = 0u; i < failed_count; ++i) {
+        report_unreachable(failed[i]);
+    }
+}
 
 static void arp_table_update(uint32_t ipv4_addr, const uint8_t mac[6])
 {
@@ -120,9 +302,12 @@ static void arp_on_ethernet(const uint8_t src_mac[6],
 
     local_ip = g_local_ipv4_addr;
     arp_table_update(sender_ip, packet->sha);
+    arp_waiting_t *waiting = take_search_locked(sender_ip);
 
     spinlock_unlock(&g_arp_lock);
     irq_restore(irq_flags);
+
+    send_waiting(waiting, packet->sha);
 
     if (oper == ARP_OP_REQUEST && local_ip != 0u && target_ip == local_ip) {
         (void)arp_send_reply(packet->sha, sender_ip);
@@ -351,6 +536,7 @@ bool arp_resolve(uint32_t ipv4_addr, uint8_t mac_out[6], uint32_t timeout_ms)
 
 void arp_process_timer(void)
 {
+    repeat_searches();
     uint32_t hz = timer_hz();
     if (hz == 0u) {
         hz = 60u;

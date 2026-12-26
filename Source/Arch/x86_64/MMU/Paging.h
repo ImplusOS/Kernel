@@ -143,6 +143,7 @@ uint64_t paging_virt_to_phys(uint64_t cr3, uint64_t virt_addr);
 int paging_user_range_is_writable(uint64_t cr3, uint64_t start, uint64_t len);
 
 uint64_t paging_debug_leaf_pte(uint64_t cr3, uint64_t virt_addr);
+uint64_t paging_unmapped_span_end(uint64_t cr3, uint64_t va);
 
 uint64_t paging_debug_cow_copies(void);
 uint64_t paging_debug_count_user_pages(uint64_t cr3, uint64_t *shared_out,

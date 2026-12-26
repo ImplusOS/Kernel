@@ -5,9 +5,12 @@
 #include "Platform/IO/IO.h"
 #include "Interfaces/HAL_CPU.h"
 #include "Kernel/Config.h"
+#include "SMP/SMP.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+#define CPUID_TOPOLOGY_LEAF 0x0Bu
 
 extern uint64_t get_total_memory_pages(void);
 extern uint64_t get_used_memory(void);
@@ -69,8 +72,8 @@ os_status_t sysinfo_get_cpu_info(system_cpu_info_t *out_info)
     out_info->stepping = (uint32_t)(midr & 0xFu);
     out_info->model = (uint32_t)((midr >> 4) & 0xFFFu);
     out_info->family = (uint32_t)((midr >> 16) & 0xFu);
-    out_info->logical_cores = 1;
-    out_info->physical_cores = 1;
+    out_info->logical_cores = smp_get_cpu_count();
+    out_info->physical_cores = out_info->logical_cores;
     out_info->brand[0] = 'A';
     out_info->brand[1] = 'A';
     out_info->brand[2] = 'r';
@@ -94,11 +97,15 @@ os_status_t sysinfo_get_cpu_info(system_cpu_info_t *out_info)
     out_info->model = (eax >> 4) & 0xF;
     out_info->family = (eax >> 8) & 0xF;
 
-    out_info->logical_cores = (ebx >> 16) & 0xFF;
-    if (out_info->logical_cores == 0) out_info->logical_cores = 1;
-
-    out_info->physical_cores = out_info->logical_cores / 2;
-    if (out_info->physical_cores == 0) out_info->physical_cores = 1;
+    out_info->logical_cores = smp_get_cpu_count();
+    uint32_t threads_per_core = 1u;
+    hal_cpu_get_id(0, 0, &eax, &ebx, &ecx, &edx);
+    if (eax >= CPUID_TOPOLOGY_LEAF) {
+        hal_cpu_get_id(CPUID_TOPOLOGY_LEAF, 0, &eax, &ebx, &ecx, &edx);
+        threads_per_core = (ebx & 0xFFFFu) != 0u ? ebx & 0xFFFFu : 1u;
+    }
+    out_info->physical_cores = out_info->logical_cores > threads_per_core
+                                   ? out_info->logical_cores / threads_per_core : 1u;
 
     out_info->brand[0] = '\0';
     hal_cpu_get_id(0x80000000u, 0, &eax, &ebx, &ecx, &edx);

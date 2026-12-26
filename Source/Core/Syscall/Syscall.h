@@ -234,6 +234,18 @@
 
 #define SYSCALL_UDP_SEND_FROM          284
 
+#define SYSCALL_FILE_SET_OWNER         285
+
+#define SYSCALL_AUDIO_SET_VOLUME       286
+#define SYSCALL_PROCESS_SPAWN_ELF_STDIO 288
+
+#define SYSCALL_AUDIO_GET_VOLUME       287
+#define SYSCALL_UNIX_PEER_UID          289
+#define SYSCALL_VOLUME_LIST            290
+#define SYSCALL_VOLUME_CONTROL         291
+#define SYSCALL_FIREWALL_GET           292
+#define SYSCALL_FIREWALL_SET           293
+
 #define SYSCALL_SOCKET_CREATE     130
 #define SYSCALL_SOCKET_CONNECT    131
 #define SYSCALL_SOCKET_BIND       132
@@ -276,6 +288,7 @@ void     syscall_set_user_rsp(uint64_t user_rsp);
 uint64_t syscall_get_kernel_rsp(void);
 void     syscall_set_kernel_rsp(uint64_t kernel_rsp);
 void     syscall_set_full_restore(int enabled, uint64_t rcx, uint64_t r11);
+int      syscall_get_full_restore(uint64_t *rcx, uint64_t *r11);
 
 void     syscall_set_user_segments(int compat32);
 

@@ -6,7 +6,9 @@
 #include "Network/Ethernet/Ethernet.h"
 #include "Network/ARP/ARP.h"
 #include "Network/IPv4.h"
+#include "Network/IPv6/IPv6.h"
 #include "Network/ICMP/ICMP.h"
+#include "Network/IGMP/IGMP.h"
 #include "Network/UDP/UDP.h"
 #include "Network/TCP/TCP.h"
 
@@ -129,7 +131,7 @@ static bool ipv4_init_adapter(void)
 }
 static bool udp_init_adapter(void)  { udp_init();  return true; }
 static bool tcp_init_adapter(void)  { tcp_init();  return true; }
-static bool icmp_init_adapter(void) { icmp_init(); return true; }
+static bool icmp_init_adapter(void) { icmp_init(); igmp_init(); ipv6_init(); return true; }
 
 typedef struct {
     const char  *name;

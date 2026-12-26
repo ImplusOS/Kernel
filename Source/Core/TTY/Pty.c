@@ -10,11 +10,11 @@
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/Usercopy/Usercopy.h"
 
-#define PTY_MAX_COUNT    8u
 #define PTY_INPUT_SIZE   4096u
 #define PTY_OUTPUT_SIZE  8192u
 #define PTY_LINE_MAX     1024u
 #define PTY_NCCS         19u
+#define PTY_DEFAULT_MODE 0620u
 
 #define TTY_ISTRIP  0x0020u
 #define TTY_INLCR   0x0040u
@@ -137,12 +137,12 @@ typedef struct {
 
     int32_t foreground_pgid;
     int32_t session_pid;
+    vfs_identity_t identity;
 } pty_t;
 
 static pty_t g_ptys[PTY_MAX_COUNT];
 static spinlock_t g_pty_table_lock;
 
-static int8_t g_ctty[OS_CONFIG_PROCESS_MAX_COUNT];
 
 static pty_t *pty_at(int32_t index)
 {
@@ -262,13 +262,55 @@ void pty_init(void)
 {
     memset(g_ptys, 0, sizeof(g_ptys));
     spinlock_init(&g_pty_table_lock);
-    for (uint32_t i = 0; i < (uint32_t)OS_CONFIG_PROCESS_MAX_COUNT; ++i) {
-        g_ctty[i] = -1;
+}
+
+bool pty_get_identity(int32_t index, vfs_identity_t *out)
+{
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_pty_table_lock);
+    const pty_t *pty = pty_at(index);
+    if (pty != NULL) {
+        *out = pty->identity;
     }
+    spinlock_unlock(&g_pty_table_lock);
+    irq_restore(irq_flags);
+    return pty != NULL;
+}
+
+static bool pty_change_identity(int32_t index, const vfs_identity_t *wanted, bool owner)
+{
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_pty_table_lock);
+    pty_t *pty = pty_at(index);
+    if (pty != NULL && owner) {
+        pty->identity.uid = wanted->uid;
+        pty->identity.gid = wanted->gid;
+    } else if (pty != NULL) {
+        pty->identity.mode = wanted->mode;
+    }
+    spinlock_unlock(&g_pty_table_lock);
+    irq_restore(irq_flags);
+    return pty != NULL;
+}
+
+bool pty_set_owner(int32_t index, uint32_t uid, uint32_t gid)
+{
+    const vfs_identity_t wanted = { .uid = uid, .gid = gid };
+    return pty_change_identity(index, &wanted, true);
+}
+
+bool pty_set_mode(int32_t index, uint32_t mode)
+{
+    const vfs_identity_t wanted = { .mode = mode & 0777u };
+    return pty_change_identity(index, &wanted, false);
 }
 
 int32_t pty_allocate(void)
 {
+    const int32_t pid = process_get_current_pid();
+    const vfs_identity_t opener = {
+        process_access_uid(pid), process_access_gid(pid), PTY_DEFAULT_MODE,
+    };
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_pty_table_lock);
     for (uint32_t i = 0; i < PTY_MAX_COUNT; ++i) {
@@ -276,6 +318,7 @@ int32_t pty_allocate(void)
             pty_t *pty = &g_ptys[i];
             memset(pty, 0, sizeof(*pty));
             pty->used = 1u;
+            pty->identity = opener;
 
             pty->locked = 1u;
             pty->master_open = 1u;
@@ -314,7 +357,7 @@ void pty_master_release(int32_t index)
         spinlock_unlock(&g_pty_table_lock);
         irq_restore(irq_flags);
         if (target > 0) {
-            (void)process_signal_deliver_group(target, TTY_SIGHUP);
+            process_signal_group_members(target, TTY_SIGHUP);
         }
         return;
     }
@@ -364,17 +407,6 @@ int pty_is_valid_index(int32_t index)
     return valid;
 }
 
-int pty_slave_is_openable(int32_t index)
-{
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_pty_table_lock);
-    pty_t *pty = pty_at(index);
-    int ok = (pty != NULL && pty->locked == 0u) ? 1 : 0;
-    spinlock_unlock(&g_pty_table_lock);
-    irq_restore(irq_flags);
-    return ok;
-}
-
 int32_t pty_index_from_path(const char *path)
 {
     static const char prefix[] = "/dev/pts/";
@@ -398,78 +430,67 @@ int32_t pty_index_from_path(const char *path)
     return (int32_t)value;
 }
 
-static int ctty_pid_is_valid(int32_t pid)
+static int32_t terminal_of_session_locked(int32_t session)
 {
-    return pid >= 0 && pid < OS_CONFIG_PROCESS_MAX_COUNT;
-}
-
-void pty_ctty_bind_current(int32_t index)
-{
-    int32_t pid = process_get_current_pid();
-    if (!ctty_pid_is_valid(pid) || !pty_is_valid_index(index)) {
-        return;
-    }
-    g_ctty[pid] = (int8_t)index;
-
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_pty_table_lock);
-    pty_t *pty = pty_at(index);
-    if (pty != NULL) {
-        if (pty->session_pid < 0) {
-            pty->session_pid = pid;
+    for (uint32_t i = 0; session > 0 && i < PTY_MAX_COUNT; ++i) {
+        if (g_ptys[i].used != 0u && g_ptys[i].session_pid == session) {
+            return (int32_t)i;
         }
-        if (pty->foreground_pgid < 0) {
-            pty->foreground_pgid = pid;
-        }
-    }
-    spinlock_unlock(&g_pty_table_lock);
-    irq_restore(irq_flags);
-}
-
-int32_t pty_ctty_index_for_current(void)
-{
-    int32_t pid = process_get_current_pid();
-
-    for (uint32_t depth = 0; depth < 16u; ++depth) {
-        if (!ctty_pid_is_valid(pid)) {
-            break;
-        }
-        int32_t index = g_ctty[pid];
-        if (index >= 0 && pty_is_valid_index(index)) {
-            return index;
-        }
-        int32_t parent = process_get_parent_pid(pid);
-        if (parent < 0 || parent == pid) {
-            break;
-        }
-        pid = parent;
     }
     return -1;
 }
 
-void pty_forget_process(int32_t pid)
+bool pty_ctty_bind_current(int32_t index)
 {
-    if (!ctty_pid_is_valid(pid)) {
-        return;
+    const int32_t pid = process_get_current_pid();
+    const int32_t group = process_get_pgid(0);
+    if (pid <= 0 || process_get_sid(0) != pid) {
+        return false;
     }
-    g_ctty[pid] = -1;
-
-    uint64_t irq_flags = irq_save_disable();
+    bool bound = false;
+    const uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_pty_table_lock);
-    for (uint32_t i = 0; i < PTY_MAX_COUNT; ++i) {
-        pty_t *pty = &g_ptys[i];
-        if (pty->used == 0u) {
-            continue;
-        }
-        if (pty->foreground_pgid == pid) {
-            pty->foreground_pgid = -1;
-        }
-        if (pty->session_pid == pid) {
-            pty->session_pid = -1;
-        }
+    pty_t *pty = pty_at(index);
+    const int32_t own = terminal_of_session_locked(pid);
+    if (pty != NULL && own == index) {
+        bound = true;
+    } else if (pty != NULL && own < 0 && pty->session_pid < 0) {
+        pty->session_pid = pid;
+        pty->foreground_pgid = group;
+        bound = true;
     }
     spinlock_unlock(&g_pty_table_lock);
     irq_restore(irq_flags);
+    return bound;
+}
+
+int32_t pty_ctty_index_for_current(void)
+{
+    const int32_t session = process_get_sid(0);
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_pty_table_lock);
+    const int32_t index = terminal_of_session_locked(session);
+    spinlock_unlock(&g_pty_table_lock);
+    irq_restore(irq_flags);
+    return index;
+}
+
+void pty_forget_process(int32_t pid)
+{
+    int32_t left = -1;
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_pty_table_lock);
+    const int32_t index = terminal_of_session_locked(pid);
+    if (index >= 0) {
+        left = g_ptys[index].foreground_pgid;
+        g_ptys[index].session_pid = -1;
+        g_ptys[index].foreground_pgid = -1;
+    }
+    spinlock_unlock(&g_pty_table_lock);
+    irq_restore(irq_flags);
+    if (left > 0 && left != pid) {
+        process_signal_group_members(left, TTY_SIGHUP);
+    }
 }
 
 static int pty_input_byte(pty_t *pty, uint8_t value)
@@ -598,10 +619,10 @@ static int pty_signal_is_pending(void)
     return (pending & ~masked) != 0u ? 1 : 0;
 }
 
-int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
+int64_t pty_read(int32_t index, int is_master, uint8_t *kernel_buffer,
                  uint64_t length, uint32_t nonblock)
 {
-    if (user_buffer == NULL) {
+    if (kernel_buffer == NULL) {
         return PTY_ERR_FAULT;
     }
     if (length == 0u) {
@@ -675,9 +696,7 @@ int64_t pty_read(int32_t index, int is_master, uint8_t *user_buffer,
             if (staged_count == 0u) {
                 return immediate;
             }
-            if (copy_to_user(user_buffer, staged, staged_count) != 0u) {
-                return PTY_ERR_FAULT;
-            }
+            memcpy(kernel_buffer, staged, staged_count);
 
             poll_wait_notify();
             return (int64_t)staged_count;
@@ -764,7 +783,7 @@ int64_t pty_write(int32_t index, int is_master, const uint8_t *kernel_buffer,
             poll_wait_notify();
         }
         if (pending_signal != 0 && signal_target > 0) {
-            (void)process_signal_deliver_group(signal_target, pending_signal);
+            process_signal_group_members(signal_target, pending_signal);
         }
         if (done) {
             return failure != 0 ? failure : (int64_t)written;
@@ -864,6 +883,19 @@ static int64_t pty_ioctl_termios_set(pty_t *pty, uint64_t arg, int flush_input)
     return 0;
 }
 
+static void pty_get_groups(int32_t index, int32_t *group, int32_t *session)
+{
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_pty_table_lock);
+    const pty_t *pty = pty_at(index);
+    if (pty != NULL) {
+        *group = pty->foreground_pgid;
+        *session = pty->session_pid;
+    }
+    spinlock_unlock(&g_pty_table_lock);
+    irq_restore(irq_flags);
+}
+
 int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
 {
 
@@ -884,6 +916,27 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
         return (int64_t)syscall_file_open(path, arg);
     }
 
+    const int32_t session = process_get_sid(0);
+    int32_t wanted_group = 0;
+    int32_t wanted_session = session;
+    if ((uint32_t)request == TTY_TIOCSPGRP) {
+        if (copy_from_user(&wanted_group, (const void *)(uintptr_t)arg,
+                           sizeof(wanted_group)) != 0u) {
+            return PTY_ERR_FAULT;
+        }
+        wanted_group = process_pid_from_current_view(wanted_group);
+        if (wanted_group > 0) {
+            wanted_session = process_session_of_group(wanted_group);
+        }
+    }
+    int32_t seen_group = 0;
+    int32_t seen_session = 0;
+    if ((uint32_t)request == TTY_TIOCGPGRP || (uint32_t)request == TTY_TIOCGSID) {
+        pty_get_groups(index, &seen_group, &seen_session);
+        seen_group = seen_group > 0 ? process_pid_as_seen_by_current(seen_group) : 0;
+        seen_session = seen_session > 0 ? process_pid_as_seen_by_current(seen_session) : 0;
+    }
+
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_pty_table_lock);
     pty_t *pty = pty_at(index);
@@ -895,7 +948,6 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
 
     int64_t result;
     int32_t bind_ctty = -1;
-    int32_t unbind_ctty = 0;
 
     switch ((uint32_t)request) {
         case TTY_TCGETS:
@@ -942,37 +994,41 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
                 int32_t target = pty->foreground_pgid;
                 spinlock_unlock(&g_pty_table_lock);
                 irq_restore(irq_flags);
-                (void)process_signal_deliver_group(target, TTY_SIGWINCH);
+                process_signal_group_members(target, TTY_SIGWINCH);
                 return 0;
             }
             result = 0;
             break;
         }
         case TTY_TIOCGPGRP: {
-            int32_t pgrp = pty->foreground_pgid > 0 ? pty->foreground_pgid
-                                                    : process_get_current_pid();
+            const int32_t pgrp = seen_group;
+            if (!is_master && pty->session_pid != session) {
+                result = PTY_ERR_NOTTY;
+                break;
+            }
             result = copy_to_user((void *)(uintptr_t)arg, &pgrp,
                                   sizeof(pgrp)) == 0u ? 0 : PTY_ERR_FAULT;
             break;
         }
         case TTY_TIOCSPGRP: {
-            int32_t pgrp = 0;
-            if (copy_from_user(&pgrp, (const void *)(uintptr_t)arg,
-                               sizeof(pgrp)) != 0u) {
-                result = PTY_ERR_FAULT;
-                break;
-            }
-            if (pgrp <= 0) {
-                result = PTY_ERR_INVAL;
-                break;
-            }
-            pty->foreground_pgid = pgrp;
             result = 0;
+            if (pty->session_pid != session) {
+                result = PTY_ERR_NOTTY;
+            } else if (wanted_group <= 0) {
+                result = PTY_ERR_INVAL;
+            } else if (wanted_session != session) {
+                result = PTY_ERR_PERM;
+            } else {
+                pty->foreground_pgid = wanted_group;
+            }
             break;
         }
         case TTY_TIOCGSID: {
-            int32_t sid = pty->session_pid > 0 ? pty->session_pid
-                                               : process_get_current_pid();
+            const int32_t sid = seen_session;
+            if (!is_master && pty->session_pid != session) {
+                result = PTY_ERR_NOTTY;
+                break;
+            }
             result = copy_to_user((void *)(uintptr_t)arg, &sid,
                                   sizeof(sid)) == 0u ? 0 : PTY_ERR_FAULT;
             break;
@@ -986,8 +1042,13 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
             result = 0;
             break;
         case TTY_TIOCNOTTY:
-            unbind_ctty = 1;
             result = 0;
+            if (pty->session_pid != session) {
+                result = PTY_ERR_NOTTY;
+            } else if (session == process_get_current_pid()) {
+                pty->session_pid = -1;
+                pty->foreground_pgid = -1;
+            }
             break;
         case TTY_TIOCGPTN: {
             if (!is_master) {
@@ -1049,13 +1110,7 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
     irq_restore(irq_flags);
 
     if (bind_ctty >= 0) {
-        pty_ctty_bind_current(bind_ctty);
-    }
-    if (unbind_ctty) {
-        int32_t pid = process_get_current_pid();
-        if (ctty_pid_is_valid(pid)) {
-            g_ctty[pid] = -1;
-        }
+        return pty_ctty_bind_current(bind_ctty) ? 0 : PTY_ERR_PERM;
     }
     return result;
 }

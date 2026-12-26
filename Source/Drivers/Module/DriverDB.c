@@ -156,11 +156,12 @@ bool driver_db_lookup(const bus_device_t *dev, char *out_name, uint32_t out_name
         return false;
     }
 
-    uint32_t size = vfs_get_file_size(&file);
-    if (size == 0u || size > DRIVER_DB_MAX_FILE_BYTES) {
+    const uint64_t file_size = vfs_get_file_size(&file);
+    if (file_size == 0u || file_size > DRIVER_DB_MAX_FILE_BYTES) {
         vfs_close_file(&file);
         return false;
     }
+    const uint32_t size = (uint32_t)file_size;
 
     char buf[DRIVER_DB_MAX_FILE_BYTES];
     bool read_ok = vfs_read_at(&file, 0u, (uint8_t *)buf, size);

@@ -469,7 +469,7 @@ static bool udf_parse_file_entry(uint32_t fe_lba, uint16_t home_ref,
     return false;
 }
 
-static bool _udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t size);
+static bool _udf_read_at(UDF_FILE *file, uint64_t offset, uint8_t *buf, uint32_t size);
 
 static uint8_t *udf_load_dir(UDF_FILE *dir, uint32_t *out_len) {
     if (!dir->is_dir) return NULL;
@@ -582,7 +582,7 @@ bool udf_find_file(const char *path, UDF_FILE *file) {
     return ret;
 }
 
-static bool _udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t size) {
+static bool _udf_read_at(UDF_FILE *file, uint64_t offset, uint8_t *buf, uint32_t size) {
     if (!file || !buf) return false;
     if (offset >= file->size) return size == 0u;
     if (size > file->size - offset) size = (uint32_t)(file->size - offset);
@@ -643,7 +643,7 @@ static bool _udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t
     return true;
 }
 
-bool udf_read_at(UDF_FILE *file, uint32_t offset, uint8_t *buf, uint32_t size) {
+bool udf_read_at(UDF_FILE *file, uint64_t offset, uint8_t *buf, uint32_t size) {
     spinlock_lock(&g_udf_lock);
     bool ret = _udf_read_at(file, offset, buf, size);
     spinlock_unlock(&g_udf_lock);
@@ -655,8 +655,8 @@ bool udf_read_file(UDF_FILE *file, uint8_t *buf) {
     return udf_read_at(file, 0u, buf, (uint32_t)file->size);
 }
 
-uint32_t udf_get_file_size(UDF_FILE *file) {
-    return file ? (uint32_t)file->size : 0u;
+uint64_t udf_get_file_size(UDF_FILE *file) {
+    return file ? file->size : 0u;
 }
 
 static int32_t _udf_opendir(const char *path) {
@@ -738,11 +738,11 @@ void udf_list_root(void) {
 #ifdef IMPLUS_DRIVER_MODULE
 
 static bool udf_ops_find_file(const char *path, void *handle,
-                              uint64_t *out_id, uint32_t *out_size) {
+                              uint64_t *out_id, uint64_t *out_size) {
     UDF_FILE *file = (UDF_FILE *)handle;
     if (!udf_find_file(path, file)) return false;
     *out_id   = (uint64_t)file->fe_lba;
-    *out_size = (uint32_t)file->size;
+    *out_size = file->size;
     return true;
 }
 
@@ -750,12 +750,12 @@ static bool udf_ops_read_file(void *handle, uint8_t *buffer) {
     return udf_read_file((UDF_FILE *)handle, buffer);
 }
 
-static bool udf_ops_read_at(void *handle, uint32_t offset,
+static bool udf_ops_read_at(void *handle, uint64_t offset,
                             uint8_t *buffer, uint32_t size) {
     return udf_read_at((UDF_FILE *)handle, offset, buffer, size);
 }
 
-static uint32_t udf_ops_get_file_size(void *handle) {
+static uint64_t udf_ops_get_file_size(void *handle) {
     return udf_get_file_size((UDF_FILE *)handle);
 }
 
@@ -784,7 +784,7 @@ static int32_t udf_ops_readdir(int32_t handle, vfs_dirent_t *out_entry) {
     int32_t result = udf_readdir(handle, &dirent);
     if (result <= 0) return result;
     fs_dirent_set_name(out_entry, dirent.name);
-    out_entry->size = (uint32_t)dirent.size;
+    out_entry->size = dirent.size;
     out_entry->is_directory = dirent.is_directory != 0;
     return result;
 }

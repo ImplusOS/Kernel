@@ -20,14 +20,16 @@ bool vfs_find_file(const char *path, vfs_file_t *out_file);
 void vfs_canonicalize_path(char *path);
 bool vfs_read_file(vfs_file_t *file, uint8_t *buffer);
 bool vfs_write_file(vfs_file_t *file, const uint8_t *buffer);
-bool vfs_read_at(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size);
-bool vfs_write_at(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint32_t size);
+bool vfs_read_at(vfs_file_t *file, uint64_t offset, uint8_t *buffer, uint32_t size);
+bool vfs_write_at(vfs_file_t *file, uint64_t offset, const uint8_t *buffer, uint32_t size);
 
 bool     vfs_file_is_chardev(const vfs_file_t *file);
 int64_t  vfs_dev_ioctl(vfs_file_t *file, uint64_t request, uint64_t arg);
 int64_t  vfs_dev_read(vfs_file_t *file, uint8_t *buffer, uint64_t length,
                       uint32_t nonblock);
 uint32_t vfs_dev_poll(vfs_file_t *file, uint32_t events);
+bool     vfs_file_takes_messages(const vfs_file_t *file);
+int64_t  vfs_dev_wait(vfs_file_t *file);
 int64_t  vfs_dev_mmap(vfs_file_t *file, uint64_t offset, uint64_t length,
                       uint64_t prot, uint64_t flags);
 int64_t  vfs_dev_write(vfs_file_t *file, const uint8_t *buffer,
@@ -35,8 +37,9 @@ int64_t  vfs_dev_write(vfs_file_t *file, const uint8_t *buffer,
 bool     vfs_file_has_dev_write(const vfs_file_t *file);
 
 bool     vfs_open_file(vfs_file_t *file, uint64_t flags);
-bool vfs_truncate(vfs_file_t *file, uint32_t new_size);
-uint32_t vfs_get_file_size(vfs_file_t *file);
+bool vfs_truncate(vfs_file_t *file, uint64_t new_size);
+uint64_t vfs_get_file_size(vfs_file_t *file);
+uint64_t vfs_max_file_size(const vfs_file_t *file);
 bool vfs_close_file(vfs_file_t *file);
 
 void vfs_release_lookup(vfs_file_t *file);
@@ -53,6 +56,7 @@ bool vfs_mkdir(const char *path);
 int32_t vfs_opendir(const char *path);
 
 bool vfs_dir_is_writable(const char *path);
+bool vfs_has_mount(const char *prefix);
 
 bool vfs_dir_takes_symlinks(const char *path);
 int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry);
@@ -69,6 +73,12 @@ bool vfs_set_file_mode(vfs_file_t *file, uint32_t mode);
 
 int32_t vfs_get_file_mode(vfs_file_t *file);
 
+bool vfs_get_owner(const char *path, vfs_file_t *file,
+                   uint32_t *uid_out, uint32_t *gid_out);
+int32_t vfs_link(const char *old_path, const char *new_path);
+uint32_t vfs_get_links(const char *path, vfs_file_t *file);
+bool vfs_set_owner(const char *path, vfs_file_t *file, uint32_t uid, uint32_t gid);
+
 int32_t vfs_rename(const char *old_path, const char *new_path);
 
 void vfs_sync(void);
@@ -76,6 +86,9 @@ void vfs_sync(void);
 typedef struct vfs_content_watch {
     bool (*watching)(const vfs_driver_t *drv);
     void (*changed)(const vfs_driver_t *drv, uint64_t internal_id);
+    void (*written)(const vfs_driver_t *drv, uint64_t internal_id,
+                    uint64_t offset, uint32_t size);
+    bool (*read)(vfs_file_t *file, uint64_t offset, uint8_t *buffer, uint32_t size);
 } vfs_content_watch_t;
 void vfs_set_content_watch(const vfs_content_watch_t *watch);
 
@@ -85,15 +98,15 @@ typedef struct vfs_mapped_files {
     bool  (*any)(const vfs_driver_t *drv);
     bool  (*is_mapped)(const vfs_driver_t *drv, uint64_t internal_id);
     void *(*begin)(const vfs_driver_t *drv, uint64_t internal_id);
-    void  (*read)(void *handle, uint32_t offset, uint8_t *buffer, uint32_t size);
-    void  (*wrote)(void *handle, uint32_t offset, const uint8_t *buffer, uint32_t size);
-    void  (*truncated)(void *handle, uint32_t new_size);
+    void  (*read)(void *handle, uint64_t offset, uint8_t *buffer, uint32_t size);
+    void  (*wrote)(void *handle, uint64_t offset, const uint8_t *buffer, uint32_t size);
+    void  (*truncated)(void *handle, uint64_t new_size);
     void  (*end)(void *handle);
 } vfs_mapped_files_t;
 void vfs_set_mapped_files(const vfs_mapped_files_t *ops);
 
-bool vfs_read_at_direct(vfs_file_t *file, uint32_t offset, uint8_t *buffer, uint32_t size);
-bool vfs_write_at_direct(vfs_file_t *file, uint32_t offset, const uint8_t *buffer, uint32_t size);
+bool vfs_read_at_direct(vfs_file_t *file, uint64_t offset, uint8_t *buffer, uint32_t size);
+bool vfs_write_at_direct(vfs_file_t *file, uint64_t offset, const uint8_t *buffer, uint32_t size);
 
 uint32_t vfs_content_generation(const vfs_file_t *file);
 
@@ -108,4 +121,6 @@ void vfs_set_case_sensitive(bool enabled);
 bool vfs_get_case_sensitive(void);
 bool vfs_set_default_fs(const char *fs_type);
 int vfs_driver_count_get(void);
+uint32_t vfs_device_number(const char *path);
+uint32_t vfs_device_of_source(const char *path);
 const vfs_driver_t *vfs_driver_get_by_index(int index);

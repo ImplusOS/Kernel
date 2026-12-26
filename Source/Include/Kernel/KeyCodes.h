@@ -108,6 +108,10 @@
 
 #define KEY_KATAKANAHIRAGANA 0x70
 #define KEY_RO               0x73
+#define KEY_MUTE             0xE020
+#define KEY_VOLUMEDOWN       0xE02E
+#define KEY_SYSRQ            0xE037
+#define KEY_VOLUMEUP         0xE030
 #define KEY_HENKAN           0x79
 #define KEY_MUHENKAN         0x7B
 #define KEY_YEN              0x7D

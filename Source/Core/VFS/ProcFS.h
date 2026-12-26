@@ -8,6 +8,7 @@ const vfs_driver_t *procfs_vfs_get_driver(void);
 int procfs_readlink(const char *path, char *out, uint32_t capacity);
 
 int32_t procfs_parse_fd_path(const char *path);
+bool procfs_parse_namespace_path(const char *path, int32_t *pid_out, uint32_t *option_out);
 
 void procfs_set_fd_hooks(int32_t (*translate)(int32_t pid, int32_t fd),
                          int32_t (*next)(int32_t pid, int32_t after));

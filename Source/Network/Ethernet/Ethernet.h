@@ -25,4 +25,6 @@ bool ethernet_send(uint16_t ether_type,
                    const void *payload,
                    uint16_t payload_len);
 
+bool ethernet_send_frame(const uint8_t *frame, uint16_t frame_len);
+
 bool ethernet_register_handler(uint16_t ether_type, ethernet_type_handler_t handler);

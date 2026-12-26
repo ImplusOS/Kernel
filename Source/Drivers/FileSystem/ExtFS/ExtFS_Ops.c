@@ -23,7 +23,7 @@ typedef struct {
 static extfs_volume_t g_vol[EXTFS_MAX_VOLUMES];
 static extfs_open_t   g_open[EXTFS_OPEN_MAX];
 static extfs_dirh_t   g_dirh[EXTFS_DIR_HANDLES];
-static bool           g_scanned;
+static uint8_t        g_mount_serial;
 static int            g_last_error;
 static uint32_t       g_next_gen;
 
@@ -52,17 +52,6 @@ static void u32_add(char *out, size_t cap, size_t *pos, uint32_t value)
         out[(*pos)++] = tmp[--n];
     }
     out[*pos] = '\0';
-}
-
-static uint32_t rd32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
-           (uint32_t)p[3] << 24;
-}
-
-static uint64_t rd64(const uint8_t *p)
-{
-    return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32;
 }
 
 static uint16_t node_links(const extfs_node_t *node)
@@ -203,229 +192,89 @@ static void volume_orphans(extfs_volume_t *v)
     extfs_logf("%s: %u orphan inode(s) cleaned up", v->name, done);
 }
 
-static bool volume_name_taken(const char *name)
+static extfs_volume_t *volume_named(const char *name)
 {
     for (uint32_t i = 0; i < EXTFS_MAX_VOLUMES; ++i) {
         if (g_vol[i].in_use && extfs_streq(g_vol[i].name, name)) {
-            return true;
+            return &g_vol[i];
         }
     }
-    return false;
+    return NULL;
 }
 
-static void volume_name(char *out, uint32_t disk, uint32_t part, const char *label)
-{
-    size_t pos = 0;
-    out[0] = '\0';
-    for (const char *s = label; *s != '\0' && pos + 1u < EXTFS_VOLNAME_MAX; ++s) {
-        char c = *s;
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
-        out[pos++] = ok ? c : '_';
-        out[pos] = '\0';
-    }
-    bool dots_only = true;
-    for (size_t i = 0; i < pos; ++i) {
-        if (out[i] != '.') {
-            dots_only = false;
-        }
-    }
-    if (pos != 0u && !dots_only && !volume_name_taken(out)) {
-        return;
-    }
-    pos = 0;
-    str_add(out, EXTFS_VOLNAME_MAX, &pos, "disk");
-    u32_add(out, EXTFS_VOLNAME_MAX, &pos, disk);
-    if (part != 0u) {
-        str_add(out, EXTFS_VOLNAME_MAX, &pos, "p");
-        u32_add(out, EXTFS_VOLNAME_MAX, &pos, part);
-    }
-}
-
-static void volume_try(uint32_t disk, uint64_t lba, uint64_t sectors, bool writable,
-                       uint32_t part)
+bool extfs_op_volume_probe(const fs_volume_source_t *source, char type_out[VOLUME_TYPE_MAX],
+                           char label_out[VOLUME_LABEL_MAX])
 {
     char label[17];
-    if (!extfs_probe(disk, lba, sectors, label)) {
-        return;
+    extfs_plat_lock();
+    const bool ok = extfs_probe(source->disk, source->first_sector, source->sector_count,
+                                label);
+    extfs_plat_unlock();
+    if (ok) {
+        size_t pos = 0;
+        type_out[0] = '\0';
+        str_add(type_out, VOLUME_TYPE_MAX, &pos, "ext4");
+        pos = 0;
+        label_out[0] = '\0';
+        str_add(label_out, VOLUME_LABEL_MAX, &pos, label);
     }
-    extfs_volume_t *v = NULL;
-    for (uint32_t i = 0; i < EXTFS_MAX_VOLUMES; ++i) {
-        if (!g_vol[i].in_use) {
-            v = &g_vol[i];
-            memset(v, 0, sizeof(*v));
-            v->id = (uint8_t)i;
-            break;
-        }
-    }
-    if (v == NULL) {
-        extfs_logf("no room for another volume (disk %u partition %u)", disk, part);
-        return;
-    }
-    volume_name(v->name, disk, part, label);
-    int rc = extfs_mount(v, disk, lba, sectors, writable);
-    if (rc != EXTFS_OK) {
-        extfs_logf("%s: not mounted (error %d)", v->name, rc);
-        memset(v, 0, sizeof(*v));
-        return;
-    }
-    v->in_use = true;
-    volume_orphans(v);
-    extfs_logf("%s: %s, %llu blocks of %u bytes, %s, at %s/%s", v->name, v->type,
-               (unsigned long long)v->blocks_count, v->block_size,
-               v->read_only ? "read-only" : "read-write", EXTFS_MOUNT_PREFIX, v->name);
+    return ok;
 }
 
-static void scan_mbr_logical(uint32_t disk, uint8_t *buf, uint64_t base, uint32_t scale,
-                             uint64_t sectors, bool writable)
+int32_t extfs_op_volume_mount(const fs_volume_source_t *source, bool *read_only_out)
 {
-    uint64_t ebr = base;
-    uint32_t part = 5;
-    for (uint32_t guard = 0; guard < 128u; ++guard) {
-        if ((ebr + 1u) * scale > sectors ||
-            !extfs_plat_disk_read(disk, ebr * scale, buf, 1u) ||
-            buf[510] != 0x55u || buf[511] != 0xAAu) {
-            return;
-        }
-        const uint8_t *e0 = buf + 446;
-        const uint8_t *e1 = buf + 462;
-        uint64_t start = ebr + rd32(e0 + 8);
-        uint64_t count = rd32(e0 + 12);
-        uint8_t next_type = e1[4];
-        uint64_t next = base + rd32(e1 + 8);
-        if (e0[4] != 0u && count != 0u && (start + count) * scale <= sectors) {
-            volume_try(disk, start * scale, count * scale, writable, part);
-
-        }
-        ++part;
-        if (!(next_type == 0x05u || next_type == 0x0Fu || next_type == 0x85u) ||
-            next == ebr) {
-            return;
-        }
-        ebr = next;
-    }
-}
-
-static bool scan_gpt(uint32_t disk, uint8_t *buf, uint32_t scale, uint64_t sectors,
-                     bool writable)
-{
-    if (!extfs_plat_disk_read(disk, scale, buf, 1u) ||
-        memcmp(buf, "EFI PART", 8u) != 0) {
-        return false;
-    }
-    uint64_t entries_lba = rd64(buf + 72);
-    uint32_t count = rd32(buf + 80);
-    uint32_t esize = rd32(buf + 84);
-    if (count == 0u || count > 1024u || esize < 128u || esize > 4096u || (esize % 8u) != 0u) {
-        return false;
-    }
-    uint8_t *entry = (uint8_t *)extfs_plat_malloc(esize);
-    if (entry == NULL) {
-        return true;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        uint64_t byte = (uint64_t)i * esize;
-        uint64_t lba = entries_lba * scale + byte / 512u;
-        uint32_t off = (uint32_t)(byte % 512u);
-
-        bool ok = true;
-        for (uint32_t got = 0; got < esize && ok;) {
-            ok = extfs_plat_disk_read(disk, lba, buf, 1u);
-            uint32_t n = extfs_min_u32(512u - off, esize - got);
-            memcpy(entry + got, buf + off, n);
-            got += n;
-            off = 0;
-            ++lba;
-        }
-        if (!ok) {
-            break;
-        }
-        bool empty = true;
-        for (uint32_t k = 0; k < 16u; ++k) {
-            if (entry[k] != 0u) {
-                empty = false;
-            }
-        }
-        uint64_t first = rd64(entry + 32);
-        uint64_t last = rd64(entry + 40);
-        if (empty || last < first || (last + 1u) * scale > sectors) {
+    extfs_plat_lock();
+    int rc = EXTFS_ENOSPC;
+    for (uint32_t i = 0; i < EXTFS_MAX_VOLUMES && rc == EXTFS_ENOSPC; ++i) {
+        extfs_volume_t *v = &g_vol[i];
+        if (v->in_use) {
             continue;
         }
-        volume_try(disk, first * scale, (last - first + 1u) * scale, writable, i + 1u);
+        memset(v, 0, sizeof(*v));
+        v->id = (uint8_t)i;
+        v->mount_serial = ++g_mount_serial;
+        size_t pos = 0;
+        str_add(v->name, EXTFS_VOLNAME_MAX, &pos, source->name);
+        rc = extfs_mount(v, source->disk, source->first_sector, source->sector_count,
+                         source->writable);
+        if (rc != EXTFS_OK) {
+            extfs_logf("%s: not mounted (error %d)", v->name, rc);
+            memset(v, 0, sizeof(*v));
+            break;
+        }
+        v->in_use = true;
+        volume_orphans(v);
+        *read_only_out = v->read_only;
+        extfs_logf("%s: %s, %llu blocks of %u bytes, %s", v->name, v->type,
+                   (unsigned long long)v->blocks_count, v->block_size,
+                   v->read_only ? "read-only" : "read-write");
     }
-    extfs_plat_free(entry);
-    return true;
+    extfs_plat_unlock();
+    return rc;
 }
 
-static void scan_disk(uint32_t disk)
+int32_t extfs_op_volume_unmount(const char *name)
 {
-    uint32_t sector_size = 512;
-    uint64_t sectors = 0;
-    bool writable = false;
-    if (!extfs_plat_disk_info(disk, &sector_size, &sectors, &writable) || sectors == 0u) {
-        return;
-    }
-    if (sector_size < 512u || (sector_size % 512u) != 0u) {
-        sector_size = 512u;
-    }
-    const uint32_t scale = sector_size / 512u;
-    if (extfs_probe(disk, 0, sectors, NULL)) {
-        volume_try(disk, 0, sectors, writable, 0);
-        return;
-    }
-    uint8_t *buf = (uint8_t *)extfs_plat_malloc(512u);
-    if (buf == NULL || !extfs_plat_disk_read(disk, 0, buf, 1u)) {
-        extfs_plat_free(buf);
-        return;
-    }
-    bool mbr = buf[510] == 0x55u && buf[511] == 0xAAu;
-    uint8_t table[64];
-    memcpy(table, buf + 446, sizeof(table));
-    bool protective = false;
-    for (uint32_t i = 0; i < 4u; ++i) {
-        if (table[16u * i + 4u] == 0xEEu) {
-            protective = true;
+    extfs_plat_lock();
+    extfs_volume_t *v = volume_named(name);
+    int rc = v == NULL ? EXTFS_ENOENT : EXTFS_OK;
+    for (uint32_t i = 0; rc == EXTFS_OK && i < EXTFS_OPEN_MAX; ++i) {
+        if (g_open[i].count != 0u && g_open[i].vol == v->id) {
+            rc = EXTFS_EBUSY;
         }
     }
-    if ((protective || !mbr) && scan_gpt(disk, buf, scale, sectors, writable)) {
-        extfs_plat_free(buf);
-        return;
-    }
-    if (mbr && !protective) {
-        for (uint32_t i = 0; i < 4u; ++i) {
-            const uint8_t *e = table + 16u * i;
-            uint8_t type = e[4];
-            uint64_t start = rd32(e + 8);
-            uint64_t count = rd32(e + 12);
-            if (type == 0u || count == 0u || (start + count) * scale > sectors) {
-                continue;
-            }
-            if (type == 0x05u || type == 0x0Fu || type == 0x85u) {
-                scan_mbr_logical(disk, buf, start, scale, sectors, writable);
-            } else {
-                volume_try(disk, start * scale, count * scale, writable, i + 1u);
-            }
+    for (uint32_t i = 0; rc == EXTFS_OK && i < EXTFS_DIR_HANDLES; ++i) {
+        if (g_dirh[i].used && !g_dirh[i].is_mnt && g_dirh[i].vol == v->id) {
+            rc = EXTFS_EBUSY;
         }
     }
-    extfs_plat_free(buf);
-}
-
-static void ensure_scanned(void)
-{
-    if (g_scanned) {
-        return;
+    if (rc == EXTFS_OK) {
+        (void)extfs_sb_flush(v);
+        extfs_unmount(v);
+        memset(v, 0, sizeof(*v));
     }
-    g_scanned = true;
-    uint32_t disks = extfs_plat_disk_count(true);
-    for (uint32_t d = 0; d < disks; ++d) {
-        scan_disk(d);
-    }
-    uint32_t volumes = 0;
-    for (uint32_t i = 0; i < EXTFS_MAX_VOLUMES; ++i) {
-        volumes += g_vol[i].in_use ? 1u : 0u;
-    }
-    extfs_logf("%u disk(s) scanned, %u ext2/3/4 volume(s) under %s", disks, volumes,
-               EXTFS_MOUNT_PREFIX);
+    extfs_plat_unlock();
+    return rc;
 }
 
 static int path_split_prefix(const char *path, const char **rest)
@@ -496,7 +345,6 @@ static int lookup(const char *path, extfs_loc_t *loc)
     if (k < 0) {
         return EXTFS_EXDEV;
     }
-    ensure_scanned();
     loc->v = NULL;
     if (k == 0) {
         return EXTFS_OK;
@@ -1160,13 +1008,8 @@ static void handle_fill(extfs_handle_t *h, const extfs_volume_t *v, const extfs_
     h->vol = v->id;
 }
 
-static uint32_t size_u32(uint64_t size)
-{
-    return size > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)size;
-}
-
 bool extfs_op_find_file(const char *path, void *handle, uint64_t *out_id,
-                        uint32_t *out_size)
+                        uint64_t *out_size)
 {
     extfs_plat_lock();
     extfs_loc_t loc;
@@ -1177,10 +1020,11 @@ bool extfs_op_find_file(const char *path, void *handle, uint64_t *out_id,
     if (rc == EXTFS_OK) {
         handle_fill((extfs_handle_t *)handle, loc.v, &loc.node);
 
-        *out_id = (EXTFS_ID_TAG << 56) | ((uint64_t)loc.v->id << 48) |
+        *out_id = (EXTFS_ID_TAG << 56) |
+                  ((uint64_t)((uint8_t)(loc.v->mount_serial * EXTFS_MAX_VOLUMES) | loc.v->id) << 48) |
                   ((uint64_t)(EXTFS_I(&loc.node)->i_generation & 0xFFFFu) << 32) |
                   loc.node.ino;
-        *out_size = size_u32(extfs_node_size(loc.v, &loc.node));
+        *out_size = extfs_node_size(loc.v, &loc.node);
     }
     extfs_plat_unlock();
     return rc == EXTFS_OK ? op_done(rc) : (g_last_error = rc, false);
@@ -1241,7 +1085,7 @@ void extfs_op_release(void *handle)
     extfs_plat_unlock();
 }
 
-bool extfs_op_read_at(void *handle, uint32_t offset, uint8_t *buffer, uint32_t size)
+bool extfs_op_read_at(void *handle, uint64_t offset, uint8_t *buffer, uint32_t size)
 {
     extfs_plat_lock();
     extfs_volume_t *v;
@@ -1270,13 +1114,13 @@ bool extfs_op_read_file(void *handle, uint8_t *buffer)
     extfs_node_t node;
     int rc = handle_node(handle, &v, &node);
     if (rc == EXTFS_OK) {
-        rc = file_read(v, &node, 0, buffer, size_u32(extfs_node_size(v, &node)));
+        rc = file_read(v, &node, 0, buffer, extfs_node_size(v, &node));
     }
     extfs_plat_unlock();
     return op_done(rc);
 }
 
-bool extfs_op_write_at(void *handle, uint32_t offset, const uint8_t *buffer, uint32_t size)
+bool extfs_op_write_at(void *handle, uint64_t offset, const uint8_t *buffer, uint32_t size)
 {
     if (size == 0u) {
         return true;
@@ -1299,7 +1143,7 @@ bool extfs_op_write_file(void *handle, const uint8_t *buffer)
     extfs_node_t node;
     int rc = handle_node(handle, &v, &node);
     if (rc == EXTFS_OK) {
-        uint32_t size = size_u32(extfs_node_size(v, &node));
+        const uint64_t size = extfs_node_size(v, &node);
         if (size != 0u) {
             rc = file_write(v, &node, 0, buffer, size);
         }
@@ -1308,7 +1152,7 @@ bool extfs_op_write_file(void *handle, const uint8_t *buffer)
     return op_done(rc);
 }
 
-bool extfs_op_truncate(void *handle, uint32_t new_size)
+bool extfs_op_truncate(void *handle, uint64_t new_size)
 {
     extfs_plat_lock();
     extfs_volume_t *v;
@@ -1321,14 +1165,14 @@ bool extfs_op_truncate(void *handle, uint32_t new_size)
     return op_done(rc);
 }
 
-uint32_t extfs_op_get_file_size(void *handle)
+uint64_t extfs_op_get_file_size(void *handle)
 {
     extfs_plat_lock();
     extfs_volume_t *v;
     extfs_node_t node;
-    uint32_t size = 0;
+    uint64_t size = 0;
     if (handle_node(handle, &v, &node) == EXTFS_OK) {
-        size = size_u32(extfs_node_size(v, &node));
+        size = extfs_node_size(v, &node);
     }
     extfs_plat_unlock();
     return size;
@@ -1464,6 +1308,42 @@ bool extfs_op_set_mode(const char *path, void *handle, uint32_t mode)
         raw->i_mode = (uint16_t)((raw->i_mode & EXTFS_S_IFMT) | (mode & EXTFS_S_PERM));
         extfs_node_touch(loc.v, &loc.node, false, true);
         rc = extfs_inode_write(loc.v, &loc.node);
+    }
+    extfs_plat_unlock();
+    return op_done(rc);
+}
+
+bool extfs_op_set_owner(const char *path, void *handle, uint32_t uid, uint32_t gid)
+{
+    extfs_plat_lock();
+    extfs_loc_t loc;
+    int rc = handle != NULL ? handle_node(handle, &loc.v, &loc.node)
+                            : lookup(path, &loc);
+    if (rc == EXTFS_OK && (loc.v == NULL || loc.v->read_only)) {
+        rc = EXTFS_EROFS;
+    }
+    if (rc == EXTFS_OK) {
+        rc = extfs_begin_write(loc.v);
+    }
+    if (rc == EXTFS_OK) {
+        extfs_node_set_owner(&loc.node, uid, gid);
+        extfs_node_touch(loc.v, &loc.node, false, true);
+        rc = extfs_inode_write(loc.v, &loc.node);
+    }
+    extfs_plat_unlock();
+    return op_done(rc);
+}
+
+bool extfs_op_get_owner(const char *path, void *handle,
+                        uint32_t *uid_out, uint32_t *gid_out)
+{
+    extfs_plat_lock();
+    extfs_loc_t loc;
+    int rc = handle != NULL ? handle_node(handle, &loc.v, &loc.node)
+                            : lookup(path, &loc);
+    if (rc == EXTFS_OK) {
+        *uid_out = loc.v == NULL ? 0u : extfs_node_uid(&loc.node);
+        *gid_out = loc.v == NULL ? 0u : extfs_node_gid(&loc.node);
     }
     extfs_plat_unlock();
     return op_done(rc);
@@ -1636,7 +1516,7 @@ int32_t extfs_op_readdir(int32_t handle, vfs_dirent_t *out_entry)
             out_entry->is_directory = extfs_node_is_dir(&node);
             out_entry->size = out_entry->is_directory
                                   ? 0u
-                                  : size_u32(extfs_node_size(v, &node));
+                                  : extfs_node_size(v, &node);
         } else {
             out_entry->is_directory = e.type == EXTFS_FT_DIR;
         }
@@ -1712,6 +1592,5 @@ void extfs_op_shutdown(void)
     }
     memset(g_vol, 0, sizeof(g_vol));
     memset(g_open, 0, sizeof(g_open));
-    g_scanned = false;
     extfs_plat_unlock();
 }

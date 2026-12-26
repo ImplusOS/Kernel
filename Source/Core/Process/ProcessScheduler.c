@@ -84,11 +84,29 @@ static uint32_t scheduler_timeslice_for_process(const process_t *proc)
     }
     uint32_t base = g_timeslice_ticks;
     switch (proc->priority) {
-    case 0:  return base;
-    case 1:  return base + base / 2;
-    case 2:  return base * 2u;
-    default: return base * 3u;
+    case 0:  break;
+    case 1:  base += base / 2; break;
+    case 2:  base *= 2u; break;
+    default: base *= 3u; break;
     }
+    if (proc->nice == 0) {
+        return base;
+    }
+    uint32_t scaled = base * 1024u;
+    for (int step = proc->nice; step > 0; --step) {
+        scaled = scaled * 4u / 5u;
+    }
+    for (int step = proc->nice; step < 0; ++step) {
+        scaled = scaled * 5u / 4u;
+    }
+    const uint32_t ticks = scaled / 1024u;
+    const uint32_t most = base * 8u;
+    return ticks == 0u ? 1u : (ticks > most ? most : ticks);
+}
+
+int process_scheduler_cpu_allowed(const process_t *proc, uint32_t cpu)
+{
+    return proc->cpu_mask == 0u || (proc->cpu_mask & (1ULL << cpu)) != 0u;
 }
 
 void process_scheduler_init(uint32_t timeslice_ticks)
@@ -207,8 +225,9 @@ int32_t process_scheduler_pick_next(process_t *processes,
     for (int32_t step = 1; step <= scan; ++step) {
         int32_t idx = (start + step) % scan;
         const process_t *c = &processes[idx];
-        if (c->state != PROCESS_STATE_READY) continue;
+        if (c->state != PROCESS_STATE_READY || c->stopped != 0u) continue;
         if (cpu != 0u && (idx == 0 || idx == 1)) continue;
+        if (!process_scheduler_cpu_allowed(c, cpu)) continue;
         const int rt = c->rt_policy != 0u;
         const int woken = c->wake_boost != 0u;
         if (!rt && (first_woken >= 0 || !woken) && first_any >= 0) {
@@ -236,6 +255,8 @@ int32_t process_scheduler_pick_next(process_t *processes,
     }
 
     if (current_pid >= 0 && current_pid < capacity &&
+        processes[current_pid].stopped == 0u &&
+        process_scheduler_cpu_allowed(&processes[current_pid], cpu) &&
         !scheduler_pid_held_for_fork(processes, capacity, current_pid) &&
         !scheduler_pid_running_on_other_cpu(processes, capacity,
                                             current_pid, cpu) &&
@@ -467,8 +488,36 @@ void process_scheduler_kick_for_task(int32_t pid)
             return;
         }
     }
+    const process_t *processes = g_scheduler_processes;
+    if (processes != NULL && pid >= 0 && processes[pid].cpu_mask != 0u) {
+        for (uint32_t c = 0; c < n; ++c) {
+            if (process_scheduler_cpu_allowed(&processes[pid], c) &&
+                scheduler_claim_idle_cpu(c, 1)) {
+                return;
+            }
+        }
+        return;
+    }
 #endif
     process_scheduler_kick_idle_cpu();
+}
+
+void process_scheduler_kick_cpu_of(int32_t pid)
+{
+#if defined(__x86_64__) || defined(__aarch64__)
+    const uint32_t me = scheduler_cpu_id();
+    for (uint32_t c = 0; c < (uint32_t)OS_CONFIG_SMP_MAX_CPUS; ++c) {
+        if (g_current_pid_per_cpu[c] == pid) {
+            g_resched_per_cpu[c] = 1u;
+            if (!scheduler_claim_idle_cpu(c, 1) && c != me) {
+                smp_send_resched_ipi(c);
+            }
+            return;
+        }
+    }
+#else
+    (void)pid;
+#endif
 }
 
 void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity,
@@ -485,14 +534,14 @@ void process_scheduler_kick_for_rt(const process_t *processes, int32_t capacity,
         }
     }
     for (uint32_t c = 0; c < n; ++c) {
-        if (c == me) continue;
+        if (c == me || !process_scheduler_cpu_allowed(&processes[pid], c)) continue;
         if (scheduler_claim_idle_cpu(c, 1)) {
             return;
         }
     }
 
     for (uint32_t c = 0; c < n; ++c) {
-        if (c == me) continue;
+        if (c == me || !process_scheduler_cpu_allowed(&processes[pid], c)) continue;
         int32_t running = g_current_pid_per_cpu[c];
         if (running >= 0 && running < capacity &&
             processes[running].rt_policy == 0u) {

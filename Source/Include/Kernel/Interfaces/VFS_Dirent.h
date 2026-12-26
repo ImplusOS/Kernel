@@ -6,7 +6,7 @@
 typedef struct vfs_dirent {
     char name[256];
     bool is_directory;
-    uint32_t size;
+    uint64_t size;
 } vfs_dirent_t;
 
 typedef enum {

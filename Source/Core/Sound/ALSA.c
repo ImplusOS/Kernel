@@ -33,6 +33,17 @@
 #define PCM_XFERI_SIZE      24u
 #define CTL_CARD_INFO_SIZE  376u
 #define CTL_ELEM_LIST_SIZE  72u
+#define CTL_ELEM_INFO_SIZE  272u
+#define CTL_ELEM_VALUE_SIZE 1224u
+
+#define CTL_IFACE_MIXER     2
+#define CTL_TYPE_BOOLEAN    1
+#define CTL_TYPE_INTEGER    2
+#define CTL_ACCESS_RW       3u
+#define CTL_VOLUME_CHANNELS 2u
+#define CTL_ELEM_VOLUME     1u
+#define CTL_ELEM_SWITCH     2u
+#define CTL_ELEM_COUNT      2u
 
 #define PCM_IOCTL_PVERSION      IOC(IOC_R,  'A', 0x00, 4)
 #define PCM_IOCTL_INFO          IOC(IOC_R,  'A', 0x01, PCM_INFO_SIZE)
@@ -63,6 +74,9 @@
 #define CTL_IOCTL_PVERSION        IOC(IOC_R,  'U', 0x00, 4)
 #define CTL_IOCTL_CARD_INFO       IOC(IOC_R,  'U', 0x01, CTL_CARD_INFO_SIZE)
 #define CTL_IOCTL_ELEM_LIST       IOC(IOC_RW, 'U', 0x10, CTL_ELEM_LIST_SIZE)
+#define CTL_IOCTL_ELEM_INFO       IOC(IOC_RW, 'U', 0x11, CTL_ELEM_INFO_SIZE)
+#define CTL_IOCTL_ELEM_READ       IOC(IOC_RW, 'U', 0x12, CTL_ELEM_VALUE_SIZE)
+#define CTL_IOCTL_ELEM_WRITE      IOC(IOC_RW, 'U', 0x13, CTL_ELEM_VALUE_SIZE)
 #define CTL_IOCTL_SUBSCRIBE       IOC(IOC_RW, 'U', 0x16, 4)
 #define CTL_IOCTL_PCM_NEXT_DEVICE IOC(IOC_R,  'U', 0x30, 4)
 #define CTL_IOCTL_PCM_INFO        IOC(IOC_RW, 'U', 0x31, PCM_INFO_SIZE)
@@ -80,6 +94,7 @@
 #define E_NOSYS   (-38)
 #define E_BADFD   (-77)
 #define E_NOMEM   (-12)
+#define E_NOENT   (-2)
 
 enum {
     ST_OPEN = 0, ST_SETUP, ST_PREPARED, ST_RUNNING, ST_XRUN, ST_DRAINING,
@@ -709,6 +724,39 @@ static void frame_lr(uint64_t abs, int32_t *l, int32_t *r)
                               : *l;
 }
 
+static uint32_t g_master_percent = ALSA_MASTER_MAX;
+static uint32_t g_master_muted;
+
+void alsa_master_set(uint32_t percent, int muted)
+{
+    __atomic_store_n(&g_master_percent,
+                     percent > ALSA_MASTER_MAX ? ALSA_MASTER_MAX : percent,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&g_master_muted, muted != 0 ? 1u : 0u, __ATOMIC_RELAXED);
+}
+
+void alsa_master_get(uint32_t *percent, int *muted)
+{
+    *percent = __atomic_load_n(&g_master_percent, __ATOMIC_RELAXED);
+    *muted = __atomic_load_n(&g_master_muted, __ATOMIC_RELAXED) != 0u;
+}
+
+void alsa_master_apply(int16_t *samples, uint64_t count)
+{
+    uint32_t percent;
+    int muted;
+    alsa_master_get(&percent, &muted);
+    if (!muted && percent == ALSA_MASTER_MAX) {
+        return;
+    }
+    const int32_t gain = muted ? 0
+        : (int32_t)(percent * percent * 65536u /
+                    (ALSA_MASTER_MAX * ALSA_MASTER_MAX));
+    for (uint64_t i = 0; i < count; ++i) {
+        samples[i] = (int16_t)(((int64_t)samples[i] * gain) >> 16);
+    }
+}
+
 static uint32_t convert(int16_t *out, uint32_t max_out)
 {
     uint32_t produced = 0u;
@@ -832,6 +880,7 @@ static void pump_locked(void)
             int32_t v = acc[k];
             mix[k] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
         }
+        alsa_master_apply(mix, (uint64_t)produced * 2u);
         uint64_t n = audio_manager_stream_write(mix, (uint64_t)produced * g_dev_frame_bytes);
         g_dev_written += n;
         dev_queued += n;
@@ -1512,6 +1561,149 @@ void alsa_ctl_close(void)
     unlock_irq(f);
 }
 
+typedef struct {
+    uint32_t numid;
+    int32_t  iface;
+    uint32_t device;
+    uint32_t subdevice;
+    char     name[44];
+    uint32_t index;
+} ctl_elem_id_t;
+
+typedef struct {
+    ctl_elem_id_t id;
+    int32_t  type;
+    uint32_t access;
+    uint32_t count;
+    int32_t  owner;
+    int64_t  minimum;
+    int64_t  maximum;
+    int64_t  step;
+    uint8_t  reserved[168];
+} ctl_elem_info_t;
+
+typedef struct {
+    ctl_elem_id_t id;
+    uint64_t indirect;
+    int64_t  value[128];
+    uint8_t  reserved[128];
+} ctl_elem_value_t;
+
+_Static_assert(sizeof(ctl_elem_info_t) == CTL_ELEM_INFO_SIZE, "elem_info layout");
+_Static_assert(sizeof(ctl_elem_value_t) == CTL_ELEM_VALUE_SIZE, "elem_value layout");
+
+static const char *const g_ctl_names[CTL_ELEM_COUNT + 1u] = {
+    NULL, "Master Playback Volume", "Master Playback Switch",
+};
+
+static void ctl_fill_id(uint32_t numid, ctl_elem_id_t *id)
+{
+    memset(id, 0, sizeof(*id));
+    id->numid = numid;
+    id->iface = CTL_IFACE_MIXER;
+    memcpy(id->name, g_ctl_names[numid], strlen(g_ctl_names[numid]) + 1u);
+}
+
+static uint32_t ctl_find(const ctl_elem_id_t *id)
+{
+    if (id->numid != 0u) {
+        return id->numid <= CTL_ELEM_COUNT ? id->numid : 0u;
+    }
+    for (uint32_t i = 1u; i <= CTL_ELEM_COUNT; ++i) {
+        if (id->iface == CTL_IFACE_MIXER && id->index == 0u &&
+            strncmp(id->name, g_ctl_names[i], sizeof(id->name)) == 0) {
+            return i;
+        }
+    }
+    return 0u;
+}
+
+static int64_t ctl_elem_list(uint64_t arg)
+{
+    struct {
+        uint32_t offset, space, used, count;
+        uint64_t ids;
+        uint8_t  reserved[48];
+    } list;
+    _Static_assert(sizeof(list) == CTL_ELEM_LIST_SIZE, "elem_list layout");
+    if (copy_from_user(&list, (const void *)(uintptr_t)arg, sizeof(list)) != 0u) {
+        return E_FAULT;
+    }
+    list.used = 0u;
+    list.count = CTL_ELEM_COUNT;
+    for (uint32_t i = list.offset; i < CTL_ELEM_COUNT && list.used < list.space; ++i) {
+        ctl_elem_id_t id;
+        ctl_fill_id(i + 1u, &id);
+        if (copy_to_user((void *)(uintptr_t)(list.ids + list.used * sizeof(id)),
+                         &id, sizeof(id)) != 0u) {
+            return E_FAULT;
+        }
+        ++list.used;
+    }
+    return copy_to_user((void *)(uintptr_t)arg, &list, sizeof(list)) != 0u ? E_FAULT : 0;
+}
+
+static int64_t ctl_elem_info(uint64_t arg)
+{
+    ctl_elem_info_t info;
+    if (copy_from_user(&info, (const void *)(uintptr_t)arg, sizeof(info)) != 0u) {
+        return E_FAULT;
+    }
+    const uint32_t numid = ctl_find(&info.id);
+    if (numid == 0u) {
+        return E_NOENT;
+    }
+    memset(&info, 0, sizeof(info));
+    ctl_fill_id(numid, &info.id);
+    info.type = numid == CTL_ELEM_VOLUME ? CTL_TYPE_INTEGER : CTL_TYPE_BOOLEAN;
+    info.access = CTL_ACCESS_RW;
+    info.count = CTL_VOLUME_CHANNELS;
+    info.owner = -1;
+    info.maximum = numid == CTL_ELEM_VOLUME ? (int64_t)ALSA_MASTER_MAX : 1;
+    return copy_to_user((void *)(uintptr_t)arg, &info, sizeof(info)) != 0u ? E_FAULT : 0;
+}
+
+static int64_t ctl_elem_value(uint64_t arg, int writing)
+{
+    ctl_elem_value_t *v = (ctl_elem_value_t *)malloc(sizeof(*v));
+    if (v == NULL) {
+        return -12;
+    }
+    int64_t result = E_FAULT;
+    if (copy_from_user(v, (const void *)(uintptr_t)arg, sizeof(*v)) == 0u) {
+        const uint32_t numid = ctl_find(&v->id);
+        uint32_t percent;
+        int muted;
+        alsa_master_get(&percent, &muted);
+        int64_t now = numid == CTL_ELEM_VOLUME ? (int64_t)percent : (int64_t)!muted;
+        const int64_t top = numid == CTL_ELEM_VOLUME ? (int64_t)ALSA_MASTER_MAX : 1;
+        int64_t wanted = v->value[0] > v->value[1] ? v->value[0] : v->value[1];
+        if (numid == 0u) {
+            result = E_NOENT;
+        } else if (writing && (v->value[0] < 0 || v->value[1] < 0 || wanted > top)) {
+            result = E_INVAL;
+        } else {
+            result = writing && wanted != now ? 1 : 0;
+            if (result == 1) {
+                if (numid == CTL_ELEM_VOLUME) {
+                    alsa_master_set((uint32_t)wanted, muted);
+                } else {
+                    alsa_master_set(percent, wanted == 0);
+                }
+                now = wanted;
+            }
+            ctl_fill_id(numid, &v->id);
+            v->value[0] = now;
+            v->value[1] = now;
+            if (copy_to_user((void *)(uintptr_t)arg, v, sizeof(*v)) != 0u) {
+                result = E_FAULT;
+            }
+        }
+    }
+    free(v);
+    return result;
+}
+
 int64_t alsa_ctl_ioctl(uint64_t request, uint64_t arg)
 {
     switch (request) {
@@ -1534,15 +1726,14 @@ int64_t alsa_ctl_ioctl(uint64_t request, uint64_t arg)
         memcpy(ci.mixername, "ImplusOS", 9);
         return copy_to_user((void *)(uintptr_t)arg, &ci, sizeof(ci)) != 0u ? E_FAULT : 0;
     }
-    case CTL_IOCTL_ELEM_LIST: {
-
-        uint8_t list[CTL_ELEM_LIST_SIZE];
-        if (copy_from_user(list, (const void *)(uintptr_t)arg, sizeof(list)) != 0u) {
-            return E_FAULT;
-        }
-        memset(list + 8, 0, 8);
-        return copy_to_user((void *)(uintptr_t)arg, list, sizeof(list)) != 0u ? E_FAULT : 0;
-    }
+    case CTL_IOCTL_ELEM_LIST:
+        return ctl_elem_list(arg);
+    case CTL_IOCTL_ELEM_INFO:
+        return ctl_elem_info(arg);
+    case CTL_IOCTL_ELEM_READ:
+        return ctl_elem_value(arg, 0);
+    case CTL_IOCTL_ELEM_WRITE:
+        return ctl_elem_value(arg, 1);
     case CTL_IOCTL_SUBSCRIBE: {
         int32_t v = 0;
         return copy_to_user((void *)(uintptr_t)arg, &v, sizeof(v)) != 0u ? E_FAULT : 0;

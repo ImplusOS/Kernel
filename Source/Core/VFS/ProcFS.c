@@ -1,9 +1,12 @@
+#include "Core/VFS/MountTable.h"
+#include "Core/VFS/Volume.h"
 #include "ProcFS.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Process/ProcessLimits.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/Syscall/Syscall_File.h"
@@ -16,8 +19,12 @@
 #include "MMU/Paging.h"
 #include "Kernel/Config.h"
 #include "Core/VFS/VFS.h"
+#include "Core/Memory/FileMap.h"
+#include "Core/Memory/Vma.h"
 
+#define PROCFS_NAMESPACE_BASE 4026532000u
 #define PROCFS_BUFFER_CAP 4096u
+#define PROCFS_MAPS_LINE 64u
 
 #define PROCFS_NET_BUFFER_CAP (160u * 1024u)
 
@@ -61,6 +68,8 @@ static int32_t procfs_global_fd(int32_t pid, int32_t fd)
 typedef struct {
     uint8_t *data;
     uint32_t size;
+    int32_t map_owner;
+    bool map_is_gid;
 } procfs_open_t;
 
 static int32_t procfs_resolve_pid(const char *path, const char **suffix_out)
@@ -111,6 +120,27 @@ static int32_t procfs_resolve_pid(const char *path, const char **suffix_out)
     return real;
 }
 
+static int32_t procfs_resolve_task(const char *path, const char **suffix_out)
+{
+    const int32_t pid = procfs_resolve_pid(path, suffix_out);
+    if (pid < 0 || strncmp(*suffix_out, "task/", 5) != 0) {
+        return pid;
+    }
+    const char *cursor = *suffix_out + 5;
+    int32_t tid = 0;
+    const char *digits = cursor;
+    while (*cursor >= '0' && *cursor <= '9' && cursor - digits < 9) {
+        tid = tid * 10 + (*cursor++ - '0');
+    }
+    tid = process_pid_from_current_view(tid);
+    if (cursor == digits || (*cursor != '/' && *cursor != '\0') ||
+        (tid != pid && process_next_thread_of(pid, tid - 1) != tid)) {
+        return -1;
+    }
+    *suffix_out = *cursor == '/' ? cursor + 1 : cursor;
+    return tid;
+}
+
 static void procfs_pid_name(int32_t pid, char *out, uint32_t capacity)
 {
     if (capacity == 0u) {
@@ -130,9 +160,75 @@ static void procfs_pid_name(int32_t pid, char *out, uint32_t capacity)
     out[capacity - 1u] = '\0';
 }
 
+typedef struct {
+    const char *name;
+    uint32_t option;
+    uint32_t first;
+} procfs_namespace_t;
+
+static const procfs_namespace_t g_namespaces[] = {
+    { "pid", PROCESS_FORK_NEWPID, 4026531836u },
+    { "user", PROCESS_FORK_NEWUSER, 4026531837u },
+    { "uts", PROCESS_FORK_NEWUTS, 4026531838u },
+    { "ipc", PROCESS_FORK_NEWIPC, 4026531839u },
+    { "net", PROCESS_FORK_NEWNET, 4026531840u },
+    { "mnt", PROCESS_FORK_NEWNS, 4026531841u },
+};
+
+static const procfs_namespace_t *procfs_find_namespace(const char *name)
+{
+    for (uint32_t i = 0u; i < sizeof(g_namespaces) / sizeof(g_namespaces[0]); ++i) {
+        if (strcmp(name, g_namespaces[i].name) == 0) return &g_namespaces[i];
+    }
+    return NULL;
+}
+
+static int32_t procfs_describe_namespace(int32_t pid, const char *name, char *out, uint32_t cap)
+{
+    namespace_set_t set;
+    const procfs_namespace_t *space = procfs_find_namespace(name);
+    if (space == NULL || !process_namespaces_of(pid, &set)) {
+        return -1;
+    }
+    uint32_t id = 0u;
+    switch (space->option) {
+        case PROCESS_FORK_NEWPID:  id = set.pid; break;
+        case PROCESS_FORK_NEWUSER: id = set.user; break;
+        case PROCESS_FORK_NEWUTS:  id = set.uts_id; break;
+        case PROCESS_FORK_NEWIPC:  id = set.ipc; break;
+        case PROCESS_FORK_NEWNET:  id = set.net; break;
+        case PROCESS_FORK_NEWNS:   id = set.mount; break;
+        default: break;
+    }
+    return snprintf(out, cap, "%s:[%u]", name,
+                    (unsigned)(id == 0u ? space->first : PROCFS_NAMESPACE_BASE + id));
+}
+
+static const char *real_path(const char *path, char *moved, size_t capacity)
+{
+    bool read_only = false;
+    return mount_translate(path, moved, capacity, &read_only) ? moved : path;
+}
+
+bool procfs_parse_namespace_path(const char *path, int32_t *pid_out, uint32_t *option_out)
+{
+    const char *suffix = NULL;
+    char moved[256];
+    const int32_t pid = procfs_resolve_task(real_path(path, moved, sizeof(moved)), &suffix);
+    if (pid < 0 || strncmp(suffix, "ns/", 3u) != 0) {
+        return false;
+    }
+    const procfs_namespace_t *space = procfs_find_namespace(suffix + 3);
+    if (space == NULL || space->option == 0u) {
+        return false;
+    }
+    *pid_out = pid;
+    *option_out = space->option;
+    return true;
+}
+
 static uint32_t procfs_build_maps(int32_t pid, char *buf, uint32_t cap)
 {
-    (void)pid;
     uint64_t heap_cursor = process_get_heap_cursor();
     if (heap_cursor < USER_HEAP_BASE) {
         heap_cursor = USER_HEAP_BASE;
@@ -152,7 +248,52 @@ static uint32_t procfs_build_maps(int32_t pid, char *buf, uint32_t cap)
                   "%016llx-%016llx rw-p 00000000 00:00 0 [stack]\n",
                   (unsigned long long)USER_STACK_BASE,
                   (unsigned long long)USER_STACK_TOP);
+    vma_t area;
+    uint64_t from = USER_MMAP_BASE;
+    while ((uint32_t)n + PROCFS_MAPS_LINE < cap && vma_next(pid, from, &area)) {
+        n += snprintf(buf + n, cap - (uint32_t)n, "%llx-%llx %c%c%c%c 00000000 00:00 0\n",
+                      (unsigned long long)area.start, (unsigned long long)area.end,
+                      (area.flags & VMA_READ) != 0u ? 'r' : '-',
+                      (area.flags & VMA_WRITE) != 0u ? 'w' : '-',
+                      (area.flags & VMA_EXEC) != 0u ? 'x' : '-',
+                      (area.flags & VMA_SHARED) != 0u ? 's' : 'p');
+        from = area.end;
+    }
     return (uint32_t)n;
+}
+
+static char procfs_state(int32_t pid)
+{
+    process_perf_info_t perf;
+    if (process_is_stopped(pid)) {
+        return 'T';
+    }
+    if (process_get_perf_info(pid, &perf) != 0) {
+        return 'S';
+    }
+    switch (perf.state) {
+    case PROCESS_STATE_READY:
+    case PROCESS_STATE_RUNNING:
+    case PROCESS_STATE_INIT:
+        return 'R';
+    case PROCESS_STATE_ZOMBIE:
+        return 'Z';
+    case PROCESS_STATE_DEAD:
+        return 'X';
+    default:
+        return 'S';
+    }
+}
+
+static const char *procfs_state_text(char state)
+{
+    switch (state) {
+    case 'R': return "R (running)";
+    case 'T': return "T (stopped)";
+    case 'Z': return "Z (zombie)";
+    case 'X': return "X (dead)";
+    default:  return "S (sleeping)";
+    }
 }
 
 static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
@@ -176,6 +317,20 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
     int32_t seen = process_pid_as_seen_by_current(pid);
     int32_t seen_ppid = ppid > 0 ? process_pid_as_seen_by_current(ppid) : 0;
 
+    uint32_t group_ids[8];
+    const uint32_t group_count = process_get_groups(pid, group_ids, 8u);
+    char groups[104] = "";
+    for (uint32_t i = 0, at = 0; i < group_count && i < 8u; ++i) {
+        at += (uint32_t)snprintf(groups + at, sizeof(groups) - at, "%u ", group_ids[i]);
+    }
+    uint64_t cpus = 0u;
+    (void)process_get_affinity(pid, &cpus);
+    uint8_t seccomp_mode = 0u;
+    bool no_new_privs = false;
+    process_seccomp_describe(pid, &seccomp_mode, &no_new_privs);
+    capability_set_t caps = { 0 };
+    (void)process_read_capability_set(pid, &caps);
+
     char nspid[32];
     if (seen != pid) {
         snprintf(nspid, sizeof(nspid), "%d\t%d", (int)pid, (int)seen);
@@ -184,8 +339,8 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
     }
     return (uint32_t)snprintf(buf, cap,
         "Name:\t%s\n"
-        "Umask:\t0022\n"
-        "State:\tR (running)\n"
+        "Umask:\t%04o\n"
+        "State:\t%s\n"
         "Tgid:\t%d\n"
         "Ngid:\t0\n"
         "Pid:\t%d\n"
@@ -194,7 +349,7 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         "Uid:\t%u\t%u\t%u\t%u\n"
         "Gid:\t%u\t%u\t%u\t%u\n"
         "FDSize:\t1024\n"
-        "Groups:\t\n"
+        "Groups:\t%s\n"
         "NStgid:\t%s\n"
         "NSpid:\t%s\n"
         "NSpgid:\t%s\n"
@@ -224,28 +379,30 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         "SigBlk:\t0000000000000000\n"
         "SigIgn:\t0000000000000000\n"
         "SigCgt:\t0000000000000000\n"
-        "CapInh:\t0000000000000000\n"
-        "CapPrm:\t000001ffffffffff\n"
-        "CapEff:\t000001ffffffffff\n"
-        "CapBnd:\t000001ffffffffff\n"
-        "CapAmb:\t0000000000000000\n"
-        "NoNewPrivs:\t0\n"
-        "Seccomp:\t0\n"
-        "Seccomp_filters:\t0\n"
+        "CapInh:\t%016llx\n"
+        "CapPrm:\t%016llx\n"
+        "CapEff:\t%016llx\n"
+        "CapBnd:\t%016llx\n"
+        "CapAmb:\t%016llx\n"
+        "NoNewPrivs:\t%d\n"
+        "Seccomp:\t%d\n"
         "Speculation_Store_Bypass:\tthread vulnerable\n"
         "SpeculationIndirectBranch:\tconditional enabled\n"
-        "Cpus_allowed:\tf\n"
-        "Cpus_allowed_list:\t0-3\n"
+        "Cpus_allowed:\t%llx\n"
         "Mems_allowed:\t1\n"
         "Mems_allowed_list:\t0\n"
         "voluntary_ctxt_switches:\t0\n"
         "nonvoluntary_ctxt_switches:\t0\n",
-        name, seen, seen, seen_ppid, uid, uid, uid, uid, gid, gid, gid, gid,
+        name, process_get_umask(pid), procfs_state_text(procfs_state(pid)),
+        seen, seen, seen_ppid, uid, uid, uid, uid, gid, gid, gid, gid, groups,
         nspid, nspid, nspid, nspid,
         (unsigned long long)vm_kb, (unsigned long long)vm_kb,
         (unsigned long long)rss_kb, (unsigned long long)rss_kb,
         (unsigned long long)rss_kb, (unsigned long long)rss_kb,
-        (unsigned long long)text_kb, threads);
+        (unsigned long long)text_kb, threads, (unsigned long long)caps.inheritable,
+        (unsigned long long)caps.permitted, (unsigned long long)caps.effective,
+        (unsigned long long)caps.bounding, (unsigned long long)caps.ambient, no_new_privs ? 1 : 0, (int)seccomp_mode,
+        (unsigned long long)cpus);
 }
 
 static uint32_t procfs_build_stat(int32_t pid, char *buf, uint32_t cap)
@@ -256,63 +413,55 @@ static uint32_t procfs_build_stat(int32_t pid, char *buf, uint32_t cap)
     uint64_t ticks = timer_ticks();
 
     process_perf_info_t perf;
-    char state = 'S';
+    const char state = procfs_state(pid);
+    int nice = 0;
+    (void)process_get_nice(PROCESS_NICE_OF_THREAD, (uint32_t)pid, &nice);
     unsigned long long minflt = 0;
     unsigned long long utime = 0;
     if (process_get_perf_info(pid, &perf) == 0) {
-        switch (perf.state) {
-        case PROCESS_STATE_READY:
-        case PROCESS_STATE_RUNNING:
-        case PROCESS_STATE_INIT:
-            state = 'R';
-            break;
-        case PROCESS_STATE_ZOMBIE:
-            state = 'Z';
-            break;
-        case PROCESS_STATE_DEAD:
-            state = 'X';
-            break;
-        default:
-            state = 'S';
-            break;
-        }
         minflt = (unsigned long long)perf.page_fault_count;
         utime = (unsigned long long)(perf.runtime_ns / 10000000ull);
     }
     return (uint32_t)snprintf(buf, cap,
-        "%d (%s) %c %d %d %d 0 -1 4194304 %llu 0 0 0 %llu 0 0 0 0 0 1 0 %llu "
+        "%d (%s) %c %d %d %d 0 -1 4194304 %llu 0 0 0 %llu 0 0 0 %d %d 1 0 %llu "
         "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         process_pid_as_seen_by_current(pid), name, state,
         ppid > 0 ? process_pid_as_seen_by_current(ppid) : 0,
         process_pid_as_seen_by_current(pid),
-        process_pid_as_seen_by_current(pid), minflt, utime,
+        process_pid_as_seen_by_current(pid), minflt, utime, 20 + nice, nice,
         (unsigned long long)ticks);
 }
 
 static uint32_t procfs_build_cmdline(int32_t pid, char *buf, uint32_t cap)
 {
-    char arg[512];
-    if (process_copy_launch_argument_of(pid, arg, sizeof(arg)) < 0 || arg[0] == '\0') {
-        strncpy(arg, OS_CONFIG_USERLAND_INIT_PATH, sizeof(arg) - 1u);
-        arg[sizeof(arg) - 1u] = '\0';
+    uint32_t used = process_copy_command_line_of(pid, buf, cap);
+    if (used != 0u) {
+        return used;
     }
-    uint32_t len = (uint32_t)strlen(arg);
-    if (len + 1u > cap) {
-        len = cap - 1u;
+    char path[256];
+    if (process_copy_exe_path_of(pid, path, sizeof(path)) <= 0) {
+        strcpy(path, OS_CONFIG_USERLAND_INIT_PATH);
     }
-    memcpy(buf, arg, len);
-    buf[len] = '\0';
-    return len + 1u;
+    used = (uint32_t)snprintf(buf, cap, "%s", path) + 1u;
+    char argument[512];
+    if (used < cap && process_copy_launch_argument_of(pid, argument, sizeof(argument)) > 0) {
+        used += (uint32_t)snprintf(buf + used, cap - used, "%s", argument) + 1u;
+    }
+    return used < cap ? used : cap;
 }
 
-static uint32_t procfs_build_id_map(char *buf, uint32_t cap)
+static uint32_t procfs_build_id_map(int32_t pid, bool is_gid, char *buf, uint32_t cap)
 {
-    return (uint32_t)snprintf(buf, cap, "%10u %10u %10u\n", 0u, 0u, 4294967295u);
+    id_map_t map = { 0u, 0u, UINT32_MAX, false };
+    if (process_get_id_map(pid, is_gid, &map) && map.count == 0u) {
+        return 0u;
+    }
+    return (uint32_t)snprintf(buf, cap, "%10u %10u %10u\n", map.inside, map.outside, map.count);
 }
 
-static uint32_t procfs_build_setgroups(char *buf, uint32_t cap)
+static uint32_t procfs_build_setgroups(int32_t pid, char *buf, uint32_t cap)
 {
-    return (uint32_t)snprintf(buf, cap, "allow\n");
+    return (uint32_t)snprintf(buf, cap, process_groups_are_fixed(pid) ? "deny\n" : "allow\n");
 }
 
 static uint32_t procfs_build_comm(int32_t pid, char *buf, uint32_t cap)
@@ -338,16 +487,60 @@ static uint32_t procfs_build_statm(int32_t pid, char *buf, uint32_t cap)
                               (unsigned long long)pages);
 }
 
-static uint32_t procfs_build_mounts(char *buf, uint32_t cap)
+typedef struct {
+    const char *path;
+    const char *type;
+    const char *options;
+} procfs_mount_t;
+
+static const procfs_mount_t g_procfs_mounts[] = {
+    { "/", "rootfs", "rw" },
+    { "/proc", "proc", "rw,nosuid,nodev,noexec" },
+    { "/sys", "sysfs", "rw,nosuid,nodev,noexec" },
+    { "/dev", "devtmpfs", "rw,nosuid" },
+    { "/dev/shm", "tmpfs", "rw,nosuid,nodev" },
+    { "/tmp", "tmpfs", "rw,nosuid,nodev" },
+    { "/run", "tmpfs", "rw,nosuid,nodev" },
+    { "/var", "tmpfs", "rw,nosuid,nodev" },
+};
+
+static uint32_t procfs_add_mount(char *buf, uint32_t cap, uint32_t used, uint32_t id,
+                                 const char *device, const char *path, const char *type,
+                                 const char *options, bool as_mountinfo)
 {
-    return (uint32_t)snprintf(buf, cap,
-        "rootfs / rootfs rw 0 0\n"
-        "proc /proc proc rw,nosuid,nodev,noexec 0 0\n"
-        "devfs /dev devfs rw,nosuid 0 0\n"
-        "tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n"
-        "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n"
-        "tmpfs /run tmpfs rw,nosuid,nodev 0 0\n"
-        "tmpfs /var tmpfs rw,nosuid,nodev 0 0\n");
+    const int n = as_mountinfo
+        ? snprintf(buf + used, cap - used, "%u %u 0:%u / %s %s - %s %s rw\n", id,
+                   id == 1u ? 0u : 1u, vfs_device_number(path), path, options, type, device)
+        : snprintf(buf + used, cap - used, "%s %s %s %s 0 0\n", device, path, type, options);
+    return n > 0 && (uint32_t)n < cap - used ? used + (uint32_t)n : used;
+}
+
+static uint32_t procfs_build_mounts(char *buf, uint32_t cap, bool as_mountinfo)
+{
+    const uint32_t fixed = (uint32_t)(sizeof(g_procfs_mounts) / sizeof(g_procfs_mounts[0]));
+    uint32_t used = 0u;
+    for (uint32_t i = 0u; i < fixed; ++i) {
+        const procfs_mount_t *m = &g_procfs_mounts[i];
+        if (i != 0u && !vfs_has_mount(m->path)) {
+            continue;
+        }
+        used = procfs_add_mount(buf, cap, used, i + 1u, m->type, m->path, m->type, m->options,
+                                as_mountinfo);
+    }
+    volume_info_t volume;
+    for (uint32_t i = 0u; volume_get(i, &volume); ++i) {
+        if ((volume.flags & VOLUME_FLAG_MOUNTED) == 0u) {
+            continue;
+        }
+        char path[sizeof(VOLUME_MOUNT_ROOT) + VOLUME_NAME_MAX];
+        char device[VOLUME_NAME_MAX];
+        (void)snprintf(path, sizeof(path), VOLUME_MOUNT_ROOT "/%s", volume.name);
+        volume_device_path(&volume, device, sizeof(device));
+        used = procfs_add_mount(buf, cap, used, 20u + i, device, path, volume.fs_type,
+                                (volume.flags & VOLUME_FLAG_READ_ONLY) != 0u ? "ro" : "rw",
+                                as_mountinfo);
+    }
+    return used + mount_describe(buf + used, cap - used, as_mountinfo);
 }
 
 static uint32_t procfs_build_meminfo(char *buf, uint32_t cap)
@@ -358,16 +551,23 @@ static uint32_t procfs_build_meminfo(char *buf, uint32_t cap)
     if (free_kb > total_kb) {
         free_kb = total_kb;
     }
+    const uint64_t cached_kb = filemap_reclaimable_pages() * (PAGE_SIZE / 1024u);
+    uint64_t available_kb = free_kb + cached_kb;
+    if (available_kb > total_kb) {
+        available_kb = total_kb;
+    }
 
     return (uint32_t)snprintf(buf, cap,
         "MemTotal:       %llu kB\n"
         "MemFree:        %llu kB\n"
         "MemAvailable:   %llu kB\n"
+        "Cached:         %llu kB\n"
         "SwapTotal:      0 kB\n"
         "SwapFree:       0 kB\n",
         (unsigned long long)total_kb,
         (unsigned long long)free_kb,
-        (unsigned long long)free_kb);
+        (unsigned long long)available_kb,
+        (unsigned long long)cached_kb);
 }
 
 static uint32_t procfs_build_cpuinfo(char *buf, uint32_t cap)
@@ -485,27 +685,43 @@ static uint32_t procfs_build_self_limits(int32_t pid, char *buf, uint32_t cap)
     if (g_procfs_nofile != NULL && g_procfs_nofile(pid, &nofile_cur, &nofile_max) != 0) {
         nofile_cur = nofile_max = (uint32_t)OS_CONFIG_FILE_MAX_FD;
     }
-    return (uint32_t)snprintf(buf, cap,
-        "Limit                     Soft Limit           Hard Limit           Units\n"
-        "Max cpu time              unlimited            unlimited            seconds\n"
-        "Max file size             unlimited            unlimited            bytes\n"
-        "Max data size             unlimited            unlimited            bytes\n"
-        "Max stack size            8388608              unlimited            bytes\n"
-        "Max core file size        0                    0                    bytes\n"
-        "Max resident set          unlimited            unlimited            bytes\n"
-        "Max processes             %-20d %-20d processes\n"
-        "Max open files            %-20d %-20d files\n"
-        "Max locked memory         unlimited            unlimited            bytes\n"
-        "Max address space         unlimited            unlimited            bytes\n"
-        "Max file locks            unlimited            unlimited            locks\n"
-        "Max pending signals       %-20d %-20d signals\n"
-        "Max msgqueue size         819200               819200               bytes\n"
-        "Max nice priority         0                    0\n"
-        "Max realtime priority     0                    0\n"
-        "Max realtime timeout      unlimited            unlimited            us\n",
-        (int)process_get_capacity(), (int)process_get_capacity(),
-        (int)nofile_cur, (int)nofile_max,
-        4096, 4096);
+    static const struct {
+        const char *name;
+        const char *unit;
+    } rows[PROCESS_LIMIT_COUNT] = {
+        { "Max cpu time", "seconds" },          { "Max file size", "bytes" },
+        { "Max data size", "bytes" },           { "Max stack size", "bytes" },
+        { "Max core file size", "bytes" },      { "Max resident set", "bytes" },
+        { "Max processes", "processes" },       { "Max open files", "files" },
+        { "Max locked memory", "bytes" },       { "Max address space", "bytes" },
+        { "Max file locks", "locks" },          { "Max pending signals", "signals" },
+        { "Max msgqueue size", "bytes" },       { "Max nice priority", "" },
+        { "Max realtime priority", "" },        { "Max realtime timeout", "us" },
+    };
+    int n = snprintf(buf, cap, "%-26s%-21s%-21s%-10s\n", "Limit", "Soft Limit", "Hard Limit",
+                     "Units");
+    uint32_t used = n > 0 && (uint32_t)n < cap ? (uint32_t)n : 0u;
+    for (uint32_t i = 0u; i < PROCESS_LIMIT_COUNT; ++i) {
+        process_limit_t limit = process_get_limit(pid, i);
+        if (i == PROCESS_LIMIT_NOFILE) {
+            limit = (process_limit_t){ nofile_cur, nofile_max };
+        }
+        char soft[24] = "unlimited";
+        char hard[24] = "unlimited";
+        if (limit.soft != PROCESS_LIMIT_NONE) {
+            (void)snprintf(soft, sizeof(soft), "%llu", (unsigned long long)limit.soft);
+        }
+        if (limit.hard != PROCESS_LIMIT_NONE) {
+            (void)snprintf(hard, sizeof(hard), "%llu", (unsigned long long)limit.hard);
+        }
+        n = snprintf(buf + used, cap - used, "%-26s%-21s%-21s%-10s\n", rows[i].name, soft, hard,
+                     rows[i].unit);
+        if (n < 0 || (uint32_t)n >= cap - used) {
+            break;
+        }
+        used += (uint32_t)n;
+    }
+    return used;
 }
 
 typedef struct {
@@ -516,16 +732,22 @@ typedef struct {
 static const procfs_static_scalar_t g_procfs_static_scalars[] = {
     { "/proc/sys/kernel/threads-max",        "16384\n" },
     { "/proc/sys/kernel/pid_max",            "65536\n" },
+    { "/proc/sys/kernel/randomize_va_space", "2\n" },
     { "/proc/sys/kernel/osrelease",          "6.1.0-implus\n" },
     { "/proc/sys/kernel/ostype",             "Linux\n" },
-    { "/proc/sys/kernel/hostname",           "implusos\n" },
     { "/proc/sys/kernel/cap_last_cap",       "40\n" },
+    { "/proc/sys/kernel/overflowuid",        "65534\n" },
+    { "/proc/sys/kernel/overflowgid",        "65534\n" },
     { "/proc/sys/kernel/ngroups_max",        "65536\n" },
     { "/proc/sys/kernel/yama/ptrace_scope",  "0\n" },
     { "/proc/sys/vm/max_map_count",          "1048576\n" },
     { "/proc/sys/vm/overcommit_ratio",       "50\n" },
     { "/proc/sys/vm/mmap_min_addr",          "65536\n" },
     { "/proc/sys/net/core/somaxconn",        "128\n" },
+    { "/proc/sys/net/ipv6/bindv6only",       "0\n" },
+    { "/proc/sys/net/ipv6/conf/all/disable_ipv6",     "0\n" },
+    { "/proc/sys/net/ipv6/conf/default/disable_ipv6", "0\n" },
+    { "/proc/sys/net/ipv6/conf/eth0/disable_ipv6",    "0\n" },
     { "/proc/sys/fs/pipe-max-size",          "1048576\n" },
     { "/proc/sys/fs/file-max",               "65536\n" },
     { "/proc/sys/fs/nr_open",                "1048576\n" },
@@ -535,7 +757,7 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
                             uint32_t *size_out)
 {
     const char *suffix = NULL;
-    int32_t pid = procfs_resolve_pid(path, &suffix);
+    int32_t pid = procfs_resolve_task(path, &suffix);
 
     if (g_procfs_net_gen != NULL) {
         if (strncmp(path, "/proc/net/", 10) == 0) {
@@ -581,11 +803,11 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             return true;
         }
         if (strcmp(suffix, "uid_map") == 0 || strcmp(suffix, "gid_map") == 0) {
-            *size_out = procfs_build_id_map(buf, cap);
+            *size_out = procfs_build_id_map(pid, suffix[0] == 'g', buf, cap);
             return true;
         }
         if (strcmp(suffix, "setgroups") == 0) {
-            *size_out = procfs_build_setgroups(buf, cap);
+            *size_out = procfs_build_setgroups(pid, buf, cap);
             return true;
         }
         if (strcmp(suffix, "cgroup") == 0) {
@@ -593,21 +815,13 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             return true;
         }
         if (strcmp(suffix, "mounts") == 0 || strcmp(suffix, "mountinfo") == 0) {
-            *size_out = procfs_build_mounts(buf, cap);
+            *size_out = procfs_build_mounts(buf, cap, strcmp(suffix, "mountinfo") == 0);
             return true;
         }
         if (strncmp(suffix, "ns/", 3) == 0) {
-
-            const char *type = suffix + 3;
-            if (strcmp(type, "user") == 0 || strcmp(type, "pid") == 0 ||
-                strcmp(type, "net") == 0 || strcmp(type, "mnt") == 0 ||
-                strcmp(type, "ipc") == 0 || strcmp(type, "uts") == 0 ||
-                strcmp(type, "cgroup") == 0) {
-                *size_out = (uint32_t)snprintf(buf, cap, "%s:[4026531836]\n",
-                                               type);
-                return true;
-            }
-            return false;
+            const int32_t length = procfs_describe_namespace(pid, suffix + 3, buf, cap);
+            *size_out = length > 0 ? (uint32_t)length : 0u;
+            return length > 0;
         }
         if (strncmp(suffix, "fdinfo/", 7) == 0 && suffix[7] >= '0' &&
             suffix[7] <= '9' &&
@@ -620,6 +834,15 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
         return false;
     }
 
+    if (strcmp(path, "/proc/sys/kernel/hostname") == 0 ||
+        strcmp(path, "/proc/sys/kernel/domainname") == 0) {
+        char name[NAMESPACE_NAME_MAX];
+        namespace_uts_read(process_namespaces(),
+                           strcmp(path, "/proc/sys/kernel/hostname") == 0 ? UTS_HOST_NAME
+                                                                          : UTS_DOMAIN_NAME, name);
+        *size_out = (uint32_t)snprintf(buf, cap, "%s\n", name);
+        return true;
+    }
     if (strcmp(path, "/proc/uptime") == 0) {
         *size_out = procfs_build_uptime(buf, cap);
         return true;
@@ -629,7 +852,7 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
         return true;
     }
     if (strcmp(path, "/proc/mounts") == 0 || strcmp(path, "/proc/self/mounts") == 0) {
-        *size_out = procfs_build_mounts(buf, cap);
+        *size_out = procfs_build_mounts(buf, cap, false);
         return true;
     }
     if (strcmp(path, "/proc/filesystems") == 0) {
@@ -690,6 +913,41 @@ enum {
     PROCFS_DIR_ROOT = 1,
     PROCFS_DIR_FD,
     PROCFS_DIR_TASK,
+    PROCFS_DIR_PID,
+    PROCFS_DIR_NAMESPACES,
+};
+
+typedef struct {
+    const char *name;
+    bool is_directory;
+} procfs_name_t;
+
+static const procfs_name_t g_procfs_root_names[] = {
+    { "cpuinfo", false }, { "filesystems", false }, { "loadavg", false },
+    { "meminfo", false }, { "mounts", false },      { "stat", false },
+    { "uptime", false },  { "version", false },     { NULL, false },
+};
+
+static const procfs_name_t g_procfs_pid_names[] = {
+    { "cgroup", false },  { "cmdline", false },   { "comm", false },
+    { "cwd", false },     { "exe", false },       { "fd", true },
+    { "fdinfo", true },   { "gid_map", false },   { "limits", false },
+    { "maps", false },    { "mountinfo", false }, { "mounts", false },
+    { "ns", true },       { "oom_score", false }, { "oom_score_adj", false }, { "root", false },
+    { "setgroups", false }, { "stat", false },    { "statm", false },
+    { "status", false },  { "task", true },       { "uid_map", false },
+    { NULL, false },
+};
+
+static const procfs_name_t g_procfs_namespace_names[] = {
+    { "ipc", false },  { "mnt", false }, { "net", false }, { "pid", false },
+    { "user", false }, { "uts", false }, { NULL, false },
+};
+
+enum {
+    PROCFS_ROOT_STAGE_SELF = 0,
+    PROCFS_ROOT_STAGE_PIDS,
+    PROCFS_ROOT_STAGE_FILES,
 };
 
 enum {
@@ -731,13 +989,19 @@ static uint8_t procfs_dir_kind(const char *path, int32_t *pid_out)
         return PROCFS_DIR_ROOT;
     }
     const char *suffix = NULL;
-    int32_t pid = procfs_resolve_pid(trimmed, &suffix);
+    int32_t pid = procfs_resolve_task(trimmed, &suffix);
     if (pid < 0 || suffix == NULL) {
         return 0u;
     }
     *pid_out = pid;
+    if (suffix[0] == '\0') {
+        return PROCFS_DIR_PID;
+    }
     if (strcmp(suffix, "fd") == 0 || strcmp(suffix, "fdinfo") == 0) {
         return PROCFS_DIR_FD;
+    }
+    if (strcmp(suffix, "ns") == 0) {
+        return PROCFS_DIR_NAMESPACES;
     }
     if (strcmp(suffix, "task") == 0) {
         return PROCFS_DIR_TASK;
@@ -772,8 +1036,12 @@ static int32_t procfs_dir_next_fd(procfs_dir_t *dir)
 
 static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
-    const uint32_t cap = strstr(path, "/net/") != NULL ? PROCFS_NET_BUFFER_CAP
-                                                     : PROCFS_BUFFER_CAP;
+    const char *suffix = NULL;
+    const int32_t owner = procfs_resolve_pid(path, &suffix);
+    uint32_t cap = strstr(path, "/net/") != NULL ? PROCFS_NET_BUFFER_CAP : PROCFS_BUFFER_CAP;
+    if (owner >= 0 && strcmp(suffix, "maps") == 0) {
+        cap += (vma_count(owner) + 16u) * PROCFS_MAPS_LINE;
+    }
     char *buffer = (char *)malloc(cap);
     if (buffer == NULL) {
         return false;
@@ -790,13 +1058,16 @@ static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     }
     open_entry->data = (uint8_t *)buffer;
     open_entry->size = size;
+    const bool is_gid = owner >= 0 && strcmp(suffix, "gid_map") == 0;
+    open_entry->map_owner = is_gid || (owner >= 0 && strcmp(suffix, "uid_map") == 0) ? owner : -1;
+    open_entry->map_is_gid = is_gid;
     out_file->internal_id = (uint64_t)(uintptr_t)open_entry;
     out_file->size = size;
     out_file->driver_data = open_entry;
     return true;
 }
 
-static bool procfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
+static bool procfs_vfs_read_at(vfs_file_t *file, uint64_t offset,
                                uint8_t *buffer, uint32_t size)
 {
     if (file == NULL || file->driver_data == NULL || buffer == NULL) {
@@ -812,7 +1083,7 @@ static bool procfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
 
 static bool procfs_vfs_read_file(vfs_file_t *file, uint8_t *buffer)
 {
-    return procfs_vfs_read_at(file, 0, buffer, file != NULL ? file->size : 0u);
+    return procfs_vfs_read_at(file, 0, buffer, file != NULL ? (uint32_t)file->size : 0u);
 }
 
 static bool procfs_vfs_write_file(vfs_file_t *file, const uint8_t *buffer)
@@ -822,24 +1093,35 @@ static bool procfs_vfs_write_file(vfs_file_t *file, const uint8_t *buffer)
     return false;
 }
 
-static bool procfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
+static bool procfs_vfs_write_at(vfs_file_t *file, uint64_t offset,
                                 const uint8_t *buffer, uint32_t size)
 {
-    (void)file;
-    (void)offset;
-    (void)buffer;
-    (void)size;
-    return true;
+    const procfs_open_t *entry = file != NULL ? (const procfs_open_t *)file->driver_data : NULL;
+    if (entry == NULL || entry->map_owner < 0) {
+        return true;
+    }
+    id_map_t map = { 0u, 0u, 0u, false };
+    uint32_t *const fields[3] = { &map.inside, &map.outside, &map.count };
+    uint32_t at = 0u;
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        while (at < size && (buffer[at] == ' ' || buffer[at] == '\t')) ++at;
+        const uint32_t start = at;
+        for (; at < size && buffer[at] >= '0' && buffer[at] <= '9'; ++at) {
+            *fields[i] = *fields[i] * 10u + (uint32_t)(buffer[at] - '0');
+        }
+        if (at == start) return false;
+    }
+    return offset == 0u && process_set_id_map(entry->map_owner, entry->map_is_gid, &map) == 0;
 }
 
-static bool procfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
+static bool procfs_vfs_truncate(vfs_file_t *file, uint64_t new_size)
 {
     (void)file;
     (void)new_size;
     return true;
 }
 
-static uint32_t procfs_vfs_get_file_size(vfs_file_t *file)
+static uint64_t procfs_vfs_get_file_size(vfs_file_t *file)
 {
     return file != NULL ? file->size : 0u;
 }
@@ -878,6 +1160,19 @@ static int32_t procfs_vfs_opendir(const char *path)
     return -1;
 }
 
+static int32_t procfs_next_name(procfs_dir_t *dir, const procfs_name_t *names,
+                                vfs_dirent_t *out_entry)
+{
+    const procfs_name_t *next = &names[dir->cursor + 1];
+    if (next->name == NULL) {
+        return 0;
+    }
+    ++dir->cursor;
+    snprintf(out_entry->name, sizeof(out_entry->name), "%s", next->name);
+    out_entry->is_directory = next->is_directory;
+    return 1;
+}
+
 static int32_t procfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
 {
     if (handle < 0 || (uint32_t)handle >= PROCFS_DIR_HANDLE_MAX ||
@@ -895,26 +1190,35 @@ static int32_t procfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
         strncpy(out_entry->name, name, sizeof(out_entry->name) - 1u);
         out_entry->name[sizeof(out_entry->name) - 1u] = '\0';
         out_entry->is_directory = true;
-        return 0;
+        return 1;
     }
 
     switch (dir->kind) {
+        case PROCFS_DIR_NAMESPACES:
+            return procfs_next_name(dir, g_procfs_namespace_names, out_entry);
+        case PROCFS_DIR_PID:
+            return procfs_next_name(dir, g_procfs_pid_names, out_entry);
         case PROCFS_DIR_ROOT: {
-            if (dir->cursor == -1) {
-                dir->cursor = 0;
+            if (dir->stage == PROCFS_ROOT_STAGE_FILES) {
+                return procfs_next_name(dir, g_procfs_root_names, out_entry);
+            }
+            if (dir->stage == PROCFS_ROOT_STAGE_SELF) {
+                dir->stage = PROCFS_ROOT_STAGE_PIDS;
                 strncpy(out_entry->name, "self", sizeof(out_entry->name) - 1u);
                 out_entry->name[sizeof(out_entry->name) - 1u] = '\0';
                 out_entry->is_directory = true;
-                return 0;
+                return 1;
             }
             int32_t pid = process_next_live_pid(dir->pid);
             if (pid < 0) {
-                return -1;
+                dir->stage = PROCFS_ROOT_STAGE_FILES;
+                return procfs_next_name(dir, g_procfs_root_names, out_entry);
             }
             dir->pid = pid;
-            snprintf(out_entry->name, sizeof(out_entry->name), "%d", (int)pid);
+            snprintf(out_entry->name, sizeof(out_entry->name), "%d",
+                     (int)process_pid_as_seen_by_current(pid));
             out_entry->is_directory = true;
-            return 0;
+            return 1;
         }
         case PROCFS_DIR_FD: {
             int32_t fd = -1;
@@ -933,23 +1237,24 @@ static int32_t procfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
                 fd = procfs_dir_next_fd(dir);
             }
             if (fd < 0) {
-                return -1;
+                return 0;
             }
             snprintf(out_entry->name, sizeof(out_entry->name), "%d", (int)fd);
 
             out_entry->is_directory =
                 syscall_file_is_dir(procfs_global_fd(dir->pid, fd)) > 0;
-            return 0;
+            return 1;
         }
         default: {
             int32_t tid = process_next_thread_of(dir->pid, dir->cursor);
             if (tid < 0) {
-                return -1;
+                return 0;
             }
             dir->cursor = tid;
-            snprintf(out_entry->name, sizeof(out_entry->name), "%d", (int)tid);
+            snprintf(out_entry->name, sizeof(out_entry->name), "%d",
+                     (int)process_pid_as_seen_by_current(tid));
             out_entry->is_directory = true;
-            return 0;
+            return 1;
         }
     }
 }
@@ -1000,7 +1305,16 @@ static bool procfs_vfs_get_case_sensitive(void)
     return true;
 }
 
+static bool procfs_vfs_get_owner(const char *path, vfs_file_t *file, uint32_t *uid, uint32_t *gid)
+{
+    (void)file;
+    const char *suffix = NULL;
+    const int32_t pid = path != NULL ? procfs_resolve_task(path, &suffix) : -1;
+    return pid >= 0 && process_get_credentials(pid, uid, gid) == 0;
+}
+
 static const vfs_driver_t g_procfs_vfs_driver = {
+    .get_owner = procfs_vfs_get_owner,
     .fs_type = "procfs",
     .media_kind = VFS_MEDIA_KIND_PSEUDO,
     .prefix = NULL,
@@ -1057,8 +1371,9 @@ int32_t procfs_parse_fd_path(const char *path)
     if (path == NULL) {
         return -1;
     }
+    char moved[256];
     const char *suffix = NULL;
-    int32_t pid = procfs_resolve_pid(path, &suffix);
+    int32_t pid = procfs_resolve_pid(real_path(path, moved, sizeof(moved)), &suffix);
     if (pid < 0 || suffix == NULL) {
         return -1;
     }
@@ -1076,7 +1391,9 @@ int32_t procfs_parse_fd_path(const char *path)
 
 int procfs_readlink(const char *path, char *out, uint32_t capacity)
 {
+    char moved[256];
     const char *suffix = NULL;
+    path = real_path(path, moved, sizeof(moved));
     int32_t pid = procfs_resolve_pid(path, &suffix);
     if (pid < 0 || suffix == NULL) {
         return -1;
@@ -1090,6 +1407,9 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
         strncpy(out, "/", capacity - 1u);
         out[capacity - 1u] = '\0';
         return 0;
+    }
+    if (strncmp(suffix, "ns/", 3u) == 0) {
+        return procfs_describe_namespace(pid, suffix + 3, out, capacity) > 0 ? 0 : -1;
     }
     if (strcmp(suffix, "exe") == 0) {
 
@@ -1123,6 +1443,9 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
             }
         }
         fd = global;
+        if (syscall_file_get_link(fd, out, capacity)) {
+            return 0;
+        }
         vfs_file_t vf;
         if (syscall_file_get_file_info(fd, &vf, NULL) == 0) {
 

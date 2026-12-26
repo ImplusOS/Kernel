@@ -48,6 +48,10 @@ int32_t shared_memory_copy_out(int32_t handle, uint32_t offset,
 
 int32_t shared_memory_create_sparse(void);
 
+int32_t shared_memory_create_anonymous(uint64_t length);
+int shared_memory_fault(int32_t pid, uint64_t space, uint64_t address);
+int shared_memory_clone_mappings(int32_t parent, int32_t child, uint64_t child_space);
+
 int shared_memory_sparse_extend(int32_t handle, uint32_t page_count);
 
 uint8_t *shared_memory_sparse_page(int32_t handle, uint32_t page);

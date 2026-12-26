@@ -5,7 +5,7 @@ void    drm_kms_init(void);
 
 int64_t drm_kms_ioctl(int32_t slot, uint64_t request, uint64_t arg);
 
-int64_t drm_kms_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock);
+int64_t drm_kms_read(uint8_t *kernel_buf, uint64_t len, uint32_t nonblock);
 
 uint32_t drm_kms_poll(uint32_t events);
 
@@ -23,7 +23,7 @@ void     drm_hires_service(uint64_t now_ns);
 
 int64_t drm_render_ioctl(int32_t slot, uint64_t request, uint64_t arg);
 
-int64_t drm_render_read(uint8_t *user_buf, uint64_t len, uint32_t nonblock);
+int64_t drm_render_read(uint8_t *kernel_buf, uint64_t len, uint32_t nonblock);
 
 uint32_t drm_render_poll(uint32_t events);
 

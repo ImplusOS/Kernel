@@ -2,6 +2,9 @@
 #include "Core/Process/ProcessScheduler.h"
 #include "Timer.h"
 #include "Core/Sound/ALSA.h"
+#include "Core/Hardening/Watchdog.h"
+#include "Debug/Panic/Panic.h"
+#include "Interfaces/HAL_CPU.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -51,6 +54,13 @@ static void timer_run_async_polls(void)
 
 static void timer_core_handler(void) {
     uint32_t cpu_id = smp_get_current_cpu_id();
+    if (kernel_panic_stops_this_cpu()) {
+        hal_cpu_disable_interrupts();
+        for (;;) {
+            hal_cpu_halt();
+        }
+    }
+    watchdog_tick(cpu_id, g_requested_hz != 0u ? g_requested_hz : TIMER_DEFAULT_HZ);
     if (cpu_id != 0u) {
 
         if (__atomic_load_n(&g_timer_services_started, __ATOMIC_ACQUIRE) != 0u) {

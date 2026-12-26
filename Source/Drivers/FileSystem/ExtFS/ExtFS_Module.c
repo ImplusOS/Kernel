@@ -117,6 +117,12 @@ void extfs_plat_unlock(void)
     __atomic_store_n(&g_lock, 0, __ATOMIC_RELEASE);
 }
 
+static const fs_volume_ops_t g_extfs_volume_ops = {
+    .probe   = extfs_op_volume_probe,
+    .mount   = extfs_op_volume_mount,
+    .unmount = extfs_op_volume_unmount,
+};
+
 static const fs_module_ops_t g_extfs_ops = {
     .fs_type        = "ext4",
     .media_kind     = VFS_MEDIA_KIND_DISK,
@@ -150,6 +156,9 @@ static const fs_module_ops_t g_extfs_ops = {
     .creat_excl     = extfs_op_creat_excl,
     .sync           = extfs_op_sync,
     .get_space      = extfs_op_get_space,
+    .get_owner      = extfs_op_get_owner,
+    .set_owner      = extfs_op_set_owner,
+    .volumes        = &g_extfs_volume_ops,
 };
 
 static void extfs_module_shutdown(void)
@@ -169,9 +178,7 @@ static const driver_module_descriptor_t g_extfs_module = {
 
 const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
 {
-    if (api == NULL ||
-        (api->version_major == DRIVER_API_VERSION_MAJOR &&
-         api->version_minor < 7u) ||
+    if (api == NULL || api->version_major != DRIVER_API_VERSION_MAJOR ||
         api->mem.malloc == NULL || api->mem.free == NULL ||
         api->mem.memcpy == NULL || api->mem.memset == NULL ||
         api->disk.count == NULL || api->disk.info == NULL ||

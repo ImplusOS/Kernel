@@ -4,6 +4,7 @@
 #include <math.h>
 #include <assert.h>
 
+#include "Core/Random/Random.h"
 #include "ELF_Loader.h"
 #include "MMU/Paging.h"
 #include "Core/Process/ProcessManager.h"
@@ -1131,6 +1132,24 @@ static void elf_phdr32_to_64(const Elf32_Phdr *in, Elf64_Phdr *out)
 }
 
 #define ELF_INTERP_BIAS_RESERVE 0x08000000ULL
+#define ELF_INTERP_STEP         0x10000ULL
+
+static uint64_t random_image_base(const Elf64_Phdr *phdrs, uint16_t count)
+{
+    uint64_t end = 0u;
+    uint64_t step = PAGE_SIZE;
+    for (uint16_t i = 0u; i < count; ++i) {
+        if (phdrs[i].p_type != PT_LOAD) continue;
+        const uint64_t segment_end = phdrs[i].p_vaddr + phdrs[i].p_memsz;
+        if (segment_end > end) end = segment_end;
+        if (phdrs[i].p_align > step) step = phdrs[i].p_align;
+    }
+    const uint64_t room = USER_CODE_LIMIT - USER_CODE_BASE - ELF_INTERP_BIAS_RESERVE;
+    if (end >= room) return USER_CODE_BASE;
+    const uint64_t spare = room - end;
+    return USER_CODE_BASE +
+           kernel_random_slide(spare < USER_IMAGE_SLIDE ? spare : USER_IMAGE_SLIDE, step);
+}
 
 #define ELF_DEMAND_PAGE_MIN_BYTES (16ULL * 1024ULL * 1024ULL)
 
@@ -1314,7 +1333,7 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         }
         if (lowest_load != UINT64_MAX && lowest_load < USER_CODE_BASE) {
             bias = (bias_override != 0u) ? bias_override :
-                   (elf32 ? USER32_PIE_BIAS : USER_CODE_BASE);
+                   (elf32 ? USER32_PIE_BIAS : random_image_base(phdrs, ehdr.e_phnum));
         }
     }
     uint64_t max_seg_end = 0u;
@@ -1630,7 +1649,8 @@ static bool elf_load_image_biased(uint64_t target_cr3,
     if (interp_path[0] != '\0' && !is_interp) {
 
         uint64_t interp_bias = elf32 ? USER32_INTERP_BASE :
-            ((policy->max_vaddr - ELF_INTERP_BIAS_RESERVE) & ~0xFFFULL);
+            ((policy->max_vaddr - ELF_INTERP_BIAS_RESERVE +
+              kernel_random_slide(USER_INTERP_SLIDE, ELF_INTERP_STEP)) & ~0xFFFULL);
         if (max_seg_end > interp_bias) {
             ELF_SET_ERROR("main image overlaps interpreter window");
             goto fail;

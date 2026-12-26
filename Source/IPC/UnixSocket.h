@@ -23,6 +23,8 @@ int unix_socket_peer_pid(int32_t fd, int32_t *pid_out);
 
 void unix_socket_init(void);
 int64_t unix_socket_create(int32_t type);
+int64_t unix_socket_peer_uid(int32_t fd);
+int unix_socket_is_mine(int32_t fd);
 int64_t unix_socket_bind(int32_t fd, const char *path);
 int64_t unix_socket_listen(int32_t fd, int32_t backlog);
 int64_t unix_socket_accept(int32_t fd);
@@ -65,3 +67,16 @@ uint32_t unix_socket_poll(int32_t fd, uint32_t events);
 int64_t unix_socket_available(int32_t fd);
 
 uint32_t unix_socket_rx_seq(int32_t fd);
+
+typedef struct {
+    int32_t type;
+    uint8_t listening;
+    uint8_t connected;
+    uint8_t passcred;
+    uint8_t netlink;
+} unix_socket_state_t;
+
+int32_t unix_socket_get_state(int32_t fd, unix_socket_state_t *out);
+int64_t unix_socket_shutdown(int32_t fd, int32_t how);
+void unix_socket_set_timeout(int32_t fd, int sending, uint32_t ms);
+uint32_t unix_socket_timeout_ms(int32_t fd, int sending);

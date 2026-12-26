@@ -13,6 +13,7 @@
 #include "Interfaces/HAL_CPU.h"
 #include "Interfaces/MMU_Ops.h"
 #include "Kernel/Config.h"
+#include "Core/Usercopy/Usercopy.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Memory/FileMap.h"
 
@@ -144,6 +145,15 @@ static inline uint64_t read_sctlr(void)
 static inline void write_sctlr(uint64_t value)
 {
     __asm__ volatile("msr SCTLR_EL1, %0; isb" :: "r"(value) : "memory");
+}
+
+#define SCTLR_SPAN (1ULL << 23)
+
+static int cpu_has_pan(void)
+{
+    uint64_t features;
+    __asm__ volatile("mrs %0, id_aa64mmfr1_el1" : "=r"(features));
+    return ((features >> 20) & 0xFu) != 0u;
 }
 
 static inline uint64_t level_index(uint64_t va, unsigned shift)
@@ -643,6 +653,10 @@ void init_paging(void)
 
     g_mmu_mair = ARM64_BOOT_MAIR;
     g_mmu_tcr = ARM64_BOOT_TCR;
+    if (cpu_has_pan() && OS_CONFIG_USER_GUARD != 0) {
+        write_sctlr(read_sctlr() & ~SCTLR_SPAN);
+        user_guard_enable();
+    }
     g_mmu_sctlr = read_sctlr();
     g_kernel_ttbr1 = kernel_image_to_phys(arm64_boot_high_l0);
     arm64_boot_high_l0[0] = g_kernel_l0[0];
@@ -972,7 +986,12 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
             continue;
         }
 
-        if (pte == NULL || !desc_is_valid(*pte)) continue;
+        if (pte == NULL) {
+            const uint64_t next = paging_unmapped_span_end(address_space, va);
+            va = next > va ? next - PAGE_SIZE : va;
+            continue;
+        }
+        if (!desc_is_valid(*pte)) continue;
         uint64_t physical = *pte & ARM64_DESC_ADDR_MASK;
         int user = (flags & PAGE_USER) != 0u;
         uint64_t page_flags = flags;
@@ -992,6 +1011,20 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
     return 0;
 }
 
+uint64_t paging_unmapped_span_end(uint64_t address_space, uint64_t va)
+{
+    static const unsigned shifts[] = { ARM64_L0_SHIFT, ARM64_L1_SHIFT, ARM64_L2_SHIFT };
+    const uint64_t *table = (const uint64_t *)(uintptr_t)(address_space & PAGE_MASK);
+    for (unsigned level = 0u; level < 3u; ++level) {
+        const uint64_t desc = table[level_index(va, shifts[level])];
+        if (!desc_is_table(desc, level)) {
+            return ((va >> shifts[level]) + 1u) << shifts[level];
+        }
+        table = desc_to_table(desc);
+    }
+    return va + PAGE_SIZE;
+}
+
 int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
 {
     if (address_space == 0 || size == 0) {
@@ -1003,14 +1036,22 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
         return -1;
     }
 
-    for (uint64_t va = start & ~(PAGE_SIZE - 1ULL); va < end; va += PAGE_SIZE) {
+    int changed = 0;
+    uint64_t next = 0;
+    for (uint64_t va = start & ~(PAGE_SIZE - 1ULL); va < end; va = next) {
+        next = va + PAGE_SIZE;
         uint64_t *pte = walk_l3(address_space, va, 0);
-        if (pte != NULL && pte_is_shadow_reserved(*pte)) {
-
-            *pte = block_or_page_desc(va, PAGE_RW | PAGE_NX, 0);
+        if (pte == NULL) {
+            next = paging_unmapped_span_end(address_space, va);
             continue;
         }
-        if (pte == NULL || !desc_is_valid(*pte)) {
+        if (pte_is_shadow_reserved(*pte)) {
+
+            *pte = block_or_page_desc(va, PAGE_RW | PAGE_NX, 0);
+            changed = 1;
+            continue;
+        }
+        if (!desc_is_valid(*pte)) {
             continue;
         }
         if (!va_in_user_window(va)) {
@@ -1023,15 +1064,19 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
             }
             *pte = block_or_page_desc(va, PAGE_RW | PAGE_NX, 0);
             (void)kpti_sync_page(address_space, va);
+            changed = 1;
             continue;
         }
         if ((*pte & ARM64_DESC_EXTERNAL) == 0u) {
             free_page((void *)(uintptr_t)(*pte & ARM64_DESC_ADDR_MASK));
         }
         *pte = 0;
+        changed = 1;
     }
 
-    __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+    if (changed) {
+        __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+    }
     return 0;
 }
 
@@ -1656,6 +1701,12 @@ static int cow_share_one_page(uint64_t child_ttbr0, uint64_t parent_ttbr0,
     const uint64_t desc = *parent_pte;
     const uint64_t phys = desc & ARM64_DESC_ADDR_MASK;
     const uint64_t rights = desc & (3ULL << 6);
+    if ((desc & ARM64_DESC_EXTERNAL) != 0u) {
+        const uint64_t *shared = walk_l3(child_ttbr0, va, 0);
+        if (shared != NULL && desc_is_valid(*shared) && (*shared & ARM64_DESC_EXTERNAL) != 0u) {
+            return 0;
+        }
+    }
     if (rights == ARM64_DESC_AP_EL1_RW || rights == ARM64_DESC_AP_EL1_RO) {
         if ((desc & ARM64_DESC_EXTERNAL) != 0u) {
             return 0;

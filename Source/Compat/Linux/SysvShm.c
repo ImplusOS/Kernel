@@ -8,6 +8,7 @@
 #include "Core/Sync/Spinlock.h"
 #include "Core/Usercopy/Usercopy.h"
 
+#define SHM_EPERM    (-1)
 #define SHM_EINVAL   (-22)
 #define SHM_EACCES   (-13)
 #define SHM_EEXIST   (-17)
@@ -17,6 +18,7 @@
 #define SHM_EIDRM    (-43)
 #define SHM_EFAULT   (-14)
 
+#define SHM_READ_ONLY   0x1000u
 #define SHM_IPC_PRIVATE 0u
 #define SHM_IPC_CREAT   0x200u
 #define SHM_IPC_EXCL    0x400u
@@ -33,6 +35,7 @@ typedef struct {
     uint8_t used;
     uint32_t generation;
     int32_t key;
+    uint32_t owner_namespace;
     int32_t handle;
     uint32_t size;
     uint32_t mode;
@@ -68,6 +71,12 @@ static void sysv_shm_init_once(void)
     memset(g_segs, 0, sizeof(g_segs));
     memset(g_atts, 0, sizeof(g_atts));
     g_shm_initialized = 1;
+}
+
+static uint32_t current_namespace(void)
+{
+    const namespace_set_t *set = process_namespaces();
+    return set != NULL ? set->ipc : 0u;
 }
 
 static sysv_shm_attach_t *find_attach_locked(int32_t pid, uint64_t address,
@@ -136,6 +145,23 @@ static sysv_shm_seg_t *find_shmid_locked(uint64_t shmid, uint32_t *index_out)
     return seg;
 }
 
+static sysv_shm_seg_t *find_own_shmid_locked(uint64_t shmid, uint32_t *index_out)
+{
+    sysv_shm_seg_t *seg = find_shmid_locked(shmid, index_out);
+    return seg != NULL && seg->owner_namespace == current_namespace() ? seg : NULL;
+}
+
+static bool owns(const sysv_shm_seg_t *seg, uint32_t uid)
+{
+    return uid == 0u || uid == seg->uid || uid == seg->cuid;
+}
+
+static bool may_use(const sysv_shm_seg_t *seg, uint32_t uid, bool in_group, uint32_t want)
+{
+    const uint32_t shift = owns(seg, uid) ? 6u : in_group ? 3u : 0u;
+    return uid == 0u || ((seg->mode >> shift) & want) == want;
+}
+
 int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
 {
     if (size == 0u || size > 0x7fffffffu) {
@@ -148,7 +174,8 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
     if (key != SHM_IPC_PRIVATE) {
         for (uint32_t i = 0u; i < SYSV_SHM_MAX; ++i) {
             sysv_shm_seg_t *seg = &g_segs[i];
-            if (!seg->used || (uint32_t)seg->key != (uint32_t)key) {
+            if (!seg->used || (uint32_t)seg->key != (uint32_t)key ||
+                seg->owner_namespace != current_namespace()) {
                 continue;
             }
             if ((shmflg & SHM_IPC_CREAT) != 0u &&
@@ -178,10 +205,9 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
     }
     (void)shared_memory_set_public(handle);
 
-    uint32_t uid = 0u;
-    uint32_t gid = 0u;
-    int32_t self = process_get_current_pid();
-    (void)process_get_credentials(self, &uid, &gid);
+    const int32_t self = process_get_current_pid();
+    const uint32_t uid = process_access_uid(self);
+    const uint32_t gid = process_access_gid(self);
 
     spinlock_lock(&g_shm_lock);
     for (uint32_t i = 0u; i < SYSV_SHM_MAX; ++i) {
@@ -197,6 +223,7 @@ int64_t linux_sysv_shmget(uint64_t key, uint64_t size, uint64_t shmflg)
         seg->used = 1u;
         seg->generation = generation;
         seg->key = (int32_t)key;
+        seg->owner_namespace = current_namespace();
         seg->handle = handle;
         seg->size = (uint32_t)size;
         seg->mode = (uint32_t)shmflg & 0777u;
@@ -219,18 +246,21 @@ int64_t linux_sysv_shmat(uint64_t shmid, uint64_t shmaddr, uint64_t shmflg)
 {
     (void)shmaddr;
 
-    (void)shmflg;
-
     sysv_shm_init_once();
     spinlock_lock(&g_shm_lock);
-    sysv_shm_seg_t *seg = find_shmid_locked(shmid, NULL);
+    sysv_shm_seg_t *seg = find_own_shmid_locked(shmid, NULL);
     if (seg == NULL) {
         spinlock_unlock(&g_shm_lock);
         return SHM_EIDRM;
     }
+    const sysv_shm_seg_t copy = *seg;
     int32_t handle = seg->handle;
     int32_t self = process_get_current_pid();
     spinlock_unlock(&g_shm_lock);
+    if (!may_use(&copy, process_access_uid(self), process_in_group(copy.gid),
+                 (shmflg & SHM_READ_ONLY) != 0u ? 4u : 6u)) {
+        return SHM_EACCES;
+    }
 
     void *p = shared_memory_map_new(handle);
     if (p == NULL) {
@@ -292,13 +322,19 @@ int64_t linux_sysv_shmdt(uint64_t shmaddr)
 
 int64_t linux_sysv_shmctl(uint64_t shmid, uint64_t cmd, uint64_t buf)
 {
+    const uint32_t caller = process_access_uid(process_get_current_pid());
     sysv_shm_init_once();
     spinlock_lock(&g_shm_lock);
     uint32_t index = 0u;
-    sysv_shm_seg_t *seg = find_shmid_locked(shmid, &index);
+    sysv_shm_seg_t *seg = find_own_shmid_locked(shmid, &index);
     if (seg == NULL) {
         spinlock_unlock(&g_shm_lock);
         return SHM_EIDRM;
+    }
+
+    if ((cmd == SHM_IPC_SET || cmd == SHM_IPC_RMID) && !owns(seg, caller)) {
+        spinlock_unlock(&g_shm_lock);
+        return SHM_EPERM;
     }
 
     switch (cmd) {
@@ -413,6 +449,10 @@ void linux_sysv_shm_cleanup_process(int32_t pid)
         }
         if (seg->lpid == pid) {
             seg->lpid = -1;
+        }
+        if (seg->owner_namespace != 0u &&
+            !process_ipc_namespace_is_used(seg->owner_namespace, pid)) {
+            seg->rmid = 1u;
         }
         reap_segment_locked(seg);
     }

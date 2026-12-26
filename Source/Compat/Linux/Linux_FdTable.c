@@ -196,6 +196,34 @@ void lxfd_fork(int32_t parent_pid, int32_t child_pid)
     lxfd_free_table(stale);
 }
 
+int32_t lxfd_give_stdio(int32_t child_pid, const int32_t stdio[3])
+{
+    if (child_pid < 0 || child_pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) {
+        return -1;
+    }
+    lxfd_table_t *fresh = lxfd_new_table();
+    if (fresh == NULL) {
+        return -1;
+    }
+    for (int32_t i = 0; i < 3; ++i) {
+        if (stdio[i] < 0) continue;
+        if (syscall_file_share_with(stdio[i], child_pid) < 0) {
+            for (int32_t j = 0; j < i; ++j) {
+                if (stdio[j] >= 0) syscall_file_unshare_with(stdio[j], child_pid);
+            }
+            lxfd_free_table(fresh);
+            return -1;
+        }
+        fresh->global[i] = stdio[i];
+    }
+    uint64_t flags = lxfd_lock();
+    lxfd_table_t *stale = g_lxfd[child_pid];
+    g_lxfd[child_pid] = fresh;
+    lxfd_unlock(flags);
+    lxfd_free_table(stale);
+    return 0;
+}
+
 void lxfd_release_process(int32_t pid, void (*on_ref)(int32_t global))
 {
     if (pid < 0 || pid >= (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) {
@@ -295,7 +323,7 @@ static void lxfd_report_full(int32_t pid)
         if (g >= 0x6000 && g < 0x7000) { ++n[12]; continue; }
         if (g >= 0x7000 && g < 0x8000) { ++n[13]; continue; }
         const char *prefix = NULL;
-        uint32_t size = 0u;
+        uint64_t size = 0u;
         const char kind = syscall_file_debug_kind(g, &prefix, &size);
         if (kind == 'f' || kind == 't') {
             int slot = 4;

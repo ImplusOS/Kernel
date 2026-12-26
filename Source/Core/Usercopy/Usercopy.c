@@ -1,11 +1,50 @@
 #include "Usercopy.h"
 
 #include "Core/Process/ProcessManager.h"
+#include "Debug/Serial/Serial.h"
+#include "Kernel/Config.h"
+#include "MemoryManagement/KernelImage.h"
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 int usercopy_raw(void *dst, const void *src, uint64_t bytes);
 extern const char usercopy_raw_start[], usercopy_raw_fault[];
+
+__attribute__((used)) uint8_t g_user_guard_on;
+
+void user_guard_enable(void)
+{
+    g_user_guard_on = OS_CONFIG_USER_GUARD != 0;
+}
+
+bool user_guard_is_on(void)
+{
+    return g_user_guard_on != 0u;
+}
+
+#define REPORTED_MAX 64u
+
+bool user_guard_forgives(uint64_t pc, uint64_t caller, uint64_t address)
+{
+    static uint64_t reported[REPORTED_MAX];
+    if (OS_CONFIG_USER_GUARD != 1) return false;
+    for (uint32_t i = 0u; i < REPORTED_MAX; ++i) {
+        uint64_t seen = __atomic_load_n(&reported[i], __ATOMIC_RELAXED);
+        if (seen == (pc ^ caller)) return true;
+        if (seen != 0u || !__atomic_compare_exchange_n(&reported[i], &seen, pc ^ caller, false,
+                                                       __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            continue;
+        }
+        char line[160];
+        snprintf(line, sizeof(line), "[guard] direct user access link=0x%llx caller=0x%llx address=0x%llx\n",
+                 (unsigned long long)(pc - kernel_image_slide()),
+                 (unsigned long long)(caller - kernel_image_slide()), (unsigned long long)address);
+        serial_write_string(line);
+        break;
+    }
+    return true;
+}
 
 #if defined(__x86_64__)
 __asm__(
@@ -14,17 +53,23 @@ __asm__(
     ".type usercopy_raw, @function\n"
     "usercopy_raw:\n"
     "usercopy_raw_start:\n"
-    "    movq %rdx, %rcx\n"
+    "    cmpb $0, g_user_guard_on(%rip)\n"
+    "    je 1f\n"
+    "    stac\n"
+    "1:  movq %rdx, %rcx\n"
     "    shrq $3, %rcx\n"
     "    rep movsq\n"
     "    movl %edx, %ecx\n"
     "    andl $7, %ecx\n"
     "    rep movsb\n"
     "    xorl %eax, %eax\n"
-    "    ret\n"
+    "2:  cmpb $0, g_user_guard_on(%rip)\n"
+    "    je 3f\n"
+    "    clac\n"
+    "3:  ret\n"
     "usercopy_raw_fault:\n"
     "    movl $-1, %eax\n"
-    "    ret\n"
+    "    jmp 2b\n"
     ".popsection\n");
 #elif defined(__aarch64__)
 __asm__(
@@ -33,6 +78,11 @@ __asm__(
     ".type usercopy_raw, %function\n"
     "usercopy_raw:\n"
     "usercopy_raw_start:\n"
+    "    adrp x7, g_user_guard_on\n"
+    "    ldrb w7, [x7, :lo12:g_user_guard_on]\n"
+    "    cbz w7, 6f\n"
+    "    .inst 0xd500409f\n"
+    "6:  mov w9, w7\n"
     "    orr x3, x0, x1\n"
     "    tst x3, #7\n"
     "    b.ne 3f\n"
@@ -58,9 +108,13 @@ __asm__(
     "    subs x2, x2, #1\n"
     "    b.ne 4b\n"
     "5:  mov w0, #0\n"
-    "    ret\n"
+    "    cbz w9, 7f\n"
+    "    .inst 0xd500419f\n"
+    "7:  ret\n"
     "usercopy_raw_fault:\n"
     "    mov w0, #-1\n"
+    "    cbz w9, 7b\n"
+    "    .inst 0xd500419f\n"
     "    ret\n"
     ".popsection\n");
 #endif
@@ -70,6 +124,17 @@ uint64_t usercopy_fixup(uint64_t pc)
     return pc >= (uint64_t)(uintptr_t)usercopy_raw_start &&
            pc < (uint64_t)(uintptr_t)usercopy_raw_fault
                ? (uint64_t)(uintptr_t)usercopy_raw_fault : 0u;
+}
+
+bool user_space_read(void *dst, uint64_t user_address, uint64_t bytes)
+{
+    return bytes == 0u ||
+           usercopy_raw(dst, (const void *)(uintptr_t)user_address, bytes) == 0;
+}
+
+bool user_space_write(uint64_t user_address, const void *src, uint64_t bytes)
+{
+    return bytes == 0u || usercopy_raw((void *)(uintptr_t)user_address, src, bytes) == 0;
 }
 
 uint64_t copy_from_user(void *kernel_dst, const void *user_src, uint64_t bytes)

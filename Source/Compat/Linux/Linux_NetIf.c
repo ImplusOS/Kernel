@@ -9,6 +9,7 @@
 #include "IPC/UnixSocket.h"
 #include "Network/Ethernet/Ethernet.h"
 #include "Network/IPv4.h"
+#include "Network/IPv6/IPv6.h"
 #include "Network/TCP/TCP.h"
 
 #define LX_EFAULT          (-14)
@@ -19,6 +20,7 @@
 #define LX_ESOCKTNOSUPPORT (-94)
 #define LX_EOPNOTSUPP      (-95)
 #define LX_EADDRNOTAVAIL   (-99)
+#define LX_ENETUNREACH     (-101)
 
 #define ARPHRD_ETHER    1u
 #define ARPHRD_LOOPBACK 772u
@@ -35,7 +37,74 @@
 #define IF_OPER_UP      6u
 
 #define RT_SCOPE_UNIVERSE 0u
+#define RT_SCOPE_SITE     200u
+#define RT_SCOPE_LINK     253u
 #define RT_SCOPE_HOST     254u
+#define NETIF_V6_MAX      (IPV6_ADDRESSES_MAX + 1u)
+
+typedef struct {
+    ipv6_address_info_t address;
+    uint32_t index;
+    uint8_t scope;
+    uint8_t proc_scope;
+    uint32_t flags;
+} netif_v6_t;
+
+static bool has_own_network(void)
+{
+    const namespace_set_t *set = process_namespaces();
+    return set != NULL && set->net != 0u;
+}
+
+static uint32_t netif_v6_list(netif_v6_t *out)
+{
+    if (has_own_network()) {
+        return 0u;
+    }
+    ipv6_address_info_t own[IPV6_ADDRESSES_MAX];
+    const uint32_t count = ipv6_list_addresses(own, IPV6_ADDRESSES_MAX);
+    memset(out, 0, sizeof(*out));
+    (void)net_address_get(NET_LOOPBACK_V6, out[0].address.bytes);
+    out[0].address.prefix = 128u;
+    out[0].address.valid_seconds = UINT32_MAX;
+    out[0].address.preferred_seconds = UINT32_MAX;
+    out[0].index = 1u;
+    out[0].scope = RT_SCOPE_HOST;
+    out[0].proc_scope = 0x10u;
+    out[0].flags = 0x80u;
+    for (uint32_t i = 0; i < count; ++i) {
+        const ipv6_address_info_t *a = &own[i];
+        const bool site = a->bytes[0] == 0xFEu && (a->bytes[1] & 0xC0u) == 0xC0u;
+        netif_v6_t *entry = &out[i + 1u];
+        entry->address = *a;
+        entry->index = 2u;
+        entry->scope = a->link_local != 0u ? RT_SCOPE_LINK
+                                           : site ? RT_SCOPE_SITE : RT_SCOPE_UNIVERSE;
+        entry->proc_scope = a->link_local != 0u ? 0x20u : site ? 0x40u : 0u;
+        entry->flags = (a->tentative != 0u ? 0x40u : 0u) |
+                       (a->deprecated != 0u ? 0x20u : 0u) |
+                       (a->valid_seconds == UINT32_MAX ? 0x80u : 0u);
+    }
+    return count + 1u;
+}
+
+static uint32_t netif_proc_inet6(char *buf, uint32_t cap)
+{
+    netif_v6_t list[NETIF_V6_MAX];
+    const uint32_t count = netif_v6_list(list);
+    uint32_t len = 0u;
+    for (uint32_t i = 0; i < count && len < cap; ++i) {
+        char hex[2u * NET_ADDRESS_BYTES + 1u];
+        for (uint32_t k = 0; k < NET_ADDRESS_BYTES; ++k) {
+            (void)snprintf(hex + 2u * k, 3u, "%02x", (unsigned)list[i].address.bytes[k]);
+        }
+        len += (uint32_t)snprintf(buf + len, cap - len, "%s %02x %02x %02x %02x %8s\n",
+                                  hex, list[i].index, (unsigned)list[i].address.prefix,
+                                  (unsigned)list[i].proc_scope, list[i].flags,
+                                  list[i].index == 1u ? "lo" : "eth0");
+    }
+    return len < cap ? len : cap;
+}
 
 uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
 {
@@ -53,7 +122,7 @@ uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
         lo->scope = RT_SCOPE_HOST;
         lo->operstate = IF_OPER_UNKNOWN;
     }
-    if (n < cap && ethernet_is_ready()) {
+    if (n < cap && ethernet_is_ready() && !has_own_network()) {
         linux_netif_t *e = &out[n++];
         memset(e, 0, sizeof(*e));
         e->index = 2u;
@@ -70,6 +139,21 @@ uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
         e->operstate = up ? IF_OPER_UP : IF_OPER_DOWN;
     }
     return n;
+}
+
+static uint32_t netif_proc_dns6(char *buf, uint32_t cap)
+{
+    uint8_t servers[3][NET_ADDRESS_BYTES];
+    const uint32_t count = ipv6_dns_servers(servers, 3u);
+    uint32_t len = 0u;
+    for (uint32_t i = 0; i < count && len < cap; ++i) {
+        for (uint32_t k = 0; k < NET_ADDRESS_BYTES && len < cap; k += 2u) {
+            const unsigned group = ((unsigned)servers[i][k] << 8) | servers[i][k + 1u];
+            len += (uint32_t)snprintf(buf + len, cap - len, "%x%c", group,
+                                      k + 2u < NET_ADDRESS_BYTES ? ':' : '\n');
+        }
+    }
+    return len < cap ? len : cap;
 }
 
 static uint32_t bswap32(uint32_t v)
@@ -107,8 +191,16 @@ bool linux_netif_procfs(const char *name, char *buf, uint32_t cap, uint32_t *siz
         *size_out = netif_proc_route(buf, cap);
         return true;
     }
-    if (strcmp(name, "tcp") == 0) {
-        *size_out = tcp_format_proc_net(buf, cap);
+    if (strcmp(name, "tcp") == 0 || strcmp(name, "tcp6") == 0) {
+        *size_out = tcp_format_proc_net(buf, cap, name[3] == '6');
+        return true;
+    }
+    if (strcmp(name, "ipv6_dns") == 0) {
+        *size_out = netif_proc_dns6(buf, cap);
+        return true;
+    }
+    if (strcmp(name, "if_inet6") == 0) {
+        *size_out = netif_proc_inet6(buf, cap);
         return true;
     }
     return false;
@@ -302,6 +394,8 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
 #define RTM_GETLINK 18u
 #define RTM_NEWADDR 20u
 #define RTM_GETADDR 22u
+#define RTM_NEWROUTE 24u
+#define RTM_GETROUTE 26u
 
 #define IFLA_ADDRESS   1u
 #define IFLA_BROADCAST 2u
@@ -317,7 +411,23 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
 #define IFA_LABEL     3u
 #define IFA_BROADCAST 4u
 #define IFA_FLAGS     8u
+#define IFA_CACHEINFO 6u
 #define IFA_F_PERMANENT 0x80u
+
+#define RTA_DST      1u
+#define RTA_OIF      4u
+#define RTA_GATEWAY  5u
+#define RTA_PRIORITY 6u
+#define RTA_PREFSRC  7u
+#define RTA_TABLE    15u
+#define RT_TABLE_MAIN     254u
+#define RT_PROTO_KERNEL   2u
+#define RT_PROTO_ADVERT   9u
+#define RT_PROTO_DHCP     16u
+#define RTN_UNICAST       1u
+#define RTN_LOCAL         2u
+#define AF_INET_          2u
+#define AF_INET6_         10u
 
 #define NL_REPLY_MAX 4096u
 #define NL_REQUEST_MAX 4096u
@@ -449,6 +559,187 @@ static void nl_addr(nlbuf_t *b, const linux_netif_t *e, uint32_t seq, uint32_t p
     nl_end(b, at);
 }
 
+static void nl_addr6(nlbuf_t *b, const netif_v6_t *e, uint32_t seq, uint32_t portid)
+{
+    const uint32_t at = nl_begin(b, RTM_NEWADDR, NLM_F_MULTI, seq, portid);
+    uint8_t *ifa = nl_reserve(b, 8);
+    if (ifa != NULL) {
+        ifa[0] = (uint8_t)AF_INET6_;
+        ifa[1] = e->address.prefix;
+        ifa[2] = (uint8_t)e->flags;
+        ifa[3] = e->scope;
+        memcpy(ifa + 4, &e->index, 4);
+    }
+    nl_attr(b, IFA_ADDRESS, e->address.bytes, NET_ADDRESS_BYTES);
+    const uint32_t cache[4] = { e->address.preferred_seconds, e->address.valid_seconds, 0u, 0u };
+    nl_attr(b, IFA_CACHEINFO, cache, sizeof(cache));
+    nl_attr_u32(b, IFA_FLAGS, e->flags);
+    nl_end(b, at);
+}
+
+typedef struct {
+    uint32_t target;
+    uint8_t  prefix;
+    uint32_t gateway;
+    uint32_t source;
+    uint32_t index;
+    uint8_t  protocol;
+    uint8_t  scope;
+    uint8_t  type;
+} nl_route_t;
+
+static void nl_attr_address(nlbuf_t *b, uint16_t type, uint32_t address)
+{
+    if (!net_address_is_v6(address)) {
+        nl_attr_be32(b, type, address);
+        return;
+    }
+    uint8_t bytes[NET_ADDRESS_BYTES];
+    (void)net_address_get(address, bytes);
+    nl_attr(b, type, bytes, NET_ADDRESS_BYTES);
+}
+
+static void nl_route(nlbuf_t *b, const nl_route_t *r, uint8_t family, uint16_t flags,
+                     uint32_t seq, uint32_t portid)
+{
+    const uint32_t at = nl_begin(b, RTM_NEWROUTE, flags, seq, portid);
+    uint8_t *rtm = nl_reserve(b, 12);
+    if (rtm != NULL) {
+        rtm[0] = family;
+        rtm[1] = r->prefix;
+        rtm[4] = (uint8_t)RT_TABLE_MAIN;
+        rtm[5] = r->protocol;
+        rtm[6] = r->scope;
+        rtm[7] = r->type;
+    }
+    nl_attr_u32(b, RTA_TABLE, RT_TABLE_MAIN);
+    if (r->prefix != 0u) {
+        nl_attr_address(b, RTA_DST, r->target);
+    }
+    if (r->gateway != 0u) {
+        nl_attr_address(b, RTA_GATEWAY, r->gateway);
+    }
+    if (r->source != 0u) {
+        nl_attr_address(b, RTA_PREFSRC, r->source);
+    }
+    nl_attr_u32(b, RTA_OIF, r->index);
+    nl_end(b, at);
+}
+
+static uint32_t router_v6(void)
+{
+    uint8_t bytes[NET_ADDRESS_BYTES];
+    return ipv6_default_router(bytes) ? net_address_intern(bytes) : 0u;
+}
+
+static void nl_routes_v4(nlbuf_t *b, uint32_t seq, uint32_t portid)
+{
+    const uint32_t local = ipv4_local_address();
+    const uint32_t mask = ipv4_subnet_mask();
+    const uint32_t gateway = ipv4_gateway();
+    if (local == 0u) {
+        return;
+    }
+    if (gateway != 0u) {
+        const nl_route_t r = {
+            .gateway = gateway, .index = 2u, .protocol = RT_PROTO_DHCP,
+            .scope = RT_SCOPE_UNIVERSE, .type = RTN_UNICAST,
+        };
+        nl_route(b, &r, AF_INET_, NLM_F_MULTI, seq, portid);
+    }
+    const nl_route_t r = {
+        .target = local & mask, .prefix = prefix_len(mask), .source = local, .index = 2u,
+        .protocol = RT_PROTO_KERNEL, .scope = RT_SCOPE_LINK, .type = RTN_UNICAST,
+    };
+    nl_route(b, &r, AF_INET_, NLM_F_MULTI, seq, portid);
+}
+
+static void nl_routes_v6(nlbuf_t *b, uint32_t seq, uint32_t portid)
+{
+    netif_v6_t list[NETIF_V6_MAX];
+    const uint32_t count = netif_v6_list(list);
+    for (uint32_t i = 1u; i < count; ++i) {
+        uint8_t bytes[NET_ADDRESS_BYTES];
+        memcpy(bytes, list[i].address.bytes, sizeof(bytes));
+        memset(bytes + 8, 0, 8u);
+        const nl_route_t r = {
+            .target = net_address_intern(bytes), .prefix = list[i].address.prefix,
+            .index = 2u, .protocol = RT_PROTO_KERNEL, .scope = RT_SCOPE_UNIVERSE,
+            .type = RTN_UNICAST,
+        };
+        nl_route(b, &r, AF_INET6_, NLM_F_MULTI, seq, portid);
+    }
+    const uint32_t gateway = router_v6();
+    if (gateway != 0u) {
+        const nl_route_t r = {
+            .gateway = gateway, .index = 2u, .protocol = RT_PROTO_ADVERT,
+            .scope = RT_SCOPE_UNIVERSE, .type = RTN_UNICAST,
+        };
+        nl_route(b, &r, AF_INET6_, NLM_F_MULTI, seq, portid);
+    }
+}
+
+static bool nl_route_target(const uint8_t *m, uint32_t mlen, uint8_t family, uint32_t *out)
+{
+    const uint16_t want = family == AF_INET6_ ? NET_ADDRESS_BYTES : 4u;
+    uint32_t at = NLMSG_HDRLEN + 12u;
+    while (at + 4u <= mlen) {
+        uint16_t length;
+        uint16_t type;
+        memcpy(&length, m + at, 2);
+        memcpy(&type, m + at + 2, 2);
+        if (length < 4u || length > mlen - at) {
+            return false;
+        }
+        if (type == RTA_DST && length == 4u + want) {
+            const uint8_t *p = m + at + 4;
+            *out = family == AF_INET6_ ? net_address_intern(p)
+                 : ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+            return *out != 0u && net_address_is_v6(*out) == (family == AF_INET6_);
+        }
+        at += nl_align(length);
+    }
+    return false;
+}
+
+static bool on_link(uint32_t target)
+{
+    uint8_t bytes[NET_ADDRESS_BYTES];
+    if (net_address_is_v6(target)) {
+        (void)net_address_get(target, bytes);
+        return ipv6_is_on_link(bytes);
+    }
+    const uint32_t mask = ipv4_subnet_mask();
+    return ((target ^ ipv4_local_address()) & mask) == 0u;
+}
+
+static int32_t nl_route_lookup(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint8_t family,
+                               uint32_t seq, uint32_t portid)
+{
+    uint32_t target = 0u;
+    if (mlen < NLMSG_HDRLEN + 12u || !nl_route_target(m, mlen, family, &target)) {
+        return LX_EINVAL;
+    }
+    nl_route_t r = {
+        .target = target, .prefix = family == AF_INET6_ ? 128u : 32u,
+        .source = ipv4_source_for(target), .index = 2u, .type = RTN_UNICAST,
+    };
+    if (ipv4_is_loopback(target)) {
+        r.index = 1u;
+        r.type = RTN_LOCAL;
+    } else if (!on_link(target)) {
+        r.gateway = family == AF_INET6_ ? router_v6() : ipv4_gateway();
+        if (r.gateway == 0u) {
+            return LX_ENETUNREACH;
+        }
+    }
+    if (r.source == 0u) {
+        return LX_ENETUNREACH;
+    }
+    nl_route(b, &r, family, 0u, seq, portid);
+    return 0;
+}
+
 static void nl_done(nlbuf_t *b, uint32_t seq, uint32_t portid)
 {
     const uint32_t at = nl_begin(b, NLMSG_DONE, NLM_F_MULTI, seq, portid);
@@ -520,7 +811,38 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
                 }
             }
         }
+        if (family == 0u || family == AF_INET6_) {
+            netif_v6_t list[NETIF_V6_MAX];
+            const uint32_t count = netif_v6_list(list);
+            for (uint32_t i = 0; i < count; ++i) {
+                nl_addr6(b, &list[i], seq, portid);
+            }
+        }
         nl_done(b, seq, portid);
+        return;
+    }
+    if (type == RTM_GETROUTE && dump) {
+        if (family == 0u || family == AF_INET_) {
+            nl_routes_v4(b, seq, portid);
+        }
+        if (family == 0u || family == AF_INET6_) {
+            nl_routes_v6(b, seq, portid);
+        }
+        nl_done(b, seq, portid);
+        return;
+    }
+    if (type == RTM_GETROUTE && (family == AF_INET_ || family == AF_INET6_)) {
+        const int32_t error = nl_route_lookup(b, m, mlen, family, seq, portid);
+        if (error != 0) {
+            nl_error(b, error, m, seq, portid);
+        }
+        return;
+    }
+    if (has_own_network() && (type == RTM_NEWLINK || type == RTM_NEWADDR) &&
+        mlen >= NLMSG_HDRLEN + 8u) {
+        int32_t index = 0;
+        memcpy(&index, m + NLMSG_HDRLEN + 4, sizeof(index));
+        nl_error(b, index == 1 ? 0 : LX_ENODEV, m, seq, portid);
         return;
     }
     if ((type & 3u) == 2u && dump) {

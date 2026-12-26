@@ -2,6 +2,7 @@
 
 #include "Core/Memory/SharedMemory.h"
 #include "Core/Process/ProcessManager.h"
+#include "Core/Sync/SleepLock.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/VFS/VFS.h"
@@ -27,7 +28,7 @@ typedef struct {
 
     uint64_t *clean;
 
-    spinlock_t io_lock;
+    sleep_lock_t io_lock;
 } shared_file_t;
 
 static shared_file_t g_sf[SHARED_FILE_MAX];
@@ -101,7 +102,7 @@ static void sf_write_back_locked(shared_file_t *e)
         memcpy(copy, frame, PAGE_SIZE);
         const uint64_t at = (uint64_t)page * PAGE_SIZE;
         const uint64_t n = size - at < PAGE_SIZE ? size - at : PAGE_SIZE;
-        if (vfs_write_at_direct(&file, (uint32_t)at, copy, (uint32_t)n)) {
+        if (vfs_write_at_direct(&file, at, copy, (uint32_t)n)) {
             e->clean[page] = sf_hash(copy);
         }
     }
@@ -140,9 +141,9 @@ static void sf_put(shared_file_t *e)
         spinlock_unlock(&g_sf_lock);
         irq_restore(irq);
 
-        spinlock_lock(&e->io_lock);
+        sleep_lock_take(&e->io_lock);
         sf_write_back_locked(e);
-        spinlock_unlock(&e->io_lock);
+        sleep_lock_drop(&e->io_lock);
         written = true;
     }
 }
@@ -177,7 +178,7 @@ static bool sf_cover_locked(shared_file_t *e, uint32_t first, uint32_t count)
         const uint64_t at = (uint64_t)page * PAGE_SIZE;
         if (at < size) {
             const uint64_t n = size - at < PAGE_SIZE ? size - at : PAGE_SIZE;
-            if (!vfs_read_at_direct(&file, (uint32_t)at, frame, (uint32_t)n)) {
+            if (!vfs_read_at_direct(&file, at, frame, (uint32_t)n)) {
                 free_page(frame);
                 return false;
             }
@@ -196,23 +197,23 @@ static bool sf_any(const vfs_driver_t *drv)
 static void *sf_begin(const vfs_driver_t *drv, uint64_t id)
 {
     shared_file_t *e = sf_get(drv, id, false);
-    if (e != NULL) spinlock_lock(&e->io_lock);
+    if (e != NULL) sleep_lock_take(&e->io_lock);
     return e;
 }
 
 static void sf_end(void *handle)
 {
     shared_file_t *e = (shared_file_t *)handle;
-    spinlock_unlock(&e->io_lock);
+    sleep_lock_drop(&e->io_lock);
     sf_put(e);
 }
 
-static void sf_copy(const shared_file_t *e, uint32_t offset, uint8_t *out,
+static void sf_copy(const shared_file_t *e, uint64_t offset, uint8_t *out,
                     const uint8_t *in, uint32_t size)
 {
     if (e->shm <= 0) return;
     for (uint32_t done = 0u; done < size;) {
-        const uint64_t at = (uint64_t)offset + done;
+        const uint64_t at = offset + done;
         const uint64_t page = at / PAGE_SIZE;
         if (page >= e->page_count) return;
         const uint32_t in_page = (uint32_t)(at % PAGE_SIZE);
@@ -227,24 +228,24 @@ static void sf_copy(const shared_file_t *e, uint32_t offset, uint8_t *out,
     }
 }
 
-static void sf_read(void *handle, uint32_t offset, uint8_t *buffer, uint32_t size)
+static void sf_read(void *handle, uint64_t offset, uint8_t *buffer, uint32_t size)
 {
     sf_copy((const shared_file_t *)handle, offset, buffer, NULL, size);
 }
 
-static void sf_wrote(void *handle, uint32_t offset, const uint8_t *buffer,
+static void sf_wrote(void *handle, uint64_t offset, const uint8_t *buffer,
                      uint32_t size)
 {
     sf_copy((const shared_file_t *)handle, offset, NULL, buffer, size);
 }
 
-static void sf_truncated(void *handle, uint32_t new_size)
+static void sf_truncated(void *handle, uint64_t new_size)
 {
     const shared_file_t *e = (const shared_file_t *)handle;
     if (e->shm <= 0) return;
-    uint32_t from = new_size % (uint32_t)PAGE_SIZE;
-    for (uint32_t page = new_size / (uint32_t)PAGE_SIZE; page < e->page_count; ++page) {
-        uint8_t *frame = shared_memory_sparse_page(e->shm, page);
+    uint32_t from = (uint32_t)(new_size % PAGE_SIZE);
+    for (uint64_t page = new_size / PAGE_SIZE; page < e->page_count; ++page) {
+        uint8_t *frame = shared_memory_sparse_page(e->shm, (uint32_t)page);
         if (frame != NULL) memset(frame + from, 0, PAGE_SIZE - from);
         from = 0u;
     }
@@ -313,7 +314,7 @@ void *shared_file_mmap(int32_t fd, uint64_t addr, uint64_t offset,
     if (e == NULL) return NULL;
 
     void *mapped = NULL;
-    spinlock_lock(&e->io_lock);
+    sleep_lock_take(&e->io_lock);
     if (e->file < 0) e->file = syscall_file_mmap_acquire(fd);
     if (e->shm <= 0) e->shm = shared_memory_create_sparse();
     if (e->file >= 0 && e->shm > 0) {
@@ -322,7 +323,7 @@ void *shared_file_mmap(int32_t fd, uint64_t addr, uint64_t offset,
     } else if (e->shm < 0) {
         e->shm = 0;
     }
-    spinlock_unlock(&e->io_lock);
+    sleep_lock_drop(&e->io_lock);
     sf_put(e);
     return mapped;
 }
@@ -366,12 +367,12 @@ void *shared_file_mremap(uint64_t addr, uint64_t old_length, uint64_t new_length
     if (e == NULL) return NULL;
     void *moved = NULL;
     uint64_t start = 0u, offset = 0u;
-    spinlock_lock(&e->io_lock);
+    sleep_lock_take(&e->io_lock);
     if (shared_memory_find_mapping(e->shm, addr, 1u, &start, &offset) &&
         sf_range_ok(addr, offset + (addr - start), new_length)) {
         moved = sf_map_locked(e, 0u, offset + (addr - start), new_length);
     }
-    spinlock_unlock(&e->io_lock);
+    sleep_lock_drop(&e->io_lock);
     if (moved != NULL) {
         (void)shared_memory_unmap_range((void *)(uintptr_t)addr, old_length);
     }
@@ -384,9 +385,9 @@ void shared_file_msync(uint64_t addr, uint64_t length)
     uint32_t index = 0u;
     shared_file_t *e;
     while ((e = sf_next(&index, sf_wants_mapped, addr, length)) != NULL) {
-        spinlock_lock(&e->io_lock);
+        sleep_lock_take(&e->io_lock);
         sf_write_back_locked(e);
-        spinlock_unlock(&e->io_lock);
+        sleep_lock_drop(&e->io_lock);
         sf_put(e);
     }
 }
@@ -398,9 +399,9 @@ void shared_file_unmapped(void)
     while ((e = sf_next(&index, sf_wants_unmapped, 0u, 0u)) != NULL) {
 
         if (shared_memory_mapping_count(e->shm) != 0u) {
-            spinlock_lock(&e->io_lock);
+            sleep_lock_take(&e->io_lock);
             sf_write_back_locked(e);
-            spinlock_unlock(&e->io_lock);
+            sleep_lock_drop(&e->io_lock);
         }
         sf_put(e);
     }

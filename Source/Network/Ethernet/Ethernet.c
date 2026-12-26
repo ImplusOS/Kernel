@@ -6,6 +6,7 @@
 
 #include "Drivers/Module/DriverManager.h"
 #include "Network/NetworkUtils.h"
+#include "Network/RawSocket.h"
 #include "Core/Sync/Spinlock.h"
 #include "Debug/Serial/Serial.h"
 
@@ -41,6 +42,8 @@ static void ethernet_dispatch_frame(const uint8_t *frame, uint16_t frame_len)
     if (frame == NULL || frame_len < ETHERNET_HEADER_BYTES) {
         return;
     }
+
+    raw_deliver_frame(frame, frame_len, false);
 
     const uint8_t *dst_mac = frame;
     const uint8_t *src_mac = frame + 6u;
@@ -191,6 +194,11 @@ void ethernet_get_local_mac(uint8_t mac_out[ETHERNET_ADDR_LEN])
     irq_restore(irq_flags);
 }
 
+bool ethernet_send_frame(const uint8_t *frame, uint16_t frame_len)
+{
+    return driver_manager_nic_send_frame(frame, frame_len);
+}
+
 bool ethernet_send(uint16_t ether_type,
                    const uint8_t dst_mac[ETHERNET_ADDR_LEN],
                    const void *payload,
@@ -223,7 +231,8 @@ bool ethernet_send(uint16_t ether_type,
         memcpy(frame + ETHERNET_HEADER_BYTES, payload, payload_len);
     }
 
-    return driver_manager_nic_send_frame(frame, frame_len);
+    raw_deliver_frame(frame, frame_len, true);
+    return ethernet_send_frame(frame, frame_len);
 }
 
 bool ethernet_register_handler(uint16_t ether_type, ethernet_type_handler_t handler)

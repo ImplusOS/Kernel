@@ -40,6 +40,7 @@ enum {
     I386_fadvise64_64 = 272, I386_waitid = 284, I386_futimesat = 299,
     I386_fstatat64 = 300, I386_pselect6 = 308, I386_ppoll = 309,
     I386_utimensat = 320, I386_signalfd = 321, I386_fallocate = 324,
+    I386_timer_create = 259, I386_timer_settime = 260, I386_timer_gettime = 261,
     I386_timerfd_settime = 325, I386_timerfd_gettime = 326,
     I386_preadv = 333, I386_pwritev = 334, I386_socket = 359,
     I386_socketpair = 360, I386_bind = 361, I386_connect = 362,
@@ -81,8 +82,12 @@ static const i386_direct_t g_i386_direct[] = {
     {91,  X64_munmap, 0},         {94,  X64_fchmod, 0x01},
     {96,  X64_getpriority, 0x02}, {97,  X64_setpriority, 0x06},
     {103, X64_syslog, 0},         {118, X64_fsync, 0x01},
+    {74,  X64_sethostname, 0},    {121, X64_setdomainname, 0},
     {122, X64_uname, 0},          {125, X64_mprotect, 0},
     {132, X64_getpgid, 0x01},     {133, X64_fchdir, 0x01},
+    {226, X64_setxattr + 0, 0}, {227, X64_setxattr + 1, 0}, {228, X64_setxattr + 2, 0}, {229, X64_setxattr + 3, 0},
+    {230, X64_setxattr + 4, 0}, {231, X64_setxattr + 5, 0}, {232, X64_setxattr + 6, 0}, {233, X64_setxattr + 7, 0},
+    {234, X64_setxattr + 8, 0}, {235, X64_setxattr + 9, 0}, {236, X64_setxattr + 10, 0}, {237, X64_setxattr + 11, 0},
     {136, X64_personality, 0},    {143, X64_flock, 0x01},
     {144, X64_msync, 0},          {147, X64_getsid, 0x01},
     {148, X64_fdatasync, 0x01},   {150, X64_mlock, 0},
@@ -114,6 +119,7 @@ static const i386_direct_t g_i386_direct[] = {
     {242, X64_sched_getaffinity, 0x01},
     {252, X64_exit_group, 0x01},  {255, X64_epoll_ctl, 0x05},
     {256, X64_epoll_wait, 0x09},  {258, X64_set_tid_address, 0},
+    {262, X64_timer_getoverrun, 0x01}, {263, X64_timer_delete, 0x01},
     {270, X64_tgkill, 0x03},      {291, X64_inotify_init, 0},
     {292, X64_inotify_add_watch, 0x01}, {293, X64_inotify_rm_watch, 0x03},
     {295, X64_openat, 0x01},      {296, X64_mkdirat, 0x01},
@@ -144,7 +150,8 @@ static const i386_direct_t g_i386_direct[] = {
     {397, X64_shmat, 0},          {398, X64_shmdt, 0},
 
     {403, X64_clock_gettime, 0x01}, {406, X64_clock_getres, 0x01},
-    {407, X64_clock_nanosleep, 0x01}, {410, X64_timerfd_gettime, 0x01},
+    {407, X64_clock_nanosleep, 0x01}, {408, X64_timer_gettime, 0x01},
+    {409, X64_timer_settime, 0x01}, {410, X64_timerfd_gettime, 0x01},
     {411, X64_timerfd_settime, 0x01}, {412, X64_utimensat, 0x01},
     {414, X64_ppoll, 0},          {422, X64_futex, 0},
     {436, X64_close_range, 0},    {437, X64_openat2, 0x01},
@@ -1481,13 +1488,13 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         if ((rc = ts32_in(c, a[0], &k)) < 0) return rc;
         k2 = out_buf(c, a[1], sizeof(ts64_t));
         r = x64(c, X64_nanosleep, k, k2, 0, 0, 0, 0);
-        if (!c->call.restarted && r == LX_EINTR) (void)ts32_out(k2, a[1]);
+        if (c->call.restarted) (void)ts32_out(k2, a[1]);
         return r;
     case I386_clock_nanosleep:
         if ((rc = ts32_in(c, a[2], &k)) < 0) return rc;
         k2 = out_buf(c, a[3], sizeof(ts64_t));
         r = x64(c, X64_clock_nanosleep, SX(a[0]), a[1], k, k2, 0, 0);
-        if (!c->call.restarted && r == LX_EINTR) (void)ts32_out(k2, a[3]);
+        if (c->call.restarted) (void)ts32_out(k2, a[3]);
         return r;
     case I386_times: {
         k = out_buf(c, a[0], 32u);
@@ -1510,6 +1517,28 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         k2 = out_buf(c, a[2], 32u);
         r = x64(c, X64_setitimer, a[0], k, k2, 0, 0, 0);
         if (DONE_OK(c, r) && pair32_out(k2, a[2]) < 0) return LX_EFAULT;
+        return r;
+    case I386_timer_create: {
+        k = 0u;
+        if (a[1] != 0u) {
+            int32_t e[4];
+            if (get32(a[1], e, sizeof(e)) < 0) return LX_EFAULT;
+            int32_t w[16] = { e[0], 0, e[1], e[2], e[3] };
+            k = scratch(c, sizeof(w));
+            if (k == 0u || putk(k, w, sizeof(w)) < 0) return LX_EFAULT;
+        }
+        return x64(c, X64_timer_create, SX(a[0]), k, a[2], 0, 0, 0);
+    }
+    case I386_timer_settime:
+        if ((rc = pair32_in(c, a[2], &k)) < 0) return rc;
+        k2 = out_buf(c, a[3], 32u);
+        r = x64(c, X64_timer_settime, SX(a[0]), a[1], k, k2, 0, 0);
+        if (DONE_OK(c, r) && pair32_out(k2, a[3]) < 0) return LX_EFAULT;
+        return r;
+    case I386_timer_gettime:
+        k = out_buf(c, a[1], 32u);
+        r = x64(c, X64_timer_gettime, SX(a[0]), k, 0, 0, 0, 0);
+        if (DONE_OK(c, r) && pair32_out(k, a[1]) < 0) return LX_EFAULT;
         return r;
     case I386_timerfd_settime:
         if ((rc = pair32_in(c, a[2], &k)) < 0) return rc;

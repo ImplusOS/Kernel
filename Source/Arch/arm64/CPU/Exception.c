@@ -5,6 +5,7 @@
 #include "Arch/arm64/Interrupt/GIC.h"
 #include "Arch/arm64/MMU/Paging.h"
 #include "Core/Memory/FileMap.h"
+#include "Core/Memory/Vma.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/Syscall/Syscall.h"
@@ -218,6 +219,8 @@ static void abort_note_repeat(uint32_t cpu, int32_t pid, uint64_t far,
     serial_write_string("\n");
 }
 
+#define SPSR_PAN (1ULL << 22)
+
 static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
                          uint32_t ec)
 {
@@ -247,6 +250,15 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         return;
     }
 
+    if (!from_user && !is_instr && (fsc & 0x3CULL) == 0x0CULL &&
+        (frame->spsr_el1 & SPSR_PAN) != 0u && paging_addr_is_user(far) &&
+        user_guard_forgives(frame->elr_el1, ((const uint64_t *)(uintptr_t)frame->x[29])[1], far)) {
+        frame->spsr_el1 &= ~SPSR_PAN;
+        return;
+    }
+    const int guarded = !from_user && !is_instr && (fsc & 0x3CULL) == 0x0CULL &&
+                        (frame->spsr_el1 & SPSR_PAN) != 0u && paging_addr_is_user(far);
+
     int32_t pid = process_get_current_pid();
 
     static volatile uint8_t g_abort_depth[OS_CONFIG_SMP_MAX_CPUS];
@@ -262,7 +274,7 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         paging_addr_is_user(far)) {
         serviced = paging_fault_sync(process_get_current_cr3(), far) > 0;
     }
-    if (!serviced && pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {
+    if (!serviced && !guarded && pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {
         uint64_t space = process_get_current_cr3();
 
         if ((error_code & (PF_ERR_WRITE | PF_ERR_PRESENT)) ==
@@ -273,7 +285,9 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
 
         const int own_page = (error_code & PF_ERR_PRESENT) != 0 &&
                              paging_is_user_range_mapped(space, far, 1u);
-        if (!serviced && !own_page && filemap_handle_fault(pid, space, far) > 0) {
+        const int refused = !serviced && (error_code & PF_ERR_PRESENT) == 0 &&
+                            vma_refuses(pid, far, error_code);
+        if (!serviced && !own_page && !refused && filemap_handle_fault(pid, space, far) > 0) {
             serviced = 1;
         }
         if (!serviced &&
@@ -281,7 +295,7 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
             paging_invalidate_page(far);
             serviced = 1;
         }
-        if (!serviced && !own_page && paging_handle_swap_fault(space, far) > 0) {
+        if (!serviced && !own_page && !refused && vma_fault_in(pid, space, far) > 0) {
             process_record_page_fault(pid, far, frame->elr_el1,
                                       (uint32_t)error_code, 0);
             serviced = 1;
@@ -343,7 +357,8 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
                                   (uint32_t)error_code, guard);
 
         if (!align && process_signal_deliver_trap_now_arm64(
-                frame, 11, (error_code & PF_ERR_PRESENT) ? 2 : 1, far)) {
+                frame, 11,
+                ((error_code & PF_ERR_PRESENT) || vma_covers(pid, far, 1u)) ? 2 : 1, far)) {
             fault_print_leave(print_lock);
             return;
         }

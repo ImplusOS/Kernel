@@ -20,6 +20,7 @@ uint32_t filemap_debug_count(int32_t pid);
 uint32_t filemap_debug_capacity(void);
 
 uint64_t filemap_reclaim_shared_pages(void);
+uint64_t filemap_reclaimable_pages(void);
 
 uint32_t filemap_debug_shared_pages(uint32_t *unmapped_out);
 

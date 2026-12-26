@@ -79,6 +79,7 @@ isr_int80:
 .kernel_cr3:
     pop rax
     mov rsp, [gs:PERCPU_KERNEL_RSP]
+    CLOSE_USER_ACCESS
 
     push r11
     push rcx

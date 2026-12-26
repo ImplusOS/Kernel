@@ -36,6 +36,7 @@ uint64_t get_free_memory(void);
 uint64_t get_used_memory(void);
 
 uint64_t memory_free_pages(void);
+void     memory_set_page_reclaimer(uint64_t (*reclaim)(void));
 uint64_t memory_double_frees(void);
 
 int pmm_page_is_allocated(uint64_t phys);

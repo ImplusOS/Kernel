@@ -887,7 +887,20 @@ uint64_t get_used_memory(void) {
     return used;
 }
 
-void *alloc_page(void) {
+static uint64_t (*g_page_reclaimer)(void);
+
+void memory_set_page_reclaimer(uint64_t (*reclaim)(void))
+{
+    __atomic_store_n(&g_page_reclaimer, reclaim, __ATOMIC_RELEASE);
+}
+
+static int page_alloc_reclaim(void)
+{
+    uint64_t (*reclaim)(void) = __atomic_load_n(&g_page_reclaimer, __ATOMIC_ACQUIRE);
+    return reclaim != NULL && reclaim() > 0u;
+}
+
+static void *alloc_page_once(void) {
     if (g_page_bitmap == NULL) return NULL;
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&page_lock);
@@ -901,8 +914,16 @@ void *alloc_page(void) {
     }
     spinlock_unlock(&page_lock);
     irq_restore(irq_flags);
-    ++g_oom_pages;
     return NULL;
+}
+
+void *alloc_page(void) {
+    void *page = alloc_page_once();
+    if (page == NULL && page_alloc_reclaim()) {
+        page = alloc_page_once();
+    }
+    if (page == NULL) ++g_oom_pages;
+    return page;
 }
 
 void *alloc_user_page(void)
@@ -926,7 +947,7 @@ void *alloc_user_page(void)
     return alloc_page();
 }
 
-void *alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages) {
+static void *alloc_contiguous_once(uint32_t page_count, uint32_t align_pages) {
     if (g_page_bitmap == NULL || page_count == 0) {
         return NULL;
     }
@@ -970,8 +991,16 @@ void *alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages) {
     }
     spinlock_unlock(&page_lock);
     irq_restore(irq_flags);
-    ++g_oom_pages;
     return NULL;
+}
+
+void *alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages) {
+    void *pages = alloc_contiguous_once(page_count, align_pages);
+    if (pages == NULL && page_alloc_reclaim()) {
+        pages = alloc_contiguous_once(page_count, align_pages);
+    }
+    if (pages == NULL) ++g_oom_pages;
+    return pages;
 }
 
 void memory_init_page_refcounts(void)

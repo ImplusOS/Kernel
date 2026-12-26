@@ -6,13 +6,18 @@
 #include "Drivers/Module/NetworkBuiltinDrivers.h"
 #include "Network/Ethernet/Ethernet.h"
 #include "IPv4.h"
+#include "Network/IPv6/IPv6.h"
 #include "Network/TCP/TCP.h"
 #include "Core/Timer/Timer.h"
 
 #include <string.h>
 
 static int g_network_ready = 0;
-static uint32_t g_timer_ticks_for_aging = 0u;
+static uint64_t g_ip_timer_ms = 0u;
+static uint64_t g_tcp_timer_ms = 0u;
+
+#define NETWORK_IP_TIMER_MS 1000u
+#define NETWORK_TCP_TIMER_MS 20u
 
 static bool g_link_was_up = false;
 static volatile uint32_t g_link_generation = 0u;
@@ -27,7 +32,6 @@ bool network_stack_init(void)
         return false;
     }
 
-    g_timer_ticks_for_aging = 0u;
     g_network_ready = 1;
     return true;
 }
@@ -124,16 +128,20 @@ void network_stack_on_timer_tick(void)
 
     driver_manager_nic_schedule_poll();
 
-    g_timer_ticks_for_aging++;
-    if (g_timer_ticks_for_aging >= 60u) {
-        g_timer_ticks_for_aging = 0u;
+    const uint64_t now_ms = timer_monotonic_ns() / 1000000ull;
+    if (now_ms - g_ip_timer_ms >= NETWORK_IP_TIMER_MS) {
+        g_ip_timer_ms = now_ms;
         ipv4_process_timer();
+    }
+    if (now_ms - g_tcp_timer_ms >= NETWORK_TCP_TIMER_MS) {
+        g_tcp_timer_ms = now_ms;
         tcp_process_timer();
     }
 
     bool link_up = driver_manager_nic_is_ready();
     if (link_up && !g_link_was_up) {
         __atomic_add_fetch(&g_link_generation, 1u, __ATOMIC_RELEASE);
+        ipv6_link_up();
     }
     g_link_was_up = link_up;
 }

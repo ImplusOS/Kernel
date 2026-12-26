@@ -390,9 +390,9 @@ static bool nvme_init(void)
     if (!nvme_admin_identify(0u, 2u)) {
         return false;
     }
-    const uint32_t *nsids = (const uint32_t *)g_identify;
-    for (uint32_t i = 0u; i < 1024u &&
-         g_namespace_count < NVME_MAX_NAMESPACES; ++i) {
+    uint32_t nsids[NVME_MAX_NAMESPACES];
+    g_api->memcpy(nsids, g_identify, sizeof(nsids));
+    for (uint32_t i = 0u; i < NVME_MAX_NAMESPACES; ++i) {
         uint32_t nsid = nsids[i];
         if (nsid == 0u) {
             break;

@@ -20,6 +20,7 @@
 #define EXTFS_ENOENT        (-2)
 #define EXTFS_EIO           (-5)
 #define EXTFS_ENOMEM        (-12)
+#define EXTFS_EBUSY         (-16)
 #define EXTFS_EEXIST        (-17)
 #define EXTFS_EXDEV         (-18)
 #define EXTFS_ENOTDIR       (-20)
@@ -56,6 +57,7 @@ typedef struct extfs_volume {
     bool        dirty;
     bool        sb_dirty;
     uint8_t     id;
+    uint8_t     mount_serial;
     uint32_t    disk;
     uint64_t    part_lba;
     uint64_t    part_sectors;

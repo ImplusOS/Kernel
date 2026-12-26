@@ -183,6 +183,14 @@ void syscall_set_full_restore(int enabled, uint64_t rcx, uint64_t r11)
     st->full_restore = enabled ? 1u : 0u;
 }
 
+int syscall_get_full_restore(uint64_t *rcx, uint64_t *r11)
+{
+    const syscall_cpu_state_t *st = syscall_cpu_state_current();
+    *rcx = st->full_rcx;
+    *r11 = st->full_r11;
+    return st->full_restore != 0u;
+}
+
 void syscall_set_user_segments(int compat32)
 {
     syscall_cpu_state_t *st = syscall_cpu_state_current();

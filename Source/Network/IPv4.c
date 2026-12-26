@@ -8,7 +8,13 @@
 #include "Network/ARP/ARP.h"
 #include "Network/Ethernet/Ethernet.h"
 #include "NetworkUtils.h"
+#include "Network/IGMP/IGMP.h"
+#include "Network/Firewall.h"
+#include "Network/RawSocket.h"
+#include "Network/IPv6/IPv6.h"
+#include "NetworkErrors.h"
 #include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
 
 #define IPV4_HEADER_BYTES_MIN 20u
 #define IPV4_VERSION 4u
@@ -16,7 +22,17 @@
 #define IPV4_MAX_HANDLERS 16u
 #define IPV4_LOOPBACK_ADDR 0x7F000001u
 
-#define IPV4_LOOP_MAX_PAYLOAD (1500u - IPV4_HEADER_BYTES_MIN)
+#define IPV4_FRAGMENT_PAYLOAD 1480u
+#define IPV4_DONT_FRAGMENT 0x4000u
+#define IPV4_MORE_FRAGMENTS 0x2000u
+#define IPV4_OFFSET_MASK 0x1FFFu
+
+#define IPV4_MULTICAST_GROUPS 64u
+#define IPV4_ALL_HOSTS 0xE0000001u
+
+#define IPV4_REASSEMBLY_SLOTS 16u
+#define IPV4_REASSEMBLY_NS 30000000000ull
+#define IPV4_REASSEMBLY_BLOCKS 8192u
 
 #define IPV4_LOOP_MAX_QUEUED 2048u
 
@@ -38,8 +54,30 @@ typedef struct ipv4_loop_packet {
     uint32_t dst;
     uint16_t len;
     uint8_t  protocol;
+    uint8_t  ttl;
+    uint8_t  tos;
     uint8_t  payload[];
 } ipv4_loop_packet_t;
+
+typedef struct {
+    uint32_t group;
+    uint32_t users;
+} ipv4_group_t;
+
+static ipv4_group_t g_ipv4_groups[IPV4_MULTICAST_GROUPS];
+
+typedef struct {
+    ipv4_packet_info_t info;
+    uint32_t ident;
+    uint8_t  used;
+    uint32_t total;
+    uint32_t blocks;
+    uint64_t started_ns;
+    uint8_t *data;
+    uint8_t  have[IPV4_REASSEMBLY_BLOCKS / 8u];
+} ipv4_reassembly_t;
+
+static ipv4_reassembly_t g_reassembly[IPV4_REASSEMBLY_SLOTS];
 
 static spinlock_t g_loop_lock = {0};
 static ipv4_loop_packet_t *g_loop_head;
@@ -73,40 +111,226 @@ static inline void write_be32(uint8_t *p, uint32_t value)
     p[3] = (uint8_t)(value & 0xFFu);
 }
 
-static int ipv4_is_local_destination(uint32_t dst_ipv4_addr)
+bool ipv4_is_multicast(uint32_t ipv4_addr)
 {
-    if (dst_ipv4_addr == 0xFFFFFFFFu) {
-        return 1;
-    }
-
-    uint32_t local_addr = 0u;
-    uint32_t mask = 0u;
-
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_ipv4_lock);
-    local_addr = g_ipv4_local_addr;
-    mask = g_ipv4_subnet_mask;
-    spinlock_unlock(&g_ipv4_lock);
-    irq_restore(irq_flags);
-
-    if (local_addr == 0u) {
-        return 0;
-    }
-
-    if (dst_ipv4_addr == local_addr) {
-        return 1;
-    }
-
-    uint32_t subnet_broadcast = (local_addr & mask) | (~mask);
-    if (dst_ipv4_addr == subnet_broadcast) {
-        return 1;
-    }
-
-    return 0;
+    return (ipv4_addr >> 28) == 0xEu || net_address_is_v6_multicast(ipv4_addr);
 }
 
-static void ipv4_dispatch(uint32_t src_ip, uint32_t dst_ip, uint8_t protocol,
-                          const uint8_t *l4_payload, uint16_t l4_len);
+bool ipv4_is_broadcast(uint32_t ipv4_addr)
+{
+    if (ipv4_addr == 0xFFFFFFFFu) {
+        return true;
+    }
+    const uint32_t mask = ipv4_subnet_mask();
+    const uint32_t local = ipv4_local_address();
+    return local != 0u && mask != 0u && mask < 0xFFFFFFFEu &&
+           ipv4_addr == ((local & mask) | ~mask);
+}
+
+bool ipv4_is_own_address(uint32_t ipv4_addr)
+{
+    return ipv4_is_loopback(ipv4_addr);
+}
+
+static ipv4_group_t *ipv4_group_find_locked(uint32_t group)
+{
+    for (uint32_t i = 0; i < IPV4_MULTICAST_GROUPS; ++i) {
+        if (g_ipv4_groups[i].users != 0u && g_ipv4_groups[i].group == group) {
+            return &g_ipv4_groups[i];
+        }
+    }
+    return NULL;
+}
+
+bool ipv4_multicast_joined(uint32_t group)
+{
+    if (net_address_is_v6(group)) {
+        return ipv6_multicast_joined(group);
+    }
+    if (group == IPV4_ALL_HOSTS) {
+        return true;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_ipv4_lock);
+    const bool joined = ipv4_group_find_locked(group) != NULL;
+    spinlock_unlock(&g_ipv4_lock);
+    irq_restore(irq_flags);
+    return joined;
+}
+
+int32_t ipv4_multicast_join(uint32_t group)
+{
+    if (!ipv4_is_multicast(group)) {
+        return -NET_EINVAL;
+    }
+    if (net_address_is_v6(group)) {
+        return ipv6_multicast_join(group);
+    }
+    int32_t result = -NET_ENOBUFS;
+    int first = 0;
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_ipv4_lock);
+    ipv4_group_t *entry = ipv4_group_find_locked(group);
+    if (entry != NULL) {
+        ++entry->users;
+        result = 0;
+    } else {
+        for (uint32_t i = 0; i < IPV4_MULTICAST_GROUPS; ++i) {
+            if (g_ipv4_groups[i].users == 0u) {
+                g_ipv4_groups[i].group = group;
+                g_ipv4_groups[i].users = 1u;
+                result = 0;
+                first = 1;
+                break;
+            }
+        }
+    }
+    spinlock_unlock(&g_ipv4_lock);
+    irq_restore(irq_flags);
+    if (first) {
+        igmp_group_joined(group);
+    }
+    return result;
+}
+
+void ipv4_multicast_leave(uint32_t group)
+{
+    if (net_address_is_v6(group)) {
+        ipv6_multicast_leave(group);
+        return;
+    }
+    int last = 0;
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_ipv4_lock);
+    ipv4_group_t *entry = ipv4_group_find_locked(group);
+    if (entry != NULL && --entry->users == 0u) {
+        last = 1;
+    }
+    spinlock_unlock(&g_ipv4_lock);
+    irq_restore(irq_flags);
+    if (last) {
+        igmp_group_left(group);
+    }
+}
+
+uint32_t ipv4_multicast_list(uint32_t *groups, uint32_t capacity)
+{
+    uint32_t count = 0u;
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_ipv4_lock);
+    for (uint32_t i = 0; i < IPV4_MULTICAST_GROUPS && count < capacity; ++i) {
+        if (g_ipv4_groups[i].users != 0u) {
+            groups[count++] = g_ipv4_groups[i].group;
+        }
+    }
+    spinlock_unlock(&g_ipv4_lock);
+    irq_restore(irq_flags);
+    return count;
+}
+
+static int ipv4_is_local_destination(uint32_t dst_ipv4_addr)
+{
+    if (ipv4_is_multicast(dst_ipv4_addr)) {
+        return ipv4_multicast_joined(dst_ipv4_addr) ? 1 : 0;
+    }
+    if (ipv4_is_broadcast(dst_ipv4_addr)) {
+        return 1;
+    }
+    const uint32_t local = ipv4_local_address();
+    return local != 0u && dst_ipv4_addr == local;
+}
+
+static void ipv4_reassembly_drop(ipv4_reassembly_t *slot)
+{
+    free(slot->data);
+    slot->data = NULL;
+    slot->used = 0u;
+}
+
+static ipv4_reassembly_t *ipv4_reassembly_slot(const ipv4_packet_info_t *info,
+                                               uint32_t ident)
+{
+    const uint64_t now = timer_monotonic_ns();
+    ipv4_reassembly_t *pick = NULL;
+    for (uint32_t i = 0; i < IPV4_REASSEMBLY_SLOTS; ++i) {
+        ipv4_reassembly_t *slot = &g_reassembly[i];
+        if (slot->used != 0u && now - slot->started_ns > IPV4_REASSEMBLY_NS) {
+            ipv4_reassembly_drop(slot);
+        }
+        if (slot->used != 0u && slot->ident == ident &&
+            slot->info.src == info->src && slot->info.dst == info->dst &&
+            slot->info.protocol == info->protocol) {
+            return slot;
+        }
+        if (pick == NULL || (pick->used != 0u &&
+                             (slot->used == 0u ||
+                              slot->started_ns < pick->started_ns))) {
+            pick = slot;
+        }
+    }
+    if (pick->used != 0u) {
+        ipv4_reassembly_drop(pick);
+    }
+    memset(pick, 0, sizeof(*pick));
+    pick->data = (uint8_t *)malloc(IPV4_REASSEMBLY_BLOCKS * 8u);
+    if (pick->data == NULL) {
+        return NULL;
+    }
+    pick->used = 1u;
+    pick->info = *info;
+    pick->ident = ident;
+    pick->started_ns = now;
+    return pick;
+}
+
+void ip_reassemble(const ipv4_packet_info_t *info, uint32_t ident,
+                   uint32_t offset, bool more, const uint8_t *data,
+                   uint16_t len)
+{
+    const uint32_t end = offset + len;
+    if (len == 0u || end > IPV4_MAX_PAYLOAD || (more && (len & 7u) != 0u)) {
+        return;
+    }
+    ipv4_reassembly_t *slot = ipv4_reassembly_slot(info, ident);
+    if (slot == NULL) {
+        return;
+    }
+    if ((slot->total != 0u && end > slot->total) ||
+        (!more && slot->total != 0u && end != slot->total)) {
+        ipv4_reassembly_drop(slot);
+        return;
+    }
+    const uint32_t first = offset / 8u;
+    const uint32_t last = (end + 7u) / 8u;
+    uint32_t known = 0u;
+    for (uint32_t block = first; block < last; ++block) {
+        known += (slot->have[block / 8u] >> (block & 7u)) & 1u;
+    }
+    if (known == last - first) {
+        return;
+    }
+    if (known != 0u) {
+        ipv4_reassembly_drop(slot);
+        return;
+    }
+    for (uint32_t block = first; block < last; ++block) {
+        slot->have[block / 8u] |= (uint8_t)(1u << (block & 7u));
+    }
+    slot->blocks += last - first;
+    memcpy(slot->data + offset, data, len);
+    if (!more) {
+        slot->total = end;
+    }
+    if (slot->total != 0u && slot->blocks == (slot->total + 7u) / 8u) {
+        uint8_t *whole = slot->data;
+        const ipv4_packet_info_t whole_info = slot->info;
+        const uint16_t whole_len = (uint16_t)slot->total;
+        slot->data = NULL;
+        slot->used = 0u;
+        ip_dispatch(&whole_info, whole, whole_len);
+        free(whole);
+    }
+}
 
 static void ipv4_on_ethernet(const uint8_t src_mac[6],
                              const uint8_t dst_mac[6],
@@ -133,36 +357,49 @@ static void ipv4_on_ethernet(const uint8_t src_mac[6],
         return;
     }
 
-    uint16_t frag_field = read_be16(payload + 6u);
-    if ((frag_field & 0x1FFFu) != 0u || (frag_field & 0x2000u) != 0u) {
-        return;
-    }
-
     if (net_checksum16(payload, header_bytes) != 0u) {
         return;
     }
 
-    uint32_t src_ip = read_be32(payload + 12u);
-    uint32_t dst_ip = read_be32(payload + 16u);
+    ipv4_packet_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.src = read_be32(payload + 12u);
+    info.dst = read_be32(payload + 16u);
+    info.protocol = payload[9];
+    info.ttl = payload[8];
+    info.tos = payload[1];
 
-    if ((src_ip >> 24) == 127u || !ipv4_is_local_destination(dst_ip)) {
+    if ((info.src >> 24) == 127u || net_address_is_v6(info.src) || !ipv4_is_local_destination(info.dst)) {
         return;
     }
 
-    ipv4_dispatch(src_ip, dst_ip, payload[9], payload + header_bytes,
-                  (uint16_t)(total_len - header_bytes));
+    const uint16_t frag_field = read_be16(payload + 6u);
+    const uint16_t l4_len = (uint16_t)(total_len - header_bytes);
+    if ((frag_field & (IPV4_OFFSET_MASK | IPV4_MORE_FRAGMENTS)) != 0u) {
+        ip_reassemble(&info, read_be16(payload + 4u),
+                      (uint32_t)(frag_field & IPV4_OFFSET_MASK) * 8u,
+                      (frag_field & IPV4_MORE_FRAGMENTS) != 0u,
+                      payload + header_bytes, l4_len);
+        return;
+    }
+    ip_dispatch(&info, payload + header_bytes, l4_len);
 }
 
-static void ipv4_dispatch(uint32_t src_ip, uint32_t dst_ip, uint8_t protocol,
+void ip_dispatch(const ipv4_packet_info_t *info,
                           const uint8_t *l4_payload, uint16_t l4_len)
 {
+    if (info->loopback == 0u && !firewall_allows_incoming(info, l4_payload, l4_len)) {
+        return;
+    }
+    raw_deliver(info, l4_payload, l4_len);
     ipv4_protocol_handler_t handler = NULL;
 
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_ipv4_lock);
 
     for (uint32_t i = 0; i < IPV4_MAX_HANDLERS; ++i) {
-        if (g_ipv4_handlers[i].handler != NULL && g_ipv4_handlers[i].protocol == protocol) {
+        if (g_ipv4_handlers[i].handler != NULL &&
+            g_ipv4_handlers[i].protocol == info->protocol) {
             handler = g_ipv4_handlers[i].handler;
             break;
         }
@@ -172,7 +409,7 @@ static void ipv4_dispatch(uint32_t src_ip, uint32_t dst_ip, uint8_t protocol,
     irq_restore(irq_flags);
 
     if (handler != NULL) {
-        handler(src_ip, dst_ip, l4_payload, l4_len);
+        handler(info, l4_payload, l4_len);
     }
 }
 
@@ -244,6 +481,9 @@ uint32_t ipv4_local_address(void)
 
 bool ipv4_is_loopback(uint32_t dst_ipv4_addr)
 {
+    if (net_address_is_v6(dst_ipv4_addr)) {
+        return ipv6_is_own_address(dst_ipv4_addr);
+    }
     if ((dst_ipv4_addr >> 24) == 127u) {
         return true;
     }
@@ -252,15 +492,18 @@ bool ipv4_is_loopback(uint32_t dst_ipv4_addr)
 
 uint32_t ipv4_source_for(uint32_t dst_ipv4_addr)
 {
+    if (net_address_is_v6(dst_ipv4_addr)) {
+        return ipv6_source_for(dst_ipv4_addr);
+    }
     return (dst_ipv4_addr >> 24) == 127u ? IPV4_LOOPBACK_ADDR
                                          : ipv4_local_address();
 }
 
-static bool ipv4_loopback_queue(uint32_t src_ip, uint32_t dst_ip,
-                                uint8_t protocol, const void *payload,
-                                uint16_t payload_len)
+bool ip_loopback_queue(uint32_t src_ip, uint32_t dst_ip,
+                                uint8_t protocol, uint8_t ttl, uint8_t tos,
+                                const void *payload, uint16_t payload_len)
 {
-    if (payload_len > IPV4_LOOP_MAX_PAYLOAD ||
+    if (payload_len > IPV4_MAX_PAYLOAD ||
         __atomic_load_n(&g_loop_count, __ATOMIC_RELAXED) >= IPV4_LOOP_MAX_QUEUED) {
         return false;
     }
@@ -274,6 +517,8 @@ static bool ipv4_loopback_queue(uint32_t src_ip, uint32_t dst_ip,
     p->dst = dst_ip;
     p->len = payload_len;
     p->protocol = protocol;
+    p->ttl = ttl;
+    p->tos = tos;
     if (payload_len != 0u) {
         memcpy(p->payload, payload, payload_len);
     }
@@ -316,7 +561,10 @@ void ipv4_loopback_deliver(void)
         if (p == NULL) {
             return;
         }
-        ipv4_dispatch(p->src, p->dst, p->protocol, p->payload, p->len);
+        const ipv4_packet_info_t info = {
+            p->src, p->dst, p->protocol, p->ttl, p->tos, 1u,
+        };
+        ip_dispatch(&info, p->payload, p->len);
         free(p);
     }
 }
@@ -368,34 +616,69 @@ bool ipv4_send_from(uint64_t src_ipv4_addr,
                     const void *payload,
                     uint16_t payload_len)
 {
-    if ((payload == NULL && payload_len != 0u) || dst_ipv4_addr == 0u) {
-        return false;
+    return ipv4_send_packet(src_ipv4_addr, dst_ipv4_addr, protocol, NULL,
+                            payload, payload_len) == 0;
+}
+
+static int32_t ipv4_next_hop(uint32_t dst, uint32_t local, uint32_t mask,
+                             uint32_t gateway, uint8_t mac[6], uint32_t *next_hop)
+{
+    *next_hop = 0u;
+    if (dst == 0xFFFFFFFFu ||
+        (local != 0u && mask != 0u && mask < 0xFFFFFFFEu &&
+         dst == ((local & mask) | ~mask))) {
+        memset(mac, 0xFF, 6u);
+        return 0;
     }
+    if (ipv4_is_multicast(dst)) {
+        mac[0] = 0x01u;
+        mac[1] = 0x00u;
+        mac[2] = 0x5Eu;
+        mac[3] = (uint8_t)((dst >> 16) & 0x7Fu);
+        mac[4] = (uint8_t)((dst >> 8) & 0xFFu);
+        mac[5] = (uint8_t)(dst & 0xFFu);
+        return 0;
+    }
+    *next_hop = (dst & mask) == (local & mask) ? dst : gateway;
+    return *next_hop != 0u ? 0 : -NET_ENETUNREACH;
+}
+
+int32_t ipv4_send_packet(uint64_t src_ipv4_addr,
+                         uint32_t dst_ipv4_addr,
+                         uint8_t protocol,
+                         const ipv4_send_options_t *options,
+                         const void *payload,
+                         uint32_t payload_len)
+{
+    if ((payload == NULL && payload_len != 0u) || dst_ipv4_addr == 0u) {
+        return -NET_EINVAL;
+    }
+    if (payload_len > IPV4_MAX_PAYLOAD) {
+        return -NET_EMSGSIZE;
+    }
+    if (net_address_is_v6(dst_ipv4_addr)) {
+        return ipv6_send_packet(src_ipv4_addr, dst_ipv4_addr, protocol, options,
+                                payload, payload_len);
+    }
+    const uint8_t ttl = options != NULL && options->ttl != 0u
+                            ? options->ttl : IPV4_DEFAULT_TTL;
+    const uint8_t tos = options != NULL ? options->tos : 0u;
 
     if (ipv4_is_loopback(dst_ipv4_addr)) {
-        return ipv4_loopback_queue(src_ipv4_addr == IPV4_SRC_LOCAL
-                                       ? ipv4_source_for(dst_ipv4_addr)
-                                       : (uint32_t)src_ipv4_addr,
-                                   dst_ipv4_addr, protocol, payload,
-                                   payload_len);
+        const uint32_t from = src_ipv4_addr == IPV4_SRC_LOCAL
+                                  ? ipv4_source_for(dst_ipv4_addr)
+                                  : (uint32_t)src_ipv4_addr;
+        return ip_loopback_queue(from, dst_ipv4_addr, protocol, ttl, tos,
+                                   payload, (uint16_t)payload_len)
+                   ? 0 : -NET_ENOBUFS;
     }
-
-    uint8_t dst_mac[6];
-    memset(dst_mac, 0, sizeof(dst_mac));
-
-    uint32_t local_ip = 0u;
-    uint32_t mask = 0u;
-    uint32_t gateway = 0u;
-    uint16_t ident = 0u;
 
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_ipv4_lock);
-
-    local_ip = g_ipv4_local_addr;
-    mask = g_ipv4_subnet_mask;
-    gateway = g_ipv4_gateway;
-    ident = g_ipv4_next_ident++;
-
+    const uint32_t local_ip = g_ipv4_local_addr;
+    const uint32_t mask = g_ipv4_subnet_mask;
+    const uint32_t gateway = g_ipv4_gateway;
+    const uint16_t ident = g_ipv4_next_ident++;
     spinlock_unlock(&g_ipv4_lock);
     irq_restore(irq_flags);
 
@@ -403,57 +686,79 @@ bool ipv4_send_from(uint64_t src_ipv4_addr,
     if (src_ipv4_addr != IPV4_SRC_LOCAL) {
         if (dst_ipv4_addr != 0xFFFFFFFFu &&
             (uint32_t)src_ipv4_addr != local_ip) {
-            return false;
+            return -NET_EADDRNOTAVAIL;
         }
         src_ip = (uint32_t)src_ipv4_addr;
     } else if (local_ip == 0u) {
-        return false;
+        return -NET_ENETUNREACH;
     }
 
-    if (dst_ipv4_addr == 0xFFFFFFFFu) {
-        memset(dst_mac, 0xFF, sizeof(dst_mac));
-    } else {
-        uint32_t next_hop = dst_ipv4_addr;
-        if ((dst_ipv4_addr & mask) != (local_ip & mask) && gateway != 0u) {
-            next_hop = gateway;
+    const int whole = payload_len <= IPV4_FRAGMENT_PAYLOAD;
+    if (!whole && options != NULL && options->dont_fragment != 0u) {
+        return -NET_EMSGSIZE;
+    }
+
+    if (ipv4_is_multicast(dst_ipv4_addr) &&
+        (options == NULL || options->multicast_silent == 0u) &&
+        ipv4_multicast_joined(dst_ipv4_addr)) {
+        (void)ip_loopback_queue(src_ip, dst_ipv4_addr, protocol, ttl, tos,
+                                  payload, (uint16_t)payload_len);
+    }
+    if (options != NULL && options->host_only != 0u) {
+        return 0;
+    }
+
+    uint8_t dst_mac[6];
+    uint32_t next_hop;
+    const int32_t reached = ipv4_next_hop(dst_ipv4_addr, local_ip, mask,
+                                          gateway, dst_mac, &next_hop);
+    if (reached != 0) {
+        return reached;
+    }
+
+    uint32_t offset = 0u;
+    do {
+        uint32_t piece = payload_len - offset;
+        if (piece > IPV4_FRAGMENT_PAYLOAD) {
+            piece = IPV4_FRAGMENT_PAYLOAD;
+        }
+        const int last = offset + piece == payload_len;
+        uint16_t frag_field = (uint16_t)(offset / 8u);
+        if (!last) {
+            frag_field |= IPV4_MORE_FRAGMENTS;
+        }
+        if (whole && (options == NULL || options->dont_fragment != 0u)) {
+            frag_field |= IPV4_DONT_FRAGMENT;
         }
 
-        if (!arp_resolve(next_hop, dst_mac, 1000u)) {
-            return false;
+        uint8_t packet[IPV4_MTU];
+        packet[0] = (uint8_t)((IPV4_VERSION << 4) | 5u);
+        packet[1] = tos;
+        write_be16(packet + 2u, (uint16_t)(IPV4_HEADER_BYTES_MIN + piece));
+        write_be16(packet + 4u, ident);
+        write_be16(packet + 6u, frag_field);
+        packet[8] = ttl;
+        packet[9] = protocol;
+        write_be16(packet + 10u, 0u);
+        write_be32(packet + 12u, src_ip);
+        write_be32(packet + 16u, dst_ipv4_addr);
+        write_be16(packet + 10u, net_checksum16(packet, IPV4_HEADER_BYTES_MIN));
+        if (piece != 0u) {
+            memcpy(packet + IPV4_HEADER_BYTES_MIN,
+                   (const uint8_t *)payload + offset, piece);
         }
-    }
-
-    uint32_t total_len32 = (uint32_t)IPV4_HEADER_BYTES_MIN + (uint32_t)payload_len;
-    if (total_len32 > 1500u || total_len32 > 0xFFFFu) {
-        return false;
-    }
-    uint16_t total_len = (uint16_t)total_len32;
-
-    uint8_t packet[1520];
-    memset(packet, 0, sizeof(packet));
-
-    packet[0] = (uint8_t)((IPV4_VERSION << 4) | 5u);
-    packet[1] = 0u;
-    write_be16(packet + 2u, total_len);
-    write_be16(packet + 4u, ident);
-    write_be16(packet + 6u, 0x4000u);
-    packet[8] = IPV4_DEFAULT_TTL;
-    packet[9] = protocol;
-    write_be16(packet + 10u, 0u);
-    write_be32(packet + 12u, src_ip);
-    write_be32(packet + 16u, dst_ipv4_addr);
-
-    uint16_t header_checksum = net_checksum16(packet, IPV4_HEADER_BYTES_MIN);
-    write_be16(packet + 10u, header_checksum);
-
-    if (payload_len > 0u) {
-        memcpy(packet + IPV4_HEADER_BYTES_MIN, payload, payload_len);
-    }
-
-    return ethernet_send(ETHERNET_TYPE_IPV4, dst_mac, packet, total_len);
+        const uint16_t bytes = (uint16_t)(IPV4_HEADER_BYTES_MIN + piece);
+        if (!(next_hop != 0u ? arp_send_packet(next_hop, packet, bytes)
+                             : ethernet_send(ETHERNET_TYPE_IPV4, dst_mac, packet, bytes))) {
+            return -NET_ENOBUFS;
+        }
+        offset += piece;
+    } while (offset < payload_len);
+    return 0;
 }
 
 void ipv4_process_timer(void)
 {
     arp_process_timer();
+    ipv6_process_timer();
 }

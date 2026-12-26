@@ -44,6 +44,21 @@ static void x86_64_enter_user_mode(uint64_t saved_rsp, uint64_t user_rsp, uint64
     __builtin_unreachable();
 }
 
+static void x86_64_run_on_stack(uint64_t stack_top, void (*entry)(void))
+{
+    __asm__ volatile("mov %0, %%rsp\n\t"
+                     "xor %%ebp, %%ebp\n\t"
+                     "push $0\n\t"
+                     "jmp *%1"
+                     :
+                     : "r"(stack_top), "r"(entry)
+                     : "memory");
+    __builtin_unreachable();
+}
+
+extern void x86_64_park_context(uint64_t *saved_stack, void (*entry)(void));
+extern void x86_64_resume_context(uint64_t saved_stack);
+
 extern const timer_hal_t lapic_timer_hal;
 
 static const timer_hal_t *x86_64_get_timer_hal(void)
@@ -61,6 +76,9 @@ static const arch_ops_t g_x86_64_arch_ops = {
     .enter_user_mode = x86_64_enter_user_mode,
     .get_timer_hal = x86_64_get_timer_hal,
     .reserve_user_windows = x86_64_reserve_user_windows,
+    .run_on_stack = x86_64_run_on_stack,
+    .park_context = x86_64_park_context,
+    .resume_context = x86_64_resume_context,
 };
 
 const arch_ops_t *arch_ops_get(void)

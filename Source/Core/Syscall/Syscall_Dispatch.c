@@ -1,7 +1,11 @@
+#include "Core/Hardening/Audit.h"
+#include "Core/VFS/VFS_Access.h"
+#include "IPC/UnixSocket.h"
 #include "Syscall.h"
 #include "Syscall_File.h"
 #include "Syscall_Socket.h"
 #include "Compat/CompatRegistry.h"
+#include "Compat/Linux/Linux_Seccomp.h"
 #include "Kernel/BootInfo.h"
 #include "Kernel/Status.h"
 #include "Kernel/SystemInfo.h"
@@ -27,7 +31,7 @@ typedef struct {
 } process_info_kernel_t;
 
 typedef struct __attribute__((packed)) {
-    uint32_t size;
+    uint64_t size;
     uint8_t is_dir;
     uint8_t exists;
 } syscall_file_stat_t;
@@ -45,13 +49,17 @@ _Static_assert(sizeof(syscall_file_info_t) == 312u,
 #include "Drivers/Module/DriverBinary.h"
 #include "Debug/Serial/Serial.h"
 #include "Core/Sync/Spinlock.h"
+#include "Network/Firewall.h"
 #include "Network/Network.h"
+#include "Network/NetworkErrors.h"
 #include "Network/UDP/UDP.h"
 #include "Network/IPv4.h"
 #include "Network/TCP/TCP.h"
 #include "Core/Timer/Timer.h"
 #include "Core/Syscall/Syscall_Clock.h"
 #include "Core/VFS/VFS.h"
+#include "Core/VFS/Volume.h"
+#include "Core/Sound/ALSA.h"
 #include "Core/Usercopy/Usercopy.h"
 #include "Kernel/Config.h"
 #include "Platform/IO/IO.h"
@@ -330,24 +338,6 @@ static inline void syscall_arch_disable_interrupts(void)
 #endif
 }
 
-static inline void syscall_arch_user_access_begin(void)
-{
-#if defined(__x86_64__)
-    if ((hal_cpu_read_cr(4) & (1ULL << 21)) != 0) {
-        __asm__ volatile("stac" ::: "memory");
-    }
-#endif
-}
-
-static inline void syscall_arch_user_access_end(void)
-{
-#if defined(__x86_64__)
-    if ((hal_cpu_read_cr(4) & (1ULL << 21)) != 0) {
-        __asm__ volatile("clac" ::: "memory");
-    }
-#endif
-}
-
 static void set_syscall_result(uint64_t saved_rsp, uint64_t value)
 {
 #if defined(__aarch64__)
@@ -598,6 +588,9 @@ static process_capability_mask_t syscall_required_capability(uint64_t syscall_nu
         case SYSCALL_FILE_DEV_MMAP:
         case SYSCALL_FILE_STAT:
         case SYSCALL_FILE_GET_INFO:
+        case SYSCALL_FILE_SET_OWNER:
+        case SYSCALL_VOLUME_LIST:
+        case SYSCALL_VOLUME_CONTROL:
         case SYSCALL_FILE_PIPE:
         case SYSCALL_FILE_DUP:
         case SYSCALL_FILE_DUP2:
@@ -668,6 +661,8 @@ static process_capability_mask_t syscall_required_capability(uint64_t syscall_nu
         case SYSCALL_WIFI_DISCONNECT:
         case SYSCALL_WIFI_GET_STATUS:
         case SYSCALL_NET_GET_LINK:
+        case SYSCALL_FIREWALL_GET:
+        case SYSCALL_FIREWALL_SET:
         case SYSCALL_NET_SET_IPV4:
         case SYSCALL_UDP_SEND_FROM:
             return PROCESS_CAP_NETWORK;
@@ -693,6 +688,39 @@ static process_capability_mask_t syscall_required_capability(uint64_t syscall_nu
         case SYSCALL_GET_DISK_COUNT:
         default:
             return 0;
+    }
+}
+
+static bool syscall_uses_unix_socket(uint64_t syscall_number)
+{
+    switch (syscall_number) {
+        case SYSCALL_UNIX_BIND:
+        case SYSCALL_UNIX_LISTEN:
+        case SYSCALL_UNIX_ACCEPT:
+        case SYSCALL_UNIX_CONNECT:
+        case SYSCALL_UNIX_SEND:
+        case SYSCALL_UNIX_RECV:
+        case SYSCALL_UNIX_SENDMSG:
+        case SYSCALL_UNIX_RECVMSG:
+        case SYSCALL_UNIX_CLOSE:
+        case SYSCALL_UNIX_PEER_UID:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static const char *syscall_root_action(uint64_t syscall_number)
+{
+    switch (syscall_number) {
+        case SYSCALL_RAW_BLOCK_READ:  return "raw disk read";
+        case SYSCALL_RAW_BLOCK_WRITE: return "raw disk write";
+        case SYSCALL_FILE_SET_OWNER:  return "set owner";
+        case SYSCALL_NET_SET_IPV4:    return "set network address";
+        case SYSCALL_FIREWALL_SET:    return "change firewall";
+        case SYSCALL_VOLUME_CONTROL:  return "change volumes";
+        case SYSCALL_CLOCK_SETTIME:   return "set clock";
+        default:                      return NULL;
     }
 }
 
@@ -742,10 +770,12 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 #endif
     const compat_layer_t *compat = compat_registry_find(process_get_current_abi_mode());
     if (compat != NULL) {
-        syscall_arch_user_access_begin();
-        request_switch |= (int)compat->dispatch(saved_rsp, num,
-                                                arg1, arg2, arg3, arg4,
-                                                arg5, arg6);
+        const uint64_t args[6] = {arg1, arg2, arg3, arg4, arg5, arg6};
+        if (linux_seccomp_allows(saved_rsp, (uint8_t)compat->abi, num, args)) {
+            request_switch |= (int)compat->dispatch(saved_rsp, num,
+                                                    arg1, arg2, arg3, arg4,
+                                                    arg5, arg6);
+        }
         goto pre_schedule;
     }
 
@@ -756,7 +786,18 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         goto pre_schedule;
     }
 
-    syscall_arch_user_access_begin();
+    const char *root_action = syscall_root_action(num);
+    if (root_action != NULL && process_access_uid(current_pid) != 0u) {
+        audit_denied("system call", root_action);
+        syscall_fail(saved_rsp, num, OS_STATUS_ACCESS_DENIED, "root_only");
+        goto pre_schedule;
+    }
+
+    if (syscall_uses_unix_socket(num) && !unix_socket_is_mine((int32_t)arg1)) {
+        syscall_fail(saved_rsp, num, OS_STATUS_ACCESS_DENIED, "not_my_socket");
+        goto pre_schedule;
+    }
+
     switch (num) {
         case SYSCALL_SERIAL_PUTCHAR:
             serial_write_char((char)arg1);
@@ -822,9 +863,27 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 set_syscall_status(saved_rsp, OS_STATUS_FAULT);
                 break;
             }
+            alsa_master_apply((int16_t *)pcm, arg2 / sizeof(int16_t));
             int64_t written = audio_manager_write(pcm, arg2);
             free(pcm);
             set_syscall_result(saved_rsp, (uint64_t)written);
+            break;
+        }
+
+        case SYSCALL_AUDIO_SET_VOLUME:
+            if (arg1 > ALSA_MASTER_MAX) {
+                set_syscall_status(saved_rsp, OS_STATUS_INVALID_ARG);
+                break;
+            }
+            alsa_master_set((uint32_t)arg1, arg2 != 0u);
+            set_syscall_status(saved_rsp, OS_STATUS_OK);
+            break;
+
+        case SYSCALL_AUDIO_GET_VOLUME: {
+            uint32_t percent;
+            int muted;
+            alsa_master_get(&percent, &muted);
+            set_syscall_result(saved_rsp, percent | (muted ? 0x100u : 0u));
             break;
         }
 
@@ -911,6 +970,25 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 
             set_syscall_i32(saved_rsp, process_spawn_user_elf_with_env(
                 path, argument, (const char *const *)(uintptr_t)arg3));
+            break;
+        }
+
+        case SYSCALL_PROCESS_SPAWN_ELF_STDIO: {
+            char path[SYSCALL_MAX_PATH_LEN];
+            char argument[SYSCALL_MAX_PATH_LEN];
+            int32_t stdio[3];
+            if (copy_user_cstring(path, sizeof(path),
+                                  (const char *)(uintptr_t)arg1) < 0 ||
+                copy_user_cstring(argument, sizeof(argument),
+                                  (const char *)(uintptr_t)arg2) < 0 ||
+                copy_from_user(stdio, (const void *)(uintptr_t)arg4,
+                               sizeof(stdio)) != 0u) {
+                syscall_fail(saved_rsp, num, OS_STATUS_FAULT,
+                             "invalid_spawn_argument");
+                break;
+            }
+            set_syscall_i32(saved_rsp, process_spawn_user_elf_with_stdio(
+                path, argument, (const char *const *)(uintptr_t)arg3, stdio));
             break;
         }
 
@@ -1857,6 +1935,71 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
 
+        case SYSCALL_VOLUME_LIST: {
+            volume_info_t *out = (volume_info_t *)(uintptr_t)arg1;
+            uint32_t count = 0u;
+            os_status_t status = OS_STATUS_OK;
+            volume_info_t info;
+            while (count < arg2 && volume_get(count, &info)) {
+                (void)volume_get_usage(&info);
+                if (copy_to_user(&out[count], &info, sizeof(info)) != 0u) {
+                    status = OS_STATUS_FAULT;
+                    break;
+                }
+                ++count;
+            }
+            set_syscall_result(saved_rsp, status == OS_STATUS_OK ? count
+                                                                 : (uint64_t)(int64_t)status);
+            break;
+        }
+
+        case SYSCALL_VOLUME_CONTROL: {
+            char fs_type[VOLUME_TYPE_MAX] = { 0 };
+            char label[VOLUME_LABEL_MAX] = { 0 };
+            os_status_t status = OS_STATUS_INVALID_ARG;
+            switch ((uint32_t)arg1) {
+                case VOLUME_CONTROL_MOUNT:
+                    status = volume_mount((uint32_t)arg2, (uint32_t)arg3);
+                    break;
+                case VOLUME_CONTROL_UNMOUNT:
+                    status = volume_unmount((uint32_t)arg2);
+                    break;
+                case VOLUME_CONTROL_FORMAT:
+                    status = copy_user_cstring(fs_type, sizeof(fs_type),
+                                               (const char *)(uintptr_t)arg3) < 0 ||
+                                     copy_user_cstring(label, sizeof(label),
+                                                       (const char *)(uintptr_t)arg4) < 0
+                                 ? OS_STATUS_FAULT
+                                 : volume_format((uint32_t)arg2, fs_type, label);
+                    break;
+                case VOLUME_CONTROL_RESCAN:
+                    status = volume_rescan(arg2 != 0u);
+                    break;
+                default:
+                    break;
+            }
+            set_syscall_status(saved_rsp, status);
+            break;
+        }
+
+        case SYSCALL_FILE_SET_OWNER: {
+            char path[SYSCALL_MAX_PATH_LEN];
+            if (copy_user_cstring(path, sizeof(path),
+                                  (const char *)(uintptr_t)arg1) < 0) {
+                syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_path");
+                break;
+            }
+            vfs_canonicalize_path(path);
+            if (vfs_set_owner(path, NULL, (uint32_t)arg2, (uint32_t)arg3)) {
+                if (arg4 != 0u) (void)vfs_set_mode(path, (uint32_t)arg4 & 07777u);
+            } else if (!vfs_assign_tree(path, (uint32_t)arg2, (uint32_t)arg3, (uint32_t)arg4)) {
+                syscall_fail(saved_rsp, num, OS_STATUS_NOT_SUPPORTED, "no_owner_support");
+                break;
+            }
+            set_syscall_result(saved_rsp, 0u);
+            break;
+        }
+
         case SYSCALL_FILE_GET_INFO: {
             char path[SYSCALL_MAX_PATH_LEN];
             if (copy_user_cstring(path, sizeof(path),
@@ -2037,8 +2180,11 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_SOCKET_CONNECT: {
-            set_syscall_i32(saved_rsp, syscall_socket_connect(
-                (int32_t)arg1, (uint32_t)arg2, (uint16_t)arg3));
+            const int32_t started = syscall_socket_connect(
+                (int32_t)arg1, (uint32_t)arg2, (uint16_t)arg3);
+            set_syscall_i32(saved_rsp, started == -NET_EINPROGRESS ||
+                                               started == -NET_EALREADY
+                                           ? 0 : started);
             break;
         }
 
@@ -2365,6 +2511,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 rc = process_signal_deliver_session(-target_pid,
                                                     (int32_t)arg2);
                 if (rc < 0) rc = -3;
+            } else if (!process_may_signal(target_pid)) {
+                rc = (int32_t)OS_STATUS_ACCESS_DENIED;
             } else if ((int32_t)arg2 == 0) {
                 rc = process_is_alive(target_pid) ? 0 : -3;
             } else {
@@ -2532,9 +2680,16 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_bind_path");
                 break;
             }
+            if (kpath[0] == '/' && !vfs_may_change_entry(kpath)) {
+                syscall_fail(saved_rsp, num, OS_STATUS_ACCESS_DENIED, "unix_bind_denied");
+                break;
+            }
             set_syscall_result(saved_rsp, (uint64_t)unix_socket_bind((int32_t)arg1, kpath));
             break;
         }
+        case SYSCALL_UNIX_PEER_UID:
+            set_syscall_result(saved_rsp, (uint64_t)unix_socket_peer_uid((int32_t)arg1));
+            break;
         case SYSCALL_UNIX_LISTENING: {
             extern int64_t unix_socket_path_listening(const char*);
             char kpath[108];
@@ -2576,6 +2731,10 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 
             if (arg2 == 0 || copy_user_cstring(kpath, sizeof(kpath), (const char*)(uintptr_t)arg2) != 0) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_unix_connect_path");
+                break;
+            }
+            if (kpath[0] == '/' && !vfs_may_reach(kpath)) {
+                syscall_fail(saved_rsp, num, OS_STATUS_ACCESS_DENIED, "unix_connect_denied");
                 break;
             }
             set_syscall_result(saved_rsp, (uint64_t)unix_socket_connect((int32_t)arg1, kpath));
@@ -2747,6 +2906,12 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             }
             if (sectors != 0 && !user_buffer_ok(buffer, byte_count)) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_raw_block_buffer");
+                break;
+            }
+
+            if (num == SYSCALL_RAW_BLOCK_WRITE &&
+                !volume_begin_raw_write(disk_index, lba, sectors)) {
+                syscall_fail(saved_rsp, num, OS_STATUS_BUSY, "raw_block_volume_in_use");
                 break;
             }
 
@@ -2969,6 +3134,10 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             if (target_pid == 0) {
                 target_pid = current_pid_get();
             }
+            if (!process_may_signal(target_pid)) {
+                syscall_fail(saved_rsp, num, OS_STATUS_ACCESS_DENIED, "not_owner");
+                break;
+            }
             if (process_set_priority(target_pid, (uint8_t)prio) < 0) {
                 syscall_fail(saved_rsp, num, OS_STATUS_INVALID_ARG,
                              "invalid_pid");
@@ -3126,6 +3295,24 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
 
+        case SYSCALL_FIREWALL_GET:
+        case SYSCALL_FIREWALL_SET: {
+            void *user = (void *)(uintptr_t)arg1;
+            firewall_state_t *state = malloc(sizeof(*state));
+            os_status_t status = OS_STATUS_LIMIT_REACHED;
+            if (state != NULL && num == SYSCALL_FIREWALL_GET) {
+                firewall_get(state);
+                status = copy_to_user(user, state, sizeof(*state)) == 0u ? OS_STATUS_OK
+                                                                         : OS_STATUS_FAULT;
+            } else if (state != NULL) {
+                status = copy_from_user(state, user, sizeof(*state)) == 0u
+                             ? firewall_set(state) : OS_STATUS_FAULT;
+            }
+            free(state);
+            set_syscall_status(saved_rsp, status);
+            break;
+        }
+
         case SYSCALL_NET_SET_IPV4: {
             bool ok = network_stack_set_ipv4((uint32_t)arg1, (uint32_t)arg2,
                                              (uint32_t)arg3);
@@ -3140,7 +3327,6 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
     }
 
 pre_schedule:
-    syscall_arch_user_access_end();
     syscall_arch_disable_interrupts();
 
     if (process_timeslice_expired()) {
@@ -3151,17 +3337,12 @@ pre_schedule:
     {
         uint64_t current_user_rsp = syscall_get_user_rsp();
         uint64_t next_user_rsp = current_user_rsp;
-        int32_t scheduled_from_pid = current_pid_get();
         uint64_t next_saved_rsp = process_schedule_on_syscall(saved_rsp,
                                                               current_user_rsp,
                                                               request_switch,
                                                               &next_user_rsp);
-        if (!request_switch && current_pid_get() == scheduled_from_pid) {
-
-            next_saved_rsp = saved_rsp;
-            if (next_user_rsp == 0u) {
-                next_user_rsp = current_user_rsp;
-            }
+        if (next_saved_rsp == saved_rsp && next_user_rsp == 0u) {
+            next_user_rsp = current_user_rsp;
         }
 
         syscall_set_user_rsp(next_user_rsp);

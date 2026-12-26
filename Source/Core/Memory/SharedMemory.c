@@ -1,5 +1,6 @@
 #include "SharedMemory.h"
 
+#include "Core/Memory/Vma.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "MemoryManagement/Memory.h"
@@ -15,6 +16,7 @@
 #define SHARED_MEMORY_OBJECT_MAX 1024u
 #define SHARED_MEMORY_MAPPING_FIRST 4u
 #define SHARED_MEMORY_MAX_BYTES (64u * 1024u * 1024u)
+#define SHARED_MEMORY_ANONYMOUS_MAX 0xFFFFF000ull
 #define SHARED_MEMORY_HANDLE_INDEX_BITS 10u
 #define SHARED_MEMORY_HANDLE_INDEX_MASK 0x3ffu
 
@@ -46,6 +48,8 @@ typedef struct {
     uint8_t is_public;
 
     uint8_t is_sparse;
+
+    uint8_t fills_on_touch;
 
     uint8_t unmapped;
 
@@ -345,11 +349,13 @@ void *shared_memory_map_fixed(int32_t handle, uint64_t address,
     ++object->references;
     uint64_t **pages = object->pages;
     uint32_t generation = object->generation;
+    const bool fills_on_touch = object->fills_on_touch != 0u;
     spinlock_unlock(&g_shared_memory_lock);
 
     uint64_t cr3 = process_get_current_cr3();
     uint64_t mapped = 0u;
     for (; mapped < count; ++mapped) {
+        if (pages[first + mapped] == NULL && fills_on_touch) continue;
         if (pages[first + mapped] == NULL ||
             paging_map_user_page(cr3, address + mapped * PAGE_SIZE,
                                  (uint64_t)(uintptr_t)pages[first + mapped],
@@ -959,4 +965,130 @@ int shared_memory_find_mapping(int32_t handle, uint64_t start, uint64_t length,
     }
     spinlock_unlock(&g_shared_memory_lock);
     return found;
+}
+
+int32_t shared_memory_create_anonymous(uint64_t length)
+{
+    const uint64_t pages = (length + PAGE_SIZE - 1u) / PAGE_SIZE;
+    if (length == 0u || length > SHARED_MEMORY_ANONYMOUS_MAX) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    const int32_t handle = shared_memory_create_sparse();
+    if (handle <= 0) return handle;
+    if (shared_memory_sparse_extend(handle, (uint32_t)pages) < 0) {
+        (void)shared_memory_release(handle);
+        return (int32_t)OS_STATUS_LIMIT_REACHED;
+    }
+    spinlock_lock(&g_shared_memory_lock);
+    shared_object_t *object = shared_memory_find_locked(handle, NULL);
+    if (object != NULL) object->fills_on_touch = 1u;
+    spinlock_unlock(&g_shared_memory_lock);
+    return handle;
+}
+
+static shared_mapping_t *find_mapping_at_locked(int32_t pid, uint64_t address,
+                                                shared_object_t **object_out)
+{
+    for (uint32_t o = 0u; o < SHARED_MEMORY_OBJECT_MAX; ++o) {
+        shared_object_t *object = &g_shared_objects[o];
+        for (uint32_t i = 0u; object->used && i < object->mapping_count; ++i) {
+            shared_mapping_t *m = &object->mappings[i];
+            if (m->pid == pid && address >= m->address && address - m->address < m->size) {
+                *object_out = object;
+                return m;
+            }
+        }
+    }
+    return NULL;
+}
+
+int shared_memory_fault(int32_t pid, uint64_t space, uint64_t address)
+{
+    const uint64_t page = address & ~((uint64_t)PAGE_SIZE - 1u);
+    uint64_t *fresh = NULL;
+    int rc = 0;
+    for (;;) {
+        shared_object_t *object = NULL;
+        const uint64_t irq = irq_save_disable();
+        spinlock_lock(&g_shared_memory_lock);
+        const shared_mapping_t *m = find_mapping_at_locked(pid, page, &object);
+        const uint64_t index = m != NULL ? (m->offset + (page - m->address)) / PAGE_SIZE : 0u;
+        bool wants_page = false;
+        if (m != NULL && object->fills_on_touch && index < object->page_count) {
+            if (object->pages[index] == NULL && fresh != NULL) {
+                object->pages[index] = fresh;
+                fresh = NULL;
+            }
+            wants_page = object->pages[index] == NULL;
+            if (!wants_page) {
+                rc = paging_map_user_page(space, page, (uint64_t)(uintptr_t)object->pages[index],
+                                          PAGE_RW | PAGE_USER | PAGE_EXTERNAL) < 0 ? -1 : 1;
+            }
+        }
+        spinlock_unlock(&g_shared_memory_lock);
+        irq_restore(irq);
+        if (!wants_page) break;
+        fresh = (uint64_t *)alloc_page();
+        if (fresh == NULL) return -1;
+        memset(fresh, 0, PAGE_SIZE);
+    }
+    if (fresh != NULL) free_page(fresh);
+    return rc;
+}
+
+static bool map_for_child(const shared_mapping_t *m, uint64_t **pages, uint32_t page_count,
+                          uint64_t child_space)
+{
+    const uint64_t first = m->offset / PAGE_SIZE;
+    for (uint64_t i = 0u; i < m->size / PAGE_SIZE && first + i < page_count; ++i) {
+        if (pages[first + i] != NULL &&
+            paging_map_user_page(child_space, m->address + i * PAGE_SIZE,
+                                 (uint64_t)(uintptr_t)pages[first + i],
+                                 PAGE_RW | PAGE_USER | PAGE_EXTERNAL) < 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void copy_protection(int32_t parent, uint64_t child_space, uint64_t start, uint64_t end)
+{
+    vma_t area;
+    while (start < end && vma_next(parent, start, &area) && area.start < end) {
+        const uint64_t from = area.start > start ? area.start : start;
+        const uint64_t to = area.end < end ? area.end : end;
+        if ((area.flags & VMA_PROT) != VMA_PROT) {
+            (void)paging_protect_user_range(child_space, from, to - from,
+                                            vma_page_flags(area.flags));
+        }
+        start = area.end;
+    }
+}
+
+int shared_memory_clone_mappings(int32_t parent, int32_t child, uint64_t child_space)
+{
+    shared_memory_init_once();
+    for (uint32_t o = 0u; o < SHARED_MEMORY_OBJECT_MAX; ++o) {
+        for (uint32_t i = 0u;; ++i) {
+            spinlock_lock(&g_shared_memory_lock);
+            shared_object_t *object = &g_shared_objects[o];
+            while (object->used && i < object->mapping_count && object->mappings[i].pid != parent) {
+                ++i;
+            }
+            if (!object->used || i >= object->mapping_count) {
+                spinlock_unlock(&g_shared_memory_lock);
+                break;
+            }
+            shared_mapping_t mapping = object->mappings[i];
+            mapping.pid = child;
+            const bool ready = map_for_child(&mapping, object->pages, object->page_count,
+                                             child_space) &&
+                               shared_memory_add_mapping_locked(object, &mapping) == 0;
+            if (ready) object->references += mapping.map_refs;
+            spinlock_unlock(&g_shared_memory_lock);
+            if (!ready) return -1;
+            copy_protection(parent, child_space, mapping.address, mapping.address + mapping.size);
+        }
+    }
+    return 0;
 }

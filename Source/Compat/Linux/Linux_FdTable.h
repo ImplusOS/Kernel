@@ -6,6 +6,8 @@
 
 void lxfd_fork(int32_t parent_pid, int32_t child_pid);
 
+int32_t lxfd_give_stdio(int32_t child_pid, const int32_t stdio[3]);
+
 void lxfd_release_process(int32_t pid, void (*on_ref)(int32_t global));
 
 int32_t lxfd_get(int32_t ufd);

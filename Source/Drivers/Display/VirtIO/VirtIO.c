@@ -2144,13 +2144,16 @@ static bool virtio_gpu_layout_matches(const virtio_gpu_monitor_t *monitors,
     return true;
 }
 
+static virtio_gpu_display_one_t g_gpu_reported[VIRTIO_GPU_MAX_SCANOUTS];
+
 static bool virtio_gpu_refresh_layout_from_device(void) {
     virtio_gpu_resp_display_info_t info;
     memset(&info, 0, sizeof(info));
     uint64_t irq_state = gpu_lock();
     int have_info = gpu_cmd_get_display_info(&g_gpu_controlq, &info);
     gpu_unlock(irq_state);
-    if (!have_info) {
+    if (!have_info || (g_gpu_monitor_count != 0u &&
+                       memcmp(g_gpu_reported, info.pmodes, sizeof(g_gpu_reported)) == 0)) {
         return false;
     }
 
@@ -2167,10 +2170,15 @@ static bool virtio_gpu_refresh_layout_from_device(void) {
     }
     if (virtio_gpu_layout_matches(monitors, count, origin_x, origin_y,
                                   width, height)) {
+        memcpy(g_gpu_reported, info.pmodes, sizeof(g_gpu_reported));
         return false;
     }
-    return virtio_gpu_apply_layout(monitors, count, origin_x, origin_y,
-                                   width, height);
+    if (!virtio_gpu_apply_layout(monitors, count, origin_x, origin_y,
+                                 width, height)) {
+        return false;
+    }
+    memcpy(g_gpu_reported, info.pmodes, sizeof(g_gpu_reported));
+    return true;
 }
 
 static bool virtio_gpu_apply_fallback_layout(uint32_t width, uint32_t height) {

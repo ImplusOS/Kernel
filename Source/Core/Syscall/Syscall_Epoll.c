@@ -1,3 +1,4 @@
+#include "Core/Usercopy/Usercopy.h"
 #include "Syscall.h"
 #include "Syscall_Epoll.h"
 #include "Kernel/Config.h"
@@ -42,6 +43,7 @@
 #define EPOLL_MAX_NEST 4u
 
 #define LINUX_EFD_SEMAPHORE 1u
+#define LINUX_EFD_NONBLOCK  0x800u
 
 typedef struct {
     int      fd;
@@ -261,6 +263,11 @@ int32_t syscall_epoll_ctl(int32_t epfd, int32_t op, int32_t fd,
                           const epoll_event_t *event)
 {
     epoll_ensure_init();
+    epoll_event_t wanted = { .events = EPOLLIN | EPOLLOUT };
+    if (event != NULL && op != EPOLL_CTL_DEL &&
+        copy_from_user(&wanted, event, sizeof(wanted)) != 0u) {
+        return -14;
+    }
 again:
     spinlock_lock(&g_epoll_lock);
     epoll_instance_t *inst = epoll_lookup(epfd);
@@ -302,8 +309,8 @@ again:
         }
         epoll_entry_t *e = &inst->entries[inst->count++];
         e->fd     = fd;
-        e->events = event ? event->events : (EPOLLIN | EPOLLOUT);
-        e->data   = event ? event->data : 0;
+        e->events = wanted.events;
+        e->data   = wanted.data;
         e->last_ready = 0u;
         e->last_seq   = epoll_fd_ready_seq(fd);
     } else if (op == EPOLL_CTL_DEL) {
@@ -317,9 +324,8 @@ again:
             spinlock_unlock(&g_epoll_lock);
             return -2;
         }
-        inst->entries[found].events =
-            event ? event->events : (EPOLLIN | EPOLLOUT);
-        inst->entries[found].data = event ? event->data : 0;
+        inst->entries[found].events = wanted.events;
+        inst->entries[found].data = wanted.data;
         inst->entries[found].last_ready = 0u;
         inst->entries[found].last_seq = epoll_fd_ready_seq(fd);
     } else {
@@ -516,8 +522,11 @@ static int32_t epoll_check_once(int32_t epfd, epoll_event_t *events,
             }
 
             if (deliver != 0u) {
-                events[n].events = deliver;
-                events[n].data   = snapshot[i].data;
+                epoll_event_t report = { .events = deliver };
+                report.data = snapshot[i].data;
+                if (copy_to_user(&events[n], &report, sizeof(report)) != 0u) {
+                    return n != 0 ? n : -14;
+                }
                 ++n;
             }
         }
@@ -633,6 +642,32 @@ int syscall_eventfd_is_valid(int32_t fd)
     int used = g_eventfd_instances[idx].used;
     spinlock_unlock(&g_eventfd_lock);
     return used;
+}
+
+int32_t syscall_eventfd_get_status_flags(int32_t fd)
+{
+    const int idx = fd - EPOLL_EVENTFD_FD_BASE;
+    if (idx < 0 || idx >= EVENTFD_MAX_INSTANCES) return -9;
+    spinlock_lock(&g_eventfd_lock);
+    const eventfd_instance_t *e = &g_eventfd_instances[idx];
+    const int32_t result = e->used ? (2 | (e->flags & (int)LINUX_EFD_NONBLOCK)) : -9;
+    spinlock_unlock(&g_eventfd_lock);
+    return result;
+}
+
+int32_t syscall_eventfd_set_status_flags(int32_t fd, uint32_t flags)
+{
+    const int idx = fd - EPOLL_EVENTFD_FD_BASE;
+    if (idx < 0 || idx >= EVENTFD_MAX_INSTANCES) return -9;
+    int32_t result = -9;
+    spinlock_lock(&g_eventfd_lock);
+    eventfd_instance_t *e = &g_eventfd_instances[idx];
+    if (e->used) {
+        e->flags = (e->flags & ~(int)LINUX_EFD_NONBLOCK) | (int)(flags & LINUX_EFD_NONBLOCK);
+        result = 0;
+    }
+    spinlock_unlock(&g_eventfd_lock);
+    return result;
 }
 
 int64_t syscall_eventfd_read(int32_t fd, uint8_t *buffer, uint64_t len)

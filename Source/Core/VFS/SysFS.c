@@ -1,9 +1,11 @@
 #include "SysFS.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "DevFS.h"
+#include "SysBlock.h"
 #include "Drivers/Module/PCI.h"
 #include "Drivers/Module/DisplayManager.h"
 #include "Drivers/Module/Display.h"
@@ -261,6 +263,9 @@ void sysfs_init(void)
     sysfs_add_dir("/sys");
     sysfs_add_dir("/sys/dev");
     sysfs_add_dir("/sys/dev/char");
+    sysfs_add_dir("/sys/dev/block");
+    sysfs_add_dir("/sys/block");
+    sysfs_add_dir("/sys/class");
     sysfs_add_dir("/sys/bus");
     sysfs_add_dir("/sys/bus/pci");
 
@@ -299,11 +304,42 @@ void sysfs_publish_drm_nodes(void)
                        "dri/renderD128", &render_pci, render_driver);
 }
 
+static bool sysfs_text_is_static(const char *text)
+{
+    return text >= (const char *)g_sysfs_nodes && text < (const char *)(g_sysfs_nodes + SYSFS_NODE_MAX);
+}
+
+static bool sysfs_find_block_file(const char *path, vfs_file_t *out_file)
+{
+    char text[SYSFS_TEXT_MAX];
+    if (!sys_block_text(path, text, sizeof(text))) {
+        return false;
+    }
+    const size_t length = strlen(text);
+    char *kept = (char *)malloc(length + 1u);
+    if (kept == NULL) {
+        return false;
+    }
+    memcpy(kept, text, length + 1u);
+    uint64_t id = 0xcbf29ce484222325ull;
+    for (const char *p = path; *p != '\0'; ++p) {
+        id = (id ^ (uint8_t)*p) * 0x100000001b3ull;
+    }
+    memset(out_file, 0, sizeof(*out_file));
+    out_file->internal_id = id >> 1;
+    out_file->size = length;
+    out_file->driver_data = kept;
+    return true;
+}
+
 static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
     char norm[SYSFS_PATH_MAX];
     if (out_file == NULL || !sysfs_norm(path, norm, sizeof(norm))) {
         return false;
+    }
+    if (sys_block_owns(norm)) {
+        return sysfs_find_block_file(norm, out_file);
     }
     sysfs_node_t *node = sysfs_find(norm);
 
@@ -313,29 +349,29 @@ static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     memset(out_file, 0, sizeof(*out_file));
     out_file->internal_id = (uint64_t)(node - g_sysfs_nodes) + 1u;
     out_file->size = (uint32_t)strlen(node->text);
-    out_file->driver_data = node;
+    out_file->driver_data = node->text;
     return true;
 }
 
-static bool sysfs_vfs_read_at(vfs_file_t *file, uint32_t offset,
+static bool sysfs_vfs_read_at(vfs_file_t *file, uint64_t offset,
                               uint8_t *buffer, uint32_t size)
 {
     if (file == NULL || file->driver_data == NULL || buffer == NULL) {
         return false;
     }
-    const sysfs_node_t *node = (const sysfs_node_t *)file->driver_data;
-    uint32_t total = (uint32_t)strlen(node->text);
+    const char *text = (const char *)file->driver_data;
+    uint32_t total = (uint32_t)strlen(text);
     if (offset > total || size > total - offset) {
         return false;
     }
-    memcpy(buffer, node->text + offset, size);
+    memcpy(buffer, text + offset, size);
     return true;
 }
 
 static bool sysfs_vfs_read_file(vfs_file_t *file, uint8_t *buffer)
 {
     return sysfs_vfs_read_at(file, 0u, buffer,
-                             file != NULL ? file->size : 0u);
+                             file != NULL ? (uint32_t)file->size : 0u);
 }
 
 static bool sysfs_vfs_write_file(vfs_file_t *file, const uint8_t *buffer)
@@ -345,7 +381,7 @@ static bool sysfs_vfs_write_file(vfs_file_t *file, const uint8_t *buffer)
     return false;
 }
 
-static bool sysfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
+static bool sysfs_vfs_write_at(vfs_file_t *file, uint64_t offset,
                                const uint8_t *buffer, uint32_t size)
 {
     (void)file;
@@ -355,21 +391,20 @@ static bool sysfs_vfs_write_at(vfs_file_t *file, uint32_t offset,
     return false;
 }
 
-static bool sysfs_vfs_truncate(vfs_file_t *file, uint32_t new_size)
+static bool sysfs_vfs_truncate(vfs_file_t *file, uint64_t new_size)
 {
     (void)file;
     (void)new_size;
     return false;
 }
 
-static uint32_t sysfs_vfs_get_file_size(vfs_file_t *file)
+static uint64_t sysfs_vfs_get_file_size(vfs_file_t *file)
 {
     if (file == NULL) {
         return 0u;
     }
     if (file->driver_data != NULL) {
-        const sysfs_node_t *node = (const sysfs_node_t *)file->driver_data;
-        return (uint32_t)strlen(node->text);
+        return strlen((const char *)file->driver_data);
     }
     return file->size;
 }
@@ -394,17 +429,21 @@ static bool sysfs_vfs_unlink(const char *path)
 
 static bool sysfs_vfs_close_file(vfs_file_t *file)
 {
-
-    (void)file;
+    if (file != NULL && file->driver_data != NULL &&
+        !sysfs_text_is_static((const char *)file->driver_data)) {
+        free(file->driver_data);
+        file->driver_data = NULL;
+    }
     return true;
 }
 
-#define SYSFS_DIR_HANDLE_MAX 8u
+#define SYSFS_DIR_HANDLE_MAX 16u
 
 typedef struct {
     uint8_t in_use;
     uint32_t dir_index;
     uint32_t cursor;
+    char path[SYSFS_PATH_MAX];
 } sysfs_dir_t;
 
 static sysfs_dir_t g_sysfs_dirs[SYSFS_DIR_HANDLE_MAX];
@@ -415,16 +454,21 @@ static int32_t sysfs_vfs_opendir(const char *path)
     if (!sysfs_norm(path, norm, sizeof(norm))) {
         return -1;
     }
-    sysfs_node_t *node = sysfs_find(norm);
-    if (node == NULL || node->kind != SYSFS_DIR) {
+    const bool block = sys_block_owns(norm);
+    sysfs_node_t *node = block ? NULL : sysfs_find(norm);
+    if (block ? !sys_block_is_directory(norm) : node == NULL || node->kind != SYSFS_DIR) {
         return -1;
     }
-    uint32_t index = (uint32_t)(node - g_sysfs_nodes);
+    uint32_t index = block ? 0u : (uint32_t)(node - g_sysfs_nodes);
     for (uint32_t i = 0; i < SYSFS_DIR_HANDLE_MAX; ++i) {
         if (!g_sysfs_dirs[i].in_use) {
             g_sysfs_dirs[i].in_use = 1u;
             g_sysfs_dirs[i].dir_index = index;
             g_sysfs_dirs[i].cursor = 0u;
+            g_sysfs_dirs[i].path[0] = '\0';
+            if (block) {
+                strcpy(g_sysfs_dirs[i].path, norm);
+            }
             return (int32_t)i;
         }
     }
@@ -438,6 +482,9 @@ static int32_t sysfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
         return -1;
     }
     sysfs_dir_t *dir = &g_sysfs_dirs[handle];
+    if (dir->path[0] != '\0') {
+        return sys_block_entry(dir->path, dir->cursor++, out_entry) ? 1 : 0;
+    }
     const char *prefix = g_sysfs_nodes[dir->dir_index].path;
     uint32_t prefix_len = (uint32_t)strlen(prefix);
 
@@ -485,15 +532,22 @@ static int32_t sysfs_vfs_readlink(const char *path, char *buf, uint32_t size)
     if (buf == NULL || size == 0u || !sysfs_norm(path, norm, sizeof(norm))) {
         return -1;
     }
-    sysfs_node_t *node = sysfs_find(norm);
-    if (node == NULL || node->kind != SYSFS_LINK) {
+    char moving[SYSFS_PATH_MAX];
+    const char *target = NULL;
+    if (sys_block_owns(norm)) {
+        target = sys_block_link(norm, moving, sizeof(moving)) ? moving : NULL;
+    } else {
+        const sysfs_node_t *node = sysfs_find(norm);
+        target = node != NULL && node->kind == SYSFS_LINK ? node->text : NULL;
+    }
+    if (target == NULL) {
         return -1;
     }
-    uint32_t len = (uint32_t)strlen(node->text);
+    uint32_t len = (uint32_t)strlen(target);
     if (len >= size) {
         len = size;
     }
-    memcpy(buf, node->text, len);
+    memcpy(buf, target, len);
     return (int32_t)len;
 }
 

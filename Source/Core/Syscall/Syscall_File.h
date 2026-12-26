@@ -55,7 +55,7 @@ int syscall_file_lock_target(int32_t fd, file_lock_target_t *out);
 
 void syscall_file_drop_record_locks(int32_t fd);
 
-typedef void (*file_write_observer_t)(int32_t fd, uint32_t offset,
+typedef void (*file_write_observer_t)(int32_t fd, uint64_t offset,
                                       const uint8_t *data, uint64_t len);
 void syscall_file_set_write_observer(file_write_observer_t observer);
 int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd);
@@ -83,6 +83,8 @@ int32_t syscall_file_get_dir_dirent(int32_t fd, vfs_dirent_t *out_entry);
 int32_t syscall_file_unget_dir_dirent(int32_t fd, const vfs_dirent_t *entry);
 
 int32_t syscall_file_get_dir_path(int32_t fd, char *out, uint32_t size);
+bool syscall_file_get_path(int32_t fd, char *out, uint32_t size);
+bool syscall_file_get_link(int32_t fd, char *out, uint32_t size);
 int32_t syscall_file_get_file_info(int32_t fd, vfs_file_t *file_out,
                                    uint32_t *writable_out);
 
@@ -104,7 +106,7 @@ int32_t syscall_file_timerfd_gettime(int32_t fd,
                                      uint64_t *it_interval_nsec_out);
 int32_t syscall_file_create_memfd(const char *name);
 
-char syscall_file_debug_kind(int32_t fd, const char **prefix_out, uint32_t *size_out);
+char syscall_file_debug_kind(int32_t fd, const char **prefix_out, uint64_t *size_out);
 
 int syscall_file_is_memfd(int32_t fd);
 
@@ -115,6 +117,16 @@ int32_t syscall_memfd_install_shm(int32_t handle, uint32_t status_flags);
 int32_t syscall_memfd_from_shm(int32_t handle);
 int32_t syscall_file_create_signalfd(uint64_t mask);
 int32_t syscall_file_signalfd_set_mask(int32_t fd, uint64_t mask);
+
+int32_t syscall_file_create_inotify(uint32_t status_flags);
+int32_t syscall_file_inotify_instance(int32_t fd);
+
+bool syscall_file_is_event_source(int32_t fd);
+bool syscall_file_takes_messages(int32_t fd);
+int64_t syscall_file_wait_message(int32_t fd);
+
+void syscall_file_notify_path(const char *path, uint32_t mask);
+void syscall_file_notify_fd(int32_t fd, uint32_t mask);
 int64_t syscall_timerfd_read(int32_t fd, uint8_t *buffer, uint64_t len);
 int64_t syscall_memfd_read(int32_t fd, uint8_t *buffer, uint64_t len);
 int64_t syscall_memfd_write(int32_t fd, const uint8_t *buffer, uint64_t len);
@@ -148,6 +160,7 @@ void syscall_file_pass_drop(int32_t fd);
 
 int32_t syscall_file_next_open_fd(int32_t pid, int32_t after);
 
+int32_t syscall_file_is_block(int32_t fd);
 int32_t syscall_file_is_chardev(int32_t fd);
 
 int64_t syscall_file_ioctl(int32_t fd, uint64_t request, uint64_t arg);
@@ -155,4 +168,6 @@ int64_t syscall_file_ioctl(int32_t fd, uint64_t request, uint64_t arg);
 int64_t syscall_file_dev_mmap(int32_t fd, uint64_t offset, uint64_t length,
                               uint64_t prot, uint64_t flags);
 
+int32_t syscall_file_share_with(int32_t fd, int32_t pid);
+void syscall_file_unshare_with(int32_t fd, int32_t pid);
 void syscall_file_fork_inherit(int32_t parent_pid, int32_t child_pid);
