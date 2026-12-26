@@ -9,7 +9,6 @@
 #include "Compat/Linux/Linux_CompatCore.h"
 #include "Compat/Linux/SysvShm.h"
 #include "Compat/Linux/Linux_NetIf.h"
-#include "Compat/CompatRegistry.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/Syscall/Syscall_File.h"
@@ -43,9 +42,6 @@ int64_t write(int fd, const void *buf, uint64_t count);
 #include "MemoryManagement/Memory.h"
 #include "SMP/SMP.h"
 #include "Core/Sync/Spinlock.h"
-#if defined(__aarch64__)
-#include "CPU/Exception.h"
-#endif
 
 #define LINUX_EBADF  (-9LL)
 #define LINUX_EFAULT (-14LL)
@@ -60,11 +56,6 @@ int64_t write(int fd, const void *buf, uint64_t count);
 #define LINUX_EINPROGRESS (-115LL)
 
 #define LINUX_RSEQ_FLAG_UNREGISTER 1u
-
-#define LINUX_ARCH_SET_GS 0x1001u
-#define LINUX_ARCH_SET_FS 0x1002u
-#define LINUX_ARCH_GET_FS 0x1003u
-#define LINUX_ARCH_GET_GS 0x1004u
 
 #define LINUX_RLIMIT_CPU     0u
 #define LINUX_RLIMIT_FSIZE   1u
@@ -141,34 +132,6 @@ int64_t syscall_set_tid_address(uint64_t tidptr)
     int rc = process_set_clear_child_tid(tidptr);
     if (rc < 0) return rc;
     return syscall_gettid();
-}
-
-int64_t syscall_arch_prctl(uint64_t code, uint64_t addr)
-{
-#if defined(__x86_64__)
-    if (code == LINUX_ARCH_SET_FS) {
-        process_set_current_fs_base(addr);
-        return 0;
-    }
-    if (code == LINUX_ARCH_GET_FS) {
-        uint64_t value = process_get_current_fs_base();
-        return copy_to_user((void *)(uintptr_t)addr, &value, sizeof(value)) == 0u ?
-            0 : LINUX_EFAULT;
-    }
-
-    if (code == LINUX_ARCH_SET_GS) {
-        process_set_current_gs_base(addr);
-        return 0;
-    }
-    if (code == LINUX_ARCH_GET_GS) {
-        uint64_t value = process_get_current_gs_base();
-        return copy_to_user((void *)(uintptr_t)addr, &value, sizeof(value)) == 0u ?
-            0 : LINUX_EFAULT;
-    }
-#else
-    (void)addr;
-#endif
-    return LINUX_EINVAL;
 }
 
 static int linux_sched_pid_is_self(uint64_t pid);
@@ -1426,7 +1389,6 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 #define LINUX_CLONE_CHILD_CLEARTID  0x00200000u
 #define LINUX_CLONE_THREAD          0x00010000u
 #define LINUX_CLONE_CHILD_SETTID    0x01000000u
-#define LINUX_CLONE_SETTLS          0x00080000u
 
 #define LINUX_S_IFMT   0xF000u
 #define LINUX_S_IFDIR  0x4000u
@@ -1479,64 +1441,6 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 #define LINUX_MAX_IO_BYTES (4ULL * 1024ULL * 1024ULL)
 
 #define LINUX_MAX_RW_COUNT (0x7FFFF000ULL)
-
-void linux_frame_set_result(uint64_t saved_rsp, uint8_t abi, int64_t value)
-{
-#if defined(__x86_64__)
-    uint64_t *frame = (uint64_t *)(uintptr_t)saved_rsp;
-
-    frame[SYSCALL_FRAME_RAX] = abi == PROCESS_ABI_LINUX_I386 ?
-        (uint64_t)(uint32_t)value : (uint64_t)value;
-#elif defined(__aarch64__)
-    (void)abi;
-    ((arm64_exception_frame_t *)(uintptr_t)saved_rsp)->x[0] = (uint64_t)value;
-#else
-    (void)saved_rsp;
-    (void)abi;
-    (void)value;
-#endif
-}
-
-static void linux_syscall_result(uint64_t saved_rsp, int64_t value)
-{
-    linux_frame_set_result(saved_rsp, PROCESS_ABI_LINUX, value);
-}
-
-static void linux_syscall_restart(uint64_t saved_rsp, uint64_t num)
-{
-#if defined(__x86_64__)
-
-    uint64_t *frame = (uint64_t *)(uintptr_t)saved_rsp;
-    frame[SYSCALL_FRAME_RAX] = num;
-    frame[SYSCALL_FRAME_RCX] -= 2u;
-#elif defined(__aarch64__)
-
-    arm64_exception_frame_t *frame = (arm64_exception_frame_t *)(uintptr_t)saved_rsp;
-    frame->x[8] = num;
-    frame->elr_el1 -= 4u;
-#else
-    (void)saved_rsp;
-    (void)num;
-#endif
-}
-
-static void linux_frame_wait_key(uint64_t saved_rsp, uint64_t *num, uint64_t *pc)
-{
-#if defined(__x86_64__)
-    const uint64_t *frame = (const uint64_t *)(uintptr_t)saved_rsp;
-    *num = frame[SYSCALL_FRAME_RAX];
-    *pc = frame[SYSCALL_FRAME_RCX];
-#elif defined(__aarch64__)
-    const arm64_exception_frame_t *frame =
-        (const arm64_exception_frame_t *)(uintptr_t)saved_rsp;
-    *num = frame->x[8];
-    *pc = frame->elr_el1;
-#else
-    (void)saved_rsp;
-    *num = 0;
-    *pc = 0;
-#endif
-}
 
 static uint16_t g_lx_wait_num[OS_CONFIG_PROCESS_MAX_COUNT];
 static uint64_t g_lx_wait_rip[OS_CONFIG_PROCESS_MAX_COUNT];
@@ -2553,48 +2457,13 @@ static int64_t linux_clone(uint64_t saved_rsp, uint64_t flags, uint64_t stack,
         return (int64_t)child_pid;
     }
 
-    if (stack == 0u) {
-        return LINUX_EINVAL;
-    }
-    uint64_t *frame = (uint64_t *)(uintptr_t)saved_rsp;
-    uint64_t return_rip = frame[SYSCALL_FRAME_RCX];
-    if (return_rip < 0x1000u) {
-        return LINUX_EFAULT;
-    }
-    int has_tls = (flags & LINUX_CLONE_SETTLS) != 0u;
-
-    int32_t tid = process_create_thread_ex(return_rip, flags, stack,
-                                           child_arg3, child_arg4,
-                                           has_tls, tls, stack);
-    if (tid < 0) {
-
-        return LINUX_EAGAIN;
-    }
-    if ((flags & LINUX_CLONE_PARENT_SETTID) != 0u && parent_tid != 0u) {
-        int32_t tid32 = tid;
-        if (copy_to_user_trusted((void *)(uintptr_t)parent_tid,
-                                 &tid32, sizeof(tid32)) != 0u) {
-            (void)process_terminate(tid);
-            return LINUX_EFAULT;
-        }
-    }
-    if ((flags & LINUX_CLONE_CHILD_SETTID) != 0u && child_tid != 0u) {
-        int32_t tid32 = tid;
-        if (copy_to_user_trusted((void *)(uintptr_t)child_tid,
-                                 &tid32, sizeof(tid32)) != 0u) {
-            (void)process_terminate(tid);
-            return LINUX_EFAULT;
-        }
-    }
-    if ((flags & LINUX_CLONE_CHILD_CLEARTID) != 0u && child_tid != 0u) {
-
-        (void)process_set_clear_child_tid_for(tid, child_tid);
-    }
-    return (int64_t)tid;
+    return linux_x64_clone_thread(saved_rsp, flags, stack, parent_tid, child_tid,
+                                  tls, child_arg3, child_arg4);
 }
 
 static int64_t linux_clone3(uint64_t saved_rsp, uint64_t args_ptr,
-                            uint64_t args_size, int *should_switch)
+                            uint64_t args_size, uint64_t child_arg3,
+                            uint64_t child_arg4, int *should_switch)
 {
     struct linux_clone_args {
         uint64_t flags;
@@ -2630,14 +2499,6 @@ static int64_t linux_clone3(uint64_t saved_rsp, uint64_t args_ptr,
         }
     }
 
-#if defined(__x86_64__)
-    const uint64_t *frame = (const uint64_t *)(uintptr_t)saved_rsp;
-    uint64_t child_arg3 = frame[SYSCALL_FRAME_RDX];
-    uint64_t child_arg4 = frame[SYSCALL_FRAME_R8];
-#else
-    uint64_t child_arg3 = 0u;
-    uint64_t child_arg4 = 0u;
-#endif
     return linux_clone(saved_rsp, flags, child_stack, args.parent_tid,
                        args.child_tid, args.tls, child_arg3, child_arg4,
                        should_switch);
@@ -6528,19 +6389,6 @@ static void lx_fd_hooks_register(void)
     procfs_set_net_hook(linux_netif_procfs);
 }
 
-uint64_t linux_syscall_dispatch(uint64_t saved_rsp,
-                                uint64_t num,
-                                uint64_t arg1,
-                                uint64_t arg2,
-                                uint64_t arg3,
-                                uint64_t arg4,
-                                uint64_t arg5,
-                                uint64_t arg6)
-{
-    return linux_syscall_core(saved_rsp, NULL, num, arg1, arg2, arg3, arg4,
-                              arg5, arg6);
-}
-
 uint64_t linux_syscall_core(uint64_t saved_rsp,
                             linux_call_t *call,
                             uint64_t num,
@@ -6994,7 +6842,8 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 break;
             }
             int should_switch = 0;
-            result = linux_clone3(saved_rsp, arg1, arg2, &should_switch);
+            result = linux_clone3(saved_rsp, arg1, arg2, arg3, arg5,
+                                  &should_switch);
             if (is_process) {
                 process_fork_hold_release();
             }
@@ -8393,7 +8242,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
     }
 lx_fd_finished:
     if (request_restart) {
-        linux_syscall_restart(saved_rsp, call != NULL ? call->orig_num : num);
+        linux_frame_restart(saved_rsp, call->orig_num);
         if (lx_is_signal_interruptible_wait(num) && lx_tid >= 0 &&
             lx_tid < (int32_t)OS_CONFIG_PROCESS_MAX_COUNT) {
             uint64_t frame_num = 0, frame_pc = 0;
@@ -8401,33 +8250,18 @@ lx_fd_finished:
             g_lx_wait_num[lx_tid] = (uint16_t)frame_num;
             g_lx_wait_rip[lx_tid] = frame_pc;
         }
-    } else if (call == NULL) {
-        linux_syscall_result(saved_rsp, result);
     }
-    if (call != NULL) {
-        call->restarted = request_restart;
-        call->result = result;
-    }
+    call->restarted = request_restart;
+    call->result = result;
     return (uint64_t)(uint32_t)request_switch;
 }
-
-#if defined(__x86_64__)
-static const compat_layer_t g_linux_compat_layer = {
-    .abi = PROCESS_ABI_LINUX,
-    .name = "Linux x86_64",
-    .dispatch = linux_syscall_dispatch,
-};
-#endif
 
 void linux_compat_layer_register(void)
 {
     lx_fd_hooks_register();
-#if defined(__x86_64__)
-    (void)compat_registry_register(&g_linux_compat_layer);
+    linux_x64_compat_layer_register();
     linux_i386_compat_layer_register();
-#elif defined(__aarch64__)
     linux_arm64_compat_layer_register();
-#endif
 }
 
 uint32_t linux_heartbeat_last_num(int32_t pid)

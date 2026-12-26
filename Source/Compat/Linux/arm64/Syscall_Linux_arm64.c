@@ -5,6 +5,29 @@
 #if defined(__aarch64__)
 #include "CPU/Exception.h"
 
+#define A64_SVC_INSN_BYTES 4u
+
+void linux_frame_set_result(uint64_t saved_rsp, uint8_t abi, int64_t value)
+{
+    (void)abi;
+    ((arm64_exception_frame_t *)(uintptr_t)saved_rsp)->x[0] = (uint64_t)value;
+}
+
+void linux_frame_restart(uint64_t saved_rsp, uint64_t num)
+{
+    arm64_exception_frame_t *frame = (arm64_exception_frame_t *)(uintptr_t)saved_rsp;
+    frame->x[8] = num;
+    frame->elr_el1 -= A64_SVC_INSN_BYTES;
+}
+
+void linux_frame_wait_key(uint64_t saved_rsp, uint64_t *num, uint64_t *pc)
+{
+    const arm64_exception_frame_t *frame =
+        (const arm64_exception_frame_t *)(uintptr_t)saved_rsp;
+    *num = frame->x[8];
+    *pc = frame->elr_el1;
+}
+
 enum {
     A64_fcntl = 25,
     A64_openat = 56, A64_newfstatat = 79, A64_fstat = 80,
