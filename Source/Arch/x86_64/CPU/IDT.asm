@@ -35,6 +35,7 @@ extern page_fault_handler
 extern irq_handler
 extern smp_tlb_shootdown_handler
 extern process_preempt_from_user_irq
+extern perf_events_interrupted
 extern cpu_exception_handler
 extern resched_ipi_handler
 
@@ -181,6 +182,8 @@ isr_irq0:
 
     mov rdi, 32
     call irq_handler
+    mov rdi, rsp
+    call perf_events_interrupted
 
     test qword [rsp + 16 * 8], 3
     jz .irq0_no_preempt

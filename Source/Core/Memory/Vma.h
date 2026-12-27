@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "Core/Memory/VmaFile.h"
+
 #define VMA_READ   1u
 #define VMA_WRITE  2u
 #define VMA_EXEC   4u
@@ -14,9 +16,28 @@ typedef struct {
     uint64_t start;
     uint64_t end;
     uint32_t flags;
+    uint64_t offset;
+    vma_file_t *file;
 } vma_t;
 
+#define VMA_PATH_MAX 256u
+
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+    uint32_t flags;
+    uint32_t device;
+    uint64_t offset;
+    uint64_t inode;
+    char     path[VMA_PATH_MAX];
+} vma_view_t;
+
 int  vma_set(int32_t pid, uint64_t start, uint64_t length, uint32_t flags);
+int  vma_set_file(int32_t pid, uint64_t start, uint64_t length, uint32_t flags,
+                  vma_file_t *file, uint64_t offset);
+int  vma_add_image(int32_t pid, uint64_t start, uint64_t end, uint32_t flags,
+                   vma_file_t *file, uint64_t offset);
+bool vma_describe(int32_t pid, uint64_t from, vma_view_t *out);
 void vma_clear(int32_t pid, uint64_t start, uint64_t length);
 int  vma_protect(int32_t pid, uint64_t start, uint64_t length, uint32_t prot);
 int  vma_mark(int32_t pid, uint64_t start, uint64_t length, uint32_t set, uint32_t drop);

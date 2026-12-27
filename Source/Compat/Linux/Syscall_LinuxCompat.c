@@ -59,7 +59,9 @@
 #include "Compat/Linux/Linux_ProcessHandle.h"
 #include "Core/Random/Random.h"
 #include "Compat/Linux/Linux_Limits.h"
+#include "Compat/Linux/Linux_Perf.h"
 #include "Compat/Linux/Linux_Uring.h"
+#include "Core/Perf/PerfEvents.h"
 #include "Debug/Serial/Serial.h"
 #include "Kernel/Config.h"
 
@@ -1225,6 +1227,7 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_PWRITEV       296u
 #define LINUX_SYS_PREADV2       327u
 #define LINUX_SYS_PWRITEV2      328u
+#define LINUX_SYS_PERF_EVENT_OPEN   298u
 #define LINUX_SYS_IO_URING_SETUP    425u
 #define LINUX_SYS_IO_URING_ENTER    426u
 #define LINUX_SYS_IO_URING_REGISTER 427u
@@ -1386,6 +1389,8 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 #define LINUX_WAIT_POLL_SLICE_MS 10u
 
 #define LINUX_PR_SET_NAME      15u
+#define LINUX_PR_TASK_PERF_EVENTS_DISABLE 31u
+#define LINUX_PR_TASK_PERF_EVENTS_ENABLE  32u
 #define LINUX_PR_GET_NAME      16u
 
 #define LINUX_CLONE_VM              0x00000100u
@@ -2117,6 +2122,18 @@ static bool linux_share_anonymous(uint64_t start, uint64_t length)
     return mapped;
 }
 
+static vma_file_t *linux_mapped_file(int32_t fd)
+{
+    char path[VMA_PATH_MAX];
+    vfs_file_t file;
+    if (!syscall_file_get_path(fd, path, sizeof(path))) {
+        return syscall_memfd_shm_handle(fd) >= 0 ? vma_file_create("/memfd: (deleted)", 1u, 1u)
+                                                 : NULL;
+    }
+    const bool known = syscall_file_get_file_info(fd, &file, NULL) >= 0;
+    return vma_file_create(path, vfs_device_number(path), known ? file.internal_id : 0u);
+}
+
 static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
                           uint64_t flags, uint64_t fd, uint64_t offset)
 {
@@ -2137,7 +2154,11 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
     if ((flags & LINUX_MAP_SHARED) != 0u) {
         area |= VMA_SHARED;
     }
-    if (vma_set(process_get_current_pid(), (uint64_t)placed, length, area) < 0) {
+    vma_file_t *file = (flags & LINUX_MAP_ANONYMOUS) == 0u ? linux_mapped_file((int32_t)fd) : NULL;
+    const int noted = vma_set_file(process_get_current_pid(), (uint64_t)placed, length, area,
+                                   file, offset);
+    vma_file_drop(file);
+    if (noted < 0) {
         (void)process_user_munmap((void *)(uintptr_t)placed, length);
         return LINUX_ENOMEM;
     }
@@ -2145,6 +2166,7 @@ static int64_t linux_mmap(uint64_t addr, uint64_t length, uint64_t prot,
         (void)paging_protect_user_range(process_get_current_cr3(), (uint64_t)placed, length,
                                         vma_page_flags(area));
     }
+    perf_events_mapped(process_get_current_tid(), (uint64_t)placed);
     return placed;
 }
 
@@ -4199,6 +4221,11 @@ static int64_t linux_prctl(uint64_t option, uint64_t arg2, uint64_t arg3,
     (void)arg4;
     (void)arg5;
     switch (option) {
+        case LINUX_PR_TASK_PERF_EVENTS_DISABLE:
+        case LINUX_PR_TASK_PERF_EVENTS_ENABLE:
+            perf_events_control_task(process_get_current_tid(),
+                                     option == LINUX_PR_TASK_PERF_EVENTS_ENABLE);
+            return 0;
         case LINUX_PR_SET_NAME: {
 
             char name[16];
@@ -9592,6 +9619,9 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_MPROTECT:
             result = syscall_vm_mprotect(arg1, arg2, arg3);
+            if (result == 0 && (arg3 & VMA_EXEC) != 0u) {
+                perf_events_mapped(process_get_current_tid(), arg1);
+            }
             break;
 
         case LINUX_SYS_MUNMAP: {
@@ -10850,6 +10880,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
         case LINUX_SYS_PREADV2:
         case LINUX_SYS_PWRITEV2:
             result = linux_vector_at(arg1, arg2, arg3, arg4, arg6, num == LINUX_SYS_PWRITEV2);
+            break;
+
+        case LINUX_SYS_PERF_EVENT_OPEN:
+            result = linux_perf_event_open(arg1, arg2, arg3, arg4, arg5);
             break;
 
         case LINUX_SYS_IO_URING_SETUP:

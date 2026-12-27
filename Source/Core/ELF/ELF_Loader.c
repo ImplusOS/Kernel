@@ -9,6 +9,7 @@
 #include "MMU/Paging.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Memory/FileMap.h"
+#include "Core/Memory/Vma.h"
 #include "Core/Syscall/Syscall_File.h"
 
 #include "Drivers/Module/DriverManager.h"
@@ -1171,6 +1172,19 @@ bool elf_loader_load_from_path(uint64_t target_cr3,
                                  image_out);
 }
 
+static void note_image_area(int32_t pid, uint64_t start, const Elf64_Phdr *ph, vma_file_t *file)
+{
+    const uint32_t flags = ((ph->p_flags & PF_R) != 0u ? VMA_READ : 0u) |
+                           ((ph->p_flags & PF_W) != 0u ? VMA_WRITE : 0u) |
+                           ((ph->p_flags & PF_X) != 0u ? VMA_EXEC : 0u);
+    const uint64_t first = align_down_u64(start, ELF_PAGE_SIZE);
+    const uint64_t stored = ph->p_filesz != 0u
+                                ? align_up_u64(start + ph->p_filesz, ELF_PAGE_SIZE) : first;
+    const uint64_t end = align_up_u64(start + ph->p_memsz, ELF_PAGE_SIZE);
+    (void)vma_add_image(pid, first, stored, flags, file, ph->p_offset - (start - first));
+    (void)vma_add_image(pid, stored, end, flags, NULL, 0u);
+}
+
 static bool elf_load_image_biased(uint64_t target_cr3,
                                   int32_t target_pid,
                                   const char *path,
@@ -1195,6 +1209,8 @@ static bool elf_load_image_biased(uint64_t target_cr3,
 
     Elf64_Phdr *phdrs = NULL;
     int32_t demand_fd = -1;
+    vma_file_t *image_file = target_pid >= 0
+        ? vma_file_create(path, vfs_device_number(path), file.internal_id) : NULL;
 
     if (file.size == 0 || (uint64_t)file.size > policy->max_file_size) {
         ELF_SET_ERROR("invalid file size");
@@ -1406,6 +1422,8 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         if ((ph->p_flags & PF_X) == 0) {
             seg_flags |= PAGE_NX;
         }
+
+        note_image_area(target_pid, seg_vaddr, ph, image_file);
 
         bool segment_demand_paged = false;
 #if defined(PLATFORM_X86_64)
@@ -1676,6 +1694,7 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         memcpy(image_out->interp_path, interp_path, sizeof(interp_path));
     }
 
+    vma_file_drop(image_file);
     free(phdrs);
     if (demand_fd >= 0) {
         (void)syscall_file_close(demand_fd);
@@ -1684,6 +1703,7 @@ static bool elf_load_image_biased(uint64_t target_cr3,
     return true;
 
 fail:
+    vma_file_drop(image_file);
     if (phdrs != NULL) {
         free(phdrs);
     }

@@ -3,7 +3,9 @@
 #include "Core/Process/ProcessManager.h"
 #include "Debug/Serial/Serial.h"
 #include "Kernel/Config.h"
+#include "MMU/Paging.h"
 #include "MemoryManagement/KernelImage.h"
+#include "SMP/SMP.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -124,6 +126,28 @@ uint64_t usercopy_fixup(uint64_t pc)
     return pc >= (uint64_t)(uintptr_t)usercopy_raw_start &&
            pc < (uint64_t)(uintptr_t)usercopy_raw_fault
                ? (uint64_t)(uintptr_t)usercopy_raw_fault : 0u;
+}
+
+static uint8_t g_peeking[OS_CONFIG_SMP_MAX_CPUS];
+
+bool user_copy_must_not_wait(void)
+{
+    return g_peeking[smp_get_current_cpu_id()] != 0u;
+}
+
+bool user_space_peek(void *dst, uint64_t user_address, uint64_t bytes)
+{
+    if (bytes == 0u || !paging_addr_is_user(user_address) ||
+        !paging_addr_is_user(user_address + bytes - 1u)) {
+        return bytes == 0u;
+    }
+    const uint32_t cpu = smp_get_current_cpu_id();
+    g_peeking[cpu] = 1u;
+    __asm__ volatile("" ::: "memory");
+    const bool copied = usercopy_raw(dst, (const void *)(uintptr_t)user_address, bytes) == 0;
+    __asm__ volatile("" ::: "memory");
+    g_peeking[cpu] = 0u;
+    return copied;
 }
 
 bool user_space_read(void *dst, uint64_t user_address, uint64_t bytes)

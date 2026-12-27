@@ -12,6 +12,7 @@
 #include "MemoryManagement/KernelImage.h"
 #include "MMU/Paging.h"
 #include "Core/Memory/FileMap.h"
+#include "Core/Perf/PerfEvents.h"
 #include "Core/Memory/Vma.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
@@ -300,6 +301,17 @@ void nmi_handler(uint64_t rip, uint64_t rsp, uint64_t rbp)
 
 #define SAVED_REGISTERS 15u
 #define INTERRUPT_WORDS 5u
+
+static void note_fault(const uint64_t *gpregs, const uint64_t *frame, uint64_t address,
+                       uint64_t disk_mark)
+{
+    uint64_t words[SAVED_REGISTERS + INTERRUPT_WORDS];
+    perf_registers_t registers;
+    memcpy(words, gpregs, SAVED_REGISTERS * sizeof(uint64_t));
+    memcpy(words + SAVED_REGISTERS, frame + 1, INTERRUPT_WORDS * sizeof(uint64_t));
+    perf_registers_take(words, &registers);
+    perf_events_fault(&registers, address, disk_mark);
+}
 
 static bool tracer_takes(int32_t signum, int32_t code, uint64_t address,
                          const uint64_t *gpregs, const uint64_t *frame)
@@ -682,6 +694,14 @@ int32_t page_fault_handler(uint64_t error_code,
         return 0;
     }
 
+    if ((error_code & PF_USER) == 0u && frame_rsp != 0u && user_copy_must_not_wait()) {
+        const uint64_t resume = usercopy_fixup(rip);
+        if (resume != 0u) {
+            ((uint64_t *)(uintptr_t)frame_rsp)[1] = resume;
+            return 0;
+        }
+    }
+
     int32_t pid = process_get_current_pid();
 
     static volatile uint8_t g_pf_depth[OS_CONFIG_SMP_MAX_CPUS];
@@ -692,6 +712,7 @@ int32_t page_fault_handler(uint64_t error_code,
         g_pf_depth[pf_cpu] = (uint8_t)(g_pf_depth[pf_cpu] + 1u);
     }
 
+    const uint64_t disk_mark = perf_events_disk_mark();
     int pf_serviced = 0;
     if (pid >= 0 && !pf_reentrant && !guarded) {
         uint64_t cr3 = process_get_current_cr3();
@@ -748,6 +769,10 @@ int32_t page_fault_handler(uint64_t error_code,
         g_pf_depth[pf_cpu]--;
     }
     if (pf_serviced) {
+        if (perf_events_watching() && frame_rsp != 0u) {
+            note_fault((const uint64_t *)(uintptr_t)(kernel_rsp + 8u),
+                       (const uint64_t *)(uintptr_t)frame_rsp, cr2, disk_mark);
+        }
         return 0;
     }
     if ((error_code & PF_USER) == 0 && frame_rsp != 0) {

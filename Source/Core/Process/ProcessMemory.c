@@ -145,3 +145,26 @@ bool process_may_inspect(int32_t pid)
     process_table_leave(irq);
     return allowed;
 }
+
+void process_heap_range(int32_t pid, uint64_t *start, uint64_t *end)
+{
+    const uint64_t irq = process_table_enter();
+    process_t *proc = process_table_at(pid);
+    const process_t *owner = proc != NULL ? process_table_owner_of(proc) : NULL;
+    const bool grows_by_break = owner != NULL && PROCESS_ABI_IS_LINUX(owner->abi_mode);
+    const uint64_t reached = owner == NULL ? 0u :
+                             grows_by_break ? owner->user_brk_cursor : owner->user_heap_cursor;
+    *start = owner == NULL ? 0u : grows_by_break ? owner->user_brk_base : owner->user_heap_base;
+    *end = (reached + PAGE_SIZE - 1u) & ~((uint64_t)PAGE_SIZE - 1u);
+    process_table_leave(irq);
+}
+
+void process_stack_range(int32_t pid, uint64_t *start, uint64_t *end)
+{
+    const uint64_t irq = process_table_enter();
+    process_t *proc = process_table_at(pid);
+    const process_t *owner = proc != NULL ? process_table_owner_of(proc) : NULL;
+    *start = owner != NULL ? owner->user_stack_base : 0u;
+    *end = owner != NULL ? owner->user_stack_top : 0u;
+    process_table_leave(irq);
+}

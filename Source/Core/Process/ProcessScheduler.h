@@ -295,6 +295,7 @@ uint64_t process_scheduler_get_idle_ns(uint32_t cpu);
 uint32_t process_scheduler_max_cpus(void);
 void process_scheduler_debug_dump_cpus(void);
 
+int32_t process_scheduler_running_pid(uint32_t cpu);
 int32_t process_scheduler_busy_pid(uint32_t cpu, int32_t *leaving_out);
 
 int scheduler_pid_held_for_fork(const process_t *processes, int32_t capacity,

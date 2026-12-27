@@ -4,6 +4,7 @@
 #include "Core/Process/ProcessTable.h"
 #include "Core/Process/ProcessTimers.h"
 #include "Core/Process/ProcessTrace.h"
+#include "Core/Perf/PerfEvents.h"
 #include "Core/VFS/MountTable.h"
 #include "ProcessManager.h"
 #include "ProcessScheduler.h"
@@ -590,6 +591,15 @@ static void process_wake_sleepers_locked(uint64_t now_ns)
     }
 }
 
+static void note_switch(int32_t from, int32_t to, bool preempted)
+{
+    if (!perf_events_watching() || from == to) {
+        return;
+    }
+    perf_events_task_leave(from, to, preempted);
+    perf_events_task_enter(to, from);
+}
+
 static int process_group_on_cpu_locked(int32_t pid);
 
 static int is_valid_pid(int32_t pid)
@@ -829,6 +839,7 @@ static void reset_process_slot(process_t *proc)
     if (proc == NULL) {
         return;
     }
+    perf_events_forget((int32_t)(proc - g_processes));
 
     process_clear_sleep_deadline_for_proc_locked(proc);
     process_handle_forget_locked(proc);
@@ -4526,6 +4537,9 @@ int process_set_current_name(const char *name, uint32_t max_len)
 
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
+    if (result == 0) {
+        perf_events_named(process_get_current_tid(), false);
+    }
     return result;
 }
 
@@ -5793,6 +5807,7 @@ fail:
 
 int process_start_thread(int32_t tid)
 {
+    perf_events_fork(process_get_current_tid(), tid, true);
     int rc = -1;
     const uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_process_table_lock);
@@ -6701,6 +6716,7 @@ static int32_t process_fork_impl(uint64_t child_user_rsp, uint32_t opts,
     if (g_fork_hook != NULL) {
         g_fork_hook(parent_pid_saved, child_pid);
     }
+    perf_events_fork((int32_t)(caller - g_processes), child_pid, false);
 
     if (parent->user_allocs != NULL) {
         child->user_allocs = (user_alloc_t *)malloc(USER_ALLOCS_BYTES);
@@ -7428,6 +7444,7 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
                              guest_path[0] != '\0' ? "exec (translated)" : "exec",
                              shown_path, NULL, image_info.linux_abi);
     remember_command_line(proc, guest_path[0] != '\0', argc, (const char *const *)argv_ptrs);
+    perf_events_exec(process_get_current_tid());
 
     if (initialize_elf_user_stack_ex(proc, &image_info, path_buf,
                                       argc, (const char *const *)argv_ptrs,
@@ -7802,6 +7819,9 @@ static void process_teardown(int32_t pid_to_exit)
         owner->core_thread = 0;
     }
 
+    perf_events_exit(process_get_current_tid());
+    perf_events_exit(pid_to_exit);
+
     uint32_t closed_fds = 0;
     uint32_t closed_dirs = 0;
     syscall_file_close_all_for_pid(pid_to_exit, &closed_fds, &closed_dirs);
@@ -8089,6 +8109,7 @@ void process_retire_current_thread(void)
 
 void process_thread_exit_current(int32_t exit_status)
 {
+    perf_events_exit(process_get_current_tid());
     uint64_t clear_child_tid = 0;
     uint64_t robust_head = 0;
     int32_t group_leader = -1;
@@ -8602,7 +8623,12 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
 
     process_detach_dead_current_locked();
 
+    const int32_t ran_pid = current_pid_get();
     int32_t next_pid = process_pick_next_locked();
+    const bool rests = next_pid < 0;
+    if (perf_events_watching() && next_pid != ran_pid) {
+        perf_events_task_leave(ran_pid, next_pid, involuntary);
+    }
 
     while (next_pid < 0) {
 
@@ -8629,6 +8655,9 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
     current_pid_set(next_pid);
     process_t *next = &g_processes[current_pid_get()];
     process_perf_prepare_run_locked(next, now_ns, involuntary);
+    if (perf_events_watching() && (rests || next_pid != ran_pid)) {
+        perf_events_task_enter(next_pid, ran_pid);
+    }
     process_scheduler_prepare_run(next);
 
     uint64_t next_saved_rsp = next->saved_rsp;
@@ -8680,6 +8709,7 @@ uint64_t process_schedule_after_exit(uint64_t *next_user_rsp_out)
         process_scheduler_set_leaving_pid(old_pid);
     }
 
+    note_switch(old_pid, next_pid, false);
     current_pid_set(next_pid);
     process_t *next = &g_processes[current_pid_get()];
     process_perf_prepare_run_locked(next, now_ns, 0);
@@ -9013,6 +9043,7 @@ void process_preempt_from_user_irq(uint64_t *isr_regs)
         process_scheduler_set_leaving_pid(cur);
     }
 
+    note_switch(cur, next_pid, true);
     current_pid_set(next_pid);
     process_t *next = &g_processes[next_pid];
     process_perf_prepare_run_locked(next, now_ns, 1);
@@ -9098,6 +9129,7 @@ void process_preempt_from_user_irq_arm64(arm64_exception_frame_t *frame)
         process_scheduler_set_leaving_pid(cur);
     }
 
+    note_switch(cur, next_pid, true);
     current_pid_set(next_pid);
     process_t *next = &g_processes[next_pid];
     process_perf_prepare_run_locked(next, now_ns, 1);
@@ -9147,6 +9179,7 @@ int process_run_next_on_current_cpu(void)
         process_scheduler_set_leaving_pid(current_pid);
     }
 
+    note_switch(-1, next_pid, false);
     current_pid_set(next_pid);
     process_t *next = &g_processes[next_pid];
     process_perf_prepare_run_locked(next, process_perf_now_ns(), 0);
@@ -11036,6 +11069,9 @@ int process_park_current(void)
 #endif
     const uint64_t now_ns = process_perf_now_ns();
     process_perf_account_runtime_locked(self, now_ns);
+    if (perf_events_watching()) {
+        perf_events_task_leave(tid, -1, false);
+    }
     if (self->state == PROCESS_STATE_RUNNING) {
         self->state = PROCESS_STATE_READY;
         process_perf_mark_ready_locked(self, now_ns);

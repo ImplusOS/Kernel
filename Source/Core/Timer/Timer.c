@@ -3,6 +3,7 @@
 #include "Timer.h"
 #include "Core/Sound/ALSA.h"
 #include "Core/Hardening/Watchdog.h"
+#include "Core/Perf/PerfEvents.h"
 #include "Debug/Panic/Panic.h"
 #include "Interfaces/HAL_CPU.h"
 #include <stddef.h>
@@ -60,6 +61,7 @@ static void timer_core_handler(void) {
             hal_cpu_halt();
         }
     }
+    perf_events_note_tick();
     watchdog_tick(cpu_id, g_requested_hz != 0u ? g_requested_hz : TIMER_DEFAULT_HZ);
     if (cpu_id != 0u) {
 
@@ -73,6 +75,7 @@ static void timer_core_handler(void) {
 
     if (__atomic_load_n(&g_timer_services_started, __ATOMIC_ACQUIRE) != 0u) {
         process_on_timer_tick();
+        perf_events_deliver();
     }
 
     g_tick_count++;

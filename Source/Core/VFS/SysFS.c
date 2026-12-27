@@ -28,7 +28,7 @@ typedef struct {
     char text[SYSFS_TEXT_MAX];
 } sysfs_node_t;
 
-#define SYSFS_NODE_MAX 64u
+#define SYSFS_NODE_MAX 96u
 #define SYSFS_LIVE_MAX 1024u
 #define CGROUP_DELEGATED_FILES \
     "cgroup.procs\ncgroup.threads\ncgroup.subtree_control\nmemory.oom.group\nmemory.reclaim\n"
@@ -273,6 +273,10 @@ void sysfs_init(void)
     sysfs_add_dir("/sys/class");
     sysfs_add_dir("/sys/bus");
     sysfs_add_dir("/sys/bus/pci");
+    sysfs_add_dir("/sys/bus/event_source");
+    sysfs_add_dir("/sys/bus/event_source/devices");
+    sysfs_add_dir("/sys/bus/event_source/devices/software");
+    sysfs_add_file("/sys/bus/event_source/devices/software/type", "1\n");
     sysfs_add_dir("/sys/fs");
     sysfs_add_dir("/sys/power");
     sysfs_add_dir(CGROUP_MOUNT);

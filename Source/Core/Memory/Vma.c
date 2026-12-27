@@ -17,6 +17,7 @@
 #define VMA_FIRST_CAPACITY 64u
 #define VMA_MAX 65530u
 #define VMA_SPARE 2u
+#define IMAGE_AREAS_MAX 24u
 
 #define FAULT_WRITE (1ULL << 1)
 #define FAULT_FETCH (1ULL << 4)
@@ -28,7 +29,13 @@ typedef struct {
     uint64_t changes;
 } vma_table_t;
 
+typedef struct {
+    uint32_t count;
+    vma_t    items[IMAGE_AREAS_MAX];
+} image_table_t;
+
 static vma_table_t *g_tables[PROCESS_MAX_COUNT_CONFIG];
+static image_table_t *g_images[PROCESS_MAX_COUNT_CONFIG];
 static spinlock_t g_vma_lock;
 
 static uint64_t table_lock(void)
@@ -140,6 +147,9 @@ static void open_gap(vma_table_t *table, uint32_t at)
 static void drop_items(vma_table_t *table, uint32_t at, uint32_t count)
 {
     if (count == 0u) return;
+    for (uint32_t i = 0u; i < count; ++i) {
+        vma_file_drop(table->items[at + i].file);
+    }
     memmove(&table->items[at], &table->items[at + count],
             (table->count - at - count) * sizeof(*table->items));
     table->count -= count;
@@ -152,8 +162,19 @@ static void split_at(vma_table_t *table, uint64_t address)
         return;
     }
     open_gap(table, at);
+    vma_t *upper = &table->items[at + 1u];
     table->items[at].end = address;
-    table->items[at + 1u].start = address;
+    if (upper->file != NULL) {
+        vma_file_hold(upper->file);
+        upper->offset += address - upper->start;
+    }
+    upper->start = address;
+}
+
+static bool continues(const vma_t *here, const vma_t *next)
+{
+    return here->end == next->start && here->flags == next->flags && here->file == next->file &&
+           (here->file == NULL || here->offset + (here->end - here->start) == next->offset);
 }
 
 static void merge_around(vma_table_t *table, uint32_t first, uint32_t last)
@@ -163,7 +184,7 @@ static void merge_around(vma_table_t *table, uint32_t first, uint32_t last)
     while (at + 1u < table->count && at < stop) {
         vma_t *here = &table->items[at];
         const vma_t *next = here + 1;
-        if (here->end == next->start && here->flags == next->flags) {
+        if (continues(here, next)) {
             here->end = next->end;
             drop_items(table, at + 1u, 1u);
             --stop;
@@ -174,6 +195,12 @@ static void merge_around(vma_table_t *table, uint32_t first, uint32_t last)
 }
 
 int vma_set(int32_t pid, uint64_t start, uint64_t length, uint32_t flags)
+{
+    return vma_set_file(pid, start, length, flags, NULL, 0u);
+}
+
+int vma_set_file(int32_t pid, uint64_t start, uint64_t length, uint32_t flags,
+                 vma_file_t *file, uint64_t offset)
 {
     uint64_t first, end, irq = 0u;
     vma_table_t *table = NULL;
@@ -189,11 +216,14 @@ int vma_set(int32_t pid, uint64_t start, uint64_t length, uint32_t flags)
         open_gap(table, at);
     } else {
         drop_items(table, at + 1u, covered - 1u);
+        vma_file_drop(table->items[at].file);
     }
-    table->items[at] = (vma_t){first, end, flags};
+    vma_file_hold(file);
+    table->items[at] = (vma_t){first, end, flags, offset, file};
     ++table->changes;
     merge_around(table, at, at);
     table_unlock(irq);
+    vma_file_collect();
     return 0;
 }
 
@@ -213,6 +243,7 @@ void vma_clear(int32_t pid, uint64_t start, uint64_t length)
     drop_items(table, at, covered);
     ++table->changes;
     table_unlock(irq);
+    vma_file_collect();
 }
 
 int vma_mark(int32_t pid, uint64_t start, uint64_t length, uint32_t set, uint32_t drop)
@@ -256,6 +287,96 @@ bool vma_next(int32_t pid, uint64_t from, vma_t *out)
     if (found) *out = table->items[at];
     table_unlock(irq);
     return found;
+}
+
+static bool next_held(int32_t pid, uint64_t from, vma_t *out)
+{
+    const uint64_t irq = table_lock();
+    const vma_table_t *table = g_tables[pid];
+    const uint32_t at = table != NULL ? first_ending_after(table, from) : 0u;
+    const bool found = table != NULL && at < table->count;
+    if (found) {
+        *out = table->items[at];
+        vma_file_hold(out->file);
+    }
+    table_unlock(irq);
+    return found;
+}
+
+int vma_add_image(int32_t pid, uint64_t start, uint64_t end, uint32_t flags,
+                  vma_file_t *file, uint64_t offset)
+{
+    if (!pid_in_range(pid) || start >= end) return -22;
+    image_table_t *fresh = g_images[pid] == NULL ? malloc(sizeof(*fresh)) : NULL;
+    if (fresh != NULL) memset(fresh, 0, sizeof(*fresh));
+    const uint64_t irq = table_lock();
+    if (g_images[pid] == NULL) {
+        g_images[pid] = fresh;
+        fresh = NULL;
+    }
+    image_table_t *images = g_images[pid];
+    const bool room = images != NULL && images->count < IMAGE_AREAS_MAX;
+    if (room) {
+        uint32_t at = images->count++;
+        for (; at != 0u && images->items[at - 1u].start > start; --at) {
+            images->items[at] = images->items[at - 1u];
+        }
+        vma_file_hold(file);
+        images->items[at] = (vma_t){start, end, flags, offset, file};
+    }
+    table_unlock(irq);
+    free(fresh);
+    return room ? 0 : -12;
+}
+
+static const vma_t *image_after(int32_t pid, uint64_t from)
+{
+    const image_table_t *images = g_images[pid];
+    for (uint32_t i = 0u; images != NULL && i < images->count; ++i) {
+        if (images->items[i].end > from) return &images->items[i];
+    }
+    return NULL;
+}
+
+static uint64_t begins(const vma_t *item, uint64_t from)
+{
+    return item == NULL ? UINT64_MAX : item->start > from ? item->start : from;
+}
+
+bool vma_describe(int32_t pid, uint64_t from, vma_view_t *out)
+{
+    if (!pid_in_range(pid)) return false;
+    const uint64_t irq = table_lock();
+    const vma_table_t *table = g_tables[pid];
+    const uint32_t at = table != NULL ? first_ending_after(table, from) : 0u;
+    const vma_t *area = table != NULL && at < table->count ? &table->items[at] : NULL;
+    const vma_t *image = image_after(pid, from);
+    const uint64_t area_start = begins(area, from);
+    const uint64_t image_start = begins(image, from);
+    const uint64_t start = area_start < image_start ? area_start : image_start;
+    if (start == UINT64_MAX) {
+        table_unlock(irq);
+        return false;
+    }
+    const vma_t *shown = area_start == start ? area : image;
+    const vma_t *other = shown == area ? image : area;
+    const vma_t *source = shown->file == NULL && image_start == start ? image : shown;
+    memset(out, 0, sizeof(*out));
+    out->start = start;
+    out->end = shown->end;
+    if (other != NULL) {
+        const uint64_t edge = other->start > start ? other->start : other->end;
+        out->end = edge < out->end ? edge : out->end;
+    }
+    out->flags = shown->flags;
+    if (source->file != NULL) {
+        out->offset = source->offset + (start - source->start);
+        out->device = source->file->device;
+        out->inode = source->file->inode;
+        strncpy(out->path, source->file->path, sizeof(out->path) - 1u);
+    }
+    table_unlock(irq);
+    return true;
 }
 
 bool vma_find(int32_t pid, uint64_t address, vma_t *out)
@@ -358,12 +479,28 @@ int vma_clone(int32_t parent, int32_t child)
     vma_release(child);
     vma_t item;
     uint64_t from = 0u;
-    while (vma_next(parent, from, &item)) {
-        if (vma_set(child, item.start, item.end - item.start, item.flags & ~VMA_LOCKED) < 0) {
-            vma_release(child);
-            return -1;
-        }
+    int rc = 0;
+    while (rc == 0 && next_held(parent, from, &item)) {
+        rc = vma_set_file(child, item.start, item.end - item.start, item.flags & ~VMA_LOCKED,
+                          item.file, item.offset);
+        vma_file_drop(item.file);
         from = item.end;
+    }
+    image_table_t *images = rc == 0 && g_images[parent] != NULL ? malloc(sizeof(*images)) : NULL;
+    const uint64_t irq = table_lock();
+    if (images != NULL && g_images[parent] != NULL) {
+        *images = *g_images[parent];
+        for (uint32_t i = 0u; i < images->count; ++i) {
+            vma_file_hold(images->items[i].file);
+        }
+        g_images[child] = images;
+        images = NULL;
+    }
+    table_unlock(irq);
+    free(images);
+    if (rc < 0) {
+        vma_release(child);
+        return -1;
     }
     return 0;
 }
@@ -373,8 +510,18 @@ void vma_release(int32_t pid)
     if (!pid_in_range(pid)) return;
     const uint64_t irq = table_lock();
     vma_table_t *table = g_tables[pid];
+    image_table_t *images = g_images[pid];
     g_tables[pid] = NULL;
+    g_images[pid] = NULL;
     table_unlock(irq);
+    for (uint32_t i = 0u; images != NULL && i < images->count; ++i) {
+        vma_file_drop(images->items[i].file);
+    }
+    free(images);
+    for (uint32_t i = 0u; table != NULL && i < table->count; ++i) {
+        vma_file_drop(table->items[i].file);
+    }
+    vma_file_collect();
     if (table != NULL) {
         free(table->items);
         free(table);

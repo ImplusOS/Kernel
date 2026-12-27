@@ -7,6 +7,7 @@
 #include "Arch/arm64/Interrupt/GIC.h"
 #include "Arch/arm64/MMU/Paging.h"
 #include "Core/Memory/FileMap.h"
+#include "Core/Perf/PerfEvents.h"
 #include "Core/Memory/Vma.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
@@ -278,6 +279,14 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         return;
     }
 
+    if (!from_user && !is_instr && user_copy_must_not_wait()) {
+        const uint64_t resume = usercopy_fixup(frame->elr_el1);
+        if (resume != 0u) {
+            frame->elr_el1 = resume;
+            return;
+        }
+    }
+
     int32_t pid = process_get_current_pid();
 
     static volatile uint8_t g_abort_depth[OS_CONFIG_SMP_MAX_CPUS];
@@ -288,6 +297,7 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
         g_abort_depth[cpu] = (uint8_t)(g_abort_depth[cpu] + 1u);
     }
 
+    const uint64_t disk_mark = perf_events_disk_mark();
     int serviced = 0;
     if (pid >= 0 && !reentrant && !align && from_user && g_kpti_on != 0u &&
         paging_addr_is_user(far)) {
@@ -334,6 +344,11 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
 
     if (cpu < (uint32_t)OS_CONFIG_SMP_MAX_CPUS && g_abort_depth[cpu] != 0) {
         g_abort_depth[cpu]--;
+    }
+    if (serviced && perf_events_watching()) {
+        perf_registers_t registers;
+        perf_registers_take(frame, &registers);
+        perf_events_fault(&registers, far, disk_mark);
     }
     if (serviced) {
         abort_note_repeat(cpu, pid, far, frame, error_code);
@@ -471,6 +486,7 @@ arm64_exception_frame_t *arm64_exception_dispatch(arm64_exception_frame_t *frame
 
     if (kind == VEC_KIND_IRQ) {
         handle_irq(frame);
+        perf_events_interrupted(frame);
         if (group == VEC_GROUP_LOWER64) {
 
             process_preempt_from_user_irq_arm64(frame);

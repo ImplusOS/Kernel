@@ -36,7 +36,8 @@
 #define PROCFS_NAMESPACE_BASE 4026532000u
 #define PROCFS_BUFFER_CAP 4096u
 #define PROCFS_NUMBER_MAX 1000000
-#define PROCFS_MAPS_LINE 64u
+#define PROCFS_MAPS_LINE 160u
+#define PROCFS_MAPS_NAME_AT 73
 
 #define PROCFS_NET_BUFFER_CAP (160u * 1024u)
 
@@ -311,39 +312,82 @@ static uint32_t procfs_build_start_vector(int32_t pid, char *buf, uint32_t cap)
     return (uint32_t)process_memory_read(pid, address, buf, size);
 }
 
+static uint32_t maps_line(char *buf, uint32_t cap, const vma_view_t *view)
+{
+    const uint32_t minor = (view->device & 0xFFu) | ((view->device >> 12) & 0xFFF00u);
+    int n = snprintf(buf, cap, "%08llx-%08llx %c%c%c%c %08llx %02x:%02x %llu ",
+                     (unsigned long long)view->start, (unsigned long long)view->end,
+                     (view->flags & VMA_READ) != 0u ? 'r' : '-',
+                     (view->flags & VMA_WRITE) != 0u ? 'w' : '-',
+                     (view->flags & VMA_EXEC) != 0u ? 'x' : '-',
+                     (view->flags & VMA_SHARED) != 0u ? 's' : 'p',
+                     (unsigned long long)view->offset, (unsigned)((view->device >> 8) & 0xFFFu),
+                     (unsigned)minor, (unsigned long long)view->inode);
+    const int aligned = view->path[0] == '\0' || n >= PROCFS_MAPS_NAME_AT ? n : PROCFS_MAPS_NAME_AT;
+    while (n < aligned && (uint32_t)n + 1u < cap) buf[n++] = ' ';
+    n += snprintf(buf + n, cap - (uint32_t)n, "%s\n", view->path);
+    return (uint32_t)n < cap ? (uint32_t)n : cap - 1u;
+}
+
+typedef struct {
+    char      *buf;
+    uint32_t   cap;
+    uint32_t   used;
+    vma_view_t named[2];
+    vma_view_t gap;
+} maps_writer_t;
+
+static void maps_put(maps_writer_t *out, const vma_view_t *view)
+{
+    if (out->used + PROCFS_MAPS_LINE < out->cap) {
+        out->used += maps_line(out->buf + out->used, out->cap - out->used, view);
+    }
+}
+
+static void maps_fill_gap(maps_writer_t *out, uint64_t from, uint64_t to)
+{
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        out->gap = out->named[i];
+        out->gap.start = out->gap.start > from ? out->gap.start : from;
+        out->gap.end = out->gap.end < to ? out->gap.end : to;
+        if (out->gap.start < out->gap.end) maps_put(out, &out->gap);
+    }
+}
+
+static void maps_take_name(const maps_writer_t *out, vma_view_t *view)
+{
+    for (uint32_t i = 0u; i < 2u && view->path[0] == '\0'; ++i) {
+        if (view->start >= out->named[i].start && view->end <= out->named[i].end) {
+            memcpy(view->path, out->named[i].path, sizeof(view->path));
+        }
+    }
+}
+
 static uint32_t procfs_build_maps(int32_t pid, char *buf, uint32_t cap)
 {
-    uint64_t heap_cursor = process_get_heap_cursor();
-    if (heap_cursor < USER_HEAP_BASE) {
-        heap_cursor = USER_HEAP_BASE;
+    maps_writer_t *out = malloc(sizeof(*out));
+    vma_view_t *view = malloc(sizeof(*view));
+    uint32_t used = 0u;
+    if (out != NULL && view != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->buf = buf;
+        out->cap = cap;
+        out->named[0] = (vma_view_t){ .flags = VMA_READ | VMA_WRITE, .path = "[heap]" };
+        out->named[1] = (vma_view_t){ .flags = VMA_READ | VMA_WRITE, .path = "[stack]" };
+        process_heap_range(pid, &out->named[0].start, &out->named[0].end);
+        process_stack_range(pid, &out->named[1].start, &out->named[1].end);
+        uint64_t from = 0u;
+        for (; vma_describe(pid, from, view); from = view->end) {
+            maps_fill_gap(out, from, view->start);
+            maps_take_name(out, view);
+            maps_put(out, view);
+        }
+        maps_fill_gap(out, from, UINT64_MAX);
+        used = out->used;
     }
-    int n = 0;
-    n += snprintf(buf + n, cap - (uint32_t)n,
-                  "%016llx-%016llx r-xp 00000000 00:00 0 [code]\n",
-                  (unsigned long long)USER_CODE_BASE,
-                  (unsigned long long)USER_CODE_LIMIT);
-    if (heap_cursor > USER_HEAP_BASE) {
-        n += snprintf(buf + n, cap - (uint32_t)n,
-                      "%016llx-%016llx rw-p 00000000 00:00 0 [heap]\n",
-                      (unsigned long long)USER_HEAP_BASE,
-                      (unsigned long long)heap_cursor);
-    }
-    n += snprintf(buf + n, cap - (uint32_t)n,
-                  "%016llx-%016llx rw-p 00000000 00:00 0 [stack]\n",
-                  (unsigned long long)USER_STACK_BASE,
-                  (unsigned long long)USER_STACK_TOP);
-    vma_t area;
-    uint64_t from = USER_MMAP_BASE;
-    while ((uint32_t)n + PROCFS_MAPS_LINE < cap && vma_next(pid, from, &area)) {
-        n += snprintf(buf + n, cap - (uint32_t)n, "%llx-%llx %c%c%c%c 00000000 00:00 0\n",
-                      (unsigned long long)area.start, (unsigned long long)area.end,
-                      (area.flags & VMA_READ) != 0u ? 'r' : '-',
-                      (area.flags & VMA_WRITE) != 0u ? 'w' : '-',
-                      (area.flags & VMA_EXEC) != 0u ? 'x' : '-',
-                      (area.flags & VMA_SHARED) != 0u ? 's' : 'p');
-        from = area.end;
-    }
-    return (uint32_t)n;
+    free(view);
+    free(out);
+    return used;
 }
 
 static char procfs_state(int32_t pid)
@@ -899,6 +943,12 @@ typedef struct {
 static const procfs_static_scalar_t g_procfs_static_scalars[] = {
     { "/proc/sys/kernel/threads-max",        "16384\n" },
     { "/proc/sys/kernel/core_pattern",       LINUX_CORE_PATTERN "\n" },
+    { "/proc/sys/kernel/perf_event_paranoid", "2\n" },
+    { "/proc/sys/kernel/perf_event_max_sample_rate", "250\n" },
+    { "/proc/sys/kernel/perf_event_mlock_kb", "516\n" },
+    { "/proc/sys/kernel/perf_event_max_stack", "127\n" },
+    { "/proc/sys/kernel/perf_event_max_contexts_per_stack", "8\n" },
+    { "/proc/sys/kernel/perf_cpu_time_max_percent", "25\n" },
     { "/proc/sys/kernel/pid_max",            "65536\n" },
     { "/proc/sys/kernel/randomize_va_space", "2\n" },
     { "/proc/sys/kernel/osrelease",          "6.1.0-implus\n" },
@@ -944,6 +994,9 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             return true;
         }
         if (strcmp(suffix, "maps") == 0) {
+            if (!process_may_inspect(pid)) {
+                return false;
+            }
             *size_out = procfs_build_maps(pid, buf, cap);
             return true;
         }
@@ -1257,7 +1310,7 @@ static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     const int32_t owner = procfs_resolve_pid(path, &suffix);
     uint32_t cap = strstr(path, "/net/") != NULL ? PROCFS_NET_BUFFER_CAP : PROCFS_BUFFER_CAP;
     if (owner >= 0 && strcmp(suffix, "maps") == 0) {
-        cap += (vma_count(owner) + 16u) * PROCFS_MAPS_LINE;
+        cap += (vma_count(owner) + 64u) * PROCFS_MAPS_LINE;
     }
     const char *task_suffix = NULL;
     const int32_t task = procfs_resolve_task(path, &task_suffix);

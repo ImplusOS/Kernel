@@ -136,7 +136,7 @@ static const i386_direct_t g_i386_direct[] = {
     {329, X64_epoll_create1, 0},  {330, X64_dup3, 0x03},
     {331, X64_pipe2, 0},          {332, X64_inotify_init1, 0},
     {340, X64_prlimit64, 0x01},   {341, X64_name_to_handle_at, 0x11},
-    {338, X64_fanotify_init, 0},  {342, X64_open_by_handle_at, 0x01},
+    {336, X64_perf_event_open, 0x0E}, {338, X64_fanotify_init, 0},  {342, X64_open_by_handle_at, 0x01},
     {344, X64_syncfs, 0x01},      {346, X64_setns, 0x01},
     {351, X64_sched_setattr, 0x01}, {352, X64_sched_getattr, 0x01},
     {353, X64_renameat2, 0x05},   {354, X64_seccomp, 0},

@@ -18,6 +18,7 @@ static uint32_t g_slice_left_per_cpu[OS_CONFIG_SMP_MAX_CPUS];
 #define CPU_POLLING 1u
 #define CPU_HALTED  2u
 static volatile uint8_t g_cpu_idle[OS_CONFIG_SMP_MAX_CPUS];
+static bool g_cpu_has_no_task[OS_CONFIG_SMP_MAX_CPUS];
 
 #define IDLE_POLL_MAX_NS 200000u
 static uint32_t g_idle_poll_ns[OS_CONFIG_SMP_MAX_CPUS];
@@ -395,6 +396,7 @@ void process_scheduler_prepare_run(process_t *proc)
         return;
     }
     __atomic_store_n(&g_cpu_idle[scheduler_cpu_id()], CPU_BUSY, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_cpu_has_no_task[scheduler_cpu_id()], false, __ATOMIC_RELEASE);
     proc->state = PROCESS_STATE_RUNNING;
     proc->wake_boost = 0u;
     proc->timeslice = scheduler_timeslice_for_process(proc);
@@ -459,8 +461,15 @@ extern void smp_send_resched_ipi(uint32_t cpu);
 
 void process_scheduler_idle_enter(void)
 {
+    __atomic_store_n(&g_cpu_has_no_task[scheduler_cpu_id()], true, __ATOMIC_RELEASE);
     __atomic_store_n(&g_cpu_idle[scheduler_cpu_id()], CPU_POLLING,
                      __ATOMIC_SEQ_CST);
+}
+
+int32_t process_scheduler_running_pid(uint32_t cpu)
+{
+    return __atomic_load_n(&g_cpu_has_no_task[cpu], __ATOMIC_ACQUIRE) ? -1
+                                                                    : g_current_pid_per_cpu[cpu];
 }
 
 int32_t process_scheduler_busy_pid(uint32_t cpu, int32_t *leaving_out)
