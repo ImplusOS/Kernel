@@ -233,6 +233,7 @@ void     extfs_node_add_blocks(extfs_volume_t *v, extfs_node_t *node, int64_t fs
 uint16_t extfs_node_mode(const extfs_node_t *node);
 bool     extfs_node_is_dir(const extfs_node_t *node);
 bool     extfs_node_is_reg(const extfs_node_t *node);
+bool     extfs_node_is_special(const extfs_node_t *node);
 bool     extfs_node_is_symlink(const extfs_node_t *node);
 bool     extfs_node_is_fast_symlink(const extfs_volume_t *v, const extfs_node_t *node);
 bool     extfs_node_has_inline(const extfs_node_t *node);

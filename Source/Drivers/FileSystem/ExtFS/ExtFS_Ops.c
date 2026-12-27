@@ -615,6 +615,11 @@ static uint32_t new_generation(void)
     return g_next_gen;
 }
 
+static uint32_t special_type(const extfs_node_t *node)
+{
+    return extfs_node_is_special(node) ? EXTFS_I(node)->i_mode & EXTFS_S_IFMT : 0u;
+}
+
 static int node_create(const char *path, uint16_t mode, const char *target,
                        extfs_volume_t **vout, extfs_node_t *out)
 {
@@ -684,7 +689,7 @@ static int node_create(const char *path, uint16_t mode, const char *target,
     extfs_node_set_time(v, node, 'c', sec, nsec);
     extfs_node_set_time(v, node, 'r', sec, nsec);
     bool fast_link = is_link && target_len < EXTFS_N_BLOCKS * 4u;
-    if (v->extents && !fast_link) {
+    if (v->extents && !fast_link && special_type(node) == 0u) {
         raw->i_flags |= EXTFS_EXTENTS_FL;
         extfs_ext_init_root(node);
     }
@@ -1008,22 +1013,28 @@ static void handle_fill(extfs_handle_t *h, const extfs_volume_t *v, const extfs_
     h->vol = v->id;
 }
 
+static uint64_t node_identity(const extfs_volume_t *v, const extfs_node_t *node)
+{
+    return (EXTFS_ID_TAG << 56) |
+           ((uint64_t)((uint8_t)(v->mount_serial * EXTFS_MAX_VOLUMES) | v->id) << 48) |
+           ((uint64_t)(EXTFS_I(node)->i_generation & 0xFFFFu) << 32) |
+           node->ino;
+}
+
 bool extfs_op_find_file(const char *path, void *handle, uint64_t *out_id,
                         uint64_t *out_size)
 {
     extfs_plat_lock();
     extfs_loc_t loc;
     int rc = lookup(path, &loc);
-    if (rc == EXTFS_OK && (loc.v == NULL || !extfs_node_is_reg(&loc.node))) {
+    if (rc == EXTFS_OK && (loc.v == NULL || (!extfs_node_is_reg(&loc.node) &&
+                                             special_type(&loc.node) == 0u))) {
         rc = loc.v == NULL || extfs_node_is_dir(&loc.node) ? EXTFS_EISDIR : EXTFS_EINVAL;
     }
     if (rc == EXTFS_OK) {
         handle_fill((extfs_handle_t *)handle, loc.v, &loc.node);
 
-        *out_id = (EXTFS_ID_TAG << 56) |
-                  ((uint64_t)((uint8_t)(loc.v->mount_serial * EXTFS_MAX_VOLUMES) | loc.v->id) << 48) |
-                  ((uint64_t)(EXTFS_I(&loc.node)->i_generation & 0xFFFFu) << 32) |
-                  loc.node.ino;
+        *out_id = node_identity(loc.v, &loc.node);
         *out_size = extfs_node_size(loc.v, &loc.node);
     }
     extfs_plat_unlock();
@@ -1203,8 +1214,13 @@ int32_t extfs_op_creat_excl(const char *path, const uint8_t *data, uint32_t size
     extfs_plat_lock();
     extfs_volume_t *v;
     extfs_node_t node;
-    int rc = node_create(path, EXTFS_S_IFREG | 0644u, NULL, &v, &node);
-    if (rc == EXTFS_OK && size != 0u) {
+    const bool special = data == NULL && size != 0u;
+    const uint32_t type = size & EXTFS_S_IFMT;
+    int rc = special && type != EXTFS_S_IFIFO && type != EXTFS_S_IFSOCK
+                 ? EXTFS_EINVAL
+                 : node_create(path, special ? (uint16_t)size : EXTFS_S_IFREG | 0644u, NULL,
+                               &v, &node);
+    if (rc == EXTFS_OK && size != 0u && !special) {
         rc = file_write(v, &node, 0, data, size);
         if (rc != EXTFS_OK) {
             (void)do_unlink(path);
@@ -1361,7 +1377,9 @@ int32_t extfs_op_get_mode(const char *path, void *handle)
     }
     int32_t mode = -1;
     if (rc == EXTFS_OK) {
-        mode = loc.v == NULL ? 0755 : (int32_t)(extfs_node_mode(&loc.node) & EXTFS_S_PERM);
+        mode = loc.v == NULL ? 0755
+                             : (int32_t)((extfs_node_mode(&loc.node) & EXTFS_S_PERM) |
+                                         special_type(&loc.node));
     }
     extfs_plat_unlock();
     g_last_error = rc;
@@ -1514,6 +1532,10 @@ int32_t extfs_op_readdir(int32_t handle, vfs_dirent_t *out_entry)
         extfs_node_t node;
         if (extfs_inode_read(v, e.ino, &node) == EXTFS_OK && node_in_use(&node)) {
             out_entry->is_directory = extfs_node_is_dir(&node);
+            out_entry->type = (extfs_node_mode(&node) & EXTFS_S_IFMT) == EXTFS_S_IFLNK
+                                  ? EXTFS_S_IFLNK : special_type(&node);
+            out_entry->id = extfs_node_is_reg(&node) || special_type(&node) != 0u
+                                ? node_identity(v, &node) : 0u;
             out_entry->size = out_entry->is_directory
                                   ? 0u
                                   : extfs_node_size(v, &node);

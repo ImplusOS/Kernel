@@ -150,6 +150,14 @@ typedef enum {
 } descriptor_kind_t;
 
 descriptor_kind_t syscall_file_kind(int32_t fd, uint64_t *number_out);
+
+int64_t syscall_file_dir_position(int32_t fd);
+bool syscall_file_never_changes_readiness(int32_t fd);
+int32_t syscall_file_make_special(const char *path, uint32_t mode);
+bool syscall_file_named_pipe(int32_t fd, vfs_file_t *node_out);
+bool syscall_file_is_opening(void);
+void syscall_file_abandon_opening(void);
+int64_t syscall_file_pipe_capacity(int32_t fd, uint64_t wanted);
 int32_t syscall_file_open_quietly(const char *path, uint64_t flags);
 int32_t syscall_file_ask_to_run(const char *path);
 bool syscall_file_may_list(int32_t fd);

@@ -588,6 +588,9 @@ static bool path_creat(const char *path)
 
 static int32_t path_creat_excl(const char *path, const uint8_t *data, uint32_t size)
 {
+    if (data == NULL && size != 0u) {
+        return ERROR_NOT_PERMITTED;
+    }
     fuse_place_t place;
     int32_t error = locate_parent(path, &place);
     if (error != 0) {

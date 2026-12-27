@@ -23,6 +23,7 @@
 #define EPOLL_SCAN_BATCH      64u
 
 #define EVENTFD_MAX_INSTANCES 128
+#define EVENTFD_COUNTER_MAX (UINT64_MAX - 1u)
 #define EPOLL_CTL_ADD 1
 #define EPOLL_CTL_DEL 2
 #define EPOLL_CTL_MOD 3
@@ -348,7 +349,7 @@ static uint32_t eventfd_poll_locked(int32_t fd, uint32_t requested)
     if (e->used) {
         if ((requested & EPOLLIN) != 0u && e->counter != 0u) ready |= EPOLLIN;
 
-        if ((requested & EPOLLOUT) != 0u) ready |= EPOLLOUT;
+        if ((requested & EPOLLOUT) != 0u && e->counter < EVENTFD_COUNTER_MAX) ready |= EPOLLOUT;
     } else {
         ready = EPOLLERR;
     }
@@ -726,12 +727,11 @@ int64_t syscall_eventfd_write(int32_t fd, const uint8_t *buffer, uint64_t len)
         spinlock_unlock(&g_eventfd_lock);
         return -9;
     }
-    uint64_t new_counter = e->counter + value;
-    if (new_counter < e->counter) {
-
-        new_counter = 0xFFFFFFFFFFFFFFFEULL;
+    if (value > EVENTFD_COUNTER_MAX - e->counter) {
+        spinlock_unlock(&g_eventfd_lock);
+        return -11;
     }
-    e->counter = new_counter;
+    e->counter += value;
     ++e->write_seq;
     spinlock_unlock(&g_eventfd_lock);
 

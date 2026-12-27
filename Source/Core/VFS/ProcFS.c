@@ -422,6 +422,8 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
     capability_set_t caps = { 0 };
     (void)process_read_capability_set(pid, &caps);
 
+    process_signal_sets_t signals;
+    (void)process_get_signal_sets(pid, &signals);
     char nspid[32];
     if (seen != pid) {
         snprintf(nspid, sizeof(nspid), "%d\t%d", (int)pid, (int)seen);
@@ -465,11 +467,11 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         "THP_enabled:\t0\n"
         "Threads:\t%d\n"
         "SigQ:\t0/4096\n"
-        "SigPnd:\t0000000000000000\n"
-        "ShdPnd:\t0000000000000000\n"
-        "SigBlk:\t0000000000000000\n"
-        "SigIgn:\t0000000000000000\n"
-        "SigCgt:\t0000000000000000\n"
+        "SigPnd:\t%016llx\n"
+        "ShdPnd:\t%016llx\n"
+        "SigBlk:\t%016llx\n"
+        "SigIgn:\t%016llx\n"
+        "SigCgt:\t%016llx\n"
         "CapInh:\t%016llx\n"
         "CapPrm:\t%016llx\n"
         "CapEff:\t%016llx\n"
@@ -492,7 +494,9 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         (unsigned long long)rss_kb, (unsigned long long)rss_kb,
         (unsigned long long)text_kb,
         (unsigned long long)(process_swapped_pages(pid) * (PAGE_SIZE / 1024u)),
-        threads, (unsigned long long)caps.inheritable,
+        threads, (unsigned long long)signals.pending, (unsigned long long)signals.shared_pending,
+        (unsigned long long)signals.blocked, (unsigned long long)signals.ignored,
+        (unsigned long long)signals.caught, (unsigned long long)caps.inheritable,
         (unsigned long long)caps.permitted, (unsigned long long)caps.effective,
         (unsigned long long)caps.bounding, (unsigned long long)caps.ambient, no_new_privs ? 1 : 0, (int)seccomp_mode,
         (unsigned long long)cpus);
@@ -504,6 +508,7 @@ static uint32_t procfs_build_stat(int32_t pid, char *buf, uint32_t cap)
     procfs_pid_name(pid, name, sizeof(name));
     int32_t ppid = process_get_parent_pid(pid);
     uint64_t ticks = timer_ticks();
+    const int32_t threads = process_count_threads(pid);
 
     process_perf_info_t perf;
     const char state = procfs_state(pid);
@@ -516,12 +521,13 @@ static uint32_t procfs_build_stat(int32_t pid, char *buf, uint32_t cap)
         utime = (unsigned long long)(perf.runtime_ns / 10000000ull);
     }
     return (uint32_t)snprintf(buf, cap,
-        "%d (%s) %c %d %d %d 0 -1 4194304 %llu 0 0 0 %llu 0 0 0 %d %d 1 0 %llu "
+        "%d (%s) %c %d %d %d 0 -1 4194304 %llu 0 0 0 %llu 0 0 0 %d %d %d 0 %llu "
         "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         process_pid_as_seen_by_current(pid), name, state,
         ppid > 0 ? process_pid_as_seen_by_current(ppid) : 0,
         process_pid_as_seen_by_current(pid),
         process_pid_as_seen_by_current(pid), minflt, utime, 20 + nice, nice,
+        threads > 0 ? threads : 1,
         (unsigned long long)ticks);
 }
 
@@ -1443,6 +1449,7 @@ static int32_t procfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
                 strncpy(out_entry->name, "self", sizeof(out_entry->name) - 1u);
                 out_entry->name[sizeof(out_entry->name) - 1u] = '\0';
                 out_entry->is_directory = true;
+                out_entry->type = VFS_TYPE_LINK;
                 return 1;
             }
             int32_t pid = process_next_live_pid(dir->pid);
@@ -1479,6 +1486,7 @@ static int32_t procfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
 
             out_entry->is_directory =
                 syscall_file_is_dir(procfs_global_fd(dir->pid, fd)) > 0;
+            out_entry->type = VFS_TYPE_LINK;
             return 1;
         }
         default: {

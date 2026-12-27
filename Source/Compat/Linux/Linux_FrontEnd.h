@@ -65,7 +65,7 @@ enum {
     X64_mlock = 149, X64_munlock = 150, X64_mlockall = 151,
     X64_munlockall = 152, X64_pivot_root = 155, X64_prctl = 157,
     X64_setrlimit = 160, X64_chroot = 161, X64_sethostname = 170, X64_setdomainname = 171, X64_sync = 162,
-    X64_settimeofday = 164, X64_mount = 165, X64_umount2 = 166,
+    X64_settimeofday = 164, X64_clock_settime = 227, X64_mount = 165, X64_umount2 = 166,
     X64_gettid = 186, X64_readahead = 187, X64_setxattr = 188, X64_tkill = 200, X64_time = 201,
     X64_futex = 202, X64_sched_setaffinity = 203,
     X64_sched_getaffinity = 204, X64_getdents64 = 217,

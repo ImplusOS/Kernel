@@ -66,6 +66,12 @@
 #define TTY_TCSBRK      0x5409u
 #define TTY_TCXONC      0x540Au
 #define TTY_TCFLSH      0x540Bu
+#define TTY_FLUSH_INPUT  0u
+#define TTY_FLUSH_OUTPUT 1u
+#define TTY_FLUSH_BOTH   2u
+#define TTY_STOP_OUTPUT  0u
+#define TTY_START_OUTPUT 1u
+#define TTY_START_INPUT  3u
 #define TTY_TIOCSCTTY   0x540Eu
 #define TTY_TIOCGPGRP   0x540Fu
 #define TTY_TIOCSPGRP   0x5410u
@@ -948,6 +954,7 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
 
     int64_t result;
     int32_t bind_ctty = -1;
+    bool wake_writers = false;
 
     switch ((uint32_t)request) {
         case TTY_TCGETS:
@@ -962,17 +969,23 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
             break;
         case TTY_TCFLSH:
 
-            if (arg == 0u || arg == 2u) {
+            if (arg == TTY_FLUSH_BOTH || arg == (is_master ? TTY_FLUSH_OUTPUT : TTY_FLUSH_INPUT)) {
                 pty_flush_input(pty);
             }
-            if (arg == 1u || arg == 2u) {
+            if (arg == TTY_FLUSH_BOTH || arg == (is_master ? TTY_FLUSH_INPUT : TTY_FLUSH_OUTPUT)) {
                 pty->out_head = 0u;
                 pty->out_count = 0u;
             }
             result = 0;
             break;
-        case TTY_TCSBRK:
         case TTY_TCXONC:
+            if (!is_master && arg <= TTY_START_OUTPUT) {
+                pty->output_stopped = arg == TTY_STOP_OUTPUT ? 1u : 0u;
+                wake_writers = arg == TTY_START_OUTPUT;
+            }
+            result = arg <= TTY_START_INPUT ? 0 : PTY_ERR_NOTTY;
+            break;
+        case TTY_TCSBRK:
             result = 0;
             break;
         case TTY_TIOCGWINSZ:
@@ -1109,6 +1122,9 @@ int64_t pty_ioctl(int32_t index, int is_master, uint64_t request, uint64_t arg)
     spinlock_unlock(&g_pty_table_lock);
     irq_restore(irq_flags);
 
+    if (wake_writers) {
+        poll_wait_notify();
+    }
     if (bind_ctty >= 0) {
         return pty_ctty_bind_current(bind_ctty) ? 0 : PTY_ERR_PERM;
     }

@@ -1,3 +1,4 @@
+#include "Kernel/Status.h"
 #include "Core/VFS/MountTable.h"
 #include "Kernel/Config.h"
 #include "Core/Process/ProcessManager.h"
@@ -879,6 +880,7 @@ int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry) {
         uint8_t layer_count = h->layer_count;
         spinlock_unlock(&g_vfs_lock);
 
+        memset(out_entry, 0, sizeof(*out_entry));
         int32_t rc = drv->readdir(driver_handle, out_entry);
         if (layer_count <= 1u) {
             return rc;
@@ -1104,7 +1106,7 @@ bool vfs_set_owner(const char *path, vfs_file_t *file, uint32_t uid, uint32_t gi
     return false;
 }
 
-int32_t vfs_get_mode(const char *path)
+static int32_t vfs_stored_mode(const char *path)
 {
     if (path == NULL || path[0] == '\0') {
         return -1;
@@ -1131,7 +1133,41 @@ int32_t vfs_get_file_mode(vfs_file_t *file)
         file->fs_driver->get_mode == NULL) {
         return -1;
     }
-    return file->fs_driver->get_mode(NULL, file);
+    const int32_t mode = file->fs_driver->get_mode(NULL, file);
+    return mode >= 0 ? mode & 07777 : mode;
+}
+
+int32_t vfs_get_mode(const char *path)
+{
+    const int32_t mode = vfs_stored_mode(path);
+    return mode >= 0 ? mode & 07777 : mode;
+}
+
+uint32_t vfs_special_type(const char *path, vfs_file_t *file)
+{
+    int32_t mode = -1;
+    if (path != NULL) {
+        mode = vfs_stored_mode(path);
+    } else if (file != NULL && file->fs_driver != NULL && file->fs_driver->get_mode != NULL) {
+        mode = file->fs_driver->get_mode(NULL, file);
+    }
+    return mode >= 0 ? (uint32_t)mode & VFS_TYPE_MASK : 0u;
+}
+
+int32_t vfs_create_special(const char *path, uint32_t mode)
+{
+    char norm[VFS_PATH_MAX];
+    path = vfs_locate(path, norm, sizeof(norm));
+    const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+    const int count = vfs_resolve_candidates(path, candidates);
+    int32_t result = (int32_t)OS_STATUS_NOT_PERMITTED;
+    for (int i = 0; i < count && result != 0 && result != -17; ++i) {
+        if (candidates[i]->creat_excl != NULL) {
+            result = candidates[i]->creat_excl(path, NULL, mode);
+            if (result == 0) vfs_claim_new(candidates[i], path);
+        }
+    }
+    return result == 0 || result == -17 ? result : (int32_t)OS_STATUS_NOT_PERMITTED;
 }
 
 int32_t vfs_rename(const char *old_path, const char *new_path)

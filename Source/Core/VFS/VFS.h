@@ -69,6 +69,14 @@ bool vfs_unlink(const char *path);
 bool vfs_symlink(const char *target, const char *linkpath);
 int32_t vfs_readlink(const char *path, char *buf, uint32_t size);
 
+#define VFS_TYPE_MASK   0170000u
+#define VFS_TYPE_PIPE   0010000u
+#define VFS_TYPE_LINK   VFS_DIRENT_LINK
+#define VFS_TYPE_SOCKET 0140000u
+
+int32_t vfs_create_special(const char *path, uint32_t mode);
+uint32_t vfs_special_type(const char *path, vfs_file_t *file);
+
 bool vfs_set_mode(const char *path, uint32_t mode);
 int32_t vfs_get_mode(const char *path);
 

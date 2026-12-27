@@ -63,6 +63,8 @@ typedef struct {
     uint32_t size;
     uint32_t first_cluster;
     uint8_t  attributes;
+    uint8_t  is_symlink;
+    uint64_t ident;
 } FAT32_DIRENT;
 
 bool     fat32_init();

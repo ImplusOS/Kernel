@@ -4391,6 +4391,30 @@ void process_set_current_abi_mode(uint8_t mode)
     irq_restore(irq_flags);
 }
 
+bool process_get_signal_sets(int32_t pid, process_signal_sets_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const bool known = is_valid_pid(pid) && g_processes[pid].state != PROCESS_STATE_UNUSED;
+    if (known) {
+        process_t *thread = &g_processes[pid];
+        const process_t *table = signal_table(thread);
+        out->pending = thread->pending_signals;
+        out->shared_pending = table->shared_signals;
+        out->blocked = thread->signal_mask;
+        for (uint32_t signum = 1u; signum < PROCESS_SIGNAL_MAX && signum <= 64u; ++signum) {
+            const uint64_t handler = table->signal_handlers[signum];
+            const uint64_t bit = 1ull << (signum - 1u);
+            out->ignored |= handler == 1u ? bit : 0u;
+            out->caught |= handler > 1u ? bit : 0u;
+        }
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+    return known;
+}
+
 uint64_t process_get_current_pending_signals(void)
 {
     uint64_t irq_flags = irq_save_disable();
@@ -7163,6 +7187,9 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
             proc->signal_restorer[sig] = 0u;
         }
     }
+    const process_t *caller = &g_processes[pid];
+    const uint64_t kept_mask = caller->signal_mask_swapped != 0u ? caller->saved_signal_mask
+                                                                 : caller->signal_mask;
     signal_state_clear_locked(proc);
     capability_set_exec(&proc->linux_capabilities, proc->uid);
     proc->altstack_sp = 0;
@@ -7442,7 +7469,7 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
     proc->user_stack_exchanged = 1;
     proc->ready_since_ns = process_perf_now_ns();
     for (uint32_t i = 0; i < PROCESS_SIGNAL_MAX; ++i) {
-        proc->signal_handlers[i] = 0;
+        proc->signal_handlers[i] = proc->signal_handlers[i] == 1u ? 1u : 0u;
         proc->signal_flags[i] = 0;
         proc->signal_sa_mask[i] = 0;
         proc->signal_restorer[i] = 0;
@@ -7450,7 +7477,7 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
     proc->altstack_sp = 0;
     proc->altstack_size = 0;
     proc->altstack_flags = 2u;
-    proc->signal_mask = 0;
+    proc->signal_mask = kept_mask;
     signal_state_clear_locked(proc);
     proc->fs_base = 0;
     proc->gs_base = 0;
@@ -10041,8 +10068,15 @@ int32_t process_setsid(void)
     spinlock_lock(&g_process_table_lock);
     process_t *self = pg_owner_locked(current_pid_get());
     int32_t r = -1;
-    if (self != NULL) {
-        r = (int32_t)(self - g_processes);
+    const int32_t own = self != NULL ? (int32_t)(self - g_processes) : -1;
+    bool leads_group = false;
+    for (int32_t i = 1; own >= 0 && i < g_process_capacity && !leads_group; ++i) {
+        const process_t *other = &g_processes[i];
+        leads_group = other->state != PROCESS_STATE_UNUSED && !other->is_thread &&
+                      other->pgid == own;
+    }
+    if (self != NULL && !leads_group) {
+        r = own;
         self->pgid = r;
         self->sid = r;
     }

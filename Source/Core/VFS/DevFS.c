@@ -496,6 +496,36 @@ static bool devfs_dir_prefix(const char *path, char *out, uint32_t cap)
     return false;
 }
 
+typedef struct {
+    const char *name;
+    const char *target;
+} devfs_link_t;
+
+static const devfs_link_t g_devfs_links[] = {
+    { "fd",     "/proc/self/fd" },
+    { "stdin",  "/proc/self/fd/0" },
+    { "stdout", "/proc/self/fd/1" },
+    { "stderr", "/proc/self/fd/2" },
+};
+
+#define DEVFS_LINK_COUNT ((uint32_t)(sizeof(g_devfs_links) / sizeof(g_devfs_links[0])))
+
+static int32_t devfs_vfs_readlink(const char *path, char *buf, uint32_t size)
+{
+    if (path == NULL || buf == NULL || strncmp(path, "/dev/", 5u) != 0) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < DEVFS_LINK_COUNT; ++i) {
+        if (strcmp(path + 5, g_devfs_links[i].name) == 0) {
+            const uint32_t length = (uint32_t)strlen(g_devfs_links[i].target);
+            const uint32_t copied = length < size ? length : size;
+            memcpy(buf, g_devfs_links[i].target, copied);
+            return (int32_t)copied;
+        }
+    }
+    return -1;
+}
+
 static int32_t devfs_vfs_opendir(const char *path)
 {
     char dir[32];
@@ -592,7 +622,15 @@ static int32_t devfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
     if (h->nested && strcmp(h->dir, DEVFS_PTS_DIR) == 0) {
         return devfs_next_terminal(h, out_entry);
     }
-    if (!h->nested && blockfs_name(h->cursor - (uint32_t)DEVFS_ENTRY_COUNT, out_entry->name,
+    const uint32_t extra = h->cursor - (uint32_t)DEVFS_ENTRY_COUNT;
+    if (!h->nested && extra < DEVFS_LINK_COUNT) {
+        ++h->cursor;
+        strncpy(out_entry->name, g_devfs_links[extra].name, sizeof(out_entry->name) - 1u);
+        out_entry->size = strlen(g_devfs_links[extra].target);
+        out_entry->type = VFS_TYPE_LINK;
+        return 1;
+    }
+    if (!h->nested && blockfs_name(extra - DEVFS_LINK_COUNT, out_entry->name,
                                    (uint32_t)sizeof(out_entry->name))) {
         ++h->cursor;
         out_entry->size = 0u;
@@ -851,6 +889,7 @@ static const vfs_driver_t g_devfs_vfs_driver = {
     .mkdir = devfs_vfs_mkdir,
     .opendir = devfs_vfs_opendir,
     .readdir = devfs_vfs_readdir,
+    .readlink = devfs_vfs_readlink,
     .closedir = devfs_vfs_closedir,
     .close_file = devfs_vfs_close_file,
     .unlink = devfs_vfs_unlink,

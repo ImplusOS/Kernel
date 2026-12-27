@@ -72,7 +72,7 @@ static const uint16_t g_a64_direct[][2] = {
     {102, X64_getitimer}, {103, X64_setitimer}, {107, X64_timer_create},
     {108, X64_timer_gettime}, {109, X64_timer_getoverrun},
     {110, X64_timer_settime}, {111, X64_timer_delete},
-    {113, X64_clock_gettime}, {114, X64_clock_getres},
+    {112, X64_clock_settime}, {113, X64_clock_gettime}, {114, X64_clock_getres},
     {115, X64_clock_nanosleep}, {116, X64_syslog}, {117, X64_ptrace},
     {118, X64_sched_setparam}, {119, X64_sched_setscheduler},
     {120, X64_sched_getscheduler}, {121, X64_sched_getparam},

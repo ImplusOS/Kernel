@@ -70,8 +70,16 @@ enum {
 #define MEMFD_COPY_MAX         (64u << 20)
 
 #define PIPE_MAX_COUNT       2048
+#define DIR_DOT_ENTRIES      2u
+#define DIR_CANNOT_READ      (-21)
 
 #define PIPE_BUF_SIZE        65536u
+#define PIPE_ATOMIC_SIZE     4096u
+#define PIPE_SIGNAL_BROKEN   13
+#define PIPE_NO_READER       (-6)
+#define PIPE_NO_PEER_YET     (-11)
+#define PIPE_CANNOT_SEEK     (-29)
+#define PIPE_CAPACITY_MAX    (1024u * 1024u)
 
 #define FD_OWNER_WORDS ((OS_CONFIG_PROCESS_MAX_COUNT + 63) / 64)
 
@@ -83,6 +91,7 @@ typedef struct {
     uint32_t descriptor_flags;
 
     uint32_t inflight;
+    uint32_t writers_seen;
     uint64_t extra_owners[FD_OWNER_WORDS];
 } kernel_file_t;
 
@@ -121,6 +130,7 @@ typedef struct {
 
     uint8_t has_pending;
     vfs_dirent_t pending;
+    uint64_t position;
 } kernel_dir_t;
 
 typedef struct {
@@ -137,8 +147,26 @@ typedef struct {
     poll_wait_chan_t wchan;
 
     uint32_t write_seq;
+    uint32_t capacity;
+    uint32_t reader_opens;
+    uint32_t writer_opens;
     uint64_t number;
+
+    char *path;
+    vfs_file_t node;
 } kernel_pipe_t;
+
+enum {
+    PIPE_READS = 1u,
+    PIPE_WRITES = 2u,
+};
+
+typedef struct {
+    int32_t pipe;
+    int32_t owner_pid;
+    uint32_t ends;
+    uint32_t peers_seen;
+} pipe_opening_t;
 
 enum {
     FILE_USED_FILE     = 1,
@@ -151,13 +179,14 @@ enum {
     FILE_USED_INOTIFY  = 8,
     FILE_USED_FANOTIFY = 9,
     FILE_USED_PROCESS  = 10,
+    FILE_USED_PIPE_BOTH = 11,
 };
 
 typedef struct {
     uint8_t used;
     int32_t owner_pid;
-    uint64_t next_deadline_ms;
-    uint64_t interval_ms;
+    uint64_t next_deadline_ns;
+    uint64_t interval_ns;
 
     uint8_t armed;
 
@@ -197,6 +226,8 @@ static kernel_dir_t g_dirs[FILE_MAX_DIR_HANDLE];
 #define DIR_USED_BY_HANDLE 1u
 #define DIR_USED_BY_FD     2u
 static kernel_pipe_t g_pipes[PIPE_MAX_COUNT];
+static pipe_opening_t g_pipe_openings[OS_CONFIG_PROCESS_MAX_COUNT];
+static int32_t g_pipe_left;
 static kernel_timerfd_t g_timerfds[FILE_MAX_FD];
 static kernel_memfd_t *g_memfds[FILE_MAX_FD];
 static kernel_signalfd_t g_signalfds[FILE_MAX_FD];
@@ -268,7 +299,13 @@ static void memfd_release_obj(kernel_memfd_t *m)
 static spinlock_t g_file_table_lock;
 static spinlock_t g_dir_table_lock;
 
-static kernel_pipe_t *find_pipe_for_fd(int32_t fd, int *is_read_end);
+static kernel_pipe_t *find_pipe_for_fd(int32_t fd, uint32_t *ends_out);
+static void pipe_join(kernel_pipe_t *pipe, uint32_t ends);
+static void pipe_leave(int32_t index, uint32_t ends);
+static uint32_t pipe_ends(uint32_t used);
+static void pipe_wake_after_leaving(void);
+static void pipe_opening_drop_locked(pipe_opening_t *opening);
+static int32_t open_named_pipe(const char *path, vfs_file_t *node, uint64_t flags);
 static void release_fd_locked(int32_t fd);
 static int  fd_extra_owner_test(const kernel_file_t *f, int32_t pid);
 static void fd_extra_owner_clear(kernel_file_t *f, int32_t pid);
@@ -282,10 +319,8 @@ static bool fd_never_waits(int32_t fd)
 
 static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t len);
 
-static uint64_t timer_ms_now(void)
-{
-    return timer_monotonic_ns() / 1000000ULL;
-}
+static int64_t dir_seek(int32_t fd, int64_t offset, int32_t whence);
+
 
 __attribute__((unused))
 static uint32_t count_used_file_slots(void)
@@ -609,21 +644,8 @@ static void release_fd_locked(int32_t fd)
             g_open_files[open_index].used != 0) {
             put_open_file_locked(open_index);
         }
-    } else if (g_files[fd].used == 2 || g_files[fd].used == 3) {
-        int32_t pipe_index = g_files[fd].open_index;
-        if (pipe_index >= 0 && pipe_index < PIPE_MAX_COUNT &&
-            g_pipes[pipe_index].in_use != 0u) {
-            kernel_pipe_t *pipe = &g_pipes[pipe_index];
-            if (g_files[fd].used == 2 && pipe->reader_count > 0u) {
-                --pipe->reader_count;
-            } else if (g_files[fd].used == 3 && pipe->writer_count > 0u) {
-                --pipe->writer_count;
-            }
-            if (pipe->reader_count == 0u && pipe->writer_count == 0u) {
-                free(pipe->data);
-                memset(pipe, 0, sizeof(*pipe));
-            }
-        }
+    } else if (pipe_ends(g_files[fd].used) != 0u) {
+        pipe_leave(g_files[fd].open_index, pipe_ends(g_files[fd].used));
     } else if (g_files[fd].used == 4) {
         int32_t dir_index = g_files[fd].open_index;
         if (dir_index >= 0 && dir_index < FILE_MAX_DIR_HANDLE &&
@@ -788,8 +810,12 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
     } else {
         kernel_pipe_t *pipe = find_pipe_for_fd(newfd, NULL);
         if (pipe != NULL) {
-            if (g_files[newfd].used == FILE_USED_PIPE_R) ++pipe->reader_count;
-            else ++pipe->writer_count;
+            const uint32_t access = (uint32_t)flags & FILE_O_ACCMODE;
+            g_files[newfd].used = access == FILE_O_RDWR     ? FILE_USED_PIPE_BOTH
+                                  : access == FILE_O_WRONLY ? FILE_USED_PIPE_W
+                                                            : FILE_USED_PIPE_R;
+            g_files[newfd].writers_seen = pipe->writer_opens;
+            pipe_join(pipe, pipe_ends(g_files[newfd].used));
         }
     }
 
@@ -846,6 +872,10 @@ bool syscall_file_get_path(int32_t fd, char *out, uint32_t size)
         const char *from = open_file->real_path != NULL ? open_file->real_path : out;
         if (strlen(from) < sizeof(real)) strcpy(real, from);
         found = true;
+    } else {
+        const kernel_pipe_t *pipe = find_pipe_for_fd(fd, NULL);
+        found = pipe != NULL && pipe->path != NULL && strlen(pipe->path) < size;
+        if (found) (void)snprintf(real, sizeof(real), "%s", pipe->path);
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
@@ -995,6 +1025,14 @@ static int32_t open_file_as(const char *path, uint64_t flags, bool quiet)
         return (int32_t)(opens_for_writing(flags) ? vfs_refusal(path) : OS_STATUS_ACCESS_DENIED);
     }
 
+    const uint32_t special = (flags & FILE_O_PATH) == 0u ? vfs_special_type(NULL, &file) : 0u;
+    if (special == VFS_TYPE_PIPE) {
+        return open_named_pipe(path, &file, quiet ? flags | FILE_O_NONBLOCK : flags);
+    }
+    if (special != 0u) {
+        vfs_release_lookup(&file);
+        return PIPE_NO_READER;
+    }
     const bool block_device = file.fs_driver->block_device;
     if (!vfs_open_file(&file, flags)) {
         return (int32_t)(block_device ? OS_STATUS_BUSY : OS_STATUS_IO_ERROR);
@@ -1131,6 +1169,22 @@ int32_t syscall_file_creat_excl(const char *path, uint64_t flags)
     fsnotify_emit(path, FSNOTIFY_CREATE, false);
     fsnotify_wake_readers();
     return syscall_file_open(path, flags);
+}
+
+int32_t syscall_file_make_special(const char *path, uint32_t mode)
+{
+    if (path_exists(path)) {
+        return (int32_t)(vfs_may_reach(path) ? OS_STATUS_ALREADY_EXISTS : OS_STATUS_ACCESS_DENIED);
+    }
+    if (!vfs_may_change_entry(path)) {
+        return (int32_t)vfs_refusal(path);
+    }
+    const int32_t rc = vfs_create_special(path, mode);
+    if (rc == 0) {
+        fsnotify_emit(path, FSNOTIFY_CREATE, false);
+        fsnotify_wake_readers();
+    }
+    return rc;
 }
 
 int32_t syscall_file_creat(const char *path)
@@ -1326,7 +1380,7 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
     if (len == 0) {
         return 0;
     }
-    if (g_files[fd].used == 2) {
+    if ((pipe_ends(g_files[fd].used) & PIPE_READS) != 0u) {
         return syscall_pipe_read(fd, buffer, len);
     }
     if (g_files[fd].used == 5) {
@@ -1341,8 +1395,13 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
     if (g_files[fd].used == FILE_USED_INOTIFY) {
         return fsnotify_read(g_files[fd].open_index, buffer, len);
     }
-    if (g_files[fd].used != 1) {
-        return (int64_t)OS_STATUS_ACCESS_DENIED;
+    if (g_files[fd].used == FILE_USED_DIR) {
+        return (int64_t)DIR_CANNOT_READ;
+    }
+    if (g_files[fd].used != FILE_USED_FILE ||
+        ((g_files[fd].status_flags & FILE_O_ACCMODE) == FILE_O_WRONLY &&
+         PROCESS_ABI_IS_LINUX(process_get_current_abi_mode()))) {
+        return (int64_t)OS_STATUS_BAD_HANDLE;
     }
 
     kernel_open_file_t *file = fd_open_file(fd);
@@ -1546,14 +1605,14 @@ int64_t syscall_file_write(int32_t fd, const uint8_t *buffer, uint64_t len)
     if (g_files[fd].used == FILE_USED_PROCESS) {
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
-    if (g_files[fd].used == 3) {
+    if ((pipe_ends(g_files[fd].used) & PIPE_WRITES) != 0u) {
         return syscall_pipe_write(fd, buffer, len);
     }
     if (g_files[fd].used == 6) {
         return syscall_memfd_write(fd, buffer, len);
     }
     if (g_files[fd].used != 1) {
-        return (int64_t)OS_STATUS_ACCESS_DENIED;
+        return (int64_t)OS_STATUS_BAD_HANDLE;
     }
 
     kernel_open_file_t *file = fd_open_file(fd);
@@ -1651,6 +1710,12 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
         return (int64_t)OS_STATUS_ACCESS_DENIED;
     }
 
+    if (g_files[fd].used == FILE_USED_DIR) {
+        return dir_seek(fd, offset, whence);
+    }
+    if (pipe_ends(g_files[fd].used) != 0u) {
+        return (int64_t)PIPE_CANNOT_SEEK;
+    }
     if (g_files[fd].used == 6) {
         kernel_memfd_t *memfd = g_memfds[fd];
         if (memfd == NULL) {
@@ -1837,6 +1902,7 @@ int32_t syscall_file_close(int32_t fd)
     release_fd_locked_for(fd, self);
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
+    pipe_wake_after_leaving();
     fsnotify_wake_readers();
     return 0;
 }
@@ -2161,9 +2227,15 @@ void syscall_file_close_all_for_pid(int32_t pid, uint32_t *closed_fds_out, uint3
             ++closed_fds;
         }
     }
+    for (int32_t tid = 0; tid < (int32_t)OS_CONFIG_PROCESS_MAX_COUNT; ++tid) {
+        if (g_pipe_openings[tid].owner_pid == pid) {
+            pipe_opening_drop_locked(&g_pipe_openings[tid]);
+        }
+    }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
     file_lock_forget_process(pid);
+    pipe_wake_after_leaving();
     fsnotify_wake_readers();
 
     irq_flags = irq_save_disable();
@@ -2257,10 +2329,10 @@ int32_t syscall_file_pipe(int32_t fds_out[2])
     memset(pipe, 0, sizeof(*pipe));
     spinlock_init(&pipe->lock);
     pipe->data = data;
-    pipe->reader_count = 1u;
-    pipe->writer_count = 1u;
+    pipe->capacity = PIPE_BUF_SIZE;
     pipe->in_use = 1;
     pipe->number = next_object_number();
+    pipe_join(pipe, PIPE_READS | PIPE_WRITES);
 
     memset(&g_files[read_fd], 0, sizeof(g_files[read_fd]));
     g_files[read_fd].used = 2;
@@ -2283,27 +2355,330 @@ int32_t syscall_file_pipe(int32_t fds_out[2])
     return 0;
 }
 
-static kernel_pipe_t *find_pipe_for_fd(int32_t fd, int *is_read_end)
+static uint32_t pipe_ends(uint32_t used)
 {
-    if (fd < 0 || fd >= FILE_MAX_FD ||
-        (g_files[fd].used != 2 && g_files[fd].used != 3)) {
+    switch (used) {
+        case FILE_USED_PIPE_R:    return PIPE_READS;
+        case FILE_USED_PIPE_W:    return PIPE_WRITES;
+        case FILE_USED_PIPE_BOTH: return PIPE_READS | PIPE_WRITES;
+        default:                  return 0u;
+    }
+}
+
+static kernel_pipe_t *find_pipe_for_fd(int32_t fd, uint32_t *ends_out)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || pipe_ends(g_files[fd].used) == 0u) {
         return NULL;
     }
     int32_t index = g_files[fd].open_index;
     if (index < 0 || index >= PIPE_MAX_COUNT || g_pipes[index].in_use == 0u) {
         return NULL;
     }
-    if (is_read_end) *is_read_end = (g_files[fd].used == 2);
+    if (ends_out != NULL) *ends_out = pipe_ends(g_files[fd].used);
     return &g_pipes[index];
+}
+
+static void pipe_join(kernel_pipe_t *pipe, uint32_t ends)
+{
+    if ((ends & PIPE_READS) != 0u) {
+        ++pipe->reader_count;
+        ++pipe->reader_opens;
+    }
+    if ((ends & PIPE_WRITES) != 0u) {
+        ++pipe->writer_count;
+        ++pipe->writer_opens;
+    }
+}
+
+static void pipe_leave(int32_t index, uint32_t ends)
+{
+    if (index < 0 || index >= PIPE_MAX_COUNT || g_pipes[index].in_use == 0u) {
+        return;
+    }
+    kernel_pipe_t *pipe = &g_pipes[index];
+    if ((ends & PIPE_READS) != 0u && pipe->reader_count > 0u) --pipe->reader_count;
+    if ((ends & PIPE_WRITES) != 0u && pipe->writer_count > 0u) --pipe->writer_count;
+    if (pipe->reader_count == 0u && pipe->writer_count == 0u) {
+        free(pipe->data);
+        if (pipe->path != NULL) {
+            free(pipe->path);
+            (void)vfs_close_file(&pipe->node);
+        }
+        memset(pipe, 0, sizeof(*pipe));
+    } else if (pipe->reader_count == 0u || pipe->writer_count == 0u) {
+        __atomic_store_n(&g_pipe_left, 1, __ATOMIC_RELEASE);
+    }
+}
+
+static void pipe_wake_after_leaving(void)
+{
+    if (__atomic_exchange_n(&g_pipe_left, 0, __ATOMIC_ACQ_REL) == 0) {
+        return;
+    }
+    for (int32_t i = 0; i < PIPE_MAX_COUNT; ++i) {
+        kernel_pipe_t *pipe = &g_pipes[i];
+        if (pipe->in_use != 0u && (pipe->reader_count == 0u || pipe->writer_count == 0u)) {
+            poll_wait_notify_chan(&pipe->rchan);
+            poll_wait_notify_chan(&pipe->wchan);
+        }
+    }
+    poll_wait_notify();
+}
+
+static void pipe_opening_drop_locked(pipe_opening_t *opening)
+{
+    if (opening->pipe != 0) {
+        const int32_t index = opening->pipe - 1;
+        const uint32_t ends = opening->ends;
+        memset(opening, 0, sizeof(*opening));
+        pipe_leave(index, ends);
+    }
+}
+
+static pipe_opening_t *pipe_opening_of_current(void)
+{
+    const int32_t tid = process_get_current_tid();
+    return tid >= 0 && tid < (int32_t)OS_CONFIG_PROCESS_MAX_COUNT ? &g_pipe_openings[tid] : NULL;
+}
+
+bool syscall_file_is_opening(void)
+{
+    const pipe_opening_t *opening = pipe_opening_of_current();
+    return opening != NULL && opening->pipe != 0;
+}
+
+void syscall_file_abandon_opening(void)
+{
+    if (!syscall_file_is_opening()) {
+        return;
+    }
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    pipe_opening_drop_locked(pipe_opening_of_current());
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    pipe_wake_after_leaving();
+}
+
+static int32_t find_named_pipe_locked(const vfs_file_t *node)
+{
+    for (int32_t i = 0; i < PIPE_MAX_COUNT; ++i) {
+        if (g_pipes[i].in_use != 0u && g_pipes[i].path != NULL &&
+            g_pipes[i].node.fs_driver == node->fs_driver &&
+            g_pipes[i].node.internal_id == node->internal_id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int32_t find_free_pipe_locked(void)
+{
+    for (int32_t i = 0; i < PIPE_MAX_COUNT; ++i) {
+        if (g_pipes[i].in_use == 0u) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+typedef struct {
+    vfs_file_t node;
+    uint8_t *data;
+    char *path;
+    uint64_t flags;
+    uint32_t ends;
+    bool waits;
+} pipe_request_t;
+
+static int32_t pipe_begin_opening_locked(pipe_request_t *request, pipe_opening_t *opening,
+                                         int32_t index)
+{
+    const bool only_writes = request->ends == PIPE_WRITES;
+    if (only_writes && !request->waits && (index < 0 || g_pipes[index].reader_count == 0u)) {
+        return PIPE_NO_READER;
+    }
+    if (index < 0) {
+        index = find_free_pipe_locked();
+        if (index < 0 || request->data == NULL || request->path == NULL) {
+            return (int32_t)OS_STATUS_LIMIT_REACHED;
+        }
+        kernel_pipe_t *fresh = &g_pipes[index];
+        memset(fresh, 0, sizeof(*fresh));
+        spinlock_init(&fresh->lock);
+        fresh->data = request->data;
+        fresh->path = request->path;
+        fresh->node = request->node;
+        fresh->capacity = PIPE_BUF_SIZE;
+        fresh->number = next_object_number();
+        fresh->in_use = 1u;
+        request->data = NULL;
+        request->path = NULL;
+    }
+    kernel_pipe_t *pipe = &g_pipes[index];
+    opening->pipe = index + 1;
+    opening->owner_pid = process_get_current_pid();
+    opening->ends = request->ends;
+    opening->peers_seen = only_writes ? pipe->reader_opens : pipe->writer_opens;
+    pipe_join(pipe, request->ends);
+    return 0;
+}
+
+static int32_t pipe_finish_opening_locked(const pipe_request_t *request, pipe_opening_t *opening)
+{
+    kernel_pipe_t *pipe = &g_pipes[opening->pipe - 1];
+    const bool only_writes = request->ends == PIPE_WRITES;
+    const uint32_t peers = only_writes ? pipe->reader_count : pipe->writer_count;
+    const uint32_t peer_opens = only_writes ? pipe->reader_opens : pipe->writer_opens;
+    if (request->waits && request->ends != (PIPE_READS | PIPE_WRITES) && peers == 0u &&
+        peer_opens == opening->peers_seen) {
+        return PIPE_NO_PEER_YET;
+    }
+    const int32_t pid = process_get_current_pid();
+    const int32_t fd = allocate_fd_locked(0, pid);
+    if (fd < 0) {
+        pipe_opening_drop_locked(opening);
+        return (int32_t)OS_STATUS_LIMIT_REACHED;
+    }
+    g_files[fd].used = request->ends == PIPE_READS    ? FILE_USED_PIPE_R
+                       : request->ends == PIPE_WRITES ? FILE_USED_PIPE_W
+                                                      : FILE_USED_PIPE_BOTH;
+    g_files[fd].owner_pid = pid;
+    g_files[fd].open_index = opening->pipe - 1;
+    g_files[fd].status_flags = (uint32_t)request->flags;
+    g_files[fd].writers_seen = opening->peers_seen;
+    std_fd_mark_open(fd, pid);
+    memset(opening, 0, sizeof(*opening));
+    return fd;
+}
+
+static int32_t open_named_pipe(const char *path, vfs_file_t *node, uint64_t flags)
+{
+    const uint32_t access = (uint32_t)flags & FILE_O_ACCMODE;
+    pipe_opening_t *opening = pipe_opening_of_current();
+    pipe_request_t request = {
+        .node = *node,
+        .flags = flags,
+        .ends = access == FILE_O_RDWR     ? PIPE_READS | PIPE_WRITES
+                : access == FILE_O_WRONLY ? PIPE_WRITES
+                                          : PIPE_READS,
+        .waits = (flags & FILE_O_NONBLOCK) == 0u && !process_current_never_blocks() &&
+                 PROCESS_ABI_IS_LINUX(process_get_current_abi_mode()),
+    };
+    if (opening == NULL || !vfs_open_file(&request.node, 0u)) {
+        vfs_release_lookup(node);
+        return (int32_t)OS_STATUS_IO_ERROR;
+    }
+    request.data = (uint8_t *)malloc(PIPE_BUF_SIZE);
+    request.path = path_copy(path);
+
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    int32_t index = find_named_pipe_locked(&request.node);
+    if (opening->pipe != 0 && (index != opening->pipe - 1 || opening->ends != request.ends)) {
+        pipe_opening_drop_locked(opening);
+        index = find_named_pipe_locked(&request.node);
+    }
+    int32_t result = opening->pipe != 0 ? 0 : pipe_begin_opening_locked(&request, opening, index);
+    const bool joined = result == 0 && request.waits;
+    if (result == 0) {
+        result = pipe_finish_opening_locked(&request, opening);
+    }
+    const bool kept_node = index < 0 && request.path == NULL;
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+
+    free(request.data);
+    free(request.path);
+    if (!kept_node) {
+        (void)vfs_close_file(&request.node);
+    }
+    if (joined || result >= 0) {
+        poll_wait_notify();
+    }
+    return result;
+}
+
+bool syscall_file_named_pipe(int32_t fd, vfs_file_t *node_out)
+{
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    const kernel_pipe_t *pipe = find_pipe_for_fd(fd, NULL);
+    const bool named = pipe != NULL && pipe->path != NULL;
+    if (named && node_out != NULL) *node_out = pipe->node;
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return named;
+}
+
+int64_t syscall_file_pipe_capacity(int32_t fd, uint64_t wanted)
+{
+    if (!syscall_file_is_pipe(fd)) {
+        return (int64_t)OS_STATUS_NOT_FOUND;
+    }
+    uint32_t size = PIPE_ATOMIC_SIZE;
+    while (size < wanted && size < PIPE_CAPACITY_MAX) size *= 2u;
+    if (size < wanted) {
+        return (int64_t)OS_STATUS_NOT_PERMITTED;
+    }
+    uint8_t *data = wanted != 0u ? (uint8_t *)malloc(size) : NULL;
+    if (wanted != 0u && data == NULL) {
+        return (int64_t)OS_STATUS_LIMIT_REACHED;
+    }
+    int64_t result = (int64_t)OS_STATUS_INVALID_ARG;
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    kernel_pipe_t *pipe = find_pipe_for_fd(fd, NULL);
+    if (pipe != NULL) {
+        spinlock_lock(&pipe->lock);
+        if (wanted == 0u) {
+            result = (int64_t)pipe->capacity;
+        } else if (pipe->count > size) {
+            result = (int64_t)OS_STATUS_BUSY;
+        } else {
+            for (uint32_t i = 0; i < pipe->count; ++i) {
+                data[i] = pipe->data[(pipe->read_pos + i) % pipe->capacity];
+            }
+            uint8_t *old = pipe->data;
+            pipe->data = data;
+            data = old;
+            pipe->read_pos = 0u;
+            pipe->write_pos = pipe->count % size;
+            pipe->capacity = size;
+            result = (int64_t)size;
+        }
+        spinlock_unlock(&pipe->lock);
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    free(data);
+    if (wanted != 0u) poll_wait_notify();
+    return result;
+}
+
+static uint64_t pipe_put_locked(kernel_pipe_t *pipe, const uint8_t *buffer, uint64_t len)
+{
+    const uint32_t room = pipe->capacity - pipe->count;
+    if (len <= PIPE_ATOMIC_SIZE && room < len) {
+        return 0u;
+    }
+    uint64_t written = 0u;
+    while (written < len && pipe->count < pipe->capacity) {
+        pipe->data[pipe->write_pos] = buffer[written++];
+        pipe->write_pos = (pipe->write_pos + 1u) % pipe->capacity;
+        pipe->count++;
+    }
+    if (written > 0u) ++pipe->write_seq;
+    return written;
 }
 
 #define PIPE_READ_WAIT_MAX_MS 180000u
 
 static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
 {
-    int is_read = 0;
-    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read);
-    if (pipe == NULL || !is_read) return (int64_t)OS_STATUS_IO_ERROR;
+    uint32_t ends = 0u;
+    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &ends);
+    if (pipe == NULL || (ends & PIPE_READS) == 0u) return (int64_t)OS_STATUS_IO_ERROR;
 
     uint64_t waited_ms = 0;
     for (;;) {
@@ -2313,11 +2688,11 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
         uint64_t irq_flags = irq_save_disable();
         spinlock_lock(&pipe->lock);
 
-        const bool was_full = pipe->count >= PIPE_BUF_SIZE;
+        const bool was_full = pipe->capacity - pipe->count < PIPE_ATOMIC_SIZE;
         uint64_t bytes_read = 0;
         while (bytes_read < len && pipe->count > 0) {
             buffer[bytes_read++] = pipe->data[pipe->read_pos];
-            pipe->read_pos = (pipe->read_pos + 1u) % PIPE_BUF_SIZE;
+            pipe->read_pos = (pipe->read_pos + 1u) % pipe->capacity;
             pipe->count--;
         }
         uint16_t writers = pipe->writer_count;
@@ -2355,7 +2730,6 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
     }
 }
 
-#define PIPE_SIGNAL_BROKEN 13
 
 static int64_t pipe_broken(void)
 {
@@ -2399,13 +2773,7 @@ static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
             return pipe_broken();
         }
 
-        uint64_t bytes_written = 0;
-        while (bytes_written < len && pipe->count < PIPE_BUF_SIZE) {
-            pipe->data[pipe->write_pos] = buffer[bytes_written++];
-            pipe->write_pos = (pipe->write_pos + 1u) % PIPE_BUF_SIZE;
-            pipe->count++;
-        }
-        if (bytes_written > 0u) ++pipe->write_seq;
+        const uint64_t bytes_written = pipe_put_locked(pipe, buffer, len);
 
         spinlock_unlock(&pipe->lock);
         irq_restore(irq_flags);
@@ -2420,9 +2788,9 @@ static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
 
 static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t len)
 {
-    int is_read = 0;
-    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read);
-    if (pipe == NULL || is_read) return (int64_t)OS_STATUS_IO_ERROR;
+    uint32_t ends = 0u;
+    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &ends);
+    if (pipe == NULL || (ends & PIPE_WRITES) == 0u) return (int64_t)OS_STATUS_IO_ERROR;
 
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&pipe->lock);
@@ -2434,13 +2802,7 @@ static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t le
         return pipe_broken();
     }
 
-    uint64_t bytes_written = 0;
-    while (bytes_written < len && pipe->count < PIPE_BUF_SIZE) {
-        pipe->data[pipe->write_pos] = buffer[bytes_written++];
-        pipe->write_pos = (pipe->write_pos + 1u) % PIPE_BUF_SIZE;
-        pipe->count++;
-    }
-    if (bytes_written > 0u) ++pipe->write_seq;
+    const uint64_t bytes_written = pipe_put_locked(pipe, buffer, len);
 
     spinlock_unlock(&pipe->lock);
     irq_restore(irq_flags);
@@ -2458,7 +2820,7 @@ static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t le
 int syscall_file_is_pipe(int32_t fd)
 {
     if (fd < 0 || fd >= FILE_MAX_FD) return 0;
-    return (g_files[fd].used == 2 || g_files[fd].used == 3);
+    return pipe_ends(g_files[fd].used) != 0u;
 }
 
 int syscall_file_is_shareable(int32_t fd)
@@ -2638,12 +3000,9 @@ uint32_t syscall_file_ready_seq(int32_t fd)
         !fd_is_owned_by_current_process(fd)) {
         return 0u;
     }
-    if (g_files[fd].used == 1 || g_files[fd].used >= 4) {
-        return 0u;
-    }
-    int is_read_end = 0;
-    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read_end);
-    if (pipe == NULL || !is_read_end) return 0u;
+    uint32_t ends = 0u;
+    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &ends);
+    if (pipe == NULL || (ends & PIPE_READS) == 0u) return 0u;
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&pipe->lock);
     uint32_t seq = pipe->write_seq;
@@ -2688,13 +3047,12 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
     }
     if (g_files[fd].used == 5) {
         kernel_timerfd_t *timerfd = &g_timerfds[fd];
-        uint64_t now_ms = timer_ms_now();
+        uint64_t now_ns = timer_monotonic_ns();
         uint32_t ready = 0u;
         if ((events & POLL_IN) != 0u && timerfd->armed != 0u &&
-            timerfd->next_deadline_ms <= now_ms) {
+            timerfd->next_deadline_ns <= now_ns) {
             ready |= POLL_IN;
         }
-        if ((events & POLL_OUT) != 0u) ready |= POLL_OUT;
         return ready;
     }
     if (g_files[fd].used == 6) {
@@ -2731,20 +3089,19 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
         return (events & POLL_IN) | (info.state == PROCESS_HANDLE_COLLECTED ? POLL_HANG_UP : 0u);
     }
 
-    int is_read_end = 0;
-    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read_end);
+    uint32_t ends = 0u;
+    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &ends);
     if (pipe == NULL) return POLL_ERROR;
+    const bool reads = (ends & PIPE_READS) != 0u;
+    const bool writes = (ends & PIPE_WRITES) != 0u;
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&pipe->lock);
     uint32_t ready = 0u;
-    if (is_read_end && (events & POLL_IN) != 0u && pipe->count != 0u)
-        ready |= POLL_IN;
-    if (!is_read_end && (events & POLL_OUT) != 0u && pipe->count < PIPE_BUF_SIZE)
-        ready |= POLL_OUT;
-
-    if (is_read_end && pipe->writer_count == 0u)
-        ready |= 0x0010u;
-    if (!is_read_end && pipe->reader_count == 0u)
+    if (reads && pipe->count != 0u) ready |= events & POLL_IN;
+    if (writes && (pipe->capacity - pipe->count >= PIPE_ATOMIC_SIZE)) ready |= events & POLL_OUT;
+    if (reads && pipe->writer_count == 0u && pipe->writer_opens != g_files[fd].writers_seen)
+        ready |= POLL_HANG_UP;
+    if (writes && pipe->reader_count == 0u)
         ready |= POLL_ERROR;
     spinlock_unlock(&pipe->lock);
     irq_restore(irq_flags);
@@ -2802,8 +3159,7 @@ int32_t syscall_file_dup(int32_t oldfd)
     } else {
         kernel_pipe_t *pipe = find_pipe_for_fd(newfd, NULL);
         if (pipe != NULL) {
-            if (g_files[newfd].used == 2) ++pipe->reader_count;
-            else ++pipe->writer_count;
+            pipe_join(pipe, pipe_ends(g_files[newfd].used));
         }
     }
 
@@ -2883,8 +3239,7 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
     } else {
         kernel_pipe_t *pipe = find_pipe_for_fd(newfd, NULL);
         if (pipe != NULL) {
-            if (g_files[newfd].used == 2) ++pipe->reader_count;
-            else ++pipe->writer_count;
+            pipe_join(pipe, pipe_ends(g_files[newfd].used));
         }
     }
 
@@ -2945,8 +3300,7 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
     } else if (!retain_instance(&g_files[newfd])) {
         kernel_pipe_t *pipe = find_pipe_for_fd(newfd, NULL);
         if (pipe != NULL) {
-            if (g_files[newfd].used == 2) ++pipe->reader_count;
-            else ++pipe->writer_count;
+            pipe_join(pipe, pipe_ends(g_files[newfd].used));
         }
     }
 
@@ -3024,7 +3378,6 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
                    : (int32_t)OS_STATUS_IO_ERROR;
     }
     file->file.size = length;
-    if (file->offset > file->file.size) file->offset = file->file.size;
     open_file_cache_invalidate(file);
     notify_open_file(fd, FSNOTIFY_MODIFY);
     return 0;
@@ -3125,12 +3478,12 @@ int64_t syscall_file_available(int32_t fd)
     }
     if (g_files[fd].used == 5) {
         kernel_timerfd_t *timerfd = &g_timerfds[fd];
-        uint64_t now_ms = timer_ms_now();
-        if (timerfd->armed != 0u && timerfd->next_deadline_ms <= now_ms) {
-            if (timerfd->interval_ms == 0u) {
+        uint64_t now_ns = timer_monotonic_ns();
+        if (timerfd->armed != 0u && timerfd->next_deadline_ns <= now_ns) {
+            if (timerfd->interval_ns == 0u) {
                 return 1;
             }
-            uint64_t extra = (now_ms - timerfd->next_deadline_ms) / timerfd->interval_ms + 1u;
+            uint64_t extra = (now_ns - timerfd->next_deadline_ns) / timerfd->interval_ns + 1u;
             return (int64_t)extra;
         }
         return 0;
@@ -3156,9 +3509,9 @@ int64_t syscall_file_available(int32_t fd)
     if (g_files[fd].used == FILE_USED_FANOTIFY) {
         return (int64_t)fanotify_pending_bytes(g_files[fd].open_index);
     }
-    int is_read_end = 0;
-    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read_end);
-    if (pipe == NULL || !is_read_end) return 0;
+    uint32_t ends = 0u;
+    kernel_pipe_t *pipe = find_pipe_for_fd(fd, &ends);
+    if (pipe == NULL || (ends & PIPE_READS) == 0u) return 0;
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&pipe->lock);
     int64_t available = (int64_t)pipe->count;
@@ -3170,21 +3523,21 @@ int64_t syscall_file_available(int32_t fd)
 int64_t syscall_timerfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
 {
     kernel_timerfd_t *timerfd = &g_timerfds[fd];
-    uint64_t now_ms = timer_ms_now();
+    uint64_t now_ns = timer_monotonic_ns();
     uint64_t expirations = 0;
 
-    if (timerfd->armed != 0u && timerfd->next_deadline_ms <= now_ms) {
-        if (timerfd->interval_ms == 0u) {
+    if (timerfd->armed != 0u && timerfd->next_deadline_ns <= now_ns) {
+        if (timerfd->interval_ns == 0u) {
 
             expirations = 1u;
             timerfd->armed = 0u;
-            timerfd->next_deadline_ms = 0u;
+            timerfd->next_deadline_ns = 0u;
         } else {
-            expirations = (now_ms - timerfd->next_deadline_ms) / timerfd->interval_ms + 1u;
-            timerfd->next_deadline_ms =
-                timerfd->next_deadline_ms + expirations * timerfd->interval_ms;
-            if (timerfd->next_deadline_ms <= now_ms) {
-                timerfd->next_deadline_ms = now_ms + timerfd->interval_ms;
+            expirations = (now_ns - timerfd->next_deadline_ns) / timerfd->interval_ns + 1u;
+            timerfd->next_deadline_ns =
+                timerfd->next_deadline_ns + expirations * timerfd->interval_ns;
+            if (timerfd->next_deadline_ns <= now_ns) {
+                timerfd->next_deadline_ns = now_ns + timerfd->interval_ns;
             }
         }
     }
@@ -3565,12 +3918,63 @@ int32_t syscall_file_get_dir_dirent(int32_t fd, vfs_dirent_t *out_entry)
         g_dirs[dir_index].used == 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    if (g_dirs[dir_index].has_pending != 0u) {
-        *out_entry = g_dirs[dir_index].pending;
-        g_dirs[dir_index].has_pending = 0u;
+    kernel_dir_t *dir = &g_dirs[dir_index];
+    if (dir->position < DIR_DOT_ENTRIES) {
+        memset(out_entry, 0, sizeof(*out_entry));
+        strcpy(out_entry->name, dir->position == 0u ? "." : "..");
+        out_entry->is_directory = true;
+        ++dir->position;
         return 1;
     }
-    return vfs_readdir(g_dirs[dir_index].vfs_handle, out_entry);
+    if (dir->has_pending != 0u) {
+        *out_entry = dir->pending;
+        dir->has_pending = 0u;
+        ++dir->position;
+        return 1;
+    }
+    const int32_t rc = vfs_readdir(dir->vfs_handle, out_entry);
+    if (rc > 0) ++dir->position;
+    return rc;
+}
+
+int64_t syscall_file_dir_position(int32_t fd)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_DIR ||
+        !fd_is_owned_by_current_process(fd)) {
+        return (int64_t)OS_STATUS_INVALID_ARG;
+    }
+    const int32_t index = g_files[fd].open_index;
+    return index >= 0 && index < FILE_MAX_DIR_HANDLE && g_dirs[index].used != 0u
+               ? (int64_t)g_dirs[index].position : (int64_t)OS_STATUS_INVALID_ARG;
+}
+
+static int64_t dir_seek(int32_t fd, int64_t offset, int32_t whence)
+{
+    const int64_t now = syscall_file_dir_position(fd);
+    if (now < 0) {
+        return now;
+    }
+    const int64_t target = whence == FILE_SEEK_SET   ? offset
+                           : whence == FILE_SEEK_CUR ? now + offset : -1;
+    if (target < 0) {
+        return (int64_t)OS_STATUS_INVALID_ARG;
+    }
+    if (target == now) {
+        return now;
+    }
+    kernel_dir_t *dir = &g_dirs[g_files[fd].open_index];
+    const int32_t fresh = vfs_opendir(dir->path);
+    if (fresh < 0) {
+        return (int64_t)OS_STATUS_NOT_FOUND;
+    }
+    (void)vfs_closedir(dir->vfs_handle);
+    dir->vfs_handle = fresh;
+    dir->has_pending = 0u;
+    dir->position = 0u;
+    vfs_dirent_t skipped;
+    while (dir->position < (uint64_t)target && syscall_file_get_dir_dirent(fd, &skipped) > 0) {
+    }
+    return target;
 }
 
 int32_t syscall_file_unget_dir_dirent(int32_t fd, const vfs_dirent_t *entry)
@@ -3584,8 +3988,12 @@ int32_t syscall_file_unget_dir_dirent(int32_t fd, const vfs_dirent_t *entry)
         g_dirs[dir_index].used == 0 || g_dirs[dir_index].has_pending != 0u) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    g_dirs[dir_index].pending = *entry;
-    g_dirs[dir_index].has_pending = 1u;
+    kernel_dir_t *dir = &g_dirs[dir_index];
+    if (dir->position > DIR_DOT_ENTRIES) {
+        dir->pending = *entry;
+        dir->has_pending = 1u;
+    }
+    if (dir->position > 0u) --dir->position;
     return 0;
 }
 
@@ -3595,6 +4003,12 @@ int32_t syscall_file_get_file_info(int32_t fd, vfs_file_t *file_out,
     if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used == 0 ||
         !fd_is_owned_by_current_process(fd)) {
         return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    vfs_file_t node;
+    if (syscall_file_named_pipe(fd, &node)) {
+        if (file_out != NULL) *file_out = node;
+        if (writable_out != NULL) *writable_out = 1u;
+        return 0;
     }
     if (g_files[fd].used == FILE_USED_MEMFD) {
         kernel_memfd_t *memfd = g_memfds[fd];
@@ -3645,9 +4059,12 @@ int32_t syscall_file_create_timerfd(bool realtime)
     return result;
 }
 
-static uint64_t timerfd_ms_ceil(uint64_t sec, uint64_t nsec)
+#define NANOSECONDS_PER_SECOND 1000000000ull
+#define TIMERFD_SECONDS_MAX    (INT64_MAX / NANOSECONDS_PER_SECOND / 2u)
+
+static uint64_t timerfd_ns(uint64_t sec, uint64_t nsec)
 {
-    return sec * 1000u + (nsec + 999999u) / 1000000u;
+    return (sec < TIMERFD_SECONDS_MAX ? sec : TIMERFD_SECONDS_MAX) * NANOSECONDS_PER_SECOND + nsec;
 }
 
 int32_t syscall_file_timerfd_settime(int32_t fd,
@@ -3662,28 +4079,28 @@ int32_t syscall_file_timerfd_settime(int32_t fd,
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     kernel_timerfd_t *timerfd = &g_timerfds[fd];
-    uint64_t interval_ms = timerfd_ms_ceil(it_interval_sec, it_interval_nsec);
+    uint64_t interval_ns = timerfd_ns(it_interval_sec, it_interval_nsec);
     if (it_value_sec == 0u && it_value_nsec == 0u) {
-        timerfd->next_deadline_ms = 0;
-        timerfd->interval_ms = 0;
+        timerfd->next_deadline_ns = 0;
+        timerfd->interval_ns = interval_ns;
         timerfd->armed = 0;
         return 0;
     }
-    uint64_t now_ms = timer_ms_now();
-    uint64_t value_ms = timerfd_ms_ceil(it_value_sec, it_value_nsec);
+    uint64_t now_ns = timer_monotonic_ns();
+    uint64_t value_ns = timerfd_ns(it_value_sec, it_value_nsec);
     if ((flags & SYSCALL_FILE_TIMERFD_ABSTIME) != 0u) {
 
-        uint64_t clock_now_ms = now_ms;
+        uint64_t clock_now_ns = now_ns;
         if (timerfd->realtime != 0u) {
             int64_t real_ns = clock_realtime_ns();
-            clock_now_ms = real_ns > 0 ? (uint64_t)real_ns / 1000000u : 0u;
+            clock_now_ns = real_ns > 0 ? (uint64_t)real_ns : 0u;
         }
-        timerfd->next_deadline_ms = value_ms > clock_now_ms ?
-            now_ms + (value_ms - clock_now_ms) : now_ms;
+        timerfd->next_deadline_ns = value_ns > clock_now_ns ?
+            now_ns + (value_ns - clock_now_ns) : now_ns;
     } else {
-        timerfd->next_deadline_ms = now_ms + value_ms;
+        timerfd->next_deadline_ns = now_ns + value_ns;
     }
-    timerfd->interval_ms = interval_ms;
+    timerfd->interval_ns = interval_ns;
     timerfd->armed = 1;
     return 0;
 }
@@ -3698,7 +4115,7 @@ bool syscall_timerfd_deadline_ms(int32_t fd, uint64_t *deadline_ms_out)
         return false;
     }
     if (deadline_ms_out != NULL) {
-        *deadline_ms_out = timerfd->next_deadline_ms;
+        *deadline_ms_out = (timerfd->next_deadline_ns + 999999u) / 1000000u;
     }
     return true;
 }
@@ -3714,16 +4131,21 @@ int32_t syscall_file_timerfd_gettime(int32_t fd,
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
     kernel_timerfd_t *timerfd = &g_timerfds[fd];
-    uint64_t now_ms = timer_ms_now();
-    uint64_t remain_ms = 0;
-    if (timerfd->armed != 0u && timerfd->next_deadline_ms > now_ms) {
-        remain_ms = timerfd->next_deadline_ms - now_ms;
+    const uint64_t now_ns = timer_monotonic_ns();
+    uint64_t remain_ns = 0u;
+    if (timerfd->armed != 0u && timerfd->next_deadline_ns > now_ns) {
+        remain_ns = timerfd->next_deadline_ns - now_ns;
+    } else if (timerfd->armed != 0u && timerfd->interval_ns != 0u) {
+        remain_ns = timerfd->interval_ns -
+                    (now_ns - timerfd->next_deadline_ns) % timerfd->interval_ns;
     }
-    if (it_value_sec_out != NULL) *it_value_sec_out = remain_ms / 1000u;
-    if (it_value_nsec_out != NULL) *it_value_nsec_out = (remain_ms % 1000u) * 1000000u;
-    if (it_interval_sec_out != NULL) *it_interval_sec_out = timerfd->interval_ms / 1000u;
+    if (it_value_sec_out != NULL) *it_value_sec_out = remain_ns / NANOSECONDS_PER_SECOND;
+    if (it_value_nsec_out != NULL) *it_value_nsec_out = remain_ns % NANOSECONDS_PER_SECOND;
+    if (it_interval_sec_out != NULL) {
+        *it_interval_sec_out = timerfd->interval_ns / NANOSECONDS_PER_SECOND;
+    }
     if (it_interval_nsec_out != NULL) {
-        *it_interval_nsec_out = (timerfd->interval_ms % 1000u) * 1000000u;
+        *it_interval_nsec_out = timerfd->interval_ns % NANOSECONDS_PER_SECOND;
     }
     return 0;
 }
@@ -3947,6 +4369,26 @@ int32_t syscall_file_process_handle(int32_t fd)
     return g_files[fd].open_index;
 }
 
+bool syscall_file_never_changes_readiness(int32_t fd)
+{
+    char path[FILE_DIR_PATH_MAX];
+    if (syscall_file_is_dir(fd) > 0) {
+        return true;
+    }
+    if (fd < 0 || fd >= FILE_MAX_FD) {
+        return false;
+    }
+    if (g_files[fd].used == FILE_USED_MEMFD) {
+        return true;
+    }
+    const kernel_open_file_t *file = g_files[fd].used == FILE_USED_FILE ? fd_open_file(fd) : NULL;
+    if (file == NULL || is_device(&file->file) || file->file.fs_driver == NULL ||
+        file->file.fs_driver->dev_poll != NULL || !syscall_file_get_path(fd, path, sizeof(path))) {
+        return false;
+    }
+    return strncmp(path, "/proc/", 6u) != 0 && strncmp(path, "/sys/", 5u) != 0;
+}
+
 descriptor_kind_t syscall_file_kind(int32_t fd, uint64_t *number_out)
 {
     descriptor_kind_t kind = DESCRIPTOR_OTHER;
@@ -3969,10 +4411,10 @@ descriptor_kind_t syscall_file_kind(int32_t fd, uint64_t *number_out)
     const uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     const kernel_pipe_t *pipe = find_pipe_for_fd(fd, NULL);
-    if (pipe != NULL) {
+    if (pipe != NULL && pipe->path == NULL) {
         kind = DESCRIPTOR_PIPE;
         *number_out = pipe->number;
-    } else if (fd >= 0 && fd < FILE_MAX_FD) {
+    } else if (pipe == NULL && fd >= 0 && fd < FILE_MAX_FD) {
         switch (g_files[fd].used) {
             case FILE_USED_MEMFD:
                 kind = DESCRIPTOR_MEMORY;

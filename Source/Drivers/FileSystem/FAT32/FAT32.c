@@ -3289,6 +3289,14 @@ static int32_t _fat32_readdir(int32_t dir_handle, FAT32_DIRENT *out_entry)
         out_entry->attributes   = attr;
         out_entry->size         = read_u32(&entry[28]);
         out_entry->first_cluster = ((uint32_t)read_u16(&entry[20]) << 16) | read_u16(&entry[26]);
+        const FAT32_FILE place = { .dir_entry_sector = lba + sec, .dir_entry_offset = (uint16_t)off };
+        out_entry->ident = fat32_ident_for(&place);
+        out_entry->is_symlink = (attr & FAT32_ATTR_DIRECTORY) == 0u &&
+                                out_entry->size == FAT32_SYMLINK_FILE_SIZE &&
+                                out_entry->first_cluster >= 2u &&
+                                disk_read(cluster_to_lba(out_entry->first_cluster),
+                                          g_sector_buffer, 1) &&
+                                memcmp(g_sector_buffer, "XSym\n", 5u) == 0;
         return 1;
     }
 }
@@ -3434,6 +3442,8 @@ static int32_t fat32_ops_readdir(int32_t handle, vfs_dirent_t *out_entry)
     fs_dirent_set_name(out_entry, dirent.name);
     out_entry->size = dirent.size;
     out_entry->is_directory = (dirent.attributes & 0x10u) != 0u;
+    out_entry->type = dirent.is_symlink != 0u ? VFS_DIRENT_LINK : 0u;
+    out_entry->id = out_entry->is_directory || dirent.is_symlink != 0u ? 0u : dirent.ident;
     return result;
 }
 

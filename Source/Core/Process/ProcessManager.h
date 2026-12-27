@@ -413,6 +413,16 @@ int process_signal_validate_group(int32_t tgid, int32_t tid);
 void process_discard_thread(int32_t tid);
 int process_is_current_thread(void);
 uint64_t process_get_current_pending_signals(void);
+
+typedef struct {
+    uint64_t pending;
+    uint64_t shared_pending;
+    uint64_t blocked;
+    uint64_t ignored;
+    uint64_t caught;
+} process_signal_sets_t;
+
+bool process_get_signal_sets(int32_t pid, process_signal_sets_t *out);
 int process_set_current_name(const char *name, uint32_t max_len);
 int process_get_current_name(char *out, uint32_t capacity);
 int process_set_current_cwd(const char *cwd);

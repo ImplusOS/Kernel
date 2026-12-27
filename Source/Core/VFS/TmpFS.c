@@ -658,8 +658,7 @@ static bool tmpfs_vfs_creat(const char *path)
 static int32_t tmpfs_vfs_creat_excl(const char *path, const uint8_t *data,
                                     uint32_t size)
 {
-    if (!tmpfs_path_ok(path) || strlen(path) >= TMPFS_PATH_MAX ||
-        (size != 0u && data == NULL)) {
+    if (!tmpfs_path_ok(path) || strlen(path) >= TMPFS_PATH_MAX) {
         return -22;
     }
     vfs_timespec_t now;
@@ -677,7 +676,9 @@ static int32_t tmpfs_vfs_creat_excl(const char *path, const uint8_t *data,
     }
     slot->in_use = 1;
     slot->mode = TMPFS_MODE_FILE;
-    if (size != 0u) {
+    if (data == NULL && size != 0u) {
+        slot->mode = size;
+    } else if (size != 0u) {
         if (!tmpfs_ensure_capacity_locked(slot, size)) {
             tmpfs_free_slot_locked(slot);
             spinlock_unlock(&g_tmpfs_lock);
@@ -795,7 +796,7 @@ static bool tmpfs_vfs_set_mode(const char *path, vfs_file_t *file, uint32_t mode
     spinlock_lock(&g_tmpfs_lock);
     tmpfs_slot_t *slot = tmpfs_slot_to_change_locked(path, file, &now);
     if (slot != NULL) {
-        slot->mode = mode & 07777u;
+        slot->mode = (slot->mode & VFS_TYPE_MASK) | (mode & 07777u);
         slot->times.ctime = now;
     }
     spinlock_unlock(&g_tmpfs_lock);
@@ -935,7 +936,11 @@ static int32_t tmpfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
         strncpy(out_entry->name, base_name, sizeof(out_entry->name) - 1u);
         out_entry->name[sizeof(out_entry->name) - 1u] = '\0';
         out_entry->size = tmpfs_file_of_locked(tmpfs_slot_at(cursor))->size;
-        out_entry->is_directory = tmpfs_slot_at(cursor)->is_dir != 0u;
+        const tmpfs_slot_t *entry = tmpfs_file_of_locked(tmpfs_slot_at(cursor));
+        out_entry->is_directory = entry->is_dir != 0u;
+        out_entry->type = entry->is_symlink != 0u ? VFS_TYPE_LINK : entry->mode & VFS_TYPE_MASK;
+        out_entry->id = entry->is_dir == 0u && entry->is_symlink == 0u
+                            ? (uint64_t)(uintptr_t)entry : 0u;
         g_tmpfs_dir_cursor[handle] = cursor + 1u;
         spinlock_unlock(&g_tmpfs_lock);
         return 1;

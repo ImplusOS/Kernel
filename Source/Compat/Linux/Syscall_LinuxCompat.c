@@ -602,7 +602,22 @@ static int64_t lx_publish_fd(int32_t global, uint64_t open_flags)
 
 int64_t syscall_ioctl_ex(int32_t fd, uint64_t request, uint64_t arg)
 {
-
+    if (request == LINUX_FIONBIO && !unix_socket_fd_in_range(fd) &&
+        !syscall_eventfd_is_valid(fd)) {
+        int32_t enabled = 0;
+        if (copy_from_user(&enabled, (const void *)(uintptr_t)arg,
+                           sizeof(enabled)) != 0u) {
+            return LINUX_EFAULT;
+        }
+        if (syscall_socket_fd_in_range(fd)) {
+            return syscall_socket_set_nonblocking(fd, enabled);
+        }
+        int32_t flags = syscall_file_get_status_flags(fd);
+        if (flags < 0) return flags;
+        if (enabled) flags |= 0x0800;
+        else flags &= ~0x0800;
+        return syscall_file_set_status_flags(fd, (uint32_t)flags);
+    }
     if (syscall_file_is_pty(fd) || syscall_file_is_block(fd)) {
         const int64_t rc = syscall_file_ioctl(fd, request, arg);
         return (uint32_t)request == LINUX_TIOCGPTPEER && rc >= 0 ? lx_publish_fd((int32_t)rc, arg)
@@ -670,21 +685,6 @@ int64_t syscall_ioctl_ex(int32_t fd, uint64_t request, uint64_t arg)
             }
             return unix_socket_set_nonblock(fd, enabled != 0) < 0 ? LINUX_EBADF : 0;
         }
-    }
-    if (request == LINUX_FIONBIO) {
-        int32_t enabled = 0;
-        if (copy_from_user(&enabled, (const void *)(uintptr_t)arg,
-                           sizeof(enabled)) != 0u) {
-            return LINUX_EFAULT;
-        }
-        if (syscall_socket_fd_in_range(fd)) {
-            return syscall_socket_set_nonblocking(fd, enabled);
-        }
-        int32_t flags = syscall_file_get_status_flags(fd);
-        if (flags < 0) return flags;
-        if (enabled) flags |= 0x0800;
-        else flags &= ~0x0800;
-        return syscall_file_set_status_flags(fd, (uint32_t)flags);
     }
     if (request == LINUX_SIOCOUTQ && syscall_socket_fd_in_range(fd)) {
         const int64_t unsent = syscall_socket_unsent(fd);
@@ -1277,6 +1277,12 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_RECVMMSG     299u
 #define LINUX_SYS_UTIMENSAT    280u
 #define LINUX_SYS_MKDIRAT     258u
+#define LINUX_SYS_MKNODAT     259u
+#define LINUX_SYS_MKNOD       133u
+#define LINUX_SYS_TRUNCATE     76u
+#define LINUX_SYS_SETTIMEOFDAY 164u
+#define LINUX_SYS_CLOCK_SETTIME 227u
+#define LINUX_SYS_COPY_FILE_RANGE 326u
 #define LINUX_SYS_UNLINKAT    263u
 #define LINUX_SYS_RENAMEAT    264u
 #define LINUX_SYS_RENAMEAT2   316u
@@ -1446,6 +1452,9 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 
 #define LINUX_MAX_IO_BYTES (4ULL * 1024ULL * 1024ULL)
 #define LINUX_MESSAGE_RDEV 0x0AE5u
+#define LINUX_O_WRONLY     0x001u
+#define LINUX_O_TRUNC      0x200u
+#define LINUX_O_APPEND     0x400u
 #define LINUX_O_NONBLOCK   0x800u
 
 #define LINUX_MAX_RW_COUNT (0x7FFFF000ULL)
@@ -1482,7 +1491,8 @@ static int lx_wait_interruption(uint64_t num)
         return LX_WAIT_INTERRUPTIBLE;
     case LINUX_SYS_READ: case LINUX_SYS_WRITE:
     case LINUX_SYS_READV: case LINUX_SYS_WRITEV:
-    case LINUX_SYS_WAIT4: case LINUX_SYS_WAITID:
+    case LINUX_SYS_WAIT4: case LINUX_SYS_WAITID: case LINUX_SYS_SENDFILE:
+    case LINUX_SYS_OPEN: case LINUX_SYS_OPENAT: case LINUX_SYS_OPENAT2: case LINUX_SYS_CREAT:
     case LINUX_SYS_FCNTL: case LINUX_SYS_FUTEX:
     case LINUX_SYS_CONNECT: case LINUX_SYS_ACCEPT: case 288u:
     case LINUX_SYS_SENDTO: case LINUX_SYS_RECVFROM:
@@ -1541,7 +1551,8 @@ static int64_t linux_copy_cstring(char *out, uint64_t capacity,
     }
     uint64_t len = 0;
     if (process_user_cstring_length(user_ptr, capacity - 1u, &len) < 0) {
-        return LINUX_EFAULT;
+        return process_user_buffer_is_valid(user_ptr, capacity) ? LINUX_ENAMETOOLONG
+                                                                : LINUX_EFAULT;
     }
     if (copy_from_user_trusted(out, user_ptr, len + 1u) != 0u) {
         return LINUX_EFAULT;
@@ -2790,6 +2801,8 @@ static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
 }
 
 static int64_t linux_resolve_path(char *path, uint64_t capacity);
+static int64_t linux_follow_links(char *path, uint64_t cap, int follow_last);
+static bool linux_path_exists(const char *path);
 
 static int64_t linux_apply_root(char *path, uint64_t capacity)
 {
@@ -2815,8 +2828,67 @@ static int64_t linux_apply_root(char *path, uint64_t capacity)
     return 0;
 }
 
+static const char *linux_next_parent(const char *path)
+{
+    const char *at = strstr(path, "/..");
+    while (at != NULL && at[3] != '\0' && at[3] != '/') {
+        at = strstr(at + 3, "/..");
+    }
+    return at;
+}
+
+static int64_t linux_resolve_parents(char *path, uint64_t capacity)
+{
+    char before[256];
+    char root[256];
+    const char *at = linux_next_parent(path);
+    if (at == NULL || process_get_current_root(root, sizeof(root)) > 0) {
+        return 0;
+    }
+    for (uint32_t steps = 0u; at != NULL && at != path && steps < 128u; ++steps) {
+        const size_t length = (size_t)(at - path);
+        if (length >= sizeof(before)) {
+            return LINUX_ENAMETOOLONG;
+        }
+        memcpy(before, path, length);
+        before[length] = '\0';
+        vfs_canonicalize_path(before);
+        const int64_t rc = linux_follow_links(before, sizeof(before), 1);
+        if (rc < 0) {
+            return rc;
+        }
+        vfs_file_t file;
+        if (vfs_find_file(before, &file)) {
+            vfs_release_lookup(&file);
+            return LINUX_ENOTDIR;
+        }
+        if (!linux_path_exists(before)) {
+            return LINUX_ENOENT;
+        }
+        char *last = strrchr(before, '/');
+        const size_t kept = last != NULL ? (size_t)(last - before) : 0u;
+        const char *rest = at + 3;
+        const size_t rest_length = strlen(rest);
+        if (kept + rest_length + 2u > capacity) {
+            return LINUX_ENAMETOOLONG;
+        }
+        memmove(path + kept, rest, rest_length + 1u);
+        memcpy(path, before, kept);
+        if (path[0] == '\0') {
+            path[0] = '/';
+            path[1] = '\0';
+        }
+        at = linux_next_parent(path);
+    }
+    return 0;
+}
+
 static int64_t linux_absolute_path(char *path, uint64_t capacity)
 {
+    const int64_t rc = linux_resolve_parents(path, capacity);
+    if (rc < 0) {
+        return rc;
+    }
     char root[256];
     char over[256];
     const bool above = strncmp(path, "/..", 3u) == 0 && (path[3] == '\0' || path[3] == '/');
@@ -2849,7 +2921,9 @@ static bool path_is_below(const char *path, const char *folder)
 static int linux_path_may_hold_links(const char *p)
 {
     static const char *const plain[] = { "/proc", "/dev", "/sys" };
-    static const char *const linked[] = { "/dev/shm", "/sys/class", "/sys/dev/block" };
+    static const char *const linked[] = { "/dev/shm",   "/sys/class",  "/sys/dev/block",
+                                          "/dev/fd",    "/dev/stdin",  "/dev/stdout",
+                                          "/dev/stderr" };
     for (uint32_t i = 0u; i < sizeof(linked) / sizeof(linked[0]); ++i) {
         if (path_is_below(p, linked[i])) {
             return 1;
@@ -2933,14 +3007,14 @@ static int64_t linux_follow_links(char *path, uint64_t cap, int follow_last)
     if (follow_last) {
         linux_follow_program_link(path, cap);
     }
-    const char *const beyond = linux_after_descriptor(path);
-    if (beyond != NULL && *beyond == '/') {
-        const int64_t rc = linux_follow_descriptor_link(path, cap);
-        if (rc < 0) {
-            return rc;
-        }
-    }
     for (uint32_t hops = 0u; hops < 40u; ++hops) {
+        const char *const beyond = linux_after_descriptor(path);
+        if (beyond != NULL && *beyond == '/') {
+            const int64_t rc = linux_follow_descriptor_link(path, cap);
+            if (rc < 0) {
+                return rc;
+            }
+        }
         if (!linux_path_may_hold_links(path)) {
             return 0;
         }
@@ -3041,6 +3115,10 @@ static int64_t linux_finish_from(const char *start, char *path, uint64_t capacit
     if (linux_path_under_root(start)) {
         return linux_finish_joined_path(path, capacity);
     }
+    const int64_t rc = linux_resolve_parents(path, capacity);
+    if (rc < 0) {
+        return rc;
+    }
     vfs_canonicalize_path(path);
     return 0;
 }
@@ -3050,6 +3128,9 @@ static int64_t linux_resolve_at_raw(uint64_t dirfd, char *path,
 
 static int64_t linux_resolve_at(uint64_t dirfd, char *path, uint64_t capacity)
 {
+    if (path[0] == '\0') {
+        return LINUX_ENOENT;
+    }
     int64_t rc = linux_resolve_at_raw(dirfd, path, capacity);
     if (rc < 0) {
         return rc;
@@ -3097,6 +3178,9 @@ static int64_t linux_resolve_path_raw(char *path, uint64_t capacity);
 
 static int64_t linux_resolve_path(char *path, uint64_t capacity)
 {
+    if (path[0] == '\0') {
+        return LINUX_ENOENT;
+    }
     int64_t rc = linux_resolve_path_raw(path, capacity);
     if (rc < 0) {
         return rc;
@@ -3138,6 +3222,7 @@ static int64_t linux_resolve_path_raw(char *path, uint64_t capacity)
 }
 
 static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode);
+static bool linux_names_folder(const char *path);
 static void linux_apply_create_mode(const char *path, uint64_t mode);
 static bool linux_path_exists(const char *path);
 
@@ -3152,11 +3237,15 @@ static int64_t linux_open_path(uint64_t path_ptr, uint64_t flags,
     if (rc < 0) {
         return rc;
     }
+    const bool folder = linux_names_folder(path);
     rc = linux_resolve_path(path, sizeof(path));
     if (rc < 0) {
         return rc;
     }
-    return linux_open_resolved(path, flags, mode);
+    if (folder && (flags & LINUX_O_CREAT) != 0u) {
+        return LINUX_EISDIR;
+    }
+    return linux_open_resolved(path, folder ? flags | LINUX_O_DIRECTORY : flags, mode);
 }
 
 static int64_t linux_parent_error(const char *path)
@@ -3189,6 +3278,22 @@ static int64_t linux_make_directory(const char *path, uint64_t mode)
     return result;
 }
 
+static bool linux_path_is_file(const char *path)
+{
+    vfs_file_t file;
+    if (!vfs_find_file(path, &file)) {
+        return false;
+    }
+    vfs_release_lookup(&file);
+    return true;
+}
+
+static bool linux_names_folder(const char *path)
+{
+    const size_t length = strlen(path);
+    return length > 1u && path[length - 1u] == '/';
+}
+
 static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode)
 {
     int64_t result;
@@ -3207,6 +3312,9 @@ static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode)
             return rc;
         }
         result = (int64_t)syscall_file_register_dir(path);
+        if (result == LINUX_ENOENT && linux_path_is_file(path)) {
+            result = LINUX_ENOTDIR;
+        }
     } else if (exclusive) {
         result = linux_parent_error(path);
         if (result == 0) {
@@ -3217,7 +3325,7 @@ static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode)
         }
     } else {
         result = (int64_t)syscall_file_open(path, flags);
-        if (result == LINUX_ENOENT && (flags & LINUX_O_CREAT) != 0u) {
+        if (result == LINUX_ENOENT && (flags & LINUX_O_CREAT) != 0u && !linux_path_exists(path)) {
             result = linux_parent_error(path);
             if (result == 0) {
                 result = (int64_t)syscall_file_creat_ex(path, flags);
@@ -3226,6 +3334,8 @@ static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode)
 
                 linux_apply_create_mode(path, mode);
             }
+        } else if (result == LINUX_ENOENT && (flags & 3u) != 0u && linux_path_exists(path)) {
+            result = LINUX_EISDIR;
         } else if (result == LINUX_ENOENT && (flags & 3u) == 0u) {
 
             int32_t dir_fd = syscall_file_register_dir(path);
@@ -3412,26 +3522,32 @@ static uint32_t linux_unstored_file_mode(const vfs_file_t *vf, bool writable)
     return mode;
 }
 
+static uint32_t linux_node_type(vfs_file_t *file)
+{
+    const uint32_t special = vfs_special_type(NULL, file);
+    return special != 0u ? special : LINUX_S_IFREG;
+}
+
 static int64_t linux_fill_stat_for_path_node(const char *path, linux_stat64_t *st,
                                              vfs_times_t *times)
 {
     memset(st, 0, sizeof(*st));
 
+    char moved[256];
+    bool read_only = false;
+    const char *real = mount_translate(path, moved, sizeof(moved), &read_only) ? moved : path;
+
     if (linux_path_may_hold_links(path)) {
         char target[256];
         int32_t n = vfs_readlink(path, target, (uint32_t)sizeof(target));
         if (n > 0) {
-            linux_stat_fill_common(st, (uint64_t)n);
+            linux_stat_fill_common_ino(st, (uint64_t)n, linux_dir_ino(real));
             st->st_mode = 0xA000u | 0x1FFu;
             linux_stat_set_owner(st, path, NULL);
             (void)vfs_get_times(path, NULL, times);
             return 0;
         }
     }
-
-    char moved[256];
-    bool read_only = false;
-    const char *real = mount_translate(path, moved, sizeof(moved), &read_only) ? moved : path;
 
     vfs_file_t vf;
     uint64_t rdev = 0u;
@@ -3452,7 +3568,7 @@ static int64_t linux_fill_stat_for_path_node(const char *path, linux_stat64_t *s
             st->st_rdev = devfs_path_rdev(real);
         } else {
             int32_t stored = vfs_get_mode(path);
-            st->st_mode = LINUX_S_IFREG |
+            st->st_mode = linux_node_type(&vf) |
                           (stored >= 0 ? (uint32_t)stored
                                        : linux_unstored_file_mode(&vf, true));
         }
@@ -3598,7 +3714,7 @@ static int64_t linux_fill_stat_for_fd_node(int32_t fd, linux_stat64_t *st,
                     &vf, writable != 0u || (vf.fs_driver != NULL &&
                                             vf.fs_driver->write_at != NULL));
             }
-            st->st_mode = LINUX_S_IFREG | perm;
+            st->st_mode = linux_node_type(&vf) | perm;
             linux_stat_set_file_owner(st, fd, &vf);
         }
         return 0;
@@ -3673,6 +3789,37 @@ typedef struct {
     char d_name[256];
 } linux_dirent64_t;
 
+static uint64_t linux_entry_ino(const char *dir, const vfs_dirent_t *entry)
+{
+    if (entry->id != 0u) {
+        return linux_public_ino(entry->id);
+    }
+    uint64_t length = strlen(dir);
+    while (length > 0u && dir[length - 1u] == '/') --length;
+    if (strcmp(entry->name, "..") == 0) {
+        while (length > 0u && dir[length - 1u] != '/') --length;
+        while (length > 0u && dir[length - 1u] == '/') --length;
+    }
+    char path[520];
+    const bool is_dots = strcmp(entry->name, ".") == 0 || strcmp(entry->name, "..") == 0;
+    (void)snprintf(path, sizeof(path), "%.*s%s%s", (int)length, dir,
+                   is_dots && length != 0u ? "" : "/", is_dots ? "" : entry->name);
+    return linux_dir_ino(path);
+}
+
+static void linux_ask_for_entry(const char *dir, linux_dirent64_t *out)
+{
+    char path[520];
+    linux_stat64_t st;
+    vfs_times_t times;
+    (void)snprintf(path, sizeof(path), "%s/%s", dir, out->d_name);
+    vfs_canonicalize_path(path);
+    if (linux_fill_stat_for_path(path, &st, &times) == 0) {
+        out->d_ino = st.st_ino;
+        out->d_type = (uint8_t)((st.st_mode & VFS_TYPE_MASK) >> 12u);
+    }
+}
+
 static int64_t linux_getdents64(int32_t fd, uint64_t buf_ptr, uint64_t count)
 {
     if (buf_ptr == 0u || count == 0u ||
@@ -3683,6 +3830,15 @@ static int64_t linux_getdents64(int32_t fd, uint64_t buf_ptr, uint64_t count)
     if (!syscall_file_may_list(fd)) {
         return LINUX_EPERM;
     }
+    char dir_path[256];
+    char moved[256];
+    bool read_only = false;
+    if (syscall_file_get_dir_path(fd, dir_path, sizeof(dir_path)) != 0) {
+        return LINUX_ENOTDIR;
+    }
+    const char *real_dir = mount_translate(dir_path, moved, sizeof(moved), &read_only) ? moved
+                                                                                       : dir_path;
+    const bool holds_devices = path_is_below(real_dir, "/dev");
     uint64_t written = 0;
     for (;;) {
         vfs_dirent_t entry;
@@ -3707,12 +3863,16 @@ static int64_t linux_getdents64(int32_t fd, uint64_t buf_ptr, uint64_t count)
         }
         linux_dirent64_t d;
         memset(&d, 0, sizeof(d));
-        d.d_ino = 1;
+        d.d_ino = linux_entry_ino(real_dir, &entry);
         d.d_reclen = reclen;
-        d.d_type = entry.is_directory ? 4u : 8u;
+        d.d_type = (uint8_t)((entry.type != 0u     ? entry.type
+                              : entry.is_directory ? LINUX_S_IFDIR : LINUX_S_IFREG) >> 12u);
         memcpy(d.d_name, entry.name, name_len);
         d.d_name[name_len] = '\0';
-        d.d_off = (int64_t)written + reclen;
+        if (entry.type == 0u && entry.id == 0u && !entry.is_directory && holds_devices) {
+            linux_ask_for_entry(dir_path, &d);
+        }
+        d.d_off = syscall_file_dir_position(fd);
         if (copy_to_user_trusted((uint8_t *)(uintptr_t)buf_ptr + written,
                                  &d, reclen) != 0u) {
             return LINUX_EFAULT;
@@ -4242,11 +4402,12 @@ static int64_t linux_copy_sockaddr_un(uint64_t addr_ptr, uint64_t addr_len,
         return 0;
     }
 
-    uint64_t len = strlen(addr.sun_path);
+    const char *const here = addr.sun_path[0] == '@' ? "./" : "";
+    const uint64_t len = strlen(here) + strlen(addr.sun_path);
     if (len + 1u > path_cap) {
         return LINUX_ENAMETOOLONG;
     }
-    memcpy(path_out, addr.sun_path, len + 1u);
+    (void)snprintf(path_out, path_cap, "%s%s", here, addr.sun_path);
     return 0;
 }
 
@@ -6751,44 +6912,248 @@ static int64_t linux_mincore(uint64_t addr, uint64_t length, uint64_t vec_ptr)
     return 0;
 }
 
-static int64_t linux_sendfile(uint64_t out_fd, uint64_t in_fd, uint64_t offset_ptr,
-                              uint64_t count)
+static int64_t linux_load_position(uint64_t pointer, int32_t fd, int64_t *position)
 {
-
-    int64_t pos = -1;
-    if (offset_ptr != 0u) {
-        if (copy_from_user(&pos, (const void *)(uintptr_t)offset_ptr,
-                           sizeof(pos)) != 0u) {
-            return LINUX_EFAULT;
-        }
-        if (pos < 0) {
-            return LINUX_EINVAL;
-        }
+    if (pointer == 0u) {
+        *position = syscall_file_seek(fd, 0, 1);
+        return *position < 0 ? *position : 0;
     }
-    uint8_t chunk[4096];
-    uint64_t total = 0;
-    while (total < count) {
-        uint64_t want = count - total;
-        if (want > sizeof(chunk)) want = sizeof(chunk);
-        int64_t got = pos >= 0
-            ? syscall_file_pread((int32_t)in_fd, chunk, want, (uint64_t)pos)
-            : syscall_file_read((int32_t)in_fd, chunk, want);
-        if (got <= 0) break;
+    if (copy_from_user(position, (const void *)(uintptr_t)pointer, sizeof(*position)) != 0u) {
+        return LINUX_EFAULT;
+    }
+    return *position < 0 ? LINUX_EINVAL : 0;
+}
 
-        int64_t put = syscall_file_write((int32_t)out_fd, chunk, (uint64_t)got);
-        if (put < 0) {
-            total = total != 0u ? total : (uint64_t)put;
+static int64_t linux_store_position(uint64_t pointer, int32_t fd, int64_t position)
+{
+    if (pointer == 0u) {
+        const int64_t rc = syscall_file_seek(fd, position, 0);
+        return rc < 0 ? rc : 0;
+    }
+    return copy_to_user((void *)(uintptr_t)pointer, &position, sizeof(position)) != 0u
+               ? LINUX_EFAULT : 0;
+}
+
+static int64_t linux_write_kernel_bytes(int32_t fd, const uint8_t *data, uint64_t size)
+{
+    if (unix_socket_fd_in_range(fd)) {
+        return unix_socket_send(fd, data, size);
+    }
+    if (syscall_socket_fd_in_range(fd)) {
+        socket_message_t message;
+        memset(&message, 0, sizeof(message));
+        return syscall_socket_send_message(fd, data, (uint32_t)size, &message, 0u);
+    }
+    return syscall_file_write(fd, data, size);
+}
+
+#define LINUX_COPY_CHUNK 65536u
+
+static bool linux_fd_is_plain_file(int32_t fd)
+{
+    vfs_file_t file;
+    uint64_t number = 0u;
+    const descriptor_kind_t kind = syscall_file_kind(fd, &number);
+    return (kind == DESCRIPTOR_MEMORY || kind == DESCRIPTOR_OTHER) &&
+           syscall_file_get_file_info(fd, &file, NULL) == 0 &&
+           !syscall_file_named_pipe(fd, NULL);
+}
+
+static int64_t linux_sendfile(const linux_socket_wait_t *wait, uint64_t out_fd, uint64_t in_fd,
+                              uint64_t offset_ptr, uint64_t count)
+{
+    const int32_t from = (int32_t)in_fd;
+    const int32_t to = (int32_t)out_fd;
+    int64_t position = 0;
+    if (!linux_fd_is_plain_file(from)) {
+        return LINUX_EINVAL;
+    }
+    int64_t result = linux_load_position(offset_ptr, from, &position);
+    if (result < 0) {
+        return result;
+    }
+    uint8_t *chunk = (uint8_t *)malloc(LINUX_COPY_CHUNK);
+    if (chunk == NULL) {
+        return LINUX_ENOMEM;
+    }
+    uint64_t total = 0u;
+    while (total < count && total < LINUX_MAX_RW_COUNT) {
+        const uint64_t want = count - total < LINUX_COPY_CHUNK ? count - total : LINUX_COPY_CHUNK;
+        const int64_t got = syscall_file_pread(from, chunk, want, (uint64_t)position);
+        if (got <= 0) {
+            result = got;
             break;
         }
-        total += (uint64_t)put;
-        if (pos >= 0) pos += put;
-        if (put < got) break;
+        result = linux_write_kernel_bytes(to, chunk, (uint64_t)got);
+        if (result <= 0) {
+            break;
+        }
+        total += (uint64_t)result;
+        position += result;
+        if (result < got) {
+            break;
+        }
     }
-    if (offset_ptr != 0u) {
-        (void)copy_to_user_trusted((void *)(uintptr_t)offset_ptr, &pos,
-                                   sizeof(pos));
+    free(chunk);
+    if (total != 0u) {
+        const int64_t stored = linux_store_position(offset_ptr, from, position);
+        return stored < 0 ? stored : (int64_t)total;
     }
-    return (int64_t)total;
+    if (result == LINUX_EAGAIN && syscall_socket_fd_in_range(to) &&
+        !syscall_socket_is_nonblocking(to) && linux_socket_wait(wait, to, 1)) {
+        return 0;
+    }
+    return linux_broken_pipe(result, 0u);
+}
+
+static bool linux_ranges_overlap(int64_t from, int64_t to, uint64_t count)
+{
+    const uint64_t distance = (uint64_t)(from < to ? to - from : from - to);
+    return distance < count;
+}
+
+static int64_t linux_copy_file_range(uint64_t in_fd, uint64_t in_ptr, uint64_t out_fd,
+                                     uint64_t out_ptr, uint64_t count, uint64_t flags)
+{
+    const int32_t from = (int32_t)in_fd;
+    const int32_t to = (int32_t)out_fd;
+    if (syscall_file_is_dir(from) > 0 || syscall_file_is_dir(to) > 0) {
+        return LINUX_EISDIR;
+    }
+    if (flags != 0u || !linux_fd_is_plain_file(from) || !linux_fd_is_plain_file(to)) {
+        return LINUX_EINVAL;
+    }
+    const int32_t from_flags = syscall_file_get_status_flags(from);
+    const int32_t to_flags = syscall_file_get_status_flags(to);
+    if (from_flags < 0 || to_flags < 0 || ((uint32_t)from_flags & 3u) == LINUX_O_WRONLY ||
+        ((uint32_t)to_flags & 3u) == 0u || ((uint32_t)to_flags & LINUX_O_APPEND) != 0u) {
+        return LINUX_EBADF;
+    }
+    int64_t read_at = 0;
+    int64_t write_at = 0;
+    int64_t result = linux_load_position(in_ptr, from, &read_at);
+    if (result == 0) result = linux_load_position(out_ptr, to, &write_at);
+    if (result < 0) {
+        return result;
+    }
+    file_lock_target_t source;
+    file_lock_target_t target;
+    if (syscall_file_lock_target(from, &source) > 0 && syscall_file_lock_target(to, &target) > 0 &&
+        source.mount == target.mount && source.id == target.id &&
+        linux_ranges_overlap(read_at, write_at, count)) {
+        return LINUX_EINVAL;
+    }
+    uint8_t *chunk = (uint8_t *)malloc(LINUX_COPY_CHUNK);
+    if (chunk == NULL) {
+        return LINUX_ENOMEM;
+    }
+    uint64_t total = 0u;
+    while (total < count && total < LINUX_MAX_IO_BYTES) {
+        const uint64_t want = count - total < LINUX_COPY_CHUNK ? count - total : LINUX_COPY_CHUNK;
+        result = syscall_file_pread(from, chunk, want, (uint64_t)read_at);
+        if (result <= 0) {
+            break;
+        }
+        result = syscall_file_pwrite(to, chunk, (uint64_t)result, (uint64_t)write_at);
+        if (result <= 0) {
+            break;
+        }
+        total += (uint64_t)result;
+        read_at += result;
+        write_at += result;
+    }
+    free(chunk);
+    if (total == 0u) {
+        return result;
+    }
+    result = linux_store_position(in_ptr, from, read_at);
+    if (result == 0) result = linux_store_position(out_ptr, to, write_at);
+    return result < 0 ? result : (int64_t)total;
+}
+
+static int64_t linux_make_node(uint64_t dirfd, uint64_t path_ptr, uint32_t mode)
+{
+    char path[256];
+    const uint32_t type = mode & VFS_TYPE_MASK;
+    int64_t rc = linux_copy_cstring(path, sizeof(path), (const char *)(uintptr_t)path_ptr);
+    if (rc >= 0) rc = linux_resolve_at(dirfd, path, sizeof(path));
+    if (rc < 0) {
+        return rc;
+    }
+    if (type == LINUX_S_IFCHR || type == LINUX_S_IFBLK || type == LINUX_S_IFDIR) {
+        return LINUX_EPERM;
+    }
+    if (type != 0u && type != LINUX_S_IFREG && type != VFS_TYPE_PIPE && type != VFS_TYPE_SOCKET) {
+        return LINUX_EINVAL;
+    }
+    rc = linux_parent_error(path);
+    if (rc != 0) {
+        return rc;
+    }
+    if (type == 0u || type == LINUX_S_IFREG) {
+        rc = syscall_file_creat_excl(path, LINUX_O_WRONLY);
+        if (rc >= 0) rc = syscall_file_close((int32_t)rc);
+        if (rc == 0) linux_apply_create_mode(path, mode);
+        return rc;
+    }
+    const uint32_t umask = process_get_umask(process_get_current_pid());
+    return syscall_file_make_special(path, type | (mode & 07777u & ~umask));
+}
+
+static int64_t linux_truncate(uint64_t path_ptr, int64_t length)
+{
+    char path[256];
+    int64_t rc = linux_copy_cstring(path, sizeof(path), (const char *)(uintptr_t)path_ptr);
+    if (rc >= 0) rc = linux_resolve_path(path, sizeof(path));
+    if (rc >= 0) rc = linux_follow_links(path, sizeof(path), 1);
+    if (rc < 0) {
+        return rc;
+    }
+    if (length < 0 || vfs_special_type(path, NULL) != 0u) {
+        return LINUX_EINVAL;
+    }
+    const int32_t fd = syscall_file_open_quietly(path, LINUX_O_WRONLY);
+    if (fd < 0) {
+        return fd == (int32_t)LINUX_ENOENT && linux_path_exists(path) ? LINUX_EISDIR : fd;
+    }
+    rc = syscall_ftruncate(fd, length);
+    (void)syscall_file_close(fd);
+    if (rc == 0) {
+        fsnotify_emit(path, FSNOTIFY_MODIFY, false);
+        fsnotify_wake_readers();
+    }
+    return rc;
+}
+
+#define LINUX_CAP_SYS_TIME 25u
+#define LINUX_EPOLL_CTL_ADD 1
+
+static bool linux_policy_is_known(uint64_t policy)
+{
+    return policy <= 3u || (policy >= 5u && policy <= 7u);
+}
+
+#define LINUX_F_SETPIPE_SZ 1031u
+#define LINUX_F_GETPIPE_SZ 1032u
+
+static int64_t linux_set_time_of_day(uint64_t time_ptr)
+{
+    int64_t value[2];
+    if (time_ptr == 0u) {
+        return 0;
+    }
+    if (copy_from_user(value, (const void *)(uintptr_t)time_ptr, sizeof(value)) != 0u) {
+        return LINUX_EFAULT;
+    }
+    if (value[0] < 0 || value[0] > INT64_MAX / 1000000000LL - 1 || value[1] < 0 ||
+        value[1] >= 1000000LL) {
+        return LINUX_EINVAL;
+    }
+    if (!process_has_capability(LINUX_CAP_SYS_TIME)) {
+        return LINUX_EPERM;
+    }
+    clock_realtime_set_ns(value[0] * 1000000000LL + value[1] * 1000LL);
+    return 0;
 }
 
 typedef struct {
@@ -7197,9 +7562,10 @@ static int64_t linux_rusage_to_user(uint64_t ptr, uint64_t runtime_ns)
                ? LINUX_EFAULT : 0;
 }
 
-static void linux_wait_again(bool settling, int *should_switch_out, int *restart_out)
+static void linux_wait_again(bool settling, uint64_t generation, int *should_switch_out,
+                             int *restart_out)
 {
-    if (process_sleep_current_ms(settling ? 1u : LINUX_WAIT_POLL_SLICE_MS) == 0) {
+    if (poll_wait_park(generation, settling ? 1u : LINUX_WAIT_POLL_SLICE_MS) != 0) {
         *should_switch_out = 1;
     }
     *restart_out = 1;
@@ -7236,13 +7602,14 @@ static int64_t linux_wait4(uint64_t pid_arg, uint64_t status_ptr,
     if ((flags & LINUX_WCONTINUED) != 0u) what |= PROCESS_WAIT_CONTINUED;
 
     process_wait_result_t child;
+    const uint64_t generation = poll_wait_generation();
     const int32_t found = process_wait_child(kind, id, what, &child);
     if (found < 0) {
         return LINUX_ECHILD;
     }
     if (found == 0) {
         if (child.settling || (flags & LINUX_WNOHANG) == 0u) {
-            linux_wait_again(child.settling, should_switch_out, restart_out);
+            linux_wait_again(child.settling, generation, should_switch_out, restart_out);
         }
         return 0;
     }
@@ -7308,13 +7675,14 @@ static int64_t linux_waitid(uint64_t idtype, uint64_t id_arg, uint64_t infop_ptr
     if ((flags & LINUX_WNOWAIT) != 0u) what |= PROCESS_WAIT_KEEP;
 
     process_wait_result_t child;
+    const uint64_t generation = poll_wait_generation();
     const int32_t found = process_wait_child(kind, id, what, &child);
     if (found < 0) {
         return LINUX_ECHILD;
     }
     if (found == 0) {
         if (child.settling || ((flags & LINUX_WNOHANG) == 0u && !never_waits)) {
-            linux_wait_again(child.settling, should_switch_out, restart_out);
+            linux_wait_again(child.settling, generation, should_switch_out, restart_out);
             return 0;
         }
         if ((flags & LINUX_WNOHANG) == 0u) {
@@ -8360,8 +8728,9 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
             if (lx_xlate(&a[0]) < 0) { *res = LINUX_EBADF; return 1; }
             return 0;
 
-        case LINUX_SYS_SENDFILE:
-            if (lx_xlate(&a[0]) < 0 || lx_xlate(&a[1]) < 0) {
+        case LINUX_SYS_SENDFILE: case LINUX_SYS_COPY_FILE_RANGE:
+            if (lx_xlate(&a[0]) < 0 ||
+                lx_xlate(&a[num == LINUX_SYS_SENDFILE ? 1 : 2]) < 0) {
                 *res = LINUX_EBADF;
                 return 1;
             }
@@ -8386,7 +8755,7 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
         case LINUX_SYS_NEWFSTATAT: case LINUX_SYS_READLINKAT:
         case LINUX_SYS_FACCESSAT: case LINUX_SYS_FACCESSAT2:
         case LINUX_SYS_UTIMENSAT: case LINUX_SYS_FCHMODAT:
-        case LINUX_SYS_FCHOWNAT: case LINUX_SYS_MKDIRAT:
+        case LINUX_SYS_FCHOWNAT: case LINUX_SYS_MKDIRAT: case LINUX_SYS_MKNODAT:
         case LINUX_SYS_UNLINKAT: case LINUX_SYS_STATX:
         case LINUX_SYS_NAME_TO_HANDLE_AT: case LINUX_SYS_EXECVEAT:
             if (lx_xlate_dirfd(&a[0]) < 0) { *res = LINUX_EBADF; return 1; }
@@ -8796,6 +9165,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
         if (!lx_wait_uses_mask(num)) {
             g_lx_mask_swapped[lx_tid] = 0u;
         }
+    }
+    if (num != LINUX_SYS_OPEN && num != LINUX_SYS_OPENAT && num != LINUX_SYS_OPENAT2 &&
+        num != LINUX_SYS_CREAT) {
+        syscall_file_abandon_opening();
     }
 
     uint64_t lx_gen = poll_wait_generation();
@@ -9295,7 +9668,40 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
 
         case LINUX_SYS_SENDFILE:
-            result = linux_sendfile(arg1, arg2, arg3, arg4);
+            result = linux_sendfile(&lx_wait, arg1, arg2, arg3, arg4);
+            if (!syscall_socket_fd_in_range((int32_t)arg1)) {
+                int should_switch = 0;
+                linux_unix_block_retry(lx_gen, (int32_t)arg1, &result, &should_switch,
+                                       &request_restart);
+                if (should_switch) {
+                    request_switch = 1;
+                }
+            }
+            break;
+
+        case LINUX_SYS_COPY_FILE_RANGE:
+            result = linux_copy_file_range(arg1, arg2, arg3, arg4, arg5, arg6);
+            break;
+
+        case LINUX_SYS_TRUNCATE:
+            result = linux_truncate(arg1, (int64_t)arg2);
+            break;
+
+        case LINUX_SYS_MKNOD:
+        case LINUX_SYS_MKNODAT:
+            result = num == LINUX_SYS_MKNOD
+                         ? linux_make_node(LINUX_AT_FDCWD_U64, arg1, (uint32_t)arg2)
+                         : linux_make_node(arg1, arg2, (uint32_t)arg3);
+            break;
+
+        case LINUX_SYS_CLOCK_SETTIME:
+            result = (int32_t)arg1 != 0 ? LINUX_EINVAL
+                     : process_has_capability(LINUX_CAP_SYS_TIME)
+                         ? syscall_clock_settime((int32_t)arg1, arg2) : LINUX_EPERM;
+            break;
+
+        case LINUX_SYS_SETTIMEOFDAY:
+            result = linux_set_time_of_day(arg1);
             break;
 
         case LINUX_SYS_CLONE3: {
@@ -9426,6 +9832,17 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
 
         case LINUX_SYS_FCNTL:
+            if (arg2 == LINUX_F_SETPIPE_SZ || arg2 == LINUX_F_GETPIPE_SZ) {
+                result = arg2 == LINUX_F_SETPIPE_SZ && arg3 > INT32_MAX
+                             ? LINUX_EINVAL
+                             : syscall_file_pipe_capacity(
+                                   (int32_t)arg1, arg2 == LINUX_F_GETPIPE_SZ ? 0u
+                                                  : arg3 == 0u ? 1u : arg3);
+                if (result == LINUX_ENOENT) {
+                    result = LINUX_EBADF;
+                }
+                break;
+            }
             result = syscall_fcntl_ex((int32_t)arg1, (int32_t)arg2, arg3);
             if (result == FILE_LOCK_BUSY && (arg2 == LINUX_F_SETLKW ||
                                              arg2 == LINUX_F_OFD_SETLKW)) {
@@ -9547,6 +9964,9 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             if (rc >= 0) {
                 rc = linux_resolve_at(at ? arg3 : here, new_path, sizeof(new_path));
             }
+            if (rc >= 0 && at && (arg5 & LINUX_AT_SYMLINK_FOLLOW) != 0u) {
+                rc = linux_follow_links(old_path, sizeof(old_path), 1);
+            }
             if (rc < 0) { result = rc; break; }
             result = linux_parent_error(new_path);
             if (result == 0) {
@@ -9572,28 +9992,9 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
         }
 
-        case LINUX_SYS_CREAT: {
-            char path[256];
-            int64_t rc = linux_copy_cstring(path, sizeof(path),
-                                            (const char *)(uintptr_t)arg1);
-            if (rc < 0) {
-                result = rc;
-                break;
-            }
-            rc = linux_resolve_path(path, sizeof(path));
-            if (rc < 0) {
-                result = rc;
-                break;
-            }
-            result = linux_parent_error(path);
-            if (result == 0) {
-                result = (int64_t)syscall_file_creat(path);
-            }
-            if (result >= 0) {
-                linux_apply_create_mode(path, arg2);
-            }
+        case LINUX_SYS_CREAT:
+            result = linux_open_path(arg1, LINUX_O_CREAT | LINUX_O_TRUNC | LINUX_O_WRONLY, arg2);
             break;
-        }
 
         case LINUX_SYS_UNLINK: {
             char path[256];
@@ -9816,7 +10217,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
         }
 
         case LINUX_SYS_EPOLL_CTL:
-            result = linux_epoll_ctl(arg1, arg2, arg3, arg5, arg4);
+            result = (int32_t)arg2 == LINUX_EPOLL_CTL_ADD &&
+                             syscall_file_never_changes_readiness((int32_t)arg3)
+                         ? LINUX_EPERM
+                         : linux_epoll_ctl(arg1, arg2, arg3, arg5, arg4);
             break;
 
         case LINUX_SYS_RT_SIGQUEUEINFO:
@@ -9904,9 +10308,13 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             int64_t rc = linux_copy_cstring(oa_path, sizeof(oa_path),
                                             (const char *)(uintptr_t)arg2);
             if (rc < 0) { result = rc; break; }
+            const bool folder = linux_names_folder(oa_path);
             rc = linux_resolve_at(arg1, oa_path, sizeof(oa_path));
             if (rc < 0) { result = rc; break; }
-            result = linux_open_resolved(oa_path, arg3, arg4);
+            result = folder && (arg3 & LINUX_O_CREAT) != 0u
+                         ? LINUX_EISDIR
+                         : linux_open_resolved(oa_path, folder ? arg3 | LINUX_O_DIRECTORY : arg3,
+                                               arg4);
             break;
         }
 
@@ -10623,11 +11031,13 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_SCHED_GET_PRIORITY_MAX:
 
-            result = (arg1 == 1u || arg1 == 2u) ? 99 : 0;
+            result = !linux_policy_is_known(arg1) ? LINUX_EINVAL
+                     : arg1 == 1u || arg1 == 2u   ? 99 : 0;
             break;
 
         case LINUX_SYS_SCHED_GET_PRIORITY_MIN:
-            result = (arg1 == 1u || arg1 == 2u) ? 1 : 0;
+            result = !linux_policy_is_known(arg1) ? LINUX_EINVAL
+                     : arg1 == 1u || arg1 == 2u   ? 1 : 0;
             break;
 
         case LINUX_SYS_SCHED_SETATTR: {
@@ -10879,6 +11289,12 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
     if (lx_switch) {
         request_switch = 1;
+    }
+    if (result == LINUX_EAGAIN && syscall_file_is_opening()) {
+        (void)poll_wait_park(lx_gen, LINUX_WAIT_POLL_SLICE_MS);
+        request_switch = 1;
+        request_restart = 1;
+        result = 0;
     }
     if (!request_restart) {
         result = lx_fd_post(num, lx_orig, result, lx_cloexec);

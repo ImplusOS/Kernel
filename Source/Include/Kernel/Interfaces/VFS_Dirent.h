@@ -3,10 +3,14 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#define VFS_DIRENT_LINK 0120000u
+
 typedef struct vfs_dirent {
     char name[256];
     bool is_directory;
     uint64_t size;
+    uint32_t type;
+    uint64_t id;
 } vfs_dirent_t;
 
 typedef enum {

@@ -253,6 +253,13 @@ bool extfs_node_is_dir(const extfs_node_t *node)
     return (EXTFS_I(node)->i_mode & EXTFS_S_IFMT) == EXTFS_S_IFDIR;
 }
 
+bool extfs_node_is_special(const extfs_node_t *node)
+{
+    const uint32_t type = EXTFS_I(node)->i_mode & EXTFS_S_IFMT;
+    return type == EXTFS_S_IFIFO || type == EXTFS_S_IFSOCK || type == EXTFS_S_IFCHR ||
+           type == EXTFS_S_IFBLK;
+}
+
 bool extfs_node_is_reg(const extfs_node_t *node)
 {
     return (EXTFS_I(node)->i_mode & EXTFS_S_IFMT) == EXTFS_S_IFREG;
@@ -439,7 +446,8 @@ int extfs_bmap_alloc(extfs_volume_t *v, extfs_node_t *node, uint64_t lblk,
 
 int extfs_truncate_blocks(extfs_volume_t *v, extfs_node_t *node, uint64_t first)
 {
-    if (extfs_node_has_inline(node) || extfs_node_is_fast_symlink(v, node)) {
+    if (extfs_node_has_inline(node) || extfs_node_is_fast_symlink(v, node) ||
+        extfs_node_is_special(node)) {
         return EXTFS_OK;
     }
     if (!extfs_node_writable(v, node)) {

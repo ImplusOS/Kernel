@@ -18,7 +18,7 @@ enum {
     I386_getegid16 = 50, I386_fcntl = 55, I386_sigaction = 67,
     I386_setreuid16 = 70, I386_setregid16 = 71, I386_sigsuspend = 72,
     I386_sigpending = 73, I386_setrlimit = 75, I386_getrlimit = 76,
-    I386_getrusage = 77, I386_gettimeofday = 78, I386_select = 82,
+    I386_getrusage = 77, I386_gettimeofday = 78, I386_settimeofday = 79, I386_select = 82,
     I386_old_mmap = 90, I386_truncate = 92, I386_ftruncate = 93,
     I386_fchown16 = 95, I386_statfs = 99, I386_fstatfs = 100,
     I386_socketcall = 102, I386_setitimer = 104, I386_getitimer = 105,
@@ -34,7 +34,8 @@ enum {
     I386_ftruncate64 = 194, I386_stat64 = 195, I386_lstat64 = 196,
     I386_fstat64 = 197, I386_fcntl64 = 221, I386_readahead = 225,
     I386_futex = 240, I386_set_thread_area = 243, I386_get_thread_area = 244,
-    I386_fadvise64 = 250, I386_epoll_create = 254, I386_clock_gettime = 265,
+    I386_fadvise64 = 250, I386_epoll_create = 254, I386_clock_settime = 264,
+    I386_clock_gettime = 265,
     I386_clock_getres = 266, I386_clock_nanosleep = 267,
     I386_statfs64 = 268, I386_fstatfs64 = 269, I386_utimes = 271,
     I386_fadvise64_64 = 272, I386_waitid = 284, I386_rt_sigqueueinfo = 178, I386_rt_tgsigqueueinfo = 335,
@@ -150,6 +151,7 @@ static const i386_direct_t g_i386_direct[] = {
     {383, X64_statx, 0x01},       {395, X64_shmget, 0},
     {397, X64_shmat, 0},          {398, X64_shmdt, 0},
 
+    {404, X64_clock_settime, 0x01},
     {403, X64_clock_gettime, 0x01}, {406, X64_clock_getres, 0x01},
     {407, X64_clock_nanosleep, 0x01}, {408, X64_timer_gettime, 0x01},
     {409, X64_timer_settime, 0x01}, {410, X64_timerfd_gettime, 0x01},
@@ -1515,6 +1517,12 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         r = x64(c, X64_gettimeofday, k, a[1], 0, 0, 0, 0);
         if (DONE_OK(c, r) && tv32_out(k, a[0]) < 0) return LX_EFAULT;
         return r;
+    case I386_settimeofday:
+        if ((rc = tv32_in(c, a[0], &k)) < 0) return rc;
+        return x64(c, X64_settimeofday, k, a[1], 0, 0, 0, 0);
+    case I386_clock_settime:
+        if ((rc = ts32_in(c, a[1], &k)) < 0) return rc;
+        return x64(c, X64_clock_settime, SX(a[0]), k, 0, 0, 0, 0);
     case I386_clock_gettime:
     case I386_clock_getres:
         k = out_buf(c, a[1], sizeof(ts64_t));

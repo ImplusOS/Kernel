@@ -642,6 +642,9 @@ static bool op_creat(const char *path)
 
 static int32_t op_creat_excl(const char *path, const uint8_t *data, uint32_t size)
 {
+    if (data == NULL && size != 0u) {
+        return FATV_EINVAL;
+    }
     fatv_plat_lock();
     fatv_volume_t *v = NULL;
     fatv_node_t *n = NULL;
