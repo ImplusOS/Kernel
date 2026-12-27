@@ -20,6 +20,7 @@
 #include "Core/Syscall/Syscall.h"
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/Syscall/Syscall_Clock.h"
+#include "Core/Power/PowerManager.h"
 #include "Core/Process/ProcessManager.h"
 #include "Kernel/Config.h"
 #include "Core/Sync/Spinlock.h"
@@ -440,6 +441,7 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 
     network_stack_init();
     boot_profile_end("audio_network_init", phase_ns);
+    power_manager_start();
 
     timer_start_services();
     serial_set_screen_mirror(NULL);

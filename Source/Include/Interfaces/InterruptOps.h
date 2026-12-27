@@ -9,6 +9,7 @@ typedef struct {
     void (*mask_irq)(uint32_t irq);
     void (*unmask_irq)(uint32_t irq);
     int (*using_local_timer)(void);
+    int32_t (*connect_line)(uint32_t line, uint32_t vector, int level, int active_low);
 } interrupt_ops_t;
 
 typedef struct {

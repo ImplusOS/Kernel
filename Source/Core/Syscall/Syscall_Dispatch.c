@@ -12,8 +12,10 @@
 #include "Kernel/Status.h"
 #include "Kernel/SystemInfo.h"
 #include "Drivers/Module/DriverManager.h"
+#include "Drivers/Module/DisplayManager.h"
 #include "Drivers/Module/InputManager.h"
 #include "Drivers/Module/AudioManager.h"
+#include "Core/Power/PowerManager.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "SMP/SMP.h"
@@ -1822,9 +1824,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
 
         case SYSCALL_SYSTEM_SHUTDOWN: {
-            extern void acpi_shutdown(void);
-            vfs_sync();
-            acpi_shutdown();
+            power_leave(false, true);
             set_syscall_result(saved_rsp, 0);
             break;
         }
@@ -1837,12 +1837,20 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_SYSTEM_REBOOT: {
-            extern void acpi_reboot(void);
-            vfs_sync();
-            acpi_reboot();
+            power_leave(true, true);
             set_syscall_result(saved_rsp, 0);
             break;
         }
+        case SYSCALL_SYSTEM_SLEEP:
+            power_request_sleep();
+            set_syscall_result(saved_rsp, 0);
+            break;
+
+        case SYSCALL_DISPLAY_POWER:
+            set_syscall_status(saved_rsp, display_manager_set_power(arg1 != 0u)
+                                              ? OS_STATUS_OK : OS_STATUS_NOT_SUPPORTED);
+            break;
+
         case SYSCALL_PROCESS_WAITPID: {
             int32_t *status_ptr = (int32_t *)(uintptr_t)arg2;
             if (status_ptr != NULL && !user_buffer_ok(status_ptr, sizeof(int32_t))) {

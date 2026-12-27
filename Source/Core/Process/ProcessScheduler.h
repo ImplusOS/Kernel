@@ -50,6 +50,7 @@ typedef struct {
 #define PROCESS_STOPPED_GROUP 1u
 #define PROCESS_STOPPED_TRACE 2u
 #define PROCESS_STOPPED_FREEZE 4u
+#define PROCESS_STOPPED_SLEEP 8u
 
 typedef struct __attribute__((aligned(16))) process {
     uint8_t state;

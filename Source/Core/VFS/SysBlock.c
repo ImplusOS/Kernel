@@ -251,7 +251,9 @@ bool sys_block_entry(const char *path, uint32_t index, vfs_dirent_t *out)
 {
     device_t device;
     if (strcmp(path, CLASS_ROOT) == 0) {
-        return index == 0u && name_entry(out, "block", true);
+        static const char *const classes[] = { "block", "power_supply", "rtc", "thermal" };
+        return index < sizeof(classes) / sizeof(classes[0]) &&
+               name_entry(out, classes[index], true);
     }
     if (strcmp(path, BLOCK_ROOT) == 0) {
         return device_by_index(index, &device) && device.at.partition == 0u &&

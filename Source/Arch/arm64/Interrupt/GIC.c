@@ -545,6 +545,31 @@ static int arm64_using_local_timer(void)
     return 1;
 }
 
+#define GIC_FIRST_SHARED 32u
+
+static int32_t arm64_connect_line(uint32_t line, uint32_t vector, int level, int active_low)
+{
+    (void)vector;
+    (void)active_low;
+    if (!g_gic_ready || line < GIC_FIRST_SHARED || line >= GIC_MAX_IRQ) {
+        return -1;
+    }
+    const uint64_t offset = GICD_ICFGR + ((uint64_t)(line / 16u) * 4u);
+    const uint32_t edge = 0x2u << ((line % 16u) * 2u);
+    const uint32_t before = gic_read32(g_gicd, offset);
+    arm64_gic_mask_irq(line);
+    gic_write32(g_gicd, offset, level ? before & ~edge : before | edge);
+    if (g_gic_version >= GIC_VERSION_3) {
+        gicd_route_spi_v3(line);
+    } else {
+        gicd_set_spi_target_v2(line);
+    }
+    gic_clear_pending_irq(line);
+    gic_clear_active_irq(line);
+    gic_barrier();
+    return (int32_t)line;
+}
+
 static const interrupt_ops_t g_arm64_interrupt_ops = {
     .configure = arm64_interrupt_configure,
     .eoi = arm64_gic_eoi,
@@ -552,6 +577,7 @@ static const interrupt_ops_t g_arm64_interrupt_ops = {
     .mask_irq = arm64_gic_mask_irq,
     .unmask_irq = arm64_gic_unmask_irq,
     .using_local_timer = arm64_using_local_timer,
+    .connect_line = arm64_connect_line,
 };
 
 const interrupt_ops_t *interrupt_ops_get(void)

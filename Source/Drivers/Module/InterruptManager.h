@@ -11,3 +11,9 @@ int32_t interrupt_manager_register(uint32_t vector,
                                    void *context);
 void interrupt_manager_unregister(uint32_t vector);
 void interrupt_manager_dispatch(uint32_t vector);
+
+bool interrupt_manager_connect_line(uint32_t line, bool level, bool active_low,
+                                    driver_irq_handler_t handler, void *context);
+void interrupt_manager_disconnect_line(uint32_t line);
+void interrupt_manager_mask_line(uint32_t line);
+void interrupt_manager_unmask_line(uint32_t line);

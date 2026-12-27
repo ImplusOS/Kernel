@@ -5,6 +5,9 @@
 
 #include "Drivers/Module/PCI.h"
 #include "Core/ELF/ELF_Loader.h"
+#include "Core/Power/PowerManager.h"
+#include "Core/Process/ProcessManager.h"
+#include "Platform/ACPI/ACPI.h"
 #include "Core/VFS/VFS.h"
 #include "BusRegistry.h"
 #include "IPC/PnP_Notifications.h"
@@ -42,6 +45,8 @@ typedef struct {
     volatile uint32_t signaled;
 } driver_event_impl_t;
 
+#define MMIO_FIRST_PAGE_BYTES 4096u
+
 static void *driver_map_mmio_range(uint64_t phys_addr, size_t size)
 {
     if (size == 0u) {
@@ -58,11 +63,13 @@ static void *driver_map_mmio_range(uint64_t phys_addr, size_t size)
     }
     uint8_t *first = NULL;
     for (uint64_t base = first_base;; base += chunk_size) {
-        uint8_t *mapped = (uint8_t *)map_mmio_virt(base);
+        const uint64_t not_null = base == 0u ? MMIO_FIRST_PAGE_BYTES : 0u;
+        uint8_t *mapped = (uint8_t *)map_mmio_virt(base + not_null);
         if (mapped == NULL) {
             return NULL;
         }
-        if (first == NULL) {
+        mapped -= not_null;
+        if (base == first_base) {
             first = mapped;
         } else if (mapped != first + (base - first_base)) {
             return NULL;
@@ -503,6 +510,18 @@ static const driver_binary_t g_driver_api = {
         .info = driver_disk_info,
         .read = disk_read_on,
         .write = disk_write_on,
+    },
+    .platform = {
+        .acpi_root = acpi_root,
+        .legacy_line = acpi_legacy_line,
+        .connect_line = interrupt_manager_connect_line,
+        .disconnect_line = interrupt_manager_disconnect_line,
+        .mask_line = interrupt_manager_mask_line,
+        .unmask_line = interrupt_manager_unmask_line,
+        .sleep_in_place = power_sleep_in_place,
+        .current_task = process_get_current_tid,
+        .power_work_ready = power_work_ready,
+        .power_event = power_event,
     },
 };
 

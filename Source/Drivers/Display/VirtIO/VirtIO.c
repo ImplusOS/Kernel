@@ -2586,6 +2586,37 @@ bool virtio_gpu_scanout_set(uint32_t resource_id, uint32_t width,
     return true;
 }
 
+static bool virtio_gpu_set_power(bool on) {
+    uint64_t irq = gpu_lock();
+    if (!g_gpu_ready) {
+        gpu_unlock(irq);
+        return false;
+    }
+    bool ok = g_gpu_monitor_count != 0u;
+    for (uint32_t i = 0u; i < g_gpu_monitor_count; ++i) {
+        const virtio_gpu_monitor_t *m = &g_gpu_monitors[i];
+        const bool shared = g_gpu_ext_scanout != 0u;
+        const uint32_t resource_id = shared ? g_gpu_ext_scanout : m->resource_id;
+        if (resource_id == 0u) continue;
+        const int sent = on ? gpu_cmd_set_scanout(&g_gpu_controlq, m->scanout_id, resource_id,
+                                                  shared ? (uint32_t)m->x : 0u,
+                                                  shared ? (uint32_t)m->y : 0u,
+                                                  m->width, m->height)
+                            : gpu_cmd_set_scanout(&g_gpu_controlq, m->scanout_id, 0u, 0u, 0u,
+                                                  0u, 0u);
+        ok = ok && sent != 0;
+    }
+    if (on && g_gpu_ext_scanout != 0u) {
+        (void)gpu_cmd_resource_flush(&g_gpu_controlq, g_gpu_ext_scanout, 0u, 0u,
+                                     g_gpu_width, g_gpu_height);
+    } else if (on) {
+        display_rect_t full = {0, 0, g_gpu_width, g_gpu_height};
+        virtio_gpu_present_rects_locked(&full, 1u);
+    }
+    gpu_unlock(irq);
+    return ok;
+}
+
 bool virtio_gpu_scanout_flush(uint32_t resource_id, int32_t x, int32_t y,
                               uint32_t width, uint32_t height) {
     if (!g_gpu_ready || resource_id == 0u) {
@@ -3071,6 +3102,7 @@ static const driver_display_t g_virtio_display_driver = {
     .fill_rect = virtio_gpu_fill_rect,
     .present = virtio_gpu_present,
     .blit = virtio_gpu_blit,
+    .set_power = virtio_gpu_set_power,
     .present_rects = virtio_gpu_present_rects,
     .get_framebuffer = virtio_gpu_get_framebuffer,
     .get_generation = virtio_gpu_generation,

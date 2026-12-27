@@ -1,4 +1,5 @@
 #include "DisplayManager.h"
+#include "DriverManager.h"
 
 #include "Drivers/Module/Display.h"
 
@@ -40,6 +41,23 @@ void display_manager_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, u
 void display_manager_present(void)
 {
     display_present();
+}
+
+bool display_manager_set_power(bool on)
+{
+    const device_t *device = driver_manager_find(DEVICE_TYPE_DISPLAY, NULL);
+    const driver_display_t *display = device != NULL ? (const driver_display_t *)device->ops : NULL;
+    if (display == NULL) {
+        return false;
+    }
+    if (display->set_power != NULL) {
+        return display->set_power(on);
+    }
+    if (!on) {
+        display->fill_rect(0u, 0u, display->width(), display->height(), 0u);
+        display->present();
+    }
+    return true;
 }
 
 void display_manager_present_rects(const display_rect_t *rects, uint32_t count)

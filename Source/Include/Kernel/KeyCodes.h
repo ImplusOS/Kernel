@@ -112,6 +112,11 @@
 #define KEY_VOLUMEDOWN       0xE02E
 #define KEY_SYSRQ            0xE037
 #define KEY_VOLUMEUP         0xE030
+#define KEY_POWER            0xE05E
+#define KEY_SLEEP            0xE05F
+#define KEY_WAKEUP           0xE063
+#define KEY_LID_CLOSED       0xE100
+#define KEY_LID_OPENED       0xE101
 #define KEY_HENKAN           0x79
 #define KEY_MUHENKAN         0x7B
 #define KEY_YEN              0x7D

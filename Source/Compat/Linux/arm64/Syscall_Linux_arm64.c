@@ -92,7 +92,7 @@ static const uint16_t g_a64_direct[][2] = {
     {157, X64_setsid}, {158, X64_getgroups}, {159, X64_setgroups},
     {160, X64_uname}, {161, X64_sethostname}, {162, X64_setdomainname}, {163, X64_getrlimit}, {164, X64_setrlimit},
     {165, X64_getrusage}, {166, X64_umask}, {167, X64_prctl},
-    {168, X64_getcpu}, {169, X64_gettimeofday}, {170, X64_settimeofday},
+    {168, X64_getcpu}, {169, X64_gettimeofday}, {170, X64_settimeofday}, {142, X64_reboot},
     {172, X64_getpid}, {173, X64_getppid}, {174, X64_getuid},
     {175, X64_geteuid}, {176, X64_getgid}, {177, X64_getegid},
     {178, X64_gettid}, {179, X64_sysinfo}, {194, X64_shmget},

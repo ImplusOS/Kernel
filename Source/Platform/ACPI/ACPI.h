@@ -8,7 +8,18 @@
 
 #define ACPI_MAX_CPUS 32
 
+#define ACPI_LEGACY_LINES 16
+
 typedef struct {
+    uint32_t line;
+    bool known;
+    bool level;
+    bool active_low;
+} acpi_legacy_line_t;
+
+typedef struct {
+    uint64_t root;
+    acpi_legacy_line_t legacy_lines[ACPI_LEGACY_LINES];
     uint64_t lapic_base;
     uint64_t ioapic_base;
     uint32_t ioapic_gsi_base;
@@ -44,5 +55,7 @@ typedef struct {
 
 int  acpi_init(const BOOT_INFO *boot_info);
 const acpi_info_t *acpi_get_info(void);
+uint64_t acpi_root(void);
+bool acpi_legacy_line(uint32_t number, uint32_t *line, bool *level, bool *active_low);
 void acpi_shutdown(void);
 void acpi_reboot(void);

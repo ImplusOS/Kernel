@@ -110,6 +110,16 @@ static void interrupt_ops_unmask_irq(uint32_t irq)
     }
 }
 
+static int32_t interrupt_ops_connect_line(uint32_t line, uint32_t vector, int level,
+                                          int active_low)
+{
+    if (!g_use_lapic || line > 0xFFu ||
+        ioapic_route_masked((uint8_t)line, (uint8_t)vector, 0, level, active_low) != 0) {
+        return -1;
+    }
+    return (int32_t)vector;
+}
+
 static const interrupt_ops_t g_interrupt_ops = {
     .configure = interrupt_ops_configure,
     .eoi = interrupt_ops_eoi,
@@ -117,6 +127,7 @@ static const interrupt_ops_t g_interrupt_ops = {
     .mask_irq = interrupt_ops_mask_irq,
     .unmask_irq = interrupt_ops_unmask_irq,
     .using_local_timer = platform_interrupts_using_lapic,
+    .connect_line = interrupt_ops_connect_line,
 };
 
 const interrupt_ops_t *interrupt_ops_get(void)

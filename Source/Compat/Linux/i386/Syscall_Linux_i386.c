@@ -151,7 +151,7 @@ static const i386_direct_t g_i386_direct[] = {
     {383, X64_statx, 0x01},       {395, X64_shmget, 0},
     {397, X64_shmat, 0},          {398, X64_shmdt, 0},
 
-    {404, X64_clock_settime, 0x01},
+    {88, X64_reboot, 0},          {404, X64_clock_settime, 0x01},
     {403, X64_clock_gettime, 0x01}, {406, X64_clock_getres, 0x01},
     {407, X64_clock_nanosleep, 0x01}, {408, X64_timer_gettime, 0x01},
     {409, X64_timer_settime, 0x01}, {410, X64_timerfd_gettime, 0x01},

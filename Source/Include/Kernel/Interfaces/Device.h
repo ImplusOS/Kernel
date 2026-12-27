@@ -20,6 +20,8 @@ typedef enum device_type {
     DEVICE_TYPE_NET_PROTOCOL = 11,
 
     DEVICE_TYPE_RTC = 12,
+
+    DEVICE_TYPE_POWER = 13,
 } device_type_t;
 
 typedef struct device {

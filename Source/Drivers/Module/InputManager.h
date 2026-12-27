@@ -7,6 +7,7 @@
 
 void input_manager_init(void);
 void input_manager_poll(void);
+void input_manager_press_key(uint16_t code);
 int32_t input_manager_read_keyboard(driver_keyboard_event_t *out_event);
 int32_t input_manager_read_mouse(driver_mouse_event_t *out_event);
 void input_manager_drain_keyboard(driver_keyboard_event_t *tmp,

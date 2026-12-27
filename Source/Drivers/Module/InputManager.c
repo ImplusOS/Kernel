@@ -2,6 +2,8 @@
 
 #include "DeviceRegistry.h"
 
+#include "Core/Sync/Spinlock.h"
+
 #define INPUT_MAX_DRIVERS 8u
 
 static const driver_input_t *g_drivers[INPUT_MAX_DRIVERS];
@@ -9,6 +11,13 @@ static uint32_t g_driver_count = 0;
 static volatile uint32_t g_poll_pending = 0;
 static volatile uint32_t g_poll_active = 0;
 static uint32_t g_init_generation = 0;
+
+#define PRESSED_KEYS_MAX 16u
+
+static uint16_t g_pressed_keys[PRESSED_KEYS_MAX];
+static uint32_t g_pressed_first;
+static uint32_t g_pressed_next;
+static spinlock_t g_pressed_lock;
 
 static void input_manager_add_driver(const driver_input_t *drv)
 {
@@ -77,10 +86,45 @@ void input_manager_poll(void)
     __atomic_store_n(&g_poll_active, 0u, __ATOMIC_RELEASE);
 }
 
+void input_manager_press_key(uint16_t code)
+{
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_pressed_lock);
+    if (g_pressed_next - g_pressed_first < PRESSED_KEYS_MAX) {
+        g_pressed_keys[g_pressed_next % PRESSED_KEYS_MAX] = code;
+        ++g_pressed_next;
+    }
+    spinlock_unlock(&g_pressed_lock);
+    irq_restore(flags);
+}
+
+static bool take_pressed_key(driver_keyboard_event_t *out)
+{
+    static bool released = true;
+    bool found = false;
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_pressed_lock);
+    if (g_pressed_next != g_pressed_first) {
+        released = !released;
+        *out = (driver_keyboard_event_t){
+            .keycode = g_pressed_keys[g_pressed_first % PRESSED_KEYS_MAX],
+            .pressed = released ? 0u : 1u,
+        };
+        g_pressed_first += released ? 1u : 0u;
+        found = true;
+    }
+    spinlock_unlock(&g_pressed_lock);
+    irq_restore(flags);
+    return found;
+}
+
 int32_t input_manager_read_keyboard(driver_keyboard_event_t *out_event)
 {
     if (out_event == 0) {
         return -1;
+    }
+    if (take_pressed_key(out_event)) {
+        return 1;
     }
 
     for (uint32_t i = 0; i < g_driver_count; ++i) {

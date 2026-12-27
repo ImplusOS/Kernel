@@ -7,12 +7,13 @@
 #include "Core/Process/Cgroup.h"
 #include "DevFS.h"
 #include "SysBlock.h"
+#include "SysPower.h"
 #include "Drivers/Module/PCI.h"
 #include "Drivers/Module/DisplayManager.h"
 #include "Drivers/Module/Display.h"
 
 #define SYSFS_PATH_MAX 96u
-#define SYSFS_TEXT_MAX 320u
+#define SYSFS_TEXT_MAX 640u
 
 typedef enum {
     SYSFS_EMPTY = 0,
@@ -28,6 +29,7 @@ typedef struct {
 } sysfs_node_t;
 
 #define SYSFS_NODE_MAX 64u
+#define SYSFS_LIVE_MAX 1024u
 #define CGROUP_DELEGATED_FILES \
     "cgroup.procs\ncgroup.threads\ncgroup.subtree_control\nmemory.oom.group\nmemory.reclaim\n"
 static sysfs_node_t g_sysfs_nodes[SYSFS_NODE_MAX];
@@ -272,6 +274,7 @@ void sysfs_init(void)
     sysfs_add_dir("/sys/bus");
     sysfs_add_dir("/sys/bus/pci");
     sysfs_add_dir("/sys/fs");
+    sysfs_add_dir("/sys/power");
     sysfs_add_dir(CGROUP_MOUNT);
     sysfs_add_dir("/sys/kernel");
     sysfs_add_dir("/sys/kernel/cgroup");
@@ -318,10 +321,11 @@ static bool sysfs_text_is_static(const char *text)
     return text >= (const char *)g_sysfs_nodes && text < (const char *)(g_sysfs_nodes + SYSFS_NODE_MAX);
 }
 
-static bool sysfs_find_block_file(const char *path, vfs_file_t *out_file)
+static bool sysfs_find_live_file(const char *path, vfs_file_t *out_file)
 {
-    char text[SYSFS_TEXT_MAX];
-    if (!sys_block_text(path, text, sizeof(text))) {
+    char text[SYSFS_LIVE_MAX];
+    if (!(sys_power_owns(path) ? sys_power_text(path, text, sizeof(text))
+                               : sys_block_text(path, text, sizeof(text)))) {
         return false;
     }
     const size_t length = strlen(text);
@@ -335,7 +339,8 @@ static bool sysfs_find_block_file(const char *path, vfs_file_t *out_file)
         id = (id ^ (uint8_t)*p) * 0x100000001b3ull;
     }
     memset(out_file, 0, sizeof(*out_file));
-    out_file->internal_id = id >> 1;
+    const uint64_t write_id = sys_power_write_id(path);
+    out_file->internal_id = write_id != 0u ? write_id : id >> 1;
     out_file->size = length;
     out_file->driver_data = kept;
     return true;
@@ -347,8 +352,8 @@ static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     if (out_file == NULL || !sysfs_norm(path, norm, sizeof(norm))) {
         return false;
     }
-    if (sys_block_owns(norm)) {
-        return sysfs_find_block_file(norm, out_file);
+    if (sys_block_owns(norm) || sys_power_owns(norm)) {
+        return sysfs_find_live_file(norm, out_file);
     }
     sysfs_node_t *node = sysfs_find(norm);
 
@@ -402,9 +407,30 @@ static bool sysfs_vfs_write_at(vfs_file_t *file, uint64_t offset,
 
 static bool sysfs_vfs_truncate(vfs_file_t *file, uint64_t new_size)
 {
+    return file != NULL && new_size == 0u;
+}
+
+static int64_t sysfs_vfs_dev_write(vfs_file_t *file, const uint8_t *buffer, uint64_t length,
+                                   uint32_t nonblock)
+{
+    (void)nonblock;
+    return sys_power_write(file->internal_id, buffer, length);
+}
+
+static int32_t sysfs_vfs_get_mode(const char *path, vfs_file_t *file)
+{
+    char norm[SYSFS_PATH_MAX];
     (void)file;
-    (void)new_size;
-    return false;
+    if (path == NULL || !sysfs_norm(path, norm, sizeof(norm))) {
+        return -1;
+    }
+    if (sys_power_write_id(norm) != 0u) {
+        return 0644;
+    }
+    const sysfs_node_t *node = sysfs_find(norm);
+    const bool directory = sys_power_is_directory(norm) || sys_block_is_directory(norm) ||
+                           (node != NULL && node->kind == SYSFS_DIR);
+    return directory ? 0755 : 0444;
 }
 
 static uint64_t sysfs_vfs_get_file_size(vfs_file_t *file)
@@ -463,9 +489,10 @@ static int32_t sysfs_vfs_opendir(const char *path)
     if (!sysfs_norm(path, norm, sizeof(norm))) {
         return -1;
     }
-    const bool block = sys_block_owns(norm);
+    const bool block = sys_block_owns(norm) || sys_power_owns(norm);
     sysfs_node_t *node = block ? NULL : sysfs_find(norm);
-    if (block ? !sys_block_is_directory(norm) : node == NULL || node->kind != SYSFS_DIR) {
+    if (block ? !sys_block_is_directory(norm) && !sys_power_is_directory(norm)
+              : node == NULL || node->kind != SYSFS_DIR) {
         return -1;
     }
     uint32_t index = block ? 0u : (uint32_t)(node - g_sysfs_nodes);
@@ -492,7 +519,9 @@ static int32_t sysfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
     }
     sysfs_dir_t *dir = &g_sysfs_dirs[handle];
     if (dir->path[0] != '\0') {
-        return sys_block_entry(dir->path, dir->cursor++, out_entry) ? 1 : 0;
+        const uint32_t at = dir->cursor++;
+        return (sys_power_owns(dir->path) ? sys_power_entry(dir->path, at, out_entry)
+                                          : sys_block_entry(dir->path, at, out_entry)) ? 1 : 0;
     }
     const char *prefix = g_sysfs_nodes[dir->dir_index].path;
     uint32_t prefix_len = (uint32_t)strlen(prefix);
@@ -596,6 +625,8 @@ static const vfs_driver_t g_sysfs_vfs_driver = {
     .set_case_sensitive = sysfs_vfs_set_case_sensitive,
     .get_case_sensitive = sysfs_vfs_get_case_sensitive,
     .readlink = sysfs_vfs_readlink,
+    .dev_write = sysfs_vfs_dev_write,
+    .get_mode = sysfs_vfs_get_mode,
 };
 
 const vfs_driver_t *sysfs_vfs_get_driver(void)

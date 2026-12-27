@@ -346,6 +346,14 @@ static void parse_madt(const madt_t *madt)
             case 2: {
                 if (hdr->length >= sizeof(madt_iso_t)) {
                     const madt_iso_t *iso = (const madt_iso_t *)hdr;
+                    if (iso->bus == 0 && iso->source_irq < ACPI_LEGACY_LINES) {
+                        g_info.legacy_lines[iso->source_irq] = (acpi_legacy_line_t){
+                            .line = iso->global_system_interrupt,
+                            .known = true,
+                            .level = ((iso->flags >> 2) & 0x3u) == 0x3u,
+                            .active_low = (iso->flags & 0x3u) == 0x3u,
+                        };
+                    }
                     if (iso->bus == 0 && iso->source_irq == 0) {
                         g_info.pit_gsi = iso->global_system_interrupt;
                         g_info.pit_active_low =
@@ -511,8 +519,25 @@ int acpi_init(const BOOT_INFO *boot_info)
         }
     }
 
+    g_info.root = boot_info->AcpiRsdpAddress;
     g_ready = 1;
     return 0;
+}
+
+uint64_t acpi_root(void)
+{
+    return g_ready ? g_info.root : 0u;
+}
+
+bool acpi_legacy_line(uint32_t number, uint32_t *line, bool *level, bool *active_low)
+{
+    if (!g_ready || number >= ACPI_LEGACY_LINES || !g_info.legacy_lines[number].known) {
+        return false;
+    }
+    *line = g_info.legacy_lines[number].line;
+    *level = g_info.legacy_lines[number].level;
+    *active_low = g_info.legacy_lines[number].active_low;
+    return true;
 }
 
 const acpi_info_t *acpi_get_info(void)

@@ -9,7 +9,7 @@
 #include "Kernel/Interfaces/VFS_File.h"
 
 #define DRIVER_API_VERSION_MAJOR 4u
-#define DRIVER_API_VERSION_MINOR 1u
+#define DRIVER_API_VERSION_MINOR 2u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -231,6 +231,28 @@ typedef struct {
                   uint32_t sector_count);
 } driver_api_disk_t;
 
+typedef enum {
+    DRIVER_POWER_EVENT_BUTTON = 1,
+    DRIVER_POWER_EVENT_SLEEP,
+    DRIVER_POWER_EVENT_LID,
+    DRIVER_POWER_EVENT_SUPPLY,
+    DRIVER_POWER_EVENT_THERMAL,
+} driver_power_event_t;
+
+typedef struct {
+    uint64_t (*acpi_root)(void);
+    bool (*legacy_line)(uint32_t number, uint32_t *line, bool *level, bool *active_low);
+    bool (*connect_line)(uint32_t line, bool level, bool active_low,
+                         driver_irq_handler_t handler, void *context);
+    void (*disconnect_line)(uint32_t line);
+    void (*mask_line)(uint32_t line);
+    void (*unmask_line)(uint32_t line);
+    void (*sleep_in_place)(uint32_t ms);
+    int32_t (*current_task)(void);
+    void (*power_work_ready)(void);
+    void (*power_event)(driver_power_event_t event);
+} driver_api_platform_t;
+
 typedef struct {
     uint16_t version_major;
     uint16_t version_minor;
@@ -274,6 +296,7 @@ typedef struct {
     void (*pnp_notify)(const pnp_event_t *event);
 
     driver_api_disk_t disk;
+    driver_api_platform_t platform;
 } driver_binary_t;
 
 static inline bool driver_pci_find_class(const driver_binary_t *api,
@@ -318,6 +341,60 @@ typedef struct {
                         void (*forward)(driver_mouse_event_t *));
     bool (*poll_hotplug)(void);
 } driver_input_t;
+
+typedef enum {
+    DRIVER_POWER_STATE_UNKNOWN = 0,
+    DRIVER_POWER_STATE_DISCHARGING,
+    DRIVER_POWER_STATE_CHARGING,
+    DRIVER_POWER_STATE_IDLE,
+    DRIVER_POWER_STATE_FULL,
+} driver_power_state_t;
+
+typedef struct {
+    char name[8];
+    bool mains;
+    bool present;
+    bool online;
+    bool counts_charge;
+    driver_power_state_t state;
+    uint32_t design;
+    uint32_t full;
+    uint32_t remaining;
+    uint32_t warning;
+    uint32_t rate;
+    uint32_t design_voltage;
+    uint32_t voltage;
+    uint32_t cycles;
+    char model[32];
+    char serial[32];
+    char technology[16];
+    char maker[32];
+} driver_power_supply_t;
+
+typedef struct {
+    char name[8];
+    bool has_temperature;
+    bool has_passive;
+    bool has_hot;
+    bool has_critical;
+    int32_t temperature;
+    int32_t passive;
+    int32_t hot;
+    int32_t critical;
+} driver_thermal_zone_t;
+
+typedef struct {
+    bool (*start)(void);
+    bool (*has_pending)(void);
+    void (*run_pending)(void);
+    void (*refresh)(void);
+    uint32_t (*supply_count)(void);
+    bool (*get_supply)(uint32_t index, driver_power_supply_t *out);
+    uint32_t (*zone_count)(void);
+    bool (*get_zone)(uint32_t index, driver_thermal_zone_t *out);
+    bool (*get_lid)(bool *open);
+    bool (*leave)(bool restart);
+} driver_power_t;
 
 #define DRIVER_BLOCK_FLAG_WRITABLE  (1u << 0)
 #define DRIVER_BLOCK_FLAG_REMOVABLE (1u << 1)
@@ -697,6 +774,8 @@ typedef struct {
 
     void (*blit)(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                  const uint32_t *pixels, uint32_t src_stride);
+
+    bool (*set_power)(bool on);
 } driver_display_t;
 
 typedef struct {

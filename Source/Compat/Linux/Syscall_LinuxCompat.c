@@ -3,6 +3,7 @@
 #include "Core/Process/Cgroup.h"
 #include "Network/IPv6/NetAddress.h"
 #include "Network/Interface.h"
+#include "Core/Power/PowerManager.h"
 #include "Network/TCP/TCP.h"
 #include "Core/Sound/ALSA.h"
 #include "Core/DRM/DRM_Kms.h"
@@ -1285,6 +1286,7 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_MKNOD       133u
 #define LINUX_SYS_TRUNCATE     76u
 #define LINUX_SYS_SETTIMEOFDAY 164u
+#define LINUX_SYS_REBOOT       169u
 #define LINUX_SYS_CLOCK_SETTIME 227u
 #define LINUX_SYS_COPY_FILE_RANGE 326u
 #define LINUX_SYS_UNLINKAT    263u
@@ -7282,6 +7284,45 @@ static bool linux_policy_is_known(uint64_t policy)
 #define LINUX_F_SETPIPE_SZ 1031u
 #define LINUX_F_GETPIPE_SZ 1032u
 
+#define LINUX_CAP_SYS_BOOT 22u
+#define LINUX_REBOOT_MAGIC 0xFEE1DEADu
+#define LINUX_REBOOT_RESTART 0x01234567u
+#define LINUX_REBOOT_RESTART2 0xA1B2C3D4u
+#define LINUX_REBOOT_HALT 0xCDEF0123u
+#define LINUX_REBOOT_POWER_OFF 0x4321FEDCu
+#define LINUX_REBOOT_KEYS_ON 0x89ABCDEFu
+#define LINUX_REBOOT_KEYS_OFF 0u
+
+static int64_t linux_reboot(uint32_t magic, uint32_t second, uint32_t command)
+{
+    static const uint32_t seconds[] = { 672274793u, 85072278u, 369367448u, 537993216u };
+    if (!process_has_capability(LINUX_CAP_SYS_BOOT)) {
+        return LINUX_EPERM;
+    }
+    bool known = false;
+    for (uint32_t i = 0u; i < sizeof(seconds) / sizeof(seconds[0]); ++i) {
+        known = known || second == seconds[i];
+    }
+    if (magic != LINUX_REBOOT_MAGIC || !known) {
+        return LINUX_EINVAL;
+    }
+    switch (command) {
+    case LINUX_REBOOT_KEYS_ON:
+    case LINUX_REBOOT_KEYS_OFF:
+        return 0;
+    case LINUX_REBOOT_RESTART:
+    case LINUX_REBOOT_RESTART2:
+        power_leave(true, false);
+        return 0;
+    case LINUX_REBOOT_HALT:
+    case LINUX_REBOOT_POWER_OFF:
+        power_leave(false, false);
+        return 0;
+    default:
+        return LINUX_EINVAL;
+    }
+}
+
 static int64_t linux_set_time_of_day(uint64_t time_ptr)
 {
     int64_t value[2];
@@ -9870,6 +9911,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             result = (int32_t)arg1 != 0 ? LINUX_EINVAL
                      : process_has_capability(LINUX_CAP_SYS_TIME)
                          ? syscall_clock_settime((int32_t)arg1, arg2) : LINUX_EPERM;
+            break;
+
+        case LINUX_SYS_REBOOT:
+            result = linux_reboot((uint32_t)arg1, (uint32_t)arg2, (uint32_t)arg3);
             break;
 
         case LINUX_SYS_SETTIMEOFDAY:

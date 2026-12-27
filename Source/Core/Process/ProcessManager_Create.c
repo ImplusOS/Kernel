@@ -2146,7 +2146,7 @@ static void signal_state_clear_locked(process_t *proc)
     proc->signal_queue = 0;
     proc->shared_queue = 0;
     proc->signal_mask_swapped = 0u;
-    proc->stopped &= PROCESS_STOPPED_FREEZE;
+    proc->stopped &= PROCESS_STOPPED_FREEZE | PROCESS_STOPPED_SLEEP;
     proc->stop_signal = 0u;
     proc->stop_report = STOP_REPORT_NONE;
 }
@@ -11088,6 +11088,61 @@ int32_t process_start_worker(void (*entry)(void *argument), void *argument, cons
     irq_restore(irq_flags);
     process_scheduler_request_reschedule();
     return tid;
+}
+
+void process_hold_for_sleep(bool hold)
+{
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const int32_t self = current_pid_get();
+    for (int32_t pid = 0; pid < g_process_capacity; ++pid) {
+        process_t *proc = &g_processes[pid];
+        if (!hold) {
+            proc->stopped &= (uint8_t)~PROCESS_STOPPED_SLEEP;
+        } else if (pid != self && proc->state != PROCESS_STATE_UNUSED) {
+            proc->stopped |= PROCESS_STOPPED_SLEEP;
+            if (proc->state == PROCESS_STATE_RUNNING) {
+                process_scheduler_kick_cpu_of(pid);
+            }
+        }
+    }
+    process_scheduler_request_reschedule();
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+    if (!hold) {
+        for (uint32_t cpu = 0u; cpu < smp_get_cpu_count(); ++cpu) {
+            process_scheduler_kick_idle_cpu();
+        }
+    }
+}
+
+uint32_t process_end_programs(int32_t signum)
+{
+    uint32_t living = 0u;
+    for (int32_t pid = 2; pid < g_process_capacity; ++pid) {
+        const process_t *proc = &g_processes[pid];
+        if (!proc->is_thread && PROCESS_ABI_IS_LINUX(proc->abi_mode) && process_task_is_live(pid)) {
+            ++living;
+            if (signum != 0) {
+                (void)process_signal_send(pid, signum, NULL, 1);
+            }
+        }
+    }
+    return living;
+}
+
+bool process_others_run(void)
+{
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const int32_t self = current_pid_get();
+    bool found = false;
+    for (int32_t pid = 1; pid < g_process_capacity && !found; ++pid) {
+        found = pid != self && g_processes[pid].state == PROCESS_STATE_RUNNING;
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+    return found;
 }
 
 int process_current_set_never_blocks(int on)
