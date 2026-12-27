@@ -2,6 +2,7 @@
 #include "Interfaces/InterruptOps.h"
 #include "Interfaces/MMIO.h"
 #include "Kernel/Config.h"
+#include "MMU/Paging.h"
 #include "Platform/ACPI/ACPI.h"
 #include "SMP/SMP.h"
 
@@ -52,6 +53,8 @@
 #define GIC_PRIORITY_DEFAULT 0xA0A0A0A0u
 #define GIC_SPURIOUS_IRQ    0x3FFu
 #define GIC_MAX_IRQ         1020u
+#define MESSAGE_TYPE        0x008u
+#define MESSAGE_SET_SPI     0x040u
 
 #define GIC_VERSION_2 2u
 #define GIC_VERSION_3 3u
@@ -65,6 +68,9 @@ static volatile uint32_t *g_gicr;
 static volatile uint32_t *g_gicr_cpu[OS_CONFIG_SMP_MAX_CPUS];
 static uint8_t g_gic_version;
 static int g_gic_ready;
+static uint64_t g_message_base;
+static uint32_t g_message_first;
+static uint32_t g_message_count;
 
 static inline uint32_t gic_read32(volatile uint32_t *base, uint64_t off)
 {
@@ -522,9 +528,26 @@ void arm64_gic_send_sgi(uint64_t target_mpidr, uint32_t target_iface, uint32_t s
     }
 }
 
+static void find_message_frame(const acpi_info_t *info)
+{
+    if (info == 0 || info->gic_message_base == 0u) {
+        return;
+    }
+    g_message_base = info->gic_message_base;
+    g_message_first = info->gic_message_first;
+    g_message_count = info->gic_message_count;
+    if (g_message_count == 0u) {
+        volatile uint32_t *frame = (volatile uint32_t *)map_mmio_virt(g_message_base);
+        const uint32_t type = frame != 0 ? gic_read32(frame, MESSAGE_TYPE) : 0u;
+        g_message_first = (type >> 16) & 0x3FFu;
+        g_message_count = type & 0x3FFu;
+    }
+}
+
 static int arm64_interrupt_configure(const void *firmware_info)
 {
     const acpi_info_t *info = (const acpi_info_t *)firmware_info;
+    find_message_frame(info);
     uint64_t gicd_base = (info != 0 && info->gicd_base != 0) ?
                          info->gicd_base : 0x08000000ULL;
     uint64_t gicc_base = (info != 0) ? info->gicc_base : 0;
@@ -570,6 +593,20 @@ static int32_t arm64_connect_line(uint32_t line, uint32_t vector, int level, int
     return (int32_t)line;
 }
 
+static int arm64_message(uint32_t vector, uint32_t index, interrupt_message_t *out)
+{
+    (void)vector;
+    if (g_message_base == 0u || index >= g_message_count) {
+        return -1;
+    }
+    *out = (interrupt_message_t){
+        .address = g_message_base + MESSAGE_SET_SPI,
+        .data = g_message_first + index,
+        .line = g_message_first + index,
+    };
+    return 0;
+}
+
 static const interrupt_ops_t g_arm64_interrupt_ops = {
     .configure = arm64_interrupt_configure,
     .eoi = arm64_gic_eoi,
@@ -578,6 +615,7 @@ static const interrupt_ops_t g_arm64_interrupt_ops = {
     .unmask_irq = arm64_gic_unmask_irq,
     .using_local_timer = arm64_using_local_timer,
     .connect_line = arm64_connect_line,
+    .message = arm64_message,
 };
 
 const interrupt_ops_t *interrupt_ops_get(void)

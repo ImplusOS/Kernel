@@ -2707,31 +2707,6 @@ static int64_t linux_clone3(uint64_t saved_rsp, uint64_t args_ptr,
 
 #define LINUX_INOTIFY_READ_MAX 65536u
 
-static int64_t linux_read_message(int32_t fd, uint64_t buf, uint64_t count)
-{
-    const uint64_t size = count < LINUX_MESSAGE_MAX ? count : LINUX_MESSAGE_MAX;
-    for (;;) {
-        int64_t rc = syscall_file_wait_message(fd);
-        if (rc < 0) {
-            return rc;
-        }
-        uint8_t *message = (uint8_t *)malloc((size_t)size);
-        if (message == NULL) {
-            return LINUX_ENOMEM;
-        }
-        rc = syscall_file_read(fd, message, size);
-        if (rc > 0 && copy_to_user_trusted((void *)(uintptr_t)buf, message,
-                                           (uint64_t)rc) != 0u) {
-            rc = LINUX_EFAULT;
-        }
-        free(message);
-        if (rc != LINUX_EAGAIN ||
-            (syscall_file_get_status_flags(fd) & (int32_t)LINUX_O_NONBLOCK) != 0) {
-            return rc;
-        }
-    }
-}
-
 #define LINUX_LARGE_READ (256u * PAGE_SIZE)
 
 static void linux_make_room_for_read(uint64_t buf, uint64_t count)
@@ -2809,7 +2784,7 @@ static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
         return rc;
     }
     if (syscall_file_takes_messages(kfd)) {
-        return linux_read_message(kfd, buf, count);
+        return syscall_file_read_message(kfd, (void *)(uintptr_t)buf, count);
     }
     const int whole = !syscall_file_is_event_source(kfd) &&
                       !syscall_file_is_pipe(kfd) && !syscall_file_is_pty(kfd);

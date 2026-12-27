@@ -9,6 +9,7 @@
 #include "Core/ELF/ELF_Loader.h"
 #include "Core/Power/PowerManager.h"
 #include "Core/Process/ProcessManager.h"
+#include "Core/Process/ProcessScheduler.h"
 #include "Platform/ACPI/ACPI.h"
 #include "Core/VFS/VFS.h"
 #include "BusRegistry.h"
@@ -23,10 +24,8 @@
 #include "Network/Network.h"
 #include "Interfaces/HAL_CPU.h"
 #include "Interfaces/HAL_IO.h"
+#include "Interfaces/MMIO.h"
 #include "SMP/SMP.h"
-#if defined(PLATFORM_X86_64)
-#include "Platform/Interrupt/LAPIC.h"
-#endif
 
 #include <stddef.h>
 #include <stdint.h>
@@ -198,21 +197,18 @@ static bool driver_pci_enable_bus_master(uint8_t bus, uint8_t device,
     return true;
 }
 
+static void frames_waiting(void)
+{
+    network_stack_schedule_poll();
+    process_scheduler_kick_idle_cpu();
+}
+
 static int32_t driver_pci_enable_msix(uint8_t bus, uint8_t device,
                                       uint8_t function,
                                       uint32_t requested_vectors,
                                       uint32_t *out_vectors)
 {
-#if !defined(PLATFORM_X86_64)
-    (void)bus;
-    (void)device;
-    (void)function;
-    (void)requested_vectors;
-    (void)out_vectors;
-    return -1;
-#else
-    if (requested_vectors == 0u || out_vectors == NULL ||
-        !lapic_is_present()) {
+    if (requested_vectors == 0u || out_vectors == NULL) {
         return -1;
     }
     int32_t cap = pci_find_capability(bus, device, function, 0x11u);
@@ -249,15 +245,20 @@ static int32_t driver_pci_enable_msix(uint8_t bus, uint8_t device,
         if (vector < 0) {
             break;
         }
+        uint64_t address = 0u;
+        uint32_t data = 0u;
+        if (!interrupt_manager_message((uint32_t)vector, &address, &data)) {
+            interrupt_manager_free_vector((uint32_t)vector);
+            break;
+        }
         out_vectors[allocated] = (uint32_t)vector;
-        uint32_t apic_id = lapic_get_id();
-        entries[allocated * 4u + 3u] = 1u;
-        entries[allocated * 4u + 0u] =
-            0xFEE00000u | ((apic_id & 0xFFu) << 12u);
-        entries[allocated * 4u + 1u] = 0u;
-        entries[allocated * 4u + 2u] = (uint32_t)vector;
+        volatile uint32_t *entry = &entries[allocated * 4u];
+        mmio_write32(&entry[3], 1u);
+        mmio_write32(&entry[0], (uint32_t)address);
+        mmio_write32(&entry[1], (uint32_t)(address >> 32));
+        mmio_write32(&entry[2], data);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        entries[allocated * 4u + 3u] = 0u;
+        mmio_write32(&entry[3], 0u);
     }
     if (allocated == 0u) {
         header &= ~(1u << 30u);
@@ -268,7 +269,6 @@ static int32_t driver_pci_enable_msix(uint8_t bus, uint8_t device,
     header |= (1u << 31u);
     pci_write_config(bus, device, function, (uint8_t)cap, header);
     return (int32_t)allocated;
-#endif
 }
 
 static void driver_pci_disable_msix(uint8_t bus, uint8_t device,
@@ -539,6 +539,7 @@ static const driver_binary_t g_driver_api = {
         .private_pages = driver_private_pages,
         .device_pages = device_pages_alloc,
         .device_pages_free = device_pages_free,
+        .frames_waiting = frames_waiting,
     },
 };
 

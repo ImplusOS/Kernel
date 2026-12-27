@@ -37,6 +37,9 @@ typedef struct {
     uint64_t gicr_base;
     uint32_t gicr_length;
     uint8_t  gic_version;
+    uint64_t gic_message_base;
+    uint32_t gic_message_first;
+    uint32_t gic_message_count;
 
     uint64_t cpu_mpidr[ACPI_MAX_CPUS];
     uint8_t  psci_compliant;

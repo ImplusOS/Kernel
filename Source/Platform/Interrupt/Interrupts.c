@@ -5,6 +5,8 @@
 #include "Platform/Interrupt/IOAPIC.h"
 #include "Interfaces/InterruptOps.h"
 
+#define MESSAGE_ADDRESS 0xFEE00000u
+
 static int g_use_lapic = 0;
 
 void platform_interrupts_init_legacy_pic(void)
@@ -120,6 +122,17 @@ static int32_t interrupt_ops_connect_line(uint32_t line, uint32_t vector, int le
     return (int32_t)vector;
 }
 
+static int interrupt_ops_message(uint32_t vector, uint32_t index, interrupt_message_t *out)
+{
+    if (!g_use_lapic || index != 0u) {
+        return -1;
+    }
+    *out = (interrupt_message_t){
+        .address = MESSAGE_ADDRESS | ((lapic_get_id() & 0xFFu) << 12u), .data = vector,
+    };
+    return 0;
+}
+
 static const interrupt_ops_t g_interrupt_ops = {
     .configure = interrupt_ops_configure,
     .eoi = interrupt_ops_eoi,
@@ -128,6 +141,7 @@ static const interrupt_ops_t g_interrupt_ops = {
     .unmask_irq = interrupt_ops_unmask_irq,
     .using_local_timer = platform_interrupts_using_lapic,
     .connect_line = interrupt_ops_connect_line,
+    .message = interrupt_ops_message,
 };
 
 const interrupt_ops_t *interrupt_ops_get(void)

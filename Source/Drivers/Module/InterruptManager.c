@@ -12,6 +12,7 @@
 typedef struct {
     driver_irq_handler_t handler;
     void *context;
+    uint32_t message_line;
     uint8_t allocated;
 } interrupt_slot_t;
 
@@ -58,6 +59,10 @@ void interrupt_manager_free_vector(uint32_t vector)
     interrupt_slot_t *slot = interrupt_slot(vector);
     if (slot == NULL) {
         return;
+    }
+    const uint32_t line = __atomic_exchange_n(&slot->message_line, 0u, __ATOMIC_ACQ_REL);
+    if (line != 0u) {
+        interrupt_manager_disconnect_line(line);
     }
     spinlock_lock(&g_lock);
     slot->allocated = 0u;
@@ -178,4 +183,35 @@ void interrupt_manager_dispatch(uint32_t vector)
     if (handler != NULL) {
         handler(context);
     }
+}
+
+static void run_message(void *context)
+{
+    const interrupt_slot_t *slot = (const interrupt_slot_t *)context;
+    driver_irq_handler_t handler = __atomic_load_n(&slot->handler, __ATOMIC_ACQUIRE);
+    if (handler != NULL) {
+        handler(__atomic_load_n(&slot->context, __ATOMIC_ACQUIRE));
+    }
+}
+
+bool interrupt_manager_message(uint32_t vector, uint64_t *address, uint32_t *data)
+{
+    const interrupt_ops_t *ops = interrupt_ops_get();
+    interrupt_slot_t *slot = interrupt_slot(vector);
+    interrupt_message_t message = { 0 };
+    if (ops == NULL || ops->message == NULL || slot == NULL) {
+        return false;
+    }
+    bool connected = false;
+    for (uint32_t i = 0u; !connected && ops->message(vector, i, &message) == 0; ++i) {
+        connected = message.line == 0u ||
+                    interrupt_manager_connect_line(message.line, false, false, run_message, slot);
+    }
+    if (!connected) {
+        return false;
+    }
+    slot->message_line = message.line;
+    *address = message.address;
+    *data = message.data;
+    return true;
 }

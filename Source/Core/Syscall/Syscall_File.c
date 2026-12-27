@@ -39,6 +39,11 @@ enum {
     FILE_MAX_DIR_HANDLE = FILE_MAX_DIR_HANDLE_CONFIG
 };
 
+#define FILE_MESSAGE_MAX  (64u * 1024u)
+#define MESSAGE_NONE      (-11)
+#define MESSAGE_NO_MEMORY (-12)
+#define MESSAGE_FAULT     (-14)
+
 #define FILE_IO_CHUNK_SIZE   (128U * 1024U)
 #define FILE_READ_CACHE_SIZE 4096U
 
@@ -4462,13 +4467,47 @@ bool syscall_file_takes_messages(int32_t fd)
     return file != NULL && vfs_file_takes_messages(&file->file);
 }
 
-int64_t syscall_file_wait_message(int32_t fd)
+int64_t syscall_file_read_message(int32_t fd, void *user_buffer, uint64_t size)
 {
     kernel_open_file_t *file = syscall_file_takes_messages(fd) ? fd_open_file(fd) : NULL;
     if (file == NULL || !fd_is_owned_by_current_process(fd)) {
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
-    return fd_never_waits(fd) ? 0 : vfs_dev_wait(&file->file);
+    const bool waits = !fd_never_waits(fd);
+    const uint64_t capacity = size < FILE_MESSAGE_MAX ? size : FILE_MESSAGE_MAX;
+    for (;;) {
+        int64_t rc = waits ? vfs_dev_wait(&file->file) : 0;
+        if (rc < 0) {
+            return rc;
+        }
+        uint8_t *message = (uint8_t *)malloc((size_t)capacity);
+        if (message == NULL) {
+            return MESSAGE_NO_MEMORY;
+        }
+        rc = syscall_file_read(fd, message, capacity);
+        if (rc > 0 && copy_to_user_trusted(user_buffer, message, (uint64_t)rc) != 0u) {
+            rc = MESSAGE_FAULT;
+        }
+        free(message);
+        if (rc != MESSAGE_NONE || !waits) {
+            return rc;
+        }
+    }
+}
+
+int64_t syscall_file_write_message(int32_t fd, const void *user_buffer, uint64_t size)
+{
+    if (size > FILE_MESSAGE_MAX) {
+        return (int64_t)OS_STATUS_INVALID_ARG;
+    }
+    uint8_t *message = (uint8_t *)malloc((size_t)size + 1u);
+    if (message == NULL) {
+        return MESSAGE_NO_MEMORY;
+    }
+    const int64_t rc = copy_from_user_trusted(message, user_buffer, size) != 0u
+                           ? MESSAGE_FAULT : syscall_file_write(fd, message, size);
+    free(message);
+    return rc;
 }
 
 bool syscall_file_is_event_source(int32_t fd)

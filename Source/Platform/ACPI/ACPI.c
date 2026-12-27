@@ -126,6 +126,16 @@ typedef struct {
 typedef struct {
     madt_entry_header_t h;
     uint16_t reserved;
+    uint32_t frame_id;
+    uint64_t physical_base_address;
+    uint32_t flags;
+    uint16_t spi_count;
+    uint16_t spi_base;
+} __attribute__((packed)) madt_gic_msi_t;
+
+typedef struct {
+    madt_entry_header_t h;
+    uint16_t reserved;
     uint64_t discovery_range_base_address;
     uint32_t discovery_range_length;
 } __attribute__((packed)) madt_gicr_t;
@@ -405,6 +415,16 @@ static void parse_madt(const madt_t *madt)
                     const madt_gicd_t *gicd = (const madt_gicd_t *)hdr;
                     g_info.gicd_base = gicd->physical_base_address;
                     g_info.gic_version = gicd->gic_version;
+                }
+                break;
+            }
+            case 13: {
+                if (hdr->length >= sizeof(madt_gic_msi_t) && g_info.gic_message_base == 0u) {
+                    const madt_gic_msi_t *frame = (const madt_gic_msi_t *)hdr;
+                    const bool given = (frame->flags & 0x1u) != 0u;
+                    g_info.gic_message_base = frame->physical_base_address;
+                    g_info.gic_message_first = given ? frame->spi_base : 0u;
+                    g_info.gic_message_count = given ? frame->spi_count : 0u;
                 }
                 break;
             }

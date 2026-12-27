@@ -159,6 +159,11 @@ static fuse_part_t name_part(const fuse_place_t *place)
     return (fuse_part_t){ place->name, place->length + 1u };
 }
 
+static uint32_t allowed(uint32_t mode)
+{
+    return mode & ~process_get_umask(process_get_current_pid());
+}
+
 static int32_t make_entry(const fuse_place_t *place, uint32_t opcode, fuse_part_t first,
                           fuse_part_t second)
 {
@@ -534,7 +539,7 @@ static bool path_space(const char *path, vfs_file_t *file, uint64_t *total, uint
 static int32_t make_file(const fuse_place_t *place)
 {
     const fuse_connection_t *c = place->connection;
-    const fuse_mknod_in_t node = { .mode = TYPE_REGULAR | FILE_MODE };
+    const fuse_mknod_in_t node = { .mode = TYPE_REGULAR | allowed(FILE_MODE) };
     const uint32_t old = 2u * (uint32_t)sizeof(uint32_t);
     const uint32_t node_size = c->minor < FUSE_MINOR_UMASK ? old : (uint32_t)sizeof(node);
     const int32_t error = make_entry(place, FUSE_MKNOD, (fuse_part_t){ &node, node_size },
@@ -543,7 +548,7 @@ static int32_t make_file(const fuse_place_t *place)
         return error;
     }
     const fuse_create_in_t create = {
-        .flags = ACCESS_BOTH | 0100u, .mode = TYPE_REGULAR | FILE_MODE,
+        .flags = ACCESS_BOTH | 0100u, .mode = TYPE_REGULAR | allowed(FILE_MODE),
     };
     const uint32_t create_size = c->minor < FUSE_MINOR_UMASK ? old : (uint32_t)sizeof(create);
     fuse_create_out_t reply;
@@ -623,7 +628,7 @@ static bool path_mkdir(const char *path)
     if (locate_parent(path, &place) != 0) {
         return false;
     }
-    const fuse_mkdir_in_t in = { .mode = DIR_MODE };
+    const fuse_mkdir_in_t in = { .mode = allowed(DIR_MODE) };
     const int32_t error = make_entry(&place, FUSE_MKDIR, (fuse_part_t){ &in, sizeof(in) },
                                      name_part(&place));
     leave_parent(&place);

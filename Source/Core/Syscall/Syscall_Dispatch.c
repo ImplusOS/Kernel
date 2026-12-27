@@ -6,6 +6,7 @@
 #include "Syscall_File.h"
 #include "Syscall_Socket.h"
 #include "Compat/CompatRegistry.h"
+#include "Compat/Linux/Linux_Mount.h"
 #include "Compat/Linux/Linux_Ptrace.h"
 #include "Compat/Linux/Linux_Seccomp.h"
 #include "Kernel/BootInfo.h"
@@ -71,6 +72,7 @@ _Static_assert(sizeof(syscall_dirent_t) == 272u,
 #include "Network/Interface.h"
 #include "Network/TCP/TCP.h"
 #include "Core/Timer/Timer.h"
+#include "Core/Syscall/Poll_Wait.h"
 #include "Core/Syscall/Syscall_Clock.h"
 #include "Core/VFS/VFS.h"
 #include "Core/VFS/Volume.h"
@@ -86,12 +88,14 @@ _Static_assert(sizeof(syscall_dirent_t) == 272u,
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include "Core/DRM/DRM_Kms.h"
 #include "Core/Memory/Swap.h"
 
 #define SYSCALL_MAX_PATH_LEN    512U
 #define SYSCALL_MAX_PUTS_LEN    1024U
+#define EVENT_WAIT_MS_MAX       1000u
 #define SYSCALL_MAX_IO_BYTES    (32ULL * 1024ULL * 1024ULL)
 #define SYSCALL_MAX_MEM_BYTES   (128ULL * 1024ULL * 1024ULL)
 #define SYSCALL_MAX_ALLOC_BYTES (128ULL * 1024ULL * 1024ULL)
@@ -536,10 +540,31 @@ static int memset_user_buffer(void *dst, uint8_t value, uint64_t bytes)
     return 0;
 }
 
+static int64_t serve_folder(int32_t device, uint64_t target_ptr, uint64_t source_ptr)
+{
+    char target[SYSCALL_MAX_PATH_LEN];
+    char source[SYSCALL_MAX_PATH_LEN];
+    char options[32];
+    vfs_file_t file;
+    if (copy_user_cstring(target, sizeof(target), (const char *)(uintptr_t)target_ptr) < 0 ||
+        copy_user_cstring(source, sizeof(source), (const char *)(uintptr_t)source_ptr) < 0) {
+        return (int64_t)OS_STATUS_FAULT;
+    }
+    if (syscall_file_get_file_info(device, &file, NULL) < 0) {
+        return (int64_t)OS_STATUS_BAD_HANDLE;
+    }
+    (void)snprintf(options, sizeof(options), "user_id=%u",
+                   (unsigned)process_access_uid(process_get_current_pid()));
+    return linux_mount_fuse(&file, source, target, "fuse.native", options, 0u);
+}
+
 static int64_t syscall_file_read_to_user(int32_t fd, void *user_buffer, uint64_t len)
 {
     if (len != 0u && !process_user_buffer_is_valid(user_buffer, len)) {
         return (int64_t)OS_STATUS_FAULT;
+    }
+    if (syscall_file_takes_messages(fd)) {
+        return syscall_file_read_message(fd, user_buffer, len);
     }
 
     uint8_t chunk[4096];
@@ -574,6 +599,9 @@ static int64_t syscall_file_write_from_user(int32_t fd, const void *user_buffer,
 {
     if (len != 0u && !process_user_buffer_is_valid(user_buffer, len)) {
         return (int64_t)OS_STATUS_FAULT;
+    }
+    if (syscall_file_takes_messages(fd)) {
+        return syscall_file_write_message(fd, user_buffer, len);
     }
 
     uint8_t chunk[4096];
@@ -1955,6 +1983,10 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                                process_access_uid((int32_t)arg1 > 0 ? (int32_t)arg1 : current_pid));
             break;
 
+        case SYSCALL_FOLDER_SERVE:
+            set_syscall_result(saved_rsp, (uint64_t)serve_folder((int32_t)arg1, arg2, arg3));
+            break;
+
         case SYSCALL_DISPLAY_RELEASE:
             syscall_display_fb_release(current_pid);
             set_syscall_status(saved_rsp, OS_STATUS_OK);
@@ -2006,6 +2038,15 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             process_exit_current_with_status((int32_t)arg1);
             request_switch = 1;
             set_syscall_result(saved_rsp, 0);
+            break;
+        }
+
+        case SYSCALL_EVENT_WAIT: {
+            const uint32_t ms = arg2 < EVENT_WAIT_MS_MAX ? (uint32_t)arg2 : EVENT_WAIT_MS_MAX;
+            set_syscall_result(saved_rsp, poll_wait_generation());
+            if (ms > 0u && poll_wait_park(arg1, ms)) {
+                request_switch |= PROCESS_SCHEDULE_REQUEST_SWITCH;
+            }
             break;
         }
 

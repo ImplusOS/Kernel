@@ -872,6 +872,7 @@ static void reset_process_slot(process_t *proc)
     proc->thread_detached = 0;
     proc->is_worker = 0;
     proc->never_blocks = 0;
+    proc->serves_files = 0;
     proc->worker_entry = NULL;
     proc->worker_argument = NULL;
     proc->user_stack_exchanged = 0;
@@ -11200,12 +11201,13 @@ void process_hold_for_sleep(bool hold)
     }
 }
 
-uint32_t process_end_programs(int32_t signum)
+uint32_t process_end_programs(int32_t signum, bool file_servers)
 {
     uint32_t living = 0u;
     for (int32_t pid = 2; pid < g_process_capacity; ++pid) {
         const process_t *proc = &g_processes[pid];
-        if (!proc->is_thread && PROCESS_ABI_IS_LINUX(proc->abi_mode) && process_task_is_live(pid)) {
+        if (!proc->is_thread && PROCESS_ABI_IS_LINUX(proc->abi_mode) &&
+            (proc->serves_files != 0u) == file_servers && process_task_is_live(pid)) {
             ++living;
             if (signum != 0) {
                 (void)process_signal_send(pid, signum, NULL, 1);
@@ -11213,6 +11215,14 @@ uint32_t process_end_programs(int32_t signum)
         }
     }
     return living;
+}
+
+void process_current_serves_files(void)
+{
+    const int32_t pid = process_get_current_pid();
+    if (is_valid_pid(pid)) {
+        g_processes[pid].serves_files = 1u;
+    }
 }
 
 bool process_others_run(void)

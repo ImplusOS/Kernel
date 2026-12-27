@@ -3,6 +3,12 @@
 #include <stdint.h>
 
 typedef struct {
+    uint64_t address;
+    uint32_t data;
+    uint32_t line;
+} interrupt_message_t;
+
+typedef struct {
     int (*configure)(const void *firmware_info);
     void (*eoi)(uint32_t vector);
     int (*route_irq)(uint32_t irq, uint32_t vector);
@@ -10,6 +16,7 @@ typedef struct {
     void (*unmask_irq)(uint32_t irq);
     int (*using_local_timer)(void);
     int32_t (*connect_line)(uint32_t line, uint32_t vector, int level, int active_low);
+    int (*message)(uint32_t vector, uint32_t index, interrupt_message_t *out);
 } interrupt_ops_t;
 
 typedef struct {

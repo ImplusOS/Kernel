@@ -165,7 +165,8 @@ void syscall_file_notify_listing(int32_t fd);
 
 bool syscall_file_is_event_source(int32_t fd);
 bool syscall_file_takes_messages(int32_t fd);
-int64_t syscall_file_wait_message(int32_t fd);
+int64_t syscall_file_read_message(int32_t fd, void *user_buffer, uint64_t size);
+int64_t syscall_file_write_message(int32_t fd, const void *user_buffer, uint64_t size);
 
 void syscall_file_notify_path(const char *path, uint32_t mask);
 void syscall_file_notify_fd(int32_t fd, uint32_t mask);

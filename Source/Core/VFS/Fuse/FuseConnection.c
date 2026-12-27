@@ -411,6 +411,7 @@ int64_t fuse_wait_request(fuse_connection_t *c)
 
 int64_t fuse_take_request(fuse_connection_t *c, uint8_t *buffer, uint64_t size)
 {
+    process_current_serves_files();
     for (;;) {
         const uint64_t flags = hold_lock(c);
         fuse_request_t *request = c->connected ? c->queue_head : NULL;

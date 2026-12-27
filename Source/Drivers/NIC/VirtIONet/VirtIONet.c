@@ -74,6 +74,8 @@ static inline bool dma_init(void) { return true; }
 #define VIRTQ_DESC_F_WRITE            2u
 
 #define VIRTQ_USED_F_NO_NOTIFY        1u
+#define VIRTQ_AVAIL_F_NO_INTERRUPT    1u
+#define NO_VECTOR                     0xFFFFu
 
 #define VIRTIO_NET_POLL_BATCH         64u
 
@@ -182,6 +184,11 @@ typedef struct {
     dma_buffer_t *rx_buffers;
     dma_buffer_t *tx_buffers;
     uint8_t *tx_in_use;
+    uint32_t interrupt;
+    uint8_t bus;
+    uint8_t device;
+    uint8_t func;
+    uint8_t interrupts_on;
 } virtio_net_card_t;
 
 static virtio_net_card_t g_cards[VIRTIO_NET_CARDS_MAX];
@@ -457,7 +464,8 @@ static int virtqueue_needs_kick(const virtqueue_t *vq)
     return (vq->used->flags & VIRTQ_USED_F_NO_NOTIFY) == 0u;
 }
 
-static int virtqueue_setup(virtio_transport_t *transport, virtqueue_t *vq, uint16_t queue_index)
+static int virtqueue_setup(virtio_transport_t *transport, virtqueue_t *vq, uint16_t queue_index,
+                           uint16_t entry)
 {
     if (transport == NULL || vq == NULL || transport->common_cfg == NULL || transport->notify_base == NULL) {
         return 0;
@@ -494,7 +502,11 @@ static int virtqueue_setup(virtio_transport_t *transport, virtqueue_t *vq, uint1
     vq->avail_idx = 0;
     vq->used_idx_seen = 0;
 
-    common_write16(transport->common_cfg, COMMON_OFF_QUEUE_MSIX_VECTOR, 0xFFFFu);
+    common_write16(transport->common_cfg, COMMON_OFF_QUEUE_MSIX_VECTOR, entry);
+    if (entry != NO_VECTOR &&
+        common_read16(transport->common_cfg, COMMON_OFF_QUEUE_MSIX_VECTOR) != entry) {
+        common_write16(transport->common_cfg, COMMON_OFF_QUEUE_MSIX_VECTOR, NO_VECTOR);
+    }
     common_write64(transport->common_cfg, COMMON_OFF_QUEUE_DESC, ring_phys);
     common_write64(transport->common_cfg, COMMON_OFF_QUEUE_DRIVER, ring_phys + (uint64_t)desc_bytes);
     common_write64(transport->common_cfg, COMMON_OFF_QUEUE_DEVICE, ring_phys + (uint64_t)used_off);
@@ -720,6 +732,49 @@ static int virtio_net_pop_rx_locked(virtio_net_card_t *c, uint8_t *out_frame, ui
     return 1;
 }
 
+static void allow_interrupts(virtio_net_card_t *c, bool allow)
+{
+    if (c->interrupts_on != 0u) {
+        c->rx_queue.avail->flags = allow ? 0u : VIRTQ_AVAIL_F_NO_INTERRUPT;
+        memory_barrier();
+    }
+}
+
+#ifdef IMPLUS_DRIVER_MODULE
+static void on_frames(void *context)
+{
+    allow_interrupts((virtio_net_card_t *)context, false);
+    g_api->platform.frames_waiting();
+}
+
+static void connect_interrupt(virtio_net_card_t *c, const virtio_net_pci_t *dev)
+{
+    if (g_api->version_minor < 5u ||
+        g_api->pci.enable_msix(dev->bus, dev->device, dev->func, 1u, &c->interrupt) <= 0) {
+        return;
+    }
+    if (g_api->pci.register_irq(c->interrupt, on_frames, c) < 0) {
+        g_api->pci.disable_msix(dev->bus, dev->device, dev->func, &c->interrupt, 1u);
+        return;
+    }
+    c->bus = dev->bus;
+    c->device = dev->device;
+    c->func = dev->func;
+    c->interrupts_on = 1u;
+}
+#else
+static void on_frames(void *context)
+{
+    (void)context;
+}
+
+static void connect_interrupt(virtio_net_card_t *c, const virtio_net_pci_t *dev)
+{
+    (void)c;
+    (void)dev;
+}
+#endif
+
 static bool virtio_net_start_card(virtio_net_card_t *c, const virtio_net_pci_t *dev)
 {
     virtio_transport_t transport;
@@ -736,8 +791,10 @@ static bool virtio_net_start_card(virtio_net_card_t *c, const virtio_net_pci_t *
         return false;
     }
 
-    if (!virtqueue_setup(&transport, &c->rx_queue, VIRTIO_NET_RX_QUEUE_INDEX) ||
-        !virtqueue_setup(&transport, &c->tx_queue, VIRTIO_NET_TX_QUEUE_INDEX) ||
+    connect_interrupt(c, dev);
+    if (!virtqueue_setup(&transport, &c->rx_queue, VIRTIO_NET_RX_QUEUE_INDEX,
+                         c->interrupts_on != 0u ? 0u : NO_VECTOR) ||
+        !virtqueue_setup(&transport, &c->tx_queue, VIRTIO_NET_TX_QUEUE_INDEX, NO_VECTOR) ||
         !virtio_net_setup_rx_buffers(c) || !virtio_net_setup_tx_buffers(c)) {
         return false;
     }
@@ -920,16 +977,18 @@ static void virtio_net_poll_card(uint32_t card)
         processed++;
     }
 
-    if (processed == 0u) {
-        return;
-    }
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&c->lock);
-    int kick = virtqueue_needs_kick(&c->rx_queue);
+    int kick = processed != 0u && virtqueue_needs_kick(&c->rx_queue);
+    allow_interrupts(c, true);
+    const bool more = c->interrupts_on != 0u && c->rx_queue.used->idx != c->rx_queue.used_idx_seen;
     spinlock_unlock(&c->lock);
     irq_restore(irq_flags);
     if (kick != 0) {
         virtqueue_notify(&c->rx_queue);
+    }
+    if (more) {
+        on_frames(c);
     }
 }
 
@@ -960,6 +1019,13 @@ static const driver_nic_t g_virtio_net_driver = {
 
 static void virtio_net_shutdown(void)
 {
+    for (uint32_t i = 0u; i < g_card_count; ++i) {
+        virtio_net_card_t *c = &g_cards[i];
+        if (c->interrupts_on != 0u) {
+            g_api->pci.disable_msix(c->bus, c->device, c->func, &c->interrupt, 1u);
+            c->interrupts_on = 0u;
+        }
+    }
     g_card_count = 0u;
     g_api = NULL;
 }

@@ -61,6 +61,7 @@ typedef struct __attribute__((aligned(16))) process {
     uint8_t never_blocks;
     uint8_t abi_mode;
     uint8_t user_stack_exchanged;
+    uint8_t serves_files;
     process_capability_mask_t capability_mask;
     uint64_t entry;
     uint64_t saved_rsp;

@@ -25,6 +25,7 @@
 #define REFRESH_NS        10000000000ull
 #define DEAF_AFTER_WAKE_NS 1000000000ull
 #define END_PROGRAMS_NS   3000000000ull
+#define END_SERVERS_NS    20000000000ull
 #define FIRMWARE_LEAVE_MS 1000u
 #define SIGNAL_TERMINATE  15
 #define HOT_READINGS_MAX  2u
@@ -211,13 +212,23 @@ static void system_sleep(void)
     serial_write_string("\n");
 }
 
+static void end_group(bool file_servers, uint64_t patience_ns)
+{
+    if (process_end_programs(SIGNAL_TERMINATE, file_servers) == 0u) {
+        return;
+    }
+    const uint64_t start = timer_monotonic_ns();
+    while (process_end_programs(0, file_servers) != 0u &&
+           timer_monotonic_ns() - start < patience_ns) {
+        power_sleep_in_place(SETTLE_MS);
+    }
+}
+
 static void leave(leave_t how, bool politely)
 {
-    if (politely && process_end_programs(SIGNAL_TERMINATE) != 0u) {
-        const uint64_t start = timer_monotonic_ns();
-        while (process_end_programs(0) != 0u && timer_monotonic_ns() - start < END_PROGRAMS_NS) {
-            power_sleep_in_place(SETTLE_MS);
-        }
+    if (politely) {
+        end_group(false, END_PROGRAMS_NS);
+        end_group(true, END_SERVERS_NS);
     }
     vfs_sync();
     serial_write_string(how == LEAVE_RESTART ? "[power] restarting\n" : "[power] turning off\n");
