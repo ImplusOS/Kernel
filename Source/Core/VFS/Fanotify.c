@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Process/ProcessHandle.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Syscall/Poll_Wait.h"
@@ -142,6 +143,7 @@ static void event_free(fanotify_event_t *event)
     for (uint32_t i = 0u; i < event->record_count; ++i) {
         free(event->records[i].name);
     }
+    process_handle_release(event->process);
     free(event->path);
     free(event->seen_path);
     free(event);
@@ -264,7 +266,8 @@ static bool same_text(const char *a, const char *b)
 
 static bool merges(const fanotify_event_t *old, const fanotify_event_t *event)
 {
-    if (old->reported_id != event->reported_id || old->device != event->device ||
+    if (old->reported_id != event->reported_id || old->process != event->process ||
+        old->device != event->device ||
         old->record_count != event->record_count ||
         ((old->mask | event->mask) & (FANOTIFY_PERMISSIONS | FANOTIFY_RENAME)) != 0u ||
         ((old->mask ^ event->mask) & FANOTIFY_ON_DIRECTORY) != 0u ||
@@ -310,6 +313,7 @@ static void report_overflow(group_t *group)
     fanotify_event_t *event = group->overflowed ? NULL : event_new(FANOTIFY_Q_OVERFLOW);
     if (event != NULL) {
         group->overflowed = true;
+        event->names_process = (group->options.report & FANOTIFY_REPORT_PROCESS) != 0u;
         enqueue(group, event);
     }
 }
@@ -329,6 +333,11 @@ static fanotify_event_t *queue_event(group_t *group, const happening_t *h, uint3
     event->pid = process_get_current_pid();
     event->reported_id = (group->options.report & FANOTIFY_REPORT_THREAD) != 0u
                              ? process_get_current_tid() : event->pid;
+    event->names_process = (group->options.report & FANOTIFY_REPORT_PROCESS) != 0u;
+    if (event->names_process) {
+        event->process = process_handle_of_current(
+            (group->options.report & FANOTIFY_REPORT_THREAD) != 0u);
+    }
     event->device = h->device;
     if ((group->options.report & FANOTIFY_REPORT_IDS) != 0u) {
         describe(event, h, group->options.report, matched);

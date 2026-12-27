@@ -200,6 +200,8 @@ typedef struct __attribute__((aligned(16))) process {
     int32_t sid;
 
     uint8_t teardown_pending;
+    uint8_t ended;
+    int32_t handle;
     int32_t memory_owner_pid;
     int32_t exit_status;
 

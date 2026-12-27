@@ -10,6 +10,7 @@
 #define UNIX_SOCK_BUF_SIZE (32u * 1024u)
 #define UNIX_SOCK_PATH_MAX 108
 #define SCM_RIGHTS 1
+#define SCM_PROCESS 4
 
 int unix_socket_set_nonblock(int32_t fd, int on);
 int unix_socket_is_nonblock(int32_t fd);
@@ -17,6 +18,8 @@ int unix_socket_is_nonblock(int32_t fd);
 int unix_socket_exists(int32_t fd);
 
 int unix_socket_set_passcred(int32_t fd, int on);
+int unix_socket_set_pass_process(int32_t fd, int on);
+bool unix_socket_share(int32_t fd, int32_t from, int32_t to);
 int unix_socket_peer_pid(int32_t fd, int32_t *pid_out);
 
 #define AF_UNIX 1
@@ -64,6 +67,7 @@ int64_t unix_socket_pair_typed(int32_t type, int32_t out_fds[2]);
 
 void unix_socket_set_fd_hooks(int32_t (*resolve)(int32_t fd),
                               int32_t (*install)(int32_t global));
+void unix_socket_set_process_hook(int64_t (*give)(int32_t handle, bool thread));
 
 int unix_socket_fd_in_range(int32_t fd);
 
@@ -80,6 +84,7 @@ typedef struct {
     uint8_t listening;
     uint8_t connected;
     uint8_t passcred;
+    uint8_t pass_process;
     uint8_t netlink;
 } unix_socket_state_t;
 

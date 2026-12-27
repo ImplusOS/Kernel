@@ -37,7 +37,8 @@ enum {
     I386_fadvise64 = 250, I386_epoll_create = 254, I386_clock_gettime = 265,
     I386_clock_getres = 266, I386_clock_nanosleep = 267,
     I386_statfs64 = 268, I386_fstatfs64 = 269, I386_utimes = 271,
-    I386_fadvise64_64 = 272, I386_waitid = 284, I386_futimesat = 299,
+    I386_fadvise64_64 = 272, I386_waitid = 284, I386_rt_sigqueueinfo = 178, I386_rt_tgsigqueueinfo = 335,
+    I386_pidfd_send_signal = 424, I386_futimesat = 299,
     I386_fstatat64 = 300, I386_pselect6 = 308, I386_ppoll = 309,
     I386_utimensat = 320, I386_signalfd = 321, I386_fallocate = 324, I386_fanotify_mark = 339,
     I386_timer_create = 259, I386_timer_settime = 260, I386_timer_gettime = 261,
@@ -99,7 +100,7 @@ static const i386_direct_t g_i386_direct[] = {
     {160, X64_sched_get_priority_min, 0x01},
     {163, X64_mremap, 0},         {168, X64_poll, 0x04},
     {172, X64_prctl, 0},          {175, X64_rt_sigprocmask, 0},
-    {176, X64_rt_sigpending, 0},  {178, X64_rt_sigqueueinfo, 0x01},
+    {176, X64_rt_sigpending, 0},
     {179, X64_rt_sigsuspend, 0},
     {183, X64_getcwd, 0},         {184, X64_capget, 0},
     {185, X64_capset, 0},         {190, X64_vfork, 0},
@@ -133,7 +134,6 @@ static const i386_direct_t g_i386_direct[] = {
     {327, X64_signalfd4, 0x01},   {328, X64_eventfd2, 0},
     {329, X64_epoll_create1, 0},  {330, X64_dup3, 0x03},
     {331, X64_pipe2, 0},          {332, X64_inotify_init1, 0},
-    {335, X64_rt_tgsigqueueinfo, 0x03},
     {340, X64_prlimit64, 0x01},   {341, X64_name_to_handle_at, 0x11},
     {338, X64_fanotify_init, 0},  {342, X64_open_by_handle_at, 0x01},
     {344, X64_syncfs, 0x01},      {346, X64_setns, 0x01},
@@ -155,6 +155,7 @@ static const i386_direct_t g_i386_direct[] = {
     {409, X64_timer_settime, 0x01}, {410, X64_timerfd_gettime, 0x01},
     {411, X64_timerfd_settime, 0x01}, {412, X64_utimensat, 0x01},
     {414, X64_ppoll, 0},          {422, X64_futex, 0},
+    {434, X64_pidfd_open, 0x01},  {438, X64_pidfd_getfd, 0x03},
     {436, X64_close_range, 0},    {437, X64_openat2, 0x01},
     {439, X64_faccessat2, 0x01},  {441, X64_epoll_pwait2, 0x01},
 };
@@ -564,6 +565,20 @@ static int siginfo_out(uint64_t kaddr, uint32_t uaddr)
         }
     }
     return put32(uaddr, o, sizeof(o)) == 0 ? 0 : LX_EFAULT;
+}
+
+static int siginfo_in(i386_ctx_t *c, uint32_t uaddr, uint64_t *out)
+{
+    uint32_t in[6];
+    uint32_t wide[32];
+    *out = 0u;
+    if (uaddr == 0u) return 0;
+    if (get32(uaddr, in, sizeof(in)) < 0) return LX_EFAULT;
+    memset(wide, 0, sizeof(wide));
+    memcpy(wide, in, 3u * sizeof(in[0]));
+    memcpy(wide + 4, in + 3, 3u * sizeof(in[0]));
+    *out = scratch(c, sizeof(wide));
+    return *out == 0u || putk(*out, wide, sizeof(wide)) < 0 ? LX_EFAULT : 0;
 }
 
 #define I386_IOV_MAX 1024u
@@ -1028,7 +1043,8 @@ static int64_t do_get_thread_area(uint32_t uinfo)
 }
 
 static int64_t do_clone_thread(i386_ctx_t *c, uint64_t flags, uint64_t stack,
-                               uint64_t ptid, uint64_t tls_ptr, uint64_t ctid)
+                               uint64_t ptid, uint64_t tls_ptr, uint64_t ctid,
+                               uint64_t pidfd_ptr)
 {
     if (stack == 0u || (flags & LX_CLONE_VM) == 0u) {
         return LX_EINVAL;
@@ -1042,7 +1058,7 @@ static int64_t do_clone_thread(i386_ctx_t *c, uint64_t flags, uint64_t stack,
         if (r < 0) return r;
     }
     int32_t tid = process_create_thread_clone(c->saved_rsp, stack, 0, 0u, tls);
-    return lx_thread_clone_finish(tid, flags, ptid, ctid);
+    return lx_thread_clone_finish(tid, flags, ptid, ctid, pidfd_ptr);
 }
 
 static int ptr_array_in(i386_ctx_t *c, uint32_t uarr, uint64_t *out)
@@ -1209,7 +1225,7 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
     case I386_clone:
 
         if ((a[0] & LX_CLONE_THREAD) != 0u) {
-            return do_clone_thread(c, a[0], a[1], a[2], a[3], a[4]);
+            return do_clone_thread(c, a[0], a[1], a[2], a[3], a[4], a[2]);
         }
         return x64(c, X64_clone, a[0], a[1], a[2], a[4], 0, 0);
 
@@ -1225,7 +1241,7 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
             uint64_t top = args.stack_size != 0u ? args.stack + args.stack_size
                                                  : args.stack;
             return do_clone_thread(c, args.flags, top, args.parent_tid,
-                                   args.tls, args.child_tid);
+                                   args.tls, args.child_tid, args.pidfd);
         }
         return x64(c, X64_clone3, a[0], a[1], 0, 0, 0, 0);
     }
@@ -1238,6 +1254,18 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         r = x64(c, X64_wait4, SX(a[0]), a[1], a[2], k, 0, 0);
         if (DONE_OK(c, r) && rusage_out(k, a[3]) < 0) return LX_EFAULT;
         return r;
+
+    case I386_rt_sigqueueinfo:
+        if (a[2] == 0u || siginfo_in(c, a[2], &k) < 0) return LX_EFAULT;
+        return x64(c, X64_rt_sigqueueinfo, SX(a[0]), a[1], k, 0, 0, 0);
+
+    case I386_rt_tgsigqueueinfo:
+        if (a[3] == 0u || siginfo_in(c, a[3], &k) < 0) return LX_EFAULT;
+        return x64(c, X64_rt_tgsigqueueinfo, SX(a[0]), SX(a[1]), a[2], k, 0, 0);
+
+    case I386_pidfd_send_signal:
+        if (siginfo_in(c, a[2], &k) < 0) return LX_EFAULT;
+        return x64(c, X64_pidfd_send_signal, SX(a[0]), a[1], k, a[3], 0, 0);
 
     case I386_waitid:
         k = out_buf(c, a[2], 128u);

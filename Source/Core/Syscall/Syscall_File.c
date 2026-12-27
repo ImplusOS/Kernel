@@ -17,6 +17,9 @@
 #include "Core/VFS/DevFS.h"
 #include "Core/VFS/ProcFS.h"
 #include "Core/VFS/TmpFS.h"
+#include "Core/Process/ProcessHandle.h"
+#include "Core/Syscall/Syscall_Epoll.h"
+#include "Core/Syscall/Syscall_Socket.h"
 #include "Core/VFS/Fanotify.h"
 #include "Core/VFS/FsNotify.h"
 #include "Kernel/Config.h"
@@ -134,6 +137,7 @@ typedef struct {
     poll_wait_chan_t wchan;
 
     uint32_t write_seq;
+    uint64_t number;
 } kernel_pipe_t;
 
 enum {
@@ -146,6 +150,7 @@ enum {
     FILE_USED_SIGNALFD = 7,
     FILE_USED_INOTIFY  = 8,
     FILE_USED_FANOTIFY = 9,
+    FILE_USED_PROCESS  = 10,
 };
 
 typedef struct {
@@ -166,6 +171,7 @@ typedef struct {
     int32_t shm_handle;
     uint32_t seals;
     uint32_t refs;
+    uint64_t number;
 } memfd_content_t;
 
 typedef struct {
@@ -221,6 +227,12 @@ static kernel_memfd_t *memfd_view(memfd_content_t *content)
     return m;
 }
 
+static uint64_t next_object_number(void)
+{
+    static uint64_t last;
+    return __atomic_add_fetch(&last, 1u, __ATOMIC_RELAXED);
+}
+
 static kernel_memfd_t *memfd_new(void)
 {
     memfd_content_t *content = (memfd_content_t *)malloc(sizeof(*content));
@@ -229,6 +241,7 @@ static kernel_memfd_t *memfd_new(void)
     }
     memset(content, 0, sizeof(*content));
     content->shm_handle = -1;
+    content->number = next_object_number();
     kernel_memfd_t *m = memfd_view(content);
     if (m == NULL) {
         free(content);
@@ -632,10 +645,22 @@ static void release_fd_locked(int32_t fd)
         fsnotify_release(g_files[fd].open_index);
     } else if (g_files[fd].used == FILE_USED_FANOTIFY) {
         fanotify_release(g_files[fd].open_index);
+    } else if (g_files[fd].used == FILE_USED_PROCESS) {
+        process_handle_release(g_files[fd].open_index);
     }
 
     memset(&g_files[fd], 0, sizeof(g_files[fd]));
     g_files[fd].open_index = -1;
+}
+
+static bool retain_instance(const kernel_file_t *file)
+{
+    switch (file->used) {
+        case FILE_USED_INOTIFY:  fsnotify_retain(file->open_index); return true;
+        case FILE_USED_FANOTIFY: fanotify_retain(file->open_index); return true;
+        case FILE_USED_PROCESS:  process_handle_retain(file->open_index); return true;
+        default: return false;
+    }
 }
 
 static int fd_extra_owner_test(const kernel_file_t *f, int32_t pid)
@@ -754,10 +779,8 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
         g_memfds[newfd] = view;
     } else if (g_files[newfd].used == FILE_USED_SIGNALFD) {
         g_signalfds[newfd] = g_signalfds[oldfd];
-    } else if (g_files[newfd].used == FILE_USED_INOTIFY) {
-        fsnotify_retain(g_files[newfd].open_index);
-    } else if (g_files[newfd].used == FILE_USED_FANOTIFY) {
-        fanotify_retain(g_files[newfd].open_index);
+    } else {
+        (void)retain_instance(&g_files[newfd]);
     }
 
     if (open_file != NULL) {
@@ -1297,6 +1320,9 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
     if (!fd_is_owned_by_current_process(fd)) {
         return (int64_t)OS_STATUS_ACCESS_DENIED;
     }
+    if (g_files[fd].used == FILE_USED_PROCESS) {
+        return (int64_t)OS_STATUS_INVALID_ARG;
+    }
     if (len == 0) {
         return 0;
     }
@@ -1516,6 +1542,9 @@ int64_t syscall_file_write(int32_t fd, const uint8_t *buffer, uint64_t len)
     }
     if (!fd_is_owned_by_current_process(fd)) {
         return (int64_t)OS_STATUS_ACCESS_DENIED;
+    }
+    if (g_files[fd].used == FILE_USED_PROCESS) {
+        return (int64_t)OS_STATUS_INVALID_ARG;
     }
     if (g_files[fd].used == 3) {
         return syscall_pipe_write(fd, buffer, len);
@@ -2231,6 +2260,7 @@ int32_t syscall_file_pipe(int32_t fds_out[2])
     pipe->reader_count = 1u;
     pipe->writer_count = 1u;
     pipe->in_use = 1;
+    pipe->number = next_object_number();
 
     memset(&g_files[read_fd], 0, sizeof(g_files[read_fd]));
     g_files[read_fd].used = 2;
@@ -2628,6 +2658,7 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
         POLL_IN = 0x0001u,
         POLL_OUT = 0x0004u,
         POLL_ERROR = 0x0008u,
+        POLL_HANG_UP = 0x0010u,
         POLL_INVALID = 0x0020u
     };
     if (syscall_file_std_is_console(fd)) {
@@ -2690,6 +2721,14 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
     if (g_files[fd].used == FILE_USED_FANOTIFY) {
         return (events & POLL_IN) != 0u &&
                fanotify_pending_bytes(g_files[fd].open_index) != 0u ? POLL_IN : 0u;
+    }
+    if (g_files[fd].used == FILE_USED_PROCESS) {
+        process_handle_info_t info;
+        if (!process_handle_describe(g_files[fd].open_index, &info) ||
+            info.state == PROCESS_HANDLE_RUNNING) {
+            return 0u;
+        }
+        return (events & POLL_IN) | (info.state == PROCESS_HANDLE_COLLECTED ? POLL_HANG_UP : 0u);
     }
 
     int is_read_end = 0;
@@ -2757,8 +2796,7 @@ int32_t syscall_file_dup(int32_t oldfd)
     if (g_files[newfd].used == 5) g_timerfds[newfd] = g_timerfds[oldfd];
     else if (g_files[newfd].used == 6) g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     else if (g_files[newfd].used == 7) g_signalfds[newfd] = g_signalfds[oldfd];
-    else if (g_files[newfd].used == FILE_USED_INOTIFY) fsnotify_retain(g_files[newfd].open_index);
-    else if (g_files[newfd].used == FILE_USED_FANOTIFY) fanotify_retain(g_files[newfd].open_index);
+    else (void)retain_instance(&g_files[newfd]);
     if (open_file != NULL) {
         open_file->refcount++;
     } else {
@@ -2839,8 +2877,7 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
     if (g_files[newfd].used == 5) g_timerfds[newfd] = g_timerfds[oldfd];
     else if (g_files[newfd].used == 6) g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     else if (g_files[newfd].used == 7) g_signalfds[newfd] = g_signalfds[oldfd];
-    else if (g_files[newfd].used == FILE_USED_INOTIFY) fsnotify_retain(g_files[newfd].open_index);
-    else if (g_files[newfd].used == FILE_USED_FANOTIFY) fanotify_retain(g_files[newfd].open_index);
+    else (void)retain_instance(&g_files[newfd]);
     if (open_file != NULL) {
         open_file->refcount++;
     } else {
@@ -2905,11 +2942,7 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
         g_timerfds[newfd] = g_timerfds[oldfd];
     } else if (g_files[newfd].used == FILE_USED_SIGNALFD) {
         g_signalfds[newfd] = g_signalfds[oldfd];
-    } else if (g_files[newfd].used == FILE_USED_INOTIFY) {
-        fsnotify_retain(g_files[newfd].open_index);
-    } else if (g_files[newfd].used == FILE_USED_FANOTIFY) {
-        fanotify_retain(g_files[newfd].open_index);
-    } else {
+    } else if (!retain_instance(&g_files[newfd])) {
         kernel_pipe_t *pipe = find_pipe_for_fd(newfd, NULL);
         if (pipe != NULL) {
             if (g_files[newfd].used == 2) ++pipe->reader_count;
@@ -3894,6 +3927,67 @@ int32_t syscall_file_create_fanotify(const fanotify_options_t *options, uint32_t
         return (int32_t)OS_STATUS_LIMIT_REACHED;
     }
     return fd;
+}
+
+int32_t syscall_file_create_process(int32_t handle, uint32_t status_flags)
+{
+    const int32_t fd = install_watcher(FILE_USED_PROCESS, handle, status_flags);
+    if (fd < 0) {
+        process_handle_release(handle);
+        return (int32_t)OS_STATUS_LIMIT_REACHED;
+    }
+    return fd;
+}
+
+int32_t syscall_file_process_handle(int32_t fd)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_PROCESS) {
+        return PROCESS_HANDLE_NONE;
+    }
+    return g_files[fd].open_index;
+}
+
+descriptor_kind_t syscall_file_kind(int32_t fd, uint64_t *number_out)
+{
+    descriptor_kind_t kind = DESCRIPTOR_OTHER;
+    process_handle_info_t process;
+    *number_out = 0u;
+    if (unix_socket_fd_in_range(fd) || syscall_socket_fd_in_range(fd)) {
+        *number_out = (uint64_t)(uint32_t)fd;
+        return DESCRIPTOR_SOCKET;
+    }
+    if (syscall_eventfd_is_valid(fd)) {
+        return DESCRIPTOR_EVENT;
+    }
+    if (syscall_epoll_is_valid(fd)) {
+        return DESCRIPTOR_EPOLL;
+    }
+    if (process_handle_describe(syscall_file_process_handle(fd), &process)) {
+        *number_out = process.serial;
+        return DESCRIPTOR_PROCESS;
+    }
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    const kernel_pipe_t *pipe = find_pipe_for_fd(fd, NULL);
+    if (pipe != NULL) {
+        kind = DESCRIPTOR_PIPE;
+        *number_out = pipe->number;
+    } else if (fd >= 0 && fd < FILE_MAX_FD) {
+        switch (g_files[fd].used) {
+            case FILE_USED_MEMFD:
+                kind = DESCRIPTOR_MEMORY;
+                *number_out = g_memfds[fd] != NULL ? g_memfds[fd]->content->number : 0u;
+                break;
+            case FILE_USED_TIMERFD:  kind = DESCRIPTOR_TIMER; break;
+            case FILE_USED_SIGNALFD: kind = DESCRIPTOR_SIGNAL; break;
+            case FILE_USED_INOTIFY:  kind = DESCRIPTOR_INOTIFY; break;
+            case FILE_USED_FANOTIFY: kind = DESCRIPTOR_FANOTIFY; break;
+            default: break;
+        }
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return kind;
 }
 
 int32_t syscall_file_fanotify_instance(int32_t fd)

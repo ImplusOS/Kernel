@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include "Compat/Linux/Linux_CompatCore.h"
+#include "Compat/Linux/Linux_ProcessHandle.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Syscall/Syscall.h"
 #include "Core/Usercopy/Usercopy.h"
@@ -97,11 +98,13 @@ enum {
     X64_preadv2 = 327, X64_pwritev2 = 328, X64_statx = 332, X64_rseq = 334,
     X64_clone3 = 435, X64_close_range = 436, X64_openat2 = 437,
     X64_faccessat2 = 439, X64_epoll_pwait2 = 441,
+    X64_pidfd_send_signal = 424, X64_pidfd_open = 434, X64_pidfd_getfd = 438,
     X64_io_uring_setup = 425, X64_io_uring_enter = 426, X64_io_uring_register = 427,
 };
 
 #define LX_CLONE_VM             0x00000100u
 #define LX_CLONE_SETTLS         0x00080000u
+#define LX_CLONE_PIDFD         0x00001000u
 #define LX_CLONE_PARENT_SETTID  0x00100000u
 #define LX_CLONE_CHILD_CLEARTID 0x00200000u
 #define LX_CLONE_CHILD_SETTID   0x01000000u
@@ -153,10 +156,19 @@ static inline uint64_t lx_scratch_alloc(lx_scratch_t *s, uint64_t size)
 }
 
 static inline int64_t lx_thread_clone_finish(int32_t tid, uint64_t flags,
-                                             uint64_t ptid, uint64_t ctid)
+                                             uint64_t ptid, uint64_t ctid,
+                                             uint64_t pidfd_ptr)
 {
     if (tid < 0) {
         return LX_EAGAIN;
+    }
+    if ((flags & LX_CLONE_PIDFD) != 0u) {
+        const bool shared = (flags & LX_CLONE_PARENT_SETTID) != 0u && ptid == pidfd_ptr;
+        const int64_t given = shared ? LX_EINVAL : linux_pidfd_give_child(tid, true, pidfd_ptr);
+        if (given < 0) {
+            process_discard_thread(tid);
+            return given;
+        }
     }
     const uint32_t tid32 = (uint32_t)process_pid_as_seen_by_current(tid);
     if ((flags & LX_CLONE_PARENT_SETTID) != 0u && ptid != 0u) {

@@ -67,7 +67,7 @@ int64_t syscall_arch_prctl(uint64_t code, uint64_t addr)
 
 int64_t linux_x64_clone_thread(uint64_t saved_rsp, uint64_t flags,
                                uint64_t stack, uint64_t parent_tid,
-                               uint64_t child_tid, uint64_t tls)
+                               uint64_t child_tid, uint64_t tls, uint64_t pidfd_ptr)
 {
     if (stack == 0u) {
         return LX_EINVAL;
@@ -75,7 +75,7 @@ int64_t linux_x64_clone_thread(uint64_t saved_rsp, uint64_t flags,
     int32_t tid = process_create_thread_clone(saved_rsp, stack,
                                               (flags & LX_CLONE_SETTLS) != 0u,
                                               tls, NULL);
-    return lx_thread_clone_finish(tid, flags, parent_tid, child_tid);
+    return lx_thread_clone_finish(tid, flags, parent_tid, child_tid, pidfd_ptr);
 }
 
 static uint64_t linux_x64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
@@ -117,7 +117,7 @@ int64_t syscall_arch_prctl(uint64_t code, uint64_t addr)
 
 int64_t linux_x64_clone_thread(uint64_t saved_rsp, uint64_t flags,
                                uint64_t stack, uint64_t parent_tid,
-                               uint64_t child_tid, uint64_t tls)
+                               uint64_t child_tid, uint64_t tls, uint64_t pidfd_ptr)
 {
     (void)saved_rsp;
     (void)flags;
@@ -125,6 +125,7 @@ int64_t linux_x64_clone_thread(uint64_t saved_rsp, uint64_t flags,
     (void)parent_tid;
     (void)child_tid;
     (void)tls;
+    (void)pidfd_ptr;
     return LX_EINVAL;
 }
 

@@ -8,6 +8,8 @@
 
 int process_end_code(const process_t *proc);
 
+void process_handle_forget_locked(process_t *proc);
+
 uint64_t process_table_enter(void);
 void process_table_leave(uint64_t irq_flags);
 int32_t process_table_size(void);

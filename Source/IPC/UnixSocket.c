@@ -1,5 +1,6 @@
 #include "UnixSocket.h"
 #include "Core/Sync/Spinlock.h"
+#include "Core/Process/ProcessHandle.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Memory/SharedMemory.h"
 #include "Core/Syscall/Syscall_File.h"
@@ -53,6 +54,7 @@ typedef struct {
     uint8_t nonblock;
 
     uint8_t passcred;
+    uint8_t pass_process;
 
     int32_t last_sender_pid;
 
@@ -188,6 +190,12 @@ void unix_socket_set_fd_hooks(int32_t (*resolve)(int32_t fd),
                               int32_t (*install)(int32_t global)) {
     g_usock_resolve = resolve;
     g_usock_install = install;
+}
+
+static int64_t (*g_usock_give_process)(int32_t handle, bool thread);
+
+void unix_socket_set_process_hook(int64_t (*give)(int32_t handle, bool thread)) {
+    g_usock_give_process = give;
 }
 
 static void usock_destroy(unix_sock_t *s);
@@ -474,6 +482,22 @@ int unix_socket_set_passcred(int32_t fd, int on) {
     if (!s) return -1;
     s->passcred = on ? 1u : 0u;
     return 0;
+}
+
+int unix_socket_set_pass_process(int32_t fd, int on) {
+    unix_sock_t *s = usock_get(fd);
+    if (!s) return -1;
+    s->pass_process = on ? 1u : 0u;
+    return 0;
+}
+
+bool unix_socket_share(int32_t fd, int32_t from, int32_t to) {
+    const uint64_t flags = usock_table_lock();
+    unix_sock_t *s = usock_get(fd);
+    const bool shared = s != NULL && usock_owner_test(s, from);
+    if (shared) usock_owner_set(s, to);
+    usock_table_unlock(flags);
+    return shared;
 }
 
 int64_t unix_socket_peer_uid(int32_t fd)
@@ -1175,6 +1199,26 @@ static int32_t usock_adopt(struct usock_passed p) {
     return g >= 0 ? g : -1;
 }
 
+static int32_t usock_sender_of(const unix_sock_t *s) {
+    if (s->last_sender_pid >= 0) return s->last_sender_pid;
+    const unix_sock_t *peer = s->connected ? usock_get(s->peer_fd) : NULL;
+    return peer ? peer->owner_pid : s->owner_pid;
+}
+
+static uint32_t usock_describe_sender(const unix_sock_t *s, uint8_t *out, uint32_t room) {
+    const uint32_t need = (uint32_t)(sizeof(struct _kernel_cmsghdr) + sizeof(int32_t));
+    if (!s->pass_process || room < need || g_usock_give_process == NULL) return 0u;
+    const int32_t handle = process_handle_open(usock_sender_of(s), false);
+    const int32_t number = handle > PROCESS_HANDLE_NONE
+                               ? (int32_t)g_usock_give_process(handle, false) : -3;
+    const struct _kernel_cmsghdr header = {
+        .cmsg_len = need, .cmsg_level = 1, .cmsg_type = SCM_PROCESS,
+    };
+    memcpy(out, &header, sizeof(header));
+    memcpy(out + sizeof(header), &number, sizeof(number));
+    return UNIX_CMSG_ALIGN(need);
+}
+
 int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr, uint64_t flags) {
     struct _kernel_msghdr msg;
     usock_iov_t iov[UNIX_IOV_MAX];
@@ -1263,11 +1307,7 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr, uint64_t flags) {
                     (struct _kernel_cmsghdr *)(uintptr_t)(ctl + used);
                 uint32_t *cred = (uint32_t *)(ctl + used +
                                               sizeof(struct _kernel_cmsghdr));
-                int32_t sender = s->last_sender_pid;
-                if (sender < 0) {
-                    unix_sock_t *peer = s->connected ? usock_get(s->peer_fd) : NULL;
-                    sender = peer ? peer->owner_pid : s->owner_pid;
-                }
+                const int32_t sender = usock_sender_of(s);
                 cmsg->cmsg_len = need;
                 cmsg->__pad1 = 0;
                 cmsg->cmsg_level = 1;
@@ -1318,6 +1358,7 @@ int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr, uint64_t flags) {
         } else {
             for (uint32_t i = 0; i < nobjs; ++i) usock_release_passed(objs[i]);
         }
+        if (used < room) used += usock_describe_sender(s, ctl + used, room - used);
         msg.controllen = used < recv_ctl ? used : recv_ctl;
     } else {
         for (uint32_t i = 0; i < nobjs; ++i) usock_release_passed(objs[i]);
@@ -1502,6 +1543,7 @@ int32_t unix_socket_get_state(int32_t fd, unix_socket_state_t *out) {
     out->listening = s->listening;
     out->connected = s->connected;
     out->passcred = s->passcred;
+    out->pass_process = s->pass_process;
     out->netlink = s->netlink;
     return 0;
 }

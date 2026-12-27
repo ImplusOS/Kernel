@@ -410,6 +410,7 @@ int32_t process_set_pgid(int32_t pid, int32_t pgid);
 int32_t process_setsid(void);
 int process_signal_maybe_self_terminate(int32_t signum);
 int process_signal_validate_group(int32_t tgid, int32_t tid);
+void process_discard_thread(int32_t tid);
 int process_is_current_thread(void);
 uint64_t process_get_current_pending_signals(void);
 int process_set_current_name(const char *name, uint32_t max_len);
@@ -473,6 +474,7 @@ typedef struct {
     int32_t  code;
     int32_t  status;
     uint64_t runtime_ns;
+    bool     settling;
 } process_wait_result_t;
 
 int32_t process_wait_child(int kind, int32_t id, uint32_t what,

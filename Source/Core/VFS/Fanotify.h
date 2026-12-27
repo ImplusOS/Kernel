@@ -17,6 +17,7 @@
 
 #define FANOTIFY_REPORT_THREAD        0x00000100u
 #define FANOTIFY_REPORT_OBJECT        0x00000200u
+#define FANOTIFY_REPORT_PROCESS       0x00000080u
 #define FANOTIFY_REPORT_FOLDER        0x00000400u
 #define FANOTIFY_REPORT_NAME          0x00000800u
 #define FANOTIFY_REPORT_TARGET        0x00001000u
@@ -26,6 +27,7 @@
 #define FANOTIFY_RECORD_OBJECT        1u
 #define FANOTIFY_RECORD_FOLDER_NAME   2u
 #define FANOTIFY_RECORD_FOLDER        3u
+#define FANOTIFY_RECORD_PROCESS       4u
 #define FANOTIFY_RECORD_OLD_NAME      10u
 #define FANOTIFY_RECORD_NEW_NAME      12u
 #define FANOTIFY_RECORDS_MAX          3u
@@ -81,6 +83,8 @@ typedef struct fanotify_event {
     uint32_t mask;
     int32_t  pid;
     int32_t  reported_id;
+    int32_t  process;
+    bool     names_process;
     int32_t  descriptor;
     uint32_t device;
     uint32_t record_count;

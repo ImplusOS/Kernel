@@ -1111,6 +1111,21 @@ void syscall_socket_ancillary(int32_t fd, socket_ancillary_t *out)
     socket_leave();
 }
 
+bool syscall_socket_share(int32_t fd, int32_t from, int32_t to)
+{
+    const int32_t index = socket_index(fd);
+    if (index < 0) return false;
+    socket_ensure_initialized();
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_socket_lock);
+    kernel_socket_t *socket = &g_sockets[index];
+    const bool shared = socket->used != 0u && socket_holder_test(socket, from);
+    if (shared) socket_holder_set(socket, to);
+    spinlock_unlock(&g_socket_lock);
+    irq_restore(irq_flags);
+    return shared;
+}
+
 void syscall_socket_fork_inherit(int32_t parent_pid, int32_t child_pid)
 {
     if (parent_pid < 0 || child_pid < 0 ||

@@ -1,5 +1,6 @@
 #include "Compat/Linux/Linux_CoreDump.h"
 #include "Core/Process/Cgroup.h"
+#include "Core/Process/ProcessHandle.h"
 #include "Core/Process/ProcessTable.h"
 #include "Core/Process/ProcessTimers.h"
 #include "Core/Process/ProcessTrace.h"
@@ -828,6 +829,8 @@ static void reset_process_slot(process_t *proc)
     }
 
     process_clear_sleep_deadline_for_proc_locked(proc);
+    process_handle_forget_locked(proc);
+    proc->ended = 0u;
 
     if (proc->is_thread && is_valid_pid(proc->memory_owner_pid)) {
         g_processes[proc->memory_owner_pid].dead_threads_ns += proc->runtime_ns;
@@ -2342,9 +2345,11 @@ int process_signal_send(int32_t pid, int32_t signum,
     if (target == NULL || target->state == PROCESS_STATE_UNUSED ||
         target->state == PROCESS_STATE_DEAD ||
         target->state == PROCESS_STATE_ZOMBIE) {
+        const bool uncollected = target != NULL && target->state == PROCESS_STATE_ZOMBIE &&
+                                 !target->is_thread && target->parent_pid >= 0;
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
-        return -3;
+        return uncollected ? 0 : -3;
     }
 
     int rc = 0;
@@ -5775,6 +5780,18 @@ int process_start_thread(int32_t tid)
     return rc;
 }
 
+void process_discard_thread(int32_t tid)
+{
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    process_t *thread = is_valid_pid(tid) ? &g_processes[tid] : NULL;
+    if (thread != NULL && thread->is_thread && thread->state == PROCESS_STATE_INIT) {
+        thread->state = PROCESS_STATE_DEAD;
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+}
+
 void process_compat32_note_syscall_entry(uint64_t ecx)
 {
 #if defined(__x86_64__)
@@ -7843,6 +7860,7 @@ static void process_teardown(int32_t pid_to_exit)
     spinlock_lock(&g_process_table_lock);
     process_trace_tracer_ended_locked(pid_to_exit);
     g_processes[pid_to_exit].teardown_pending = 0u;
+    g_processes[pid_to_exit].ended = 1u;
     process_trace_tell_end_locked(&g_processes[pid_to_exit]);
     process_notify_parent_sigchld_locked(&g_processes[pid_to_exit]);
     spinlock_unlock(&g_process_table_lock);
@@ -8037,11 +8055,13 @@ void process_thread_exit_current(int32_t exit_status)
     uint64_t clear_child_tid = 0;
     uint64_t robust_head = 0;
     int32_t group_leader = -1;
+    bool watched = false;
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_process_table_lock);
     int32_t tid = current_pid_get();
     if (is_valid_pid(tid) && g_processes[tid].is_thread) {
         process_t *thread = &g_processes[tid];
+        watched = thread->handle != PROCESS_HANDLE_NONE;
         process_t *owner = process_memory_owner_locked(thread);
         if (owner != NULL) {
             group_leader = (int32_t)(owner - g_processes);
@@ -8058,6 +8078,9 @@ void process_thread_exit_current(int32_t exit_status)
     }
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
+    if (watched) {
+        poll_wait_notify();
+    }
 
     if (robust_head != 0u && is_valid_pid(tid)) {
 
@@ -11235,6 +11258,8 @@ int32_t process_wait_child(int kind, int32_t id, uint32_t what,
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_process_table_lock);
     int32_t found = -1;
+    bool watched = false;
+    out->settling = false;
     for (int32_t i = 1; i < g_process_capacity; ++i) {
         process_t *child = &g_processes[i];
         if (child->trace.tracer != 0 && child->state != PROCESS_STATE_UNUSED &&
@@ -11261,6 +11286,8 @@ int32_t process_wait_child(int kind, int32_t id, uint32_t what,
             if ((what & PROCESS_WAIT_EXITED) == 0u || child->teardown_pending ||
                 (child->trace.tracer != 0 && child->trace.tracer != my_pid) ||
                 process_group_on_cpu_locked(i)) {
+                out->settling |= child->ended != 0u && (what & PROCESS_WAIT_EXITED) != 0u &&
+                                 (child->trace.tracer == 0 || child->trace.tracer == my_pid);
                 continue;
             }
             out->code = process_end_code(child);
@@ -11268,6 +11295,7 @@ int32_t process_wait_child(int kind, int32_t id, uint32_t what,
                                                 : child->exit_status;
             if ((what & PROCESS_WAIT_KEEP) == 0u) {
                 g_processes[my_pid].children_ns += out->runtime_ns;
+                watched = child->handle != PROCESS_HANDLE_NONE;
                 release_process_resources(child);
                 reset_process_slot(child);
                 child->slot_freed_ns = process_perf_now_ns();
@@ -11294,6 +11322,9 @@ int32_t process_wait_child(int kind, int32_t id, uint32_t what,
     }
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
+    if (watched) {
+        poll_wait_notify();
+    }
     return found;
 }
 

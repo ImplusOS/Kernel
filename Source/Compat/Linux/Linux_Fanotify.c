@@ -1,4 +1,5 @@
 #include "Compat/Linux/Linux_Fanotify.h"
+#include "Compat/Linux/Linux_ProcessHandle.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -33,10 +34,11 @@
 #define INIT_UNLIMITED_QUEUE 0x010u
 #define INIT_UNLIMITED_MARKS 0x020u
 #define INIT_CLASSES         (INIT_CONTENT | INIT_BEFORE_CONTENT)
-#define INIT_REPORTS         0x3F00u
+#define INIT_REPORTS         0x3F80u
 #define INIT_KNOWN           (0x3Fu | INIT_REPORTS)
 #define INIT_ADMIN_ONLY      (INIT_CLASSES | INIT_UNLIMITED_QUEUE | INIT_UNLIMITED_MARKS | \
-                              FANOTIFY_REPORT_THREAD | FANOTIFY_REPORT_OPEN_ERROR)
+                              FANOTIFY_REPORT_THREAD | FANOTIFY_REPORT_OPEN_ERROR | \
+                              FANOTIFY_REPORT_PROCESS)
 
 #define MARK_ADD             0x001u
 #define MARK_REMOVE          0x002u
@@ -72,6 +74,7 @@
 #define RECORD_VERSION       3u
 #define NAME_ROUND           3u
 #define NO_DESCRIPTOR        (-1)
+#define NO_PROCESS_DESCRIPTOR (-2)
 #define ANSWER_ALLOW         1u
 #define ANSWER_DENY          2u
 #define EVENT_BYTES_MAX      1024u
@@ -95,6 +98,13 @@ typedef struct {
     int32_t  handle_type;
     uint8_t  handle[LINUX_HANDLE_BYTES];
 } id_record_t;
+
+typedef struct {
+    uint8_t  type;
+    uint8_t  reserved;
+    uint16_t length;
+    int32_t  fd;
+} process_record_t;
 
 typedef struct {
     int32_t  fd;
@@ -263,6 +273,9 @@ static uint32_t event_bytes(const fanotify_event_t *event)
     for (uint32_t i = 0u; i < event->record_count; ++i) {
         bytes += record_bytes(&event->records[i]);
     }
+    if (event->names_process) {
+        bytes += (uint32_t)sizeof(process_record_t);
+    }
     return bytes;
 }
 
@@ -296,7 +309,7 @@ static void close_for_listener(int32_t fd)
 }
 
 static uint32_t write_event(const fanotify_event_t *event, const fanotify_options_t *group,
-                            int32_t fd, uint8_t out[EVENT_BYTES_MAX])
+                            int32_t fd, int32_t process, uint8_t out[EVENT_BYTES_MAX])
 {
     const int32_t own = (group->report & FANOTIFY_REPORT_THREAD) != 0u
                             ? process_get_current_tid() : process_get_current_pid();
@@ -329,7 +342,26 @@ static uint32_t write_event(const fanotify_event_t *event, const fanotify_option
         }
         at += record.length;
     }
+    if (event->names_process) {
+        const process_record_t record = {
+            .type = FANOTIFY_RECORD_PROCESS,
+            .length = (uint16_t)sizeof(record),
+            .fd = process,
+        };
+        memcpy(out + at, &record, sizeof(record));
+    }
     return header.length;
+}
+
+static int32_t open_process(const fanotify_event_t *event, const fanotify_options_t *group)
+{
+    if (event->process == PROCESS_HANDLE_NONE) {
+        return NO_DESCRIPTOR;
+    }
+    process_handle_retain(event->process);
+    const int64_t fd = linux_pidfd_give(event->process,
+                                        (group->report & FANOTIFY_REPORT_THREAD) != 0u);
+    return fd >= 0 ? (int32_t)fd : NO_PROCESS_DESCRIPTOR;
 }
 
 static int64_t give_event(int32_t instance, const fanotify_options_t *group,
@@ -340,16 +372,19 @@ static int64_t give_event(int32_t instance, const fanotify_options_t *group,
     const bool with_descriptor = (group->report & FANOTIFY_REPORT_IDS) == 0u &&
                                  event->mask != FANOTIFY_Q_OVERFLOW;
     int32_t fd = with_descriptor ? open_for_listener(event, group) : NO_DESCRIPTOR;
+    int32_t process = NO_DESCRIPTOR;
     int64_t result = 0;
     if (with_descriptor && fd < 0 && (group->report & FANOTIFY_REPORT_OPEN_ERROR) == 0u) {
         result = fd == ERROR_NOT_FOUND ? 0 : fd;
     } else {
-        const uint32_t bytes = write_event(event, group, fd, out);
+        process = open_process(event, group);
+        const uint32_t bytes = write_event(event, group, fd, process, out);
         result = copy_to_user((void *)(uintptr_t)buf, out, bytes) != 0u ? ERROR_FAULT
                                                                         : (int64_t)bytes;
     }
     if (result <= 0) {
         close_for_listener(with_descriptor ? fd : NO_DESCRIPTOR);
+        close_for_listener(process);
     }
     if (asks && result > 0) {
         fanotify_await_answer(instance, event, fd);

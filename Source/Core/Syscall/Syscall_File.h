@@ -132,6 +132,24 @@ int32_t syscall_file_create_inotify(uint32_t status_flags);
 int32_t syscall_file_inotify_instance(int32_t fd);
 int32_t syscall_file_create_fanotify(const fanotify_options_t *options, uint32_t status_flags);
 int32_t syscall_file_fanotify_instance(int32_t fd);
+int32_t syscall_file_create_process(int32_t handle, uint32_t status_flags);
+int32_t syscall_file_process_handle(int32_t fd);
+
+typedef enum {
+    DESCRIPTOR_PIPE,
+    DESCRIPTOR_MEMORY,
+    DESCRIPTOR_TIMER,
+    DESCRIPTOR_SIGNAL,
+    DESCRIPTOR_INOTIFY,
+    DESCRIPTOR_FANOTIFY,
+    DESCRIPTOR_PROCESS,
+    DESCRIPTOR_SOCKET,
+    DESCRIPTOR_EVENT,
+    DESCRIPTOR_EPOLL,
+    DESCRIPTOR_OTHER,
+} descriptor_kind_t;
+
+descriptor_kind_t syscall_file_kind(int32_t fd, uint64_t *number_out);
 int32_t syscall_file_open_quietly(const char *path, uint64_t flags);
 int32_t syscall_file_ask_to_run(const char *path);
 bool syscall_file_may_list(int32_t fd);

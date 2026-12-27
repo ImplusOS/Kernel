@@ -12,6 +12,7 @@ uint64_t procfs_read_memory(const vfs_file_t *file, uint64_t address, uint8_t *b
 int procfs_readlink(const char *path, char *out, uint32_t capacity);
 
 int32_t procfs_parse_fd_path(const char *path);
+bool procfs_is_process_folder(const char *path, int32_t *pid_out);
 bool procfs_parse_namespace_path(const char *path, int32_t *pid_out, uint32_t *option_out);
 
 void procfs_set_fd_hooks(int32_t (*translate)(int32_t pid, int32_t fd),

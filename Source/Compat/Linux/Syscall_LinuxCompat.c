@@ -15,6 +15,7 @@
 #include "Compat/Linux/SysvShm.h"
 #include "Compat/Linux/Linux_NetIf.h"
 #include "Core/Process/ProcessManager.h"
+#include "Core/Process/ProcessMemory.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/Syscall/FileLock.h"
@@ -52,6 +53,7 @@
 #include "Compat/Linux/Linux_FdTable.h"
 #include "Crypto/Crypto.h"
 #include "Compat/Linux/Linux_Fanotify.h"
+#include "Compat/Linux/Linux_ProcessHandle.h"
 #include "Core/Random/Random.h"
 #include "Compat/Linux/Linux_Limits.h"
 #include "Compat/Linux/Linux_Uring.h"
@@ -75,6 +77,7 @@ int64_t write(int fd, const void *buf, uint64_t count);
 #define LINUX_ESPIPE (-29LL)
 #define LINUX_EROFS  (-30LL)
 #define LINUX_ESRCH  (-3LL)
+#define LINUX_ENODATA (-61LL)
 #define LINUX_ENOTSUP (-95LL)
 #define LINUX_ENOTTY (-25LL)
 #define LINUX_EINPROGRESS (-115LL)
@@ -1204,6 +1207,9 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_SECCOMP      317u
 #define LINUX_SYS_NAME_TO_HANDLE_AT 303u
 #define LINUX_SYS_OPEN_BY_HANDLE_AT 304u
+#define LINUX_SYS_PIDFD_SEND_SIGNAL 424u
+#define LINUX_SYS_PIDFD_OPEN   434u
+#define LINUX_SYS_PIDFD_GETFD  438u
 #define LINUX_SYS_FANOTIFY_INIT 300u
 #define LINUX_SYS_FANOTIFY_MARK 301u
 #define LINUX_SYS_RSEQ         334u
@@ -1372,6 +1378,8 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 #define LINUX_CLONE_VM              0x00000100u
 #define LINUX_CLONE_FS              0x00000200u
 
+#define LINUX_CLONE_PIDFD           0x00001000u
+#define LINUX_SIGKILL               9
 #define LINUX_CLONE_PARENT_SETTID   0x00100000u
 #define LINUX_CLONE_CHILD_CLEARTID  0x00200000u
 #define LINUX_CLONE_VFORK           0x00004000u
@@ -1405,6 +1413,8 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 #define LINUX_SO_RCVBUF     8u
 #define LINUX_SO_PASSCRED   16u
 #define LINUX_SO_PEERCRED   17u
+#define LINUX_SO_PASSPIDFD  76u
+#define LINUX_SO_PEERPIDFD  77u
 #define LINUX_SO_RCVTIMEO   20u
 #define LINUX_SO_SNDTIMEO   21u
 #define LINUX_SO_ACCEPTCONN 30u
@@ -2522,16 +2532,24 @@ static int64_t linux_namespace_options(uint64_t flags, uint32_t *options_out)
 
 static int64_t linux_clone(uint64_t saved_rsp, uint64_t flags, uint64_t stack,
                            uint64_t parent_tid, uint64_t child_tid,
-                           uint64_t tls, int *should_switch)
+                           uint64_t tls, uint64_t pidfd_ptr, int *should_switch)
 {
-
     uint32_t fork_opts = 0u;
     const int64_t allowed = linux_namespace_options(flags, &fork_opts);
     if (allowed != 0) {
         return allowed;
     }
 
+    const bool wants_pidfd = (flags & LINUX_CLONE_PIDFD) != 0u;
+    if (wants_pidfd && (flags & LINUX_CLONE_PARENT_SETTID) != 0u && pidfd_ptr == parent_tid) {
+        return LINUX_EINVAL;
+    }
+
     if ((flags & LINUX_CLONE_THREAD) == 0u) {
+        const int64_t room = wants_pidfd ? linux_pidfd_reserve(pidfd_ptr) : 0;
+        if (room != 0) {
+            return room;
+        }
         if ((flags & LINUX_CLONE_FS) != 0u) fork_opts |= PROCESS_FORK_SHARE_FS;
         int32_t child_pid = process_fork_ex_tid(
             stack, fork_opts,
@@ -2542,7 +2560,7 @@ static int64_t linux_clone(uint64_t saved_rsp, uint64_t flags, uint64_t stack,
         }
 
         if ((flags & LINUX_CLONE_PARENT_SETTID) != 0u && parent_tid != 0u) {
-            int32_t pid32 = child_pid;
+            int32_t pid32 = process_pid_as_seen_by_current(child_pid);
             (void)copy_to_user_trusted((void *)(uintptr_t)parent_tid,
                                        &pid32, sizeof(pid32));
         }
@@ -2550,10 +2568,18 @@ static int64_t linux_clone(uint64_t saved_rsp, uint64_t flags, uint64_t stack,
         if (should_switch != NULL) {
             *should_switch = 1;
         }
+        if (wants_pidfd) {
+            const int64_t given = linux_pidfd_give_child(child_pid, false, pidfd_ptr);
+            if (given < 0) {
+                (void)process_signal_deliver_group(child_pid, LINUX_SIGKILL);
+                return given;
+            }
+        }
         return (int64_t)child_pid;
     }
 
-    return linux_x64_clone_thread(saved_rsp, flags, stack, parent_tid, child_tid, tls);
+    return linux_x64_clone_thread(saved_rsp, flags, stack, parent_tid, child_tid, tls,
+                                  pidfd_ptr);
 }
 
 #define LINUX_CLONE_INTO_CGROUP 0x200000000ull
@@ -2624,7 +2650,7 @@ static int64_t linux_clone3(uint64_t saved_rsp, uint64_t args_ptr,
     }
 
     return linux_clone(saved_rsp, flags, child_stack, args.parent_tid,
-                       args.child_tid, args.tls, should_switch);
+                       args.child_tid, args.tls, args.pidfd, should_switch);
 }
 
 #define LINUX_INOTIFY_READ_MAX 65536u
@@ -3504,14 +3530,41 @@ static int64_t linux_stat_path(const char *path, uint64_t statbuf_ptr)
     return 0;
 }
 
+#define LINUX_KIND_DEVICE 0xF000u
+
+static bool linux_fill_stat_for_kind(int32_t fd, linux_stat64_t *st)
+{
+    uint64_t number = 0u;
+    uint64_t size = 0u;
+    uint32_t mode = 0x180u;
+    const descriptor_kind_t kind = syscall_file_kind(fd, &number);
+    switch (kind) {
+        case DESCRIPTOR_OTHER:   return false;
+        case DESCRIPTOR_PIPE:    mode = LINUX_S_IFIFO | 0x180u; break;
+        case DESCRIPTOR_SOCKET:  mode = LINUX_S_IFSOCK | 0x1FFu; break;
+        case DESCRIPTOR_PROCESS: mode = 0x1C0u; break;
+        case DESCRIPTOR_MEMORY: {
+            vfs_file_t file;
+            mode = LINUX_S_IFREG | 0x1FFu;
+            size = syscall_file_get_file_info(fd, &file, NULL) == 0 ? file.size : 0u;
+            break;
+        }
+        default: break;
+    }
+    linux_stat_fill_common_ino(st, size, number);
+    st->st_dev = LINUX_KIND_DEVICE + (uint64_t)kind;
+    st->st_ino = number + 1u;
+    st->st_mode = mode;
+    st->st_blksize = 4096;
+    return true;
+}
+
 static int64_t linux_fill_stat_for_fd_node(int32_t fd, linux_stat64_t *st,
                                            vfs_times_t *times)
 {
     memset(st, 0, sizeof(*st));
 
-    if (unix_socket_exists(fd)) {
-        linux_stat_fill_common_ino(st, 0, 0x534F434B00000000ULL + (uint64_t)(uint32_t)fd);
-        st->st_mode = LINUX_S_IFSOCK | 0x1FFu;
+    if (linux_fill_stat_for_kind(fd, st)) {
         return 0;
     }
 
@@ -3565,12 +3618,6 @@ static int64_t linux_fill_stat_for_fd_node(int32_t fd, linux_stat64_t *st,
             linux_stat_set_owner(st, dpath, NULL);
         }
         st->st_blksize = 4096;
-        return 0;
-    }
-    syscall_socket_info_t info;
-    if (syscall_socket_get_info(fd, &info) == 0) {
-        linux_stat_fill_common(st, 0);
-        st->st_mode = LINUX_S_IFREG | 0x1A4u;
         return 0;
     }
 
@@ -3730,6 +3777,33 @@ static int64_t linux_unshare(uint64_t flags)
     return 0;
 }
 
+#define LINUX_CLONE_NEW_KNOWN (LINUX_CLONE_NEWNS | LINUX_CLONE_NEWUSER | LINUX_CLONE_NEWCGROUP | \
+                               LINUX_CLONE_NEWUTS | LINUX_CLONE_NEWIPC | LINUX_CLONE_NEWPID | \
+                               LINUX_CLONE_NEWNET)
+
+static int64_t linux_join_process(int32_t pid, uint64_t kinds)
+{
+    uint32_t wanted = 0u;
+    if (kinds == 0u || (kinds & ~(uint64_t)LINUX_CLONE_NEW_KNOWN) != 0u ||
+        (kinds & LINUX_CLONE_NEWUSER) != 0u) {
+        return LINUX_EINVAL;
+    }
+    if (pid < 0 || !process_is_alive(pid)) {
+        return LINUX_ESRCH;
+    }
+    if (!process_may_inspect(pid)) {
+        return LINUX_EPERM;
+    }
+    int64_t rc = linux_namespace_options(kinds, &wanted);
+    for (uint32_t option = 1u; rc == 0 && wanted != 0u; option <<= 1) {
+        if ((wanted & option) != 0u) {
+            wanted &= ~option;
+            rc = process_join_namespace(pid, option);
+        }
+    }
+    return rc;
+}
+
 static int64_t linux_setns(uint64_t fd, uint64_t kind)
 {
     char path[64];
@@ -3739,6 +3813,10 @@ static int64_t linux_setns(uint64_t fd, uint64_t kind)
         return LINUX_EPERM;
     }
     const int32_t file = lxfd_get((int32_t)fd);
+    const int32_t handle = syscall_file_process_handle(file);
+    if (handle != PROCESS_HANDLE_NONE) {
+        return linux_join_process(process_handle_pid(handle), kind);
+    }
     if (file < 0 || !syscall_file_get_path(file, path, sizeof(path))) {
         return LINUX_EBADF;
     }
@@ -5506,6 +5584,9 @@ static int64_t linux_unix_setsockopt(int32_t fd, uint64_t level, uint64_t option
     case LINUX_SO_PASSCRED:
         if (length < sizeof(number)) return LINUX_EINVAL;
         return unix_socket_set_passcred(fd, number != 0) < 0 ? LINUX_EBADF : 0;
+    case LINUX_SO_PASSPIDFD:
+        if (length < sizeof(number)) return LINUX_EINVAL;
+        return unix_socket_set_pass_process(fd, number != 0) < 0 ? LINUX_EBADF : 0;
     case LINUX_SO_RCVTIMEO: case LINUX_SO_RCVTIMEO_NEW:
     case LINUX_SO_SNDTIMEO: case LINUX_SO_SNDTIMEO_NEW: {
         int64_t wide[2];
@@ -5607,6 +5688,7 @@ static int64_t linux_unix_getsockopt(int32_t fd, uint64_t option, uint8_t *value
         break;
     case LINUX_SO_ACCEPTCONN: words[0] = state.listening; break;
     case LINUX_SO_PASSCRED:   words[0] = state.passcred; break;
+    case LINUX_SO_PASSPIDFD:  words[0] = state.pass_process; break;
     case LINUX_SO_SNDBUF: case LINUX_SO_RCVBUF:
         words[0] = (int32_t)UNIX_SOCK_BUF_SIZE;
         break;
@@ -5632,6 +5714,23 @@ static int64_t linux_unix_getsockopt(int32_t fd, uint64_t option, uint8_t *value
             words[1] = (int32_t)wide[1];
             bytes = 2u * sizeof(words[0]);
         }
+        break;
+    }
+    case LINUX_SO_PEERPIDFD: {
+        int32_t pid = 0;
+        if (*length < sizeof(words[0])) {
+            return LINUX_EINVAL;
+        }
+        if (!state.connected || unix_socket_peer_pid(fd, &pid) != 0 || pid == 0) {
+            return LINUX_ENODATA;
+        }
+        const int32_t handle = process_handle_open(pid, false);
+        const int64_t given = handle > PROCESS_HANDLE_NONE ? linux_pidfd_give(handle, false)
+                                                           : LINUX_ESRCH;
+        if (given < 0) {
+            return given;
+        }
+        words[0] = (int32_t)given;
         break;
     }
     case LINUX_SO_PEERCRED: {
@@ -7098,9 +7197,9 @@ static int64_t linux_rusage_to_user(uint64_t ptr, uint64_t runtime_ns)
                ? LINUX_EFAULT : 0;
 }
 
-static void linux_wait_again(int *should_switch_out, int *restart_out)
+static void linux_wait_again(bool settling, int *should_switch_out, int *restart_out)
 {
-    if (process_sleep_current_ms(LINUX_WAIT_POLL_SLICE_MS) == 0) {
+    if (process_sleep_current_ms(settling ? 1u : LINUX_WAIT_POLL_SLICE_MS) == 0) {
         *should_switch_out = 1;
     }
     *restart_out = 1;
@@ -7142,8 +7241,8 @@ static int64_t linux_wait4(uint64_t pid_arg, uint64_t status_ptr,
         return LINUX_ECHILD;
     }
     if (found == 0) {
-        if ((flags & LINUX_WNOHANG) == 0u) {
-            linux_wait_again(should_switch_out, restart_out);
+        if (child.settling || (flags & LINUX_WNOHANG) == 0u) {
+            linux_wait_again(child.settling, should_switch_out, restart_out);
         }
         return 0;
     }
@@ -7176,6 +7275,7 @@ static int64_t linux_waitid(uint64_t idtype, uint64_t id_arg, uint64_t infop_ptr
         return LINUX_EINVAL;
     }
     int kind;
+    bool never_waits = false;
     int32_t id = (int32_t)id_arg;
     switch (idtype) {
         case 0u:
@@ -7184,6 +7284,16 @@ static int64_t linux_waitid(uint64_t idtype, uint64_t id_arg, uint64_t infop_ptr
         case 1u:
             kind = PROCESS_WAIT_PID;
             break;
+        case 3u: {
+            const int32_t handle = syscall_file_process_handle(id);
+            if (handle == PROCESS_HANDLE_NONE) {
+                return LINUX_EBADF;
+            }
+            kind = PROCESS_WAIT_PID;
+            never_waits = ((uint32_t)syscall_file_get_status_flags(id) & LINUX_O_NONBLOCK) != 0u;
+            id = process_handle_pid(handle);
+            break;
+        }
         case 2u:
             kind = PROCESS_WAIT_GROUP;
             id = id == 0 ? process_get_pgid(0) : process_pid_from_current_view(id);
@@ -7203,9 +7313,12 @@ static int64_t linux_waitid(uint64_t idtype, uint64_t id_arg, uint64_t infop_ptr
         return LINUX_ECHILD;
     }
     if (found == 0) {
-        if ((flags & LINUX_WNOHANG) == 0u) {
-            linux_wait_again(should_switch_out, restart_out);
+        if (child.settling || ((flags & LINUX_WNOHANG) == 0u && !never_waits)) {
+            linux_wait_again(child.settling, should_switch_out, restart_out);
             return 0;
+        }
+        if ((flags & LINUX_WNOHANG) == 0u) {
+            return LINUX_EAGAIN;
         }
         const uint8_t none[128] = { 0 };
         return infop_ptr != 0u && copy_to_user((void *)(uintptr_t)infop_ptr, none,
@@ -7721,6 +7834,8 @@ static int64_t linux_select_common(uint64_t nfds, uint64_t rd_ptr,
 }
 
 #define LX_CLOEXEC_FLAG 0x80000u
+#define LINUX_FIONCLEX  0x5450u
+#define LINUX_FIOCLEX   0x5451u
 
 static int lx_is_console_global(int32_t g)
 {
@@ -8213,7 +8328,7 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
             return 1;
 
         case LINUX_SYS_READ: case LINUX_SYS_WRITE: case LINUX_SYS_FSTAT:
-        case LINUX_SYS_LSEEK: case LINUX_SYS_IOCTL: case LINUX_SYS_READV:
+        case LINUX_SYS_LSEEK: case LINUX_SYS_READV:
         case LINUX_SYS_WRITEV: case LINUX_SYS_FTRUNCATE:
         case LINUX_SYS_FALLOCATE: case LINUX_SYS_FSTATFS:
         case LINUX_SYS_FCHDIR:
@@ -8335,6 +8450,28 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
                 a[3] = UINT64_MAX;
             }
             return 0;
+        case LINUX_SYS_IOCTL:
+            if (((uint32_t)a[1] == LINUX_FIOCLEX || (uint32_t)a[1] == LINUX_FIONCLEX) &&
+                !lx_direct(LINUX_DIRECT_FILES)) {
+                *res = lxfd_set_cloexec((int32_t)a[0], (uint32_t)a[1] == LINUX_FIOCLEX) < 0
+                           ? LINUX_EBADF : 0;
+                return 1;
+            }
+            if (lx_xlate(&a[0]) < 0) { *res = LINUX_EBADF; return 1; }
+            return 0;
+        case LINUX_SYS_PIDFD_SEND_SIGNAL:
+            if ((int32_t)a[0] != LINUX_PIDFD_SELF_THREAD &&
+                (int32_t)a[0] != LINUX_PIDFD_SELF_PROCESS && lx_xlate(&a[0]) < 0) {
+                *res = LINUX_EBADF;
+                return 1;
+            }
+            return 0;
+        case LINUX_SYS_PIDFD_GETFD:
+            if (lx_xlate(&a[0]) < 0) { *res = LINUX_EBADF; return 1; }
+            return 0;
+        case LINUX_SYS_WAITID:
+            if (a[0] == 3u && lx_xlate(&a[1]) < 0) { *res = LINUX_EBADF; return 1; }
+            return 0;
         case LINUX_SYS_OPEN_BY_HANDLE_AT:
             *cloexec = (a[2] & LX_CLOEXEC_FLAG) != 0u;
             a[2] &= ~(uint64_t)LX_CLOEXEC_FLAG;
@@ -8451,7 +8588,7 @@ static int64_t lx_fd_post(uint64_t num, const uint64_t *orig, int64_t result,
         case LINUX_SYS_GETPID: case LINUX_SYS_GETTID:
         case LINUX_SYS_SET_TID_ADDRESS: case LINUX_SYS_WAIT4:
         case LINUX_SYS_CLONE: case LINUX_SYS_FORK: case LINUX_SYS_VFORK:
-        case LINUX_SYS_GETPGID: case LINUX_SYS_GETPGRP: case LINUX_SYS_GETSID:
+        case LINUX_SYS_CLONE3: case LINUX_SYS_GETPGID: case LINUX_SYS_GETPGRP: case LINUX_SYS_GETSID:
         case LINUX_SYS_SETSID:
             return result > 0 ? (int64_t)process_pid_as_seen_by_current((int32_t)result)
                               : result;
@@ -8482,6 +8619,7 @@ static void lx_fd_hooks_register(void)
 {
     process_register_lifecycle_hooks(lx_fork_hook, lx_exit_hook);
     unix_socket_set_fd_hooks(lx_scm_resolve, lx_scm_install);
+    unix_socket_set_process_hook(linux_pidfd_give);
     drm_set_fd_hooks(lx_scm_resolve, lx_drm_fd_install);
     procfs_set_fd_hooks(lx_procfs_translate, lx_procfs_next);
     procfs_set_nofile_hook(lxfd_get_nofile);
@@ -8950,6 +9088,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_IOCTL: {
 
+            if (syscall_file_process_handle((int32_t)arg1) != PROCESS_HANDLE_NONE) {
+                result = linux_pidfd_ioctl((int32_t)arg1, arg2, arg3);
+                break;
+            }
             uint64_t ioctl_wait_gen = poll_wait_generation();
             result = syscall_ioctl_ex((int32_t)arg1, arg2, arg3);
             if (result == DRM_WOULD_BLOCK) {
@@ -9203,10 +9345,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             }
             int should_switch = 0;
             if (num == LINUX_SYS_CLONE) {
-                result = linux_clone(saved_rsp, arg1, arg2, arg3, arg4, arg5,
+                result = linux_clone(saved_rsp, arg1, arg2, arg3, arg4, arg5, arg3,
                                      &should_switch);
             } else {
-                result = linux_clone(saved_rsp, 0x11u, 0u, 0u, 0u, 0u,
+                result = linux_clone(saved_rsp, 0x11u, 0u, 0u, 0u, 0u, 0u,
                                      &should_switch);
             }
             if (is_process) {
@@ -10583,6 +10725,22 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             result = linux_seccomp((uint32_t)arg1, arg2, arg3);
             break;
 
+        case LINUX_SYS_PIDFD_OPEN:
+            result = linux_pidfd_open(arg1, arg2);
+            break;
+        case LINUX_SYS_PIDFD_GETFD:
+            result = linux_pidfd_getfd(arg1, arg2, arg3);
+            break;
+        case LINUX_SYS_PIDFD_SEND_SIGNAL: {
+            int32_t target = -1;
+            result = linux_pidfd_send_signal(arg1, arg2, arg3, arg4, &target);
+            if (result == 0 && target >= 0 &&
+                (target == process_get_current_pid() || target == process_get_current_tid()) &&
+                process_signal_maybe_self_terminate((int32_t)arg2)) {
+                request_switch = 1;
+            }
+            break;
+        }
         case LINUX_SYS_SETNS:
             result = linux_setns(arg1, arg2);
             break;

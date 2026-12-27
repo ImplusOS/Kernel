@@ -1,4 +1,5 @@
 #include "Compat/Linux/Linux_CoreDump.h"
+#include "Core/Process/ProcessHandle.h"
 #include "Core/Process/Cgroup.h"
 #include "Core/VFS/MountTable.h"
 #include "Core/VFS/Volume.h"
@@ -208,13 +209,31 @@ static const procfs_namespace_t *procfs_find_namespace(const char *name)
     return NULL;
 }
 
+static int32_t procfs_parse_number(const char *number)
+{
+    int32_t value = 0;
+    for (; *number >= '0' && *number <= '9' && value < PROCFS_NUMBER_MAX; ++number) {
+        value = value * 10 + (*number - '0');
+    }
+    return value;
+}
+
+static uint32_t procfs_describe_process_descriptor(int32_t pid, const char *number, char *out,
+                                                   uint32_t cap)
+{
+    process_handle_info_t info;
+    const int32_t global = procfs_global_fd(pid, procfs_parse_number(number));
+    if (!process_handle_describe(syscall_file_process_handle(global), &info)) {
+        return 0u;
+    }
+    const int32_t seen = info.pid >= 0 ? process_pid_as_seen_by_current(info.pid) : -1;
+    return (uint32_t)snprintf(out, cap, "Pid:\t%d\nNSpid:\t%d\n", (int)seen, (int)seen);
+}
+
 static uint32_t procfs_mount_of_descriptor(int32_t pid, const char *number)
 {
     char path[256];
-    int32_t fd = 0;
-    for (; *number >= '0' && *number <= '9' && fd < PROCFS_NUMBER_MAX; ++number) {
-        fd = fd * 10 + (*number - '0');
-    }
+    int32_t fd = procfs_parse_number(number);
     fd = pid == process_get_current_pid() ? procfs_global_fd(pid, fd) : -1;
     const bool named = fd >= 0 && (syscall_file_get_dir_path(fd, path, sizeof(path)) == 0 ||
                                    syscall_file_get_path(fd, path, sizeof(path)));
@@ -247,6 +266,19 @@ static const char *real_path(const char *path, char *moved, size_t capacity)
 {
     bool read_only = false;
     return mount_translate(path, moved, capacity, &read_only) ? moved : path;
+}
+
+bool procfs_is_process_folder(const char *path, int32_t *pid_out)
+{
+    const char *suffix = NULL;
+    char moved[256];
+    const char *real = real_path(path, moved, sizeof(moved));
+    if (strncmp(real, "/proc/", 6u) != 0 || strchr(real + 6u, '/') != NULL ||
+        (real[6] != 's' && (real[6] < '0' || real[6] > '9'))) {
+        return false;
+    }
+    *pid_out = procfs_resolve_pid(real, &suffix);
+    return *pid_out >= 0 || real[6] != 's';
 }
 
 bool procfs_parse_namespace_path(const char *path, int32_t *pid_out, uint32_t *option_out)
@@ -968,6 +1000,8 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
 
             *size_out = (uint32_t)snprintf(buf, cap, "pos:\t0\nflags:\t02\nmnt_id:\t%u\n",
                                            procfs_mount_of_descriptor(pid, suffix + 7));
+            *size_out += procfs_describe_process_descriptor(pid, suffix + 7, buf + *size_out,
+                                                            cap - *size_out);
             return true;
         }
         return false;
@@ -1605,6 +1639,33 @@ int32_t procfs_parse_fd_path(const char *path)
     return procfs_global_fd(pid, fd);
 }
 
+static bool procfs_name_descriptor(int32_t fd, char *out, uint32_t capacity)
+{
+    static const char *const fixed[] = {
+        [DESCRIPTOR_MEMORY] = "/memfd: (deleted)",
+        [DESCRIPTOR_TIMER] = "anon_inode:[timerfd]",
+        [DESCRIPTOR_SIGNAL] = "anon_inode:[signalfd]",
+        [DESCRIPTOR_INOTIFY] = "anon_inode:inotify",
+        [DESCRIPTOR_FANOTIFY] = "anon_inode:[fanotify]",
+        [DESCRIPTOR_PROCESS] = "anon_inode:[pidfd]",
+        [DESCRIPTOR_EVENT] = "anon_inode:[eventfd]",
+        [DESCRIPTOR_EPOLL] = "anon_inode:[eventpoll]",
+        [DESCRIPTOR_OTHER] = NULL,
+    };
+    uint64_t number = 0u;
+    const descriptor_kind_t kind = syscall_file_kind(fd, &number);
+    if (kind == DESCRIPTOR_PIPE || kind == DESCRIPTOR_SOCKET) {
+        (void)snprintf(out, capacity, "%s:[%llu]", kind == DESCRIPTOR_PIPE ? "pipe" : "socket",
+                       (unsigned long long)number + 1u);
+        return true;
+    }
+    if (fixed[kind] == NULL) {
+        return false;
+    }
+    (void)snprintf(out, capacity, "%s", fixed[kind]);
+    return true;
+}
+
 int procfs_readlink(const char *path, char *out, uint32_t capacity)
 {
     char moved[256];
@@ -1650,16 +1711,17 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
         if (global < 0) {
             return -1;
         }
-        {
-
-            extern int unix_socket_fd_in_range(int32_t fd);
-            if (unix_socket_fd_in_range(global)) {
-                snprintf(out, capacity, "socket:[%d]", (int)global);
-                return 0;
-            }
-        }
         fd = global;
+        if (procfs_name_descriptor(fd, out, capacity)) {
+            return 0;
+        }
         if (syscall_file_get_link(fd, out, capacity)) {
+            const int32_t owner = procfs_resolve_task(out, &suffix);
+            if (owner >= 0 && strncmp(suffix, "ns/", 3u) == 0) {
+                char name[32];
+                (void)snprintf(name, sizeof(name), "%s", suffix + 3);
+                (void)procfs_describe_namespace(owner, name, out, capacity);
+            }
             return 0;
         }
         vfs_file_t vf;

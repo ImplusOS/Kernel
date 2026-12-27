@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "Network/RawSocket.h"
@@ -94,6 +95,7 @@ uint32_t syscall_socket_poll(int32_t fd, uint32_t events);
 
 void syscall_socket_close_all_for_pid(int32_t pid);
 
+bool syscall_socket_share(int32_t fd, int32_t from, int32_t to);
 void syscall_socket_fork_inherit(int32_t parent_pid, int32_t child_pid);
 
 int32_t syscall_socket_pass_capture(int32_t fd);

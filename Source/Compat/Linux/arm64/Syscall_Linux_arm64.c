@@ -118,6 +118,7 @@ static const uint16_t g_a64_direct[][2] = {
     {284, X64_mlock2}, {285, X64_copy_file_range}, {286, X64_preadv2},
     {287, X64_pwritev2}, {291, X64_statx}, {436, X64_close_range},
     {425, X64_io_uring_setup}, {426, X64_io_uring_enter}, {427, X64_io_uring_register},
+    {424, X64_pidfd_send_signal}, {434, X64_pidfd_open}, {438, X64_pidfd_getfd},
     {439, X64_faccessat2},
 };
 
@@ -246,7 +247,8 @@ static int64_t a64_stat_out(a64_ctx_t *c, uint64_t x64_num, uint64_t a1,
 }
 
 static int64_t a64_clone_thread(a64_ctx_t *c, uint64_t flags, uint64_t stack,
-                                uint64_t ptid, uint64_t tls, uint64_t ctid)
+                                uint64_t ptid, uint64_t tls, uint64_t ctid,
+                                uint64_t pidfd_ptr)
 {
     if (stack == 0u || (flags & LX_CLONE_VM) == 0u) {
         return LX_EINVAL;
@@ -254,7 +256,7 @@ static int64_t a64_clone_thread(a64_ctx_t *c, uint64_t flags, uint64_t stack,
     int32_t tid = process_create_thread_clone(c->saved_rsp, stack,
                                               (flags & LX_CLONE_SETTLS) != 0u,
                                               tls, NULL);
-    return lx_thread_clone_finish(tid, flags, ptid, ctid);
+    return lx_thread_clone_finish(tid, flags, ptid, ctid, pidfd_ptr);
 }
 
 static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
@@ -330,7 +332,7 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
     case A64_clone:
 
         if ((a1 & LX_CLONE_THREAD) != 0u) {
-            result = a64_clone_thread(&c, a1, a2, a3, a4, a5);
+            result = a64_clone_thread(&c, a1, a2, a3, a4, a5, a3);
         } else {
             result = a64_core(&c, X64_clone, a1, a2, a3, a5, a4, 0);
         }
@@ -350,7 +352,7 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
             uint64_t top = args.stack_size != 0u ? args.stack + args.stack_size
                                                  : args.stack;
             result = a64_clone_thread(&c, args.flags, top, args.parent_tid,
-                                      args.tls, args.child_tid);
+                                      args.tls, args.child_tid, args.pidfd);
         } else {
             result = a64_core(&c, X64_clone3, a1, a2, 0, 0, 0, 0);
         }
