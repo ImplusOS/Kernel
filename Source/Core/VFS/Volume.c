@@ -5,6 +5,7 @@
 
 #include "Core/VFS/BlockFS.h"
 #include "Core/VFS/MountTable.h"
+#include "Core/VFS/SystemRoot.h"
 #include "Core/VFS/VFS.h"
 #include "Core/VFS/VolumeForeign.h"
 #include "Core/VFS/VolumeMembers.h"
@@ -225,7 +226,7 @@ static bool volume_slot_is_covered(uint32_t slot)
     bool used = mapped_slot_has_writer(slot);
     for (uint32_t i = 0; i < g_volume_count && !used; ++i) {
         used = g_volumes[i].info.disk == disk &&
-               (g_volumes[i].info.flags & VOLUME_FLAG_MOUNTED) != 0u;
+               (g_volumes[i].info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) != 0u;
     }
     for (uint32_t upper = 0; upper < mapped_disk_slots() && !used; ++upper) {
         used = upper != slot && mapped_disk_touches(upper, disk, 0u, INT64_MAX) &&
@@ -312,6 +313,25 @@ static bool volume_holds(const volume_info_t *info, uint64_t sector)
            sector - info->first_sector < info->sector_count;
 }
 
+static bool volume_is_root(const volume_info_t *info)
+{
+    uint64_t first = 0u;
+    const disk_root_t root = disk_get_root();
+    return (!root.moved || root.disk == info->disk) &&
+           (!fs_bridge_root_first_sector(&first) || volume_holds(info, first));
+}
+
+static uint32_t volume_system_flag(const volume_info_t *info)
+{
+    const disk_root_t root = disk_get_root();
+    if (!root.moved || root.disk < disk_first_mapped()) {
+        return info->flags & VOLUME_FLAG_SYSTEM;
+    }
+    const bool carries = mapped_disk_touches(root.disk - disk_first_mapped(), info->disk,
+                                             info->first_sector, info->sector_count);
+    return carries || volume_is_root(info) ? VOLUME_FLAG_SYSTEM : 0u;
+}
+
 static void volume_found(const volume_disk_t *disk, uint32_t partition, uint64_t first,
                          uint64_t count, bool efi)
 {
@@ -349,11 +369,9 @@ static void volume_found(const volume_disk_t *disk, uint32_t partition, uint64_t
     v->info.flags = (disk->writable ? VOLUME_FLAG_DISK_WRITABLE : 0u) |
                     (efi ? VOLUME_FLAG_EFI : 0u) |
                     (partition == 0u ? VOLUME_FLAG_WHOLE_DISK : 0u);
-    if (disk->boot) {
-        uint64_t root = 0;
-        if (!fs_bridge_root_first_sector(&root) || volume_holds(&v->info, root) || efi) {
-            v->info.flags |= VOLUME_FLAG_SYSTEM;
-        }
+    if ((disk->boot || disk_get_root().moved) &&
+        (volume_is_root(&v->info) || (disk->boot && efi))) {
+        v->info.flags |= VOLUME_FLAG_SYSTEM;
     }
     volume_identify(v);
     volume_choose_name(v);
@@ -711,6 +729,7 @@ bool volume_get(uint32_t index, volume_info_t *out)
             volume_choose_name(v);
         }
         *out = g_volumes[index].info;
+        out->flags = (out->flags & ~VOLUME_FLAG_SYSTEM) | volume_system_flag(out);
         out->flags |= volume_encrypted_slot(out) >= 0 ? VOLUME_FLAG_UNLOCKED : 0u;
         out->flags |= volume_encrypted_below(out->disk) >= 0 ? VOLUME_FLAG_ENCRYPTED : 0u;
         bool read_only = false;
@@ -729,7 +748,7 @@ bool volume_get_usage(volume_info_t *info)
     if ((info->flags & VOLUME_FLAG_MOUNTED) != 0u) {
         append_text(path, sizeof(path), VOLUME_MOUNT_ROOT "/");
         append_text(path, sizeof(path), info->name);
-    } else if ((info->flags & VOLUME_FLAG_SYSTEM) != 0u) {
+    } else if ((info->flags & VOLUME_FLAG_SYSTEM) != 0u && volume_is_root(info)) {
         append_text(path, sizeof(path), "/");
     } else {
         return false;
@@ -953,6 +972,42 @@ os_status_t volume_enclosing_encrypted(uint32_t id)
         }
     }
     volume_unlock();
+    return status;
+}
+
+os_status_t volume_make_root(uint32_t id)
+{
+    volume_ensure_scanned();
+    vfs_sync();
+    volume_lock();
+    volume_entry_t *v = volume_by_id(id);
+    os_status_t status = v != NULL ? OS_STATUS_OK : OS_STATUS_NOT_FOUND;
+    if (v != NULL && (strcmp(v->info.fs_type, VOLUME_TYPE_FAT32) != 0 ||
+                      (v->info.flags & VOLUME_FLAG_DISK_WRITABLE) == 0u)) {
+        status = OS_STATUS_NOT_SUPPORTED;
+    } else if (disk_get_root().moved || (v != NULL && (v->info.flags & VOLUME_FLAG_SYSTEM) != 0u)) {
+        status = OS_STATUS_BUSY;
+    } else if (v != NULL && (v->info.flags & VOLUME_FLAG_MOUNTED) != 0u) {
+        status = v->ops->unmount(v->info.name) == 0 ? OS_STATUS_OK : OS_STATUS_BUSY;
+    }
+    uint32_t disk = 0u;
+    uint64_t first = 0u;
+    if (status == OS_STATUS_OK) {
+        v->info.flags &= ~(VOLUME_FLAG_MOUNTED | VOLUME_FLAG_READ_ONLY);
+        v->info.flags |= VOLUME_FLAG_SYSTEM;
+        disk = v->info.disk;
+        first = v->info.first_sector;
+    }
+    volume_unlock();
+    if (status == OS_STATUS_OK) {
+        status = system_root_move(disk, first);
+        volume_lock();
+        v = volume_by_id(id);
+        if (v != NULL && status != OS_STATUS_OK) {
+            v->info.flags &= ~VOLUME_FLAG_SYSTEM;
+        }
+        volume_unlock();
+    }
     return status;
 }
 

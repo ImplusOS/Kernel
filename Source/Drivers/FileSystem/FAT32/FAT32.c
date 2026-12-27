@@ -2463,9 +2463,14 @@ static bool _fat32_init() {
 bool fat32_init() {
     uint64_t flags = hal_cpu_save_interrupts();
     spinlock_lock(&g_fat32_lock);
-    g_next_free_cluster_hint = 2u;
-    fat32_forget_names();
-    bool ret = _fat32_init();
+    bool ret = g_open_files == NULL;
+    if (ret) {
+        g_next_free_cluster_hint = 2u;
+        ++g_fat32_chain_gen;
+        memset(g_dir_handles, 0, sizeof(g_dir_handles));
+        fat32_forget_names();
+        ret = _fat32_init();
+    }
     spinlock_unlock(&g_fat32_lock);
     hal_cpu_restore_interrupts(flags);
     return ret;

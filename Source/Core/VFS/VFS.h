@@ -121,6 +121,7 @@ bool vfs_read_at_direct(vfs_file_t *file, uint64_t offset, uint8_t *buffer, uint
 bool vfs_write_at_direct(vfs_file_t *file, uint64_t offset, const uint8_t *buffer, uint32_t size);
 
 uint32_t vfs_content_generation(const vfs_file_t *file);
+void vfs_forget_content(void);
 
 bool vfs_get_times(const char *path, vfs_file_t *file, vfs_times_t *out);
 bool vfs_set_times(const char *path, vfs_file_t *file,

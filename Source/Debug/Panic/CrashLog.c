@@ -68,6 +68,14 @@ void crash_log_open(const char *path)
     }
 }
 
+void crash_log_close(void)
+{
+    if (g_crash_file_ready) {
+        g_crash_file_ready = false;
+        vfs_release_lookup(&g_crash_file);
+    }
+}
+
 void crash_log_save(const char *subject, const char *detail)
 {
     if (!g_crash_file_ready) {

@@ -339,6 +339,13 @@ static uint32_t *vfs_generation_of(const vfs_file_t *file)
     return &g_vfs_generation[(h >> 40) % VFS_GENERATIONS];
 }
 
+void vfs_forget_content(void)
+{
+    for (uint32_t i = 0; i < VFS_GENERATIONS; ++i) {
+        (void)__atomic_add_fetch(&g_vfs_generation[i], 1u, __ATOMIC_ACQ_REL);
+    }
+}
+
 uint32_t vfs_content_generation(const vfs_file_t *file)
 {
     if (file->fs_driver->block_device) {

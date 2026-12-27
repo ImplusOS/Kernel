@@ -627,6 +627,17 @@ const fs_volume_ops_t *fs_bridge_volume_ops(uint32_t index)
     return NULL;
 }
 
+bool fs_bridge_restart_root(void)
+{
+    for (uint32_t i = 0; i < g_fs_bridge_count; ++i) {
+        const fs_bridge_state_t *st = &g_fs_bridges[i];
+        if (st->mounted && st->ops != NULL && st->ops->root_first_sector != NULL) {
+            return st->ops->init();
+        }
+    }
+    return false;
+}
+
 bool fs_bridge_root_first_sector(uint64_t *out_sector)
 {
     for (uint32_t i = 0; i < g_fs_bridge_count; ++i) {

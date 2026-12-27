@@ -23,6 +23,7 @@ void serial_write_uint16(uint16_t value);
 void serial_write_uint8(uint8_t value);
 void serial_write_dec16(uint16_t v);
 void serial_enable_file_logging(const char *path);
+void serial_close_file_logging(void);
 uint32_t serial_copy_log(char *buffer, uint32_t buffer_size);
 
 uint32_t serial_read_log(uint64_t *cursor, char *buffer, uint32_t max);

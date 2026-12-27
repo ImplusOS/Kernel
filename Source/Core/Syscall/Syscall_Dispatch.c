@@ -2131,6 +2131,9 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 case VOLUME_CONTROL_ENCLOSING:
                     status = volume_enclosing_encrypted((uint32_t)arg2);
                     break;
+                case VOLUME_CONTROL_MAKE_ROOT:
+                    status = volume_make_root((uint32_t)arg2);
+                    break;
                 case VOLUME_CONTROL_RESCAN:
                     status = volume_rescan(arg2 != 0u);
                     break;

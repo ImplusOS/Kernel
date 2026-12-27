@@ -39,7 +39,7 @@
 #include "IPC/IPC.h"
 #include "Debug/Printf/Printf.h"
 #include "Debug/Panic/Panic.h"
-#include "Debug/Panic/CrashLog.h"
+#include "Core/VFS/SystemRoot.h"
 #include "Network/Network.h"
 #include "Debug/Serial/Serial.h"
 #include <stdio.h>
@@ -358,8 +358,7 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
         kernel_panic("Filesystem initialization failed and diskless boot not enabled", "kernel_main");
     }
 
-    serial_enable_file_logging("/Kernel.log");
-    crash_log_open("/Crash.log");
+    system_root_open_logs();
     phase_ns = boot_profile_begin();
     bool display_ready = driver_manager_display_init();
     bool debug_display_ready = debugger_display_init();

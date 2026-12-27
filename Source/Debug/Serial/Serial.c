@@ -323,6 +323,20 @@ void serial_enable_file_logging(const char *path)
     serial_log_file_pump(true);
 }
 
+void serial_close_file_logging(void)
+{
+    if (!g_log_file_open) {
+        return;
+    }
+    serial_log_file_pump(true);
+    while (__atomic_exchange_n(&g_log_file_writing, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        __asm__ volatile("" : : : "memory");
+    }
+    g_log_file_open = false;
+    (void)vfs_close_file(&g_log_file);
+    __atomic_store_n(&g_log_file_writing, 0u, __ATOMIC_RELEASE);
+}
+
 uint64_t serial_log_total(void)
 {
     return g_log_total;

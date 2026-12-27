@@ -609,8 +609,27 @@ static bool disk_read_raw(uint64_t lba, uint8_t *buffer, uint32_t sectors)
     return ok;
 }
 
+static disk_root_t g_moved_root;
+
+disk_root_t disk_get_root(void)
+{
+    disk_root_t root = g_moved_root;
+    if (!root.moved) {
+        root.first_sector = g_partition_lba;
+    }
+    return root;
+}
+
+void disk_set_root(const disk_root_t *root)
+{
+    g_moved_root = *root;
+}
+
 bool disk_read(uint64_t lba, uint8_t *buffer, uint32_t sectors)
 {
+    if (g_moved_root.moved) {
+        return disk_read_on(g_moved_root.disk, lba, buffer, sectors);
+    }
     if (!g_current_block_device) return false;
     spinlock_lock(&g_disk_lock);
     if (g_current_block_device->select_device)
@@ -623,6 +642,9 @@ bool disk_read(uint64_t lba, uint8_t *buffer, uint32_t sectors)
 }
 
 bool disk_write(uint64_t lba, const uint8_t *buffer, uint32_t sectors) {
+    if (g_moved_root.moved) {
+        return disk_write_on(g_moved_root.disk, lba, buffer, sectors);
+    }
     if (!g_current_block_device) return false;
     spinlock_lock(&g_disk_lock);
     bool ok = false;
@@ -654,7 +676,7 @@ io_protocol_type_t disk_io_get_protocol(void) {
 }
 
 uint64_t disk_get_partition_lba(void) {
-    return g_partition_lba;
+    return disk_get_root().first_sector;
 }
 
 static void disk_scan_devices(void) {
@@ -851,7 +873,9 @@ static bool disk_raw_io(uint32_t       index,
     if ((read_buffer == NULL) == (write_buffer == NULL)) return false;
 
     disk_scan_devices();
-    if (index >= g_detected_disk_count) return false;
+    if (index >= g_detected_disk_count) {
+        return disk_on_io(index, lba, read_buffer, write_buffer, sectors);
+    }
 
     const block_device_t *saved_device    = g_current_block_device;
     io_protocol_type_t    saved_protocol  = g_current_protocol;

@@ -73,6 +73,14 @@ bool disk_read(uint64_t lba, uint8_t *buffer, uint32_t sectors);
 bool disk_write(uint64_t lba, const uint8_t *buffer, uint32_t sectors);
 bool disk_io_is_working(void);
 io_protocol_type_t disk_io_get_protocol(void);
+typedef struct {
+    bool     moved;
+    uint32_t disk;
+    uint64_t first_sector;
+} disk_root_t;
+
+disk_root_t disk_get_root(void);
+void disk_set_root(const disk_root_t *root);
 uint64_t disk_get_partition_lba(void);
 uint32_t disk_get_count(void);
 uint32_t disk_first_mapped(void);
