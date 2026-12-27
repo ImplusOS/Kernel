@@ -4,6 +4,8 @@
 
 #include "Core/Sync/Spinlock.h"
 #include "Core/Timer/Timer.h"
+#include "Network/Forward.h"
+#include "Network/ICMP/ICMP.h"
 #include "Network/TCP/TCP.h"
 #include "Network/UDP/UDP.h"
 
@@ -160,6 +162,20 @@ bool firewall_allows_outgoing(uint8_t protocol, uint32_t remote, uint16_t remote
     return ipv4_is_loopback(remote) || decide(true, protocol, remote, remote_port);
 }
 
+bool firewall_is_on(void)
+{
+    return __atomic_load_n(&g_state.enabled, __ATOMIC_RELAXED) != 0u;
+}
+
+bool firewall_allows_forwarded(uint8_t protocol, uint32_t from, uint32_t to, uint16_t port,
+                               bool from_outside)
+{
+    if (protocol == ICMP_PROTOCOL_NUMBER) {
+        return true;
+    }
+    return from_outside ? decide(false, protocol, from, port) : decide(true, protocol, to, port);
+}
+
 void firewall_get(firewall_state_t *out)
 {
     const uint64_t flags = lock_firewall();
@@ -169,7 +185,7 @@ void firewall_get(firewall_state_t *out)
 
 os_status_t firewall_set(const firewall_state_t *state)
 {
-    if (state->rule_count > FIREWALL_RULES_MAX) {
+    if (state->rule_count > FIREWALL_RULES_MAX || state->shared[INTERFACE_NAME_BYTES - 1u] != '\0') {
         return OS_STATUS_INVALID_ARG;
     }
     for (uint32_t i = 0u; i < state->rule_count; ++i) {
@@ -185,5 +201,6 @@ os_status_t firewall_set(const firewall_state_t *state)
     g_state = *state;
     g_state.blocked = blocked;
     unlock_firewall(flags);
+    forward_share(state->shared);
     return OS_STATUS_OK;
 }

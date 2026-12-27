@@ -98,13 +98,10 @@ static void icmp_on_unreachable(const uint8_t *payload, uint16_t payload_len)
     }
 }
 
-void icmp_send_port_unreachable(const ipv4_packet_info_t *info,
-                                const uint8_t *payload, uint16_t payload_len)
+static void icmp_send_error_from(uint32_t from, const ipv4_packet_info_t *info,
+                                 const uint8_t *payload, uint16_t payload_len,
+                                 uint8_t type, uint8_t code, uint16_t mtu)
 {
-    if (net_address_is_v6(info->src)) {
-        icmpv6_send_port_unreachable(info, payload, payload_len);
-        return;
-    }
     static uint64_t last_ms;
     const uint64_t now_ms = timer_monotonic_ns() / 1000000ull;
     if (payload_len < 8u || ipv4_is_multicast(info->dst) ||
@@ -118,8 +115,10 @@ void icmp_send_port_unreachable(const ipv4_packet_info_t *info,
 
     uint8_t message[sizeof(icmp_header_t) + ICMP_QUOTE_BYTES];
     memset(message, 0, sizeof(message));
-    message[0] = (uint8_t)ICMP_TYPE_DEST_UNREACH;
-    message[1] = (uint8_t)ICMP_CODE_PORT_UNREACH;
+    message[0] = type;
+    message[1] = code;
+    message[6] = (uint8_t)(mtu >> 8);
+    message[7] = (uint8_t)mtu;
     uint8_t *quoted = message + sizeof(icmp_header_t);
     const uint16_t total = (uint16_t)(20u + payload_len);
     quoted[0] = 0x45u;
@@ -139,8 +138,33 @@ void icmp_send_port_unreachable(const ipv4_packet_info_t *info,
     const uint16_t sum = icmp_checksum(message, (uint16_t)sizeof(message));
     message[2] = (uint8_t)(sum >> 8);
     message[3] = (uint8_t)sum;
-    (void)ipv4_send_from(info->dst, info->src, ICMP_PROTOCOL_NUMBER,
+    (void)ipv4_send_from(from, info->src, ICMP_PROTOCOL_NUMBER,
                          message, (uint16_t)sizeof(message));
+}
+
+void icmp_send_port_unreachable(const ipv4_packet_info_t *info,
+                                const uint8_t *payload, uint16_t payload_len)
+{
+    if (net_address_is_v6(info->src)) {
+        icmpv6_send_port_unreachable(info, payload, payload_len);
+        return;
+    }
+    icmp_send_error_from(info->dst, info, payload, payload_len, ICMP_TYPE_DEST_UNREACH,
+                         ICMP_CODE_PORT_UNREACH, 0u);
+}
+
+void icmp_send_error(const ipv4_packet_info_t *info, const uint8_t *payload,
+                     uint16_t payload_len, uint8_t type, uint8_t code, uint16_t mtu)
+{
+    if (info->protocol == ICMP_PROTOCOL_NUMBER &&
+        (payload_len == 0u || (payload[0] != ICMP_TYPE_ECHO_REQUEST &&
+                               payload[0] != ICMP_TYPE_ECHO_REPLY))) {
+        return;
+    }
+    const uint32_t from = ipv4_source_on(info->src, info->interface);
+    if (from != 0u) {
+        icmp_send_error_from(from, info, payload, payload_len, type, code, mtu);
+    }
 }
 
 static void icmp_on_ipv4(const ipv4_packet_info_t *info,

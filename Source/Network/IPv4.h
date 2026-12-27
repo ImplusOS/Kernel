@@ -11,6 +11,7 @@ typedef struct {
     uint8_t  tos;
     uint8_t  loopback;
     uint8_t  interface;
+    uint8_t  dont_fragment;
 } ipv4_packet_info_t;
 
 typedef void (*ipv4_protocol_handler_t)(const ipv4_packet_info_t *info,
@@ -77,6 +78,9 @@ int32_t ipv4_send_packet(uint64_t src_ipv4_addr,
                          const ipv4_send_options_t *options,
                          const void *payload,
                          uint32_t payload_len);
+
+int32_t ipv4_pass_on(const ipv4_packet_info_t *about, const void *payload, uint32_t payload_len,
+                     uint32_t *mtu);
 
 bool ipv4_is_multicast(uint32_t ipv4_addr);
 bool ipv4_is_broadcast(uint32_t ipv4_addr);

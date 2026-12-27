@@ -23,7 +23,9 @@
 #include "MemoryManagement/Memory.h"
 #include "MMU/Paging.h"
 #include "Kernel/Config.h"
+#include "Core/Process/Capability.h"
 #include "Core/VFS/VFS.h"
+#include "Network/Forward.h"
 #include "Core/Memory/FileMap.h"
 #include "Core/Memory/Vma.h"
 #include "Core/Memory/Compact.h"
@@ -82,6 +84,7 @@ typedef struct {
     int32_t bias_owner;
     int32_t memory_owner;
     bool map_is_gid;
+    bool forwarding;
 } procfs_open_t;
 
 static bool procfs_outlives_memory(const char *suffix)
@@ -886,6 +889,8 @@ static uint32_t procfs_build_self_limits(int32_t pid, char *buf, uint32_t cap)
     return used;
 }
 
+#define IP_FORWARD_PATH "/proc/sys/net/ipv4/ip_forward"
+
 typedef struct {
     const char *path;
     const char *value;
@@ -1091,6 +1096,10 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
         *size_out = procfs_build_boot_id(buf, cap);
         return true;
     }
+    if (strcmp(path, IP_FORWARD_PATH) == 0) {
+        *size_out = (uint32_t)snprintf(buf, cap, "%d\n", forward_enabled() ? 1 : 0);
+        return true;
+    }
     if (strcmp(path, "/proc/sys/vm/overcommit_memory") == 0) {
         *size_out = procfs_build_overcommit_memory(buf, cap);
         return true;
@@ -1275,6 +1284,7 @@ static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     open_entry->map_owner = is_gid || (owner >= 0 && strcmp(suffix, "uid_map") == 0) ? owner : -1;
     open_entry->map_is_gid = is_gid;
     open_entry->memory_owner = -1;
+    open_entry->forwarding = strcmp(path, IP_FORWARD_PATH) == 0;
     open_entry->bias_owner = owner >= 0 && strcmp(suffix, "oom_score_adj") == 0 ? owner : -1;
     out_file->internal_id = (uint64_t)(uintptr_t)open_entry;
     out_file->size = size;
@@ -1338,6 +1348,14 @@ static bool procfs_vfs_write_at(vfs_file_t *file, uint64_t offset,
     }
     if (entry != NULL && entry->bias_owner >= 0) {
         return write_memory_kill_bias(entry->bias_owner, buffer, size);
+    }
+    if (entry != NULL && entry->forwarding) {
+        if (size == 0u || (buffer[0] != '0' && buffer[0] != '1') ||
+            !process_has_capability(CAPABILITY_NET_ADMIN)) {
+            return false;
+        }
+        forward_set_enabled(buffer[0] == '1');
+        return true;
     }
     if (entry == NULL || entry->map_owner < 0) {
         return true;

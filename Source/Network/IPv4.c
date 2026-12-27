@@ -12,6 +12,7 @@
 #include "Network/Interface.h"
 #include "Network/Route.h"
 #include "Network/Firewall.h"
+#include "Network/Forward.h"
 #include "Network/RawSocket.h"
 #include "Network/IPv6/IPv6.h"
 #include "NetworkErrors.h"
@@ -235,6 +236,13 @@ static bool ipv4_is_for_interface(uint32_t dst_ipv4_addr, const interface_t *abo
             (about->mask < 0xFFFFFFFEu && dst_ipv4_addr == (about->address | ~about->mask)));
 }
 
+static void ipv4_arrived(const ipv4_packet_info_t *info, const uint8_t *payload, uint16_t length)
+{
+    if (net_address_is_v6(info->dst) || !forward_takes(info, payload, length)) {
+        ip_dispatch(info, payload, length);
+    }
+}
+
 static void ipv4_reassembly_drop(ipv4_reassembly_t *slot)
 {
     free(slot->data);
@@ -322,7 +330,7 @@ void ip_reassemble(const ipv4_packet_info_t *info, uint32_t ident,
         const uint16_t whole_len = (uint16_t)slot->total;
         slot->data = NULL;
         slot->used = 0u;
-        ip_dispatch(&whole_info, whole, whole_len);
+        ipv4_arrived(&whole_info, whole, whole_len);
         free(whole);
     }
 }
@@ -372,12 +380,14 @@ void ipv4_receive(uint32_t interface, const uint8_t *payload, uint32_t payload_l
     info.tos = payload[1];
     info.interface = (uint8_t)interface;
 
-    if ((info.src >> 24) == 127u || net_address_is_v6(info.src) ||
-        !ipv4_is_for_interface(info.dst, &about)) {
+    if ((info.src >> 24) == 127u || net_address_is_v6(info.src) || net_address_is_v6(info.dst) ||
+        (!ipv4_is_for_interface(info.dst, &about) &&
+         (!forward_enabled() || ipv4_is_multicast(info.dst) || ipv4_is_broadcast(info.dst)))) {
         return;
     }
 
     const uint16_t frag_field = read_be16(payload + 6u);
+    info.dont_fragment = (frag_field & IPV4_DONT_FRAGMENT) != 0u ? 1u : 0u;
     const uint16_t l4_len = (uint16_t)(total_len - header_bytes);
     if ((frag_field & (IPV4_OFFSET_MASK | IPV4_MORE_FRAGMENTS)) != 0u) {
         ip_reassemble(&info, read_be16(payload + 4u),
@@ -386,7 +396,7 @@ void ipv4_receive(uint32_t interface, const uint8_t *payload, uint32_t payload_l
                       payload + header_bytes, l4_len);
         return;
     }
-    ip_dispatch(&info, payload + header_bytes, l4_len);
+    ipv4_arrived(&info, payload + header_bytes, l4_len);
 }
 
 void ip_dispatch(const ipv4_packet_info_t *info,
@@ -627,7 +637,8 @@ void ipv4_loopback_deliver(void)
             return;
         }
         const ipv4_packet_info_t info = {
-            p->src, p->dst, p->protocol, p->ttl, p->tos, 1u, INTERFACE_LOOPBACK,
+            .src = p->src, .dst = p->dst, .protocol = p->protocol, .ttl = p->ttl,
+            .tos = p->tos, .loopback = 1u, .interface = INTERFACE_LOOPBACK,
         };
         if (p->interface == INTERFACE_LOOPBACK) {
             ip_dispatch(&info, p->payload, p->len);
@@ -716,6 +727,51 @@ static bool ipv4_transmit(const ipv4_way_t *way, uint32_t dst, const uint8_t *pa
                : ethernet_send(way->index, ETHERNET_TYPE_IPV4, mac, packet, length);
 }
 
+static int32_t ipv4_emit(const ipv4_way_t *way, const ipv4_packet_info_t *about,
+                         const void *payload, uint32_t payload_len)
+{
+    const uint16_t ident = __atomic_fetch_add(&g_ipv4_next_ident, 1u, __ATOMIC_RELAXED);
+    const uint32_t room = way->mtu - IPV4_HEADER_BYTES_MIN;
+    uint32_t offset = 0u;
+    do {
+        uint32_t piece = payload_len - offset;
+        if (piece > room) {
+            piece = room & ~7u;
+        }
+        const int last = offset + piece == payload_len;
+        uint16_t frag_field = (uint16_t)(offset / 8u);
+        if (!last) {
+            frag_field |= IPV4_MORE_FRAGMENTS;
+        }
+        if (about->dont_fragment != 0u) {
+            frag_field |= IPV4_DONT_FRAGMENT;
+        }
+
+        uint8_t packet[IPV4_MTU];
+        packet[0] = (uint8_t)((IPV4_VERSION << 4) | 5u);
+        packet[1] = about->tos;
+        write_be16(packet + 2u, (uint16_t)(IPV4_HEADER_BYTES_MIN + piece));
+        write_be16(packet + 4u, ident);
+        write_be16(packet + 6u, frag_field);
+        packet[8] = about->ttl;
+        packet[9] = about->protocol;
+        write_be16(packet + 10u, 0u);
+        write_be32(packet + 12u, about->src);
+        write_be32(packet + 16u, about->dst);
+        write_be16(packet + 10u, net_checksum16(packet, IPV4_HEADER_BYTES_MIN));
+        if (piece != 0u) {
+            memcpy(packet + IPV4_HEADER_BYTES_MIN,
+                   (const uint8_t *)payload + offset, piece);
+        }
+        const uint16_t bytes = (uint16_t)(IPV4_HEADER_BYTES_MIN + piece);
+        if (!ipv4_transmit(way, about->dst, packet, bytes)) {
+            return -NET_ENOBUFS;
+        }
+        offset += piece;
+    } while (offset < payload_len);
+    return 0;
+}
+
 int32_t ipv4_send_packet(uint64_t src_ipv4_addr,
                          uint32_t dst_ipv4_addr,
                          uint8_t protocol,
@@ -766,7 +822,6 @@ int32_t ipv4_send_packet(uint64_t src_ipv4_addr,
     if (!whole && options != NULL && options->dont_fragment != 0u) {
         return -NET_EMSGSIZE;
     }
-    const uint16_t ident = __atomic_fetch_add(&g_ipv4_next_ident, 1u, __ATOMIC_RELAXED);
 
     if (ipv4_is_multicast(dst_ipv4_addr) &&
         (options == NULL || options->multicast_silent == 0u) &&
@@ -778,48 +833,34 @@ int32_t ipv4_send_packet(uint64_t src_ipv4_addr,
         return 0;
     }
 
-    uint32_t offset = 0u;
-    do {
-        uint32_t piece = payload_len - offset;
-        if (piece > room) {
-            piece = room & ~7u;
-        }
-        const int last = offset + piece == payload_len;
-        uint16_t frag_field = (uint16_t)(offset / 8u);
-        if (!last) {
-            frag_field |= IPV4_MORE_FRAGMENTS;
-        }
-        if (whole && (options == NULL || options->dont_fragment != 0u)) {
-            frag_field |= IPV4_DONT_FRAGMENT;
-        }
+    const ipv4_packet_info_t about = {
+        .src = src_ip,
+        .dst = dst_ipv4_addr,
+        .protocol = protocol,
+        .ttl = ttl,
+        .tos = tos,
+        .dont_fragment = whole && (options == NULL || options->dont_fragment != 0u) ? 1u : 0u,
+    };
+    return ipv4_emit(&way, &about, payload, payload_len);
+}
 
-        uint8_t packet[IPV4_MTU];
-        packet[0] = (uint8_t)((IPV4_VERSION << 4) | 5u);
-        packet[1] = tos;
-        write_be16(packet + 2u, (uint16_t)(IPV4_HEADER_BYTES_MIN + piece));
-        write_be16(packet + 4u, ident);
-        write_be16(packet + 6u, frag_field);
-        packet[8] = ttl;
-        packet[9] = protocol;
-        write_be16(packet + 10u, 0u);
-        write_be32(packet + 12u, src_ip);
-        write_be32(packet + 16u, dst_ipv4_addr);
-        write_be16(packet + 10u, net_checksum16(packet, IPV4_HEADER_BYTES_MIN));
-        if (piece != 0u) {
-            memcpy(packet + IPV4_HEADER_BYTES_MIN,
-                   (const uint8_t *)payload + offset, piece);
-        }
-        const uint16_t bytes = (uint16_t)(IPV4_HEADER_BYTES_MIN + piece);
-        if (!ipv4_transmit(&way, dst_ipv4_addr, packet, bytes)) {
-            return -NET_ENOBUFS;
-        }
-        offset += piece;
-    } while (offset < payload_len);
-    return 0;
+int32_t ipv4_pass_on(const ipv4_packet_info_t *about, const void *payload, uint32_t payload_len,
+                     uint32_t *mtu)
+{
+    ipv4_way_t way;
+    if (!ipv4_find_way(about->dst, INTERFACE_NONE, &way)) {
+        return -NET_ENETUNREACH;
+    }
+    *mtu = way.mtu;
+    if (about->dont_fragment != 0u && payload_len + IPV4_HEADER_BYTES_MIN > way.mtu) {
+        return -NET_EMSGSIZE;
+    }
+    return ipv4_emit(&way, about, payload, payload_len);
 }
 
 void ipv4_process_timer(void)
 {
     arp_process_timer();
+    forward_process_timer();
     ipv6_process_timer();
 }
