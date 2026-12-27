@@ -9,7 +9,7 @@
 #include "Kernel/Interfaces/VFS_File.h"
 
 #define DRIVER_API_VERSION_MAJOR 4u
-#define DRIVER_API_VERSION_MINOR 5u
+#define DRIVER_API_VERSION_MINOR 6u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -257,6 +257,7 @@ typedef struct {
     void *(*device_pages)(size_t bytes);
     void (*device_pages_free)(void *memory, size_t bytes);
     void (*frames_waiting)(void);
+    void (*random_bytes)(uint8_t *out, size_t length);
 } driver_api_platform_t;
 
 typedef struct {

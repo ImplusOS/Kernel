@@ -37,4 +37,29 @@ bool aic_aes128_kw_unwrap(const uint8_t kek[16],
                           const uint8_t *wrapped, uint32_t wrapped_len,
                           uint8_t *out, uint32_t out_cap, uint32_t *out_len);
 
+void aic_aes128_cmac(const uint8_t key[16], const uint8_t *data, uint32_t len, uint8_t out[16]);
+
+#define AIC_SHA256_SIZE 32u
+
+typedef struct {
+    uint32_t h[8];
+    uint64_t total;
+    uint8_t  block[64];
+    uint32_t used;
+} aic_sha256_t;
+
+typedef struct {
+    aic_sha256_t inner, outer;
+} aic_hmac_sha256_t;
+
+void aic_hmac_sha256_begin(aic_hmac_sha256_t *hmac, const uint8_t *key, uint32_t key_len);
+void aic_hmac_sha256_add(aic_hmac_sha256_t *hmac, const void *data, uint32_t len);
+void aic_hmac_sha256_end(aic_hmac_sha256_t *hmac, uint8_t out[AIC_SHA256_SIZE]);
+
+void aic_kdf_sha256(const uint8_t *key, uint32_t key_len, const char *label,
+                    const uint8_t *context, uint32_t context_len, uint8_t *out, uint32_t out_len);
+
+void aic_wipe(void *secret, uint32_t len);
+bool aic_same_secret(const uint8_t *a, const uint8_t *b, uint32_t len);
+
 void aic_random_bytes(uint8_t *out, uint32_t len);

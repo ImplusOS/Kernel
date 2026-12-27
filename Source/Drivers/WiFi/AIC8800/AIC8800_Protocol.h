@@ -114,6 +114,9 @@
 #define AIC_SM_DISCONNECT_REQ           (AIC_FIRST_MSG(AIC_TASK_SM) + 3u)
 #define AIC_SM_DISCONNECT_CFM           (AIC_FIRST_MSG(AIC_TASK_SM) + 4u)
 #define AIC_SM_DISCONNECT_IND           (AIC_FIRST_MSG(AIC_TASK_SM) + 5u)
+#define AIC_SM_EXTERNAL_AUTH_IND        (AIC_FIRST_MSG(AIC_TASK_SM) + 6u)
+#define AIC_SM_EXTERNAL_AUTH_RSP        (AIC_FIRST_MSG(AIC_TASK_SM) + 7u)
+#define AIC_SM_EXTERNAL_AUTH_RSP_CFM    (AIC_FIRST_MSG(AIC_TASK_SM) + 12u)
 
 #define AIC_MAC_ADDR_LEN                6u
 #define AIC_MAC_SSID_LEN                32u
@@ -362,6 +365,14 @@ typedef struct {
 #define AIC_SM_REASSOCIATION        (1u << 5)
 
 #define AIC_SM_STATUS_SUCCESS       0u
+#define AIC_SM_STATUS_FAILURE       1u
+
+#define AIC_STA_IDX_INVALID         0xFFu
+
+#define AIC_AUTH_OPEN               0u
+#define AIC_AUTH_SAE                3u
+
+#define AIC_TX_FLAG_MANAGEMENT      (1u << 3)
 
 typedef struct {
     aic_mac_ssid_t     ssid;
@@ -396,6 +407,11 @@ typedef struct {
     uint8_t  vif_idx;
 } aic_sm_disconnect_req_t;
 
+typedef struct {
+    uint8_t  vif_idx;
+    uint16_t status;
+} aic_sm_external_auth_rsp_t;
+
 typedef struct __attribute__((packed)) {
     uint16_t packet_len;
     uint16_t flags_ext;
@@ -421,6 +437,7 @@ _Static_assert(sizeof(aic_mm_set_txpwr_lvl_req_t) == AIC_TXPWR_LVL_REQ_LEN, "mm_
 _Static_assert(sizeof(aic_mm_key_add_req_t) == 44, "mm_key_add_req must be 44 bytes");
 _Static_assert(sizeof(aic_scanu_start_req_t) == 376, "scanu_start_req must be 376 bytes");
 _Static_assert(sizeof(aic_sm_connect_req_t) == 320, "sm_connect_req must be 320 bytes");
+_Static_assert(sizeof(aic_sm_external_auth_rsp_t) == 4, "sm_external_auth_rsp must be 4 bytes");
 _Static_assert(sizeof(aic_hostdesc_t) == 28, "hostdesc must be 28 bytes");
 _Static_assert(sizeof(aic_mm_set_stack_start_req_t) == 4, "mm_set_stack_start_req must be 4 bytes");
 _Static_assert(sizeof(aic_mm_set_coex_req_t) == 16, "mm_set_coex_req must be 16 bytes");

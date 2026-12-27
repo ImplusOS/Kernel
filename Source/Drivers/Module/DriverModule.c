@@ -10,6 +10,7 @@
 #include "Core/Power/PowerManager.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
+#include "Core/Random/Random.h"
 #include "Platform/ACPI/ACPI.h"
 #include "Core/VFS/VFS.h"
 #include "BusRegistry.h"
@@ -540,6 +541,7 @@ static const driver_binary_t g_driver_api = {
         .device_pages = device_pages_alloc,
         .device_pages_free = device_pages_free,
         .frames_waiting = frames_waiting,
+        .random_bytes = kernel_random_bytes,
     },
 };
 

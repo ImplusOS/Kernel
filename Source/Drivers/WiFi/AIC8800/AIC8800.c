@@ -1,4 +1,5 @@
 #include "AIC8800.h"
+#include "AIC8800_Sae.h"
 #include "AIC8800_Wpa.h"
 
 #define AIC_USB_VENDOR_ID_AIC       0xA69Cu
@@ -161,6 +162,9 @@ static void aic_handle_cfg_rsp(const uint8_t *payload, uint16_t payload_len)
         break;
     case AIC_SCANU_START_CFM:
         aic_handle_scan_done();
+        break;
+    case AIC_SM_EXTERNAL_AUTH_IND:
+        aic_handle_external_auth();
         break;
     case AIC_SM_CONNECT_IND:
         aic_handle_connect_ind(param, param_len);
@@ -674,6 +678,7 @@ static bool aic_probe(const bus_device_t *dev)
     aic_rx_free_dma();
     aic_fw_reset();
     aic_wpa_stop();
+    aic_sae_stop();
 
     driver_nic_rx_callback_t keep_cb = g_aic.rx_callback;
     const uint32_t keep_first = g_aic.first_card;
@@ -725,6 +730,7 @@ static void aic_remove(const bus_device_t *dev)
     aic_rx_free_dma();
     aic_fw_reset();
     aic_wpa_stop();
+    aic_sae_stop();
     if (g_aic_api != NULL) {
         driver_nic_rx_callback_t keep_cb = g_aic.rx_callback;
         const uint32_t keep_first = g_aic.first_card;
@@ -1013,6 +1019,7 @@ static void aic_shutdown(void)
     aic_rx_free_dma();
     aic_fw_reset();
     aic_wpa_stop();
+    aic_sae_stop();
     if (g_aic_api != NULL) {
         aic_memset(&g_aic, 0u, sizeof(g_aic));
     }
@@ -1037,7 +1044,8 @@ static const driver_module_descriptor_t g_aic_module = {
 
 const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
 {
-    if (api == NULL || api->memcpy == NULL || api->memset == NULL ||
+    if (api == NULL || api->version_major != DRIVER_API_VERSION_MAJOR ||
+        api->version_minor < 6u || api->memcpy == NULL || api->memset == NULL ||
         api->timer_ticks == NULL || api->timer_hz == NULL ||
         api->malloc == NULL || api->free == NULL || api->dma_alloc == NULL ||
         api->fs.find_file == NULL || api->fs.read_at == NULL ||

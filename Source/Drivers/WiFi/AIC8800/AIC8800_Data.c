@@ -1,8 +1,11 @@
 #include "AIC8800.h"
+#include "AIC8800_Sae.h"
 
 #define AIC_ETH_P_EAPOL     0x888Eu
 
 #define AIC_HOSTDESC_AC_BE  1u
+#define AIC_HOSTDESC_AC_VO  3u
+#define AIC_HOSTDESC_NO_TID 0xFFu
 
 #define AIC_TX_ZLP_UNIT     512u
 
@@ -11,12 +14,36 @@ static uint16_t be16(const uint8_t *p)
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
+static uint8_t g_tx[4u + AIC_TX_HOSTDESC_LEN + AIC_MAX_MTU + 4u];
+
+static aic_hostdesc_t *tx_begin(void)
+{
+    aic_memset(g_tx, 0u, 4u + AIC_TX_HOSTDESC_LEN);
+    return (aic_hostdesc_t *)(void *)(g_tx + 4u);
+}
+
+static bool tx_send(const uint8_t *payload, uint32_t payload_len)
+{
+    uint32_t total = 4u + AIC_TX_HOSTDESC_LEN + payload_len;
+
+    aic_memcpy(g_tx + 4u + AIC_TX_HOSTDESC_LEN, payload, payload_len);
+    g_tx[0] = (uint8_t)(total & 0xFFu);
+    g_tx[1] = (uint8_t)((total >> 8) & 0x0Fu);
+    g_tx[2] = AIC_USB_TYPE_DATA;
+    g_tx[3] = 0u;
+
+    if ((total % AIC_TX_ZLP_UNIT) == 0u) {
+        g_tx[total] = 0x00u;
+        ++total;
+    }
+    return aic_usb_bulk(g_aic.ep_out_data, g_aic.ep_out_data_mps,
+                        AIC_USB_PID_OUT, g_tx, total);
+}
+
 bool aic_tx_eth(const uint8_t *frame, uint16_t frame_len)
 {
-    static uint8_t tx[4u + AIC_TX_HOSTDESC_LEN + AIC_MAX_MTU + 4u];
     aic_hostdesc_t *desc;
     uint32_t payload_len;
-    uint32_t total;
 
     if (!g_aic.attached || g_aic.ready == false || frame == NULL) {
         return false;
@@ -29,9 +56,7 @@ bool aic_tx_eth(const uint8_t *frame, uint16_t frame_len)
         return false;
     }
 
-    desc = (aic_hostdesc_t *)(void *)(tx + 4u);
-    aic_memset(tx, 0u, 4u + AIC_TX_HOSTDESC_LEN);
-
+    desc = tx_begin();
     desc->packet_len = (uint16_t)payload_len;
     desc->flags_ext = 0u;
     desc->status_desc_addr = 0u;
@@ -44,20 +69,22 @@ bool aic_tx_eth(const uint8_t *frame, uint16_t frame_len)
     desc->vif_idx = g_aic.vif_idx;
     desc->staid = g_aic.ap_idx;
     desc->flags = 0u;
-    aic_memcpy(tx + 4u + AIC_TX_HOSTDESC_LEN, frame + 14u, payload_len);
+    return tx_send(frame + 14u, payload_len);
+}
 
-    total = 4u + AIC_TX_HOSTDESC_LEN + payload_len;
-    tx[0] = (uint8_t)(total & 0xFFu);
-    tx[1] = (uint8_t)((total >> 8) & 0x0Fu);
-    tx[2] = AIC_USB_TYPE_DATA;
-    tx[3] = 0u;
-
-    if ((total % AIC_TX_ZLP_UNIT) == 0u) {
-        tx[total] = 0x00u;
-        ++total;
+bool aic_tx_mgmt(const uint8_t *frame, uint16_t frame_len)
+{
+    if (!g_aic.attached || !g_aic.ready || frame_len > AIC_MAX_MTU) {
+        return false;
     }
-    return aic_usb_bulk(g_aic.ep_out_data, g_aic.ep_out_data_mps,
-                        AIC_USB_PID_OUT, tx, total);
+    aic_hostdesc_t *desc = tx_begin();
+    desc->packet_len = frame_len;
+    desc->ac = AIC_HOSTDESC_AC_VO;
+    desc->tid = AIC_HOSTDESC_NO_TID;
+    desc->vif_idx = g_aic.vif_idx;
+    desc->staid = AIC_STA_IDX_INVALID;
+    desc->flags = AIC_TX_FLAG_MANAGEMENT;
+    return tx_send(frame, frame_len);
 }
 
 static void rx_deliver_eth(const uint8_t *dst, const uint8_t *src,
@@ -150,6 +177,7 @@ void aic_rx_data_packet(const uint8_t *usb_packet, uint32_t usb_len)
         return;
     }
     if ((flags & AIC_RXHDR_FLAG_80211_MPDU) != 0u) {
+        aic_sae_recv(usb_packet + AIC_RX_HWHRD_LEN, usb_len - AIC_RX_HWHRD_LEN);
         return;
     }
     decr = (uint8_t)((usb_packet[AIC_RXHDR_DECR_OFS] >> AIC_RXHDR_DECR_SHIFT) &

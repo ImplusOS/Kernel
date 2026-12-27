@@ -210,7 +210,7 @@ typedef struct {
     driver_wifi_scan_result_t scan_results[AIC_MAX_SCAN_RESULTS];
     uint16_t scan_freq[AIC_MAX_SCAN_RESULTS];
 
-    uint8_t  scan_rsn_group[AIC_MAX_SCAN_RESULTS];
+    aic_wpa_choice_t scan_choice[AIC_MAX_SCAN_RESULTS];
     uint8_t  scan_rsn_ok[AIC_MAX_SCAN_RESULTS];
     uint32_t scan_result_count;
 
@@ -221,6 +221,8 @@ typedef struct {
     uint8_t  ap_idx;
     uint16_t center_freq;
     bool     wpa_enabled;
+    bool     sae_enabled;
+    bool     sae_answered;
     bool     connect_open;
     bool     port_opened;
     uint8_t  port_attempts;
@@ -350,10 +352,12 @@ void aic_mm_disconnect(void);
 void aic_handle_scan_done(void);
 
 void aic_handle_scan_result(const uint8_t *payload, uint16_t len);
+void aic_handle_external_auth(void);
 void aic_handle_connect_ind(const uint8_t *payload, uint16_t len);
 void aic_handle_disconnect_ind(const uint8_t *payload, uint16_t len);
 
 bool aic_tx_eth(const uint8_t *frame, uint16_t frame_len);
+bool aic_tx_mgmt(const uint8_t *frame, uint16_t frame_len);
 
 void aic_rx_data_packet(const uint8_t *usb_packet, uint32_t usb_len);
 

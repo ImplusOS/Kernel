@@ -10,6 +10,7 @@
 
 #define WPA_KEY_INFO_TYPE_MASK         0x0007u
 #define WPA_KEY_INFO_TYPE_HMAC_SHA1_AES 0x0002u
+#define WPA_KEY_INFO_TYPE_CMAC_AES     0x0003u
 #define WPA_KEY_INFO_KEY_TYPE          0x0008u
 #define WPA_KEY_INFO_INSTALL           0x0040u
 #define WPA_KEY_INFO_ACK               0x0080u
@@ -36,8 +37,24 @@
 
 #define AIC_MAC_CIPHER_TKIP            1u
 #define AIC_MAC_CIPHER_CCMP            2u
+#define AIC_MAC_CIPHER_BIP_CMAC_128    5u
 
 #define AIC_RSN_CAP_MFPR               0x0040u
+#define AIC_RSN_CAP_MFPC               0x0080u
+#define AIC_RSN_GROUP_MGMT_CMAC_128    6u
+
+#define AIC_IE_RSN_ID                  0x30u
+#define AIC_IE_RSNX_ID                 0xF4u
+#define AIC_RSNX_HASH_TO_ELEMENT       0x20u
+#define AIC_IE_VENDOR_ID               0xDDu
+
+#define WPA_KDE_GTK                    1u
+#define WPA_KDE_IGTK                   9u
+#define WPA_IGTK_LEN                   16u
+#define WPA_IGTK_PN_LEN                6u
+
+#define AIC_OWN_ELEMENTS_MAX           32u
+#define WPA_PTK_LEN                    48u
 
 #define AIC_WPA_HANDSHAKE_TIMEOUT_MS   15000u
 
@@ -57,8 +74,6 @@ typedef struct {
     uint8_t  bssid[6];
     uint8_t  own_mac[6];
 
-    uint8_t  rsn_ie[22];
-    uint32_t rsn_ie_len;
     bool     replay_valid;
 
     uint64_t start_ticks;
@@ -71,22 +86,18 @@ typedef struct {
     uint8_t  gtk[AIC_WPA_GTK_MAX];
     uint32_t gtk_len;
     uint8_t  gtk_idx;
+    bool     install_igtk;
+    uint8_t  igtk[WPA_IGTK_LEN];
+    uint8_t  igtk_idx;
 } aic_wpa_t;
 
 static aic_wpa_t g_wpa;
 
-static uint8_t g_wpa_group = AIC_RSN_GROUP_CCMP;
-
-static uint8_t g_rsn_ie[22] = {
-    0x30u, 0x14u,
-    0x01u, 0x00u,
-    0x00u, 0x0fu, 0xacu, 0x04u,
-    0x01u, 0x00u,
-    0x00u, 0x0fu, 0xacu, 0x04u,
-    0x01u, 0x00u,
-    0x00u, 0x0fu, 0xacu, 0x02u,
-    0x00u, 0x00u
+static aic_wpa_choice_t g_choice = {
+    .group = AIC_RSN_GROUP_CCMP, .keys = AIC_KEYS_PSK,
 };
+
+static uint8_t g_elements[AIC_OWN_ELEMENTS_MAX];
 
 static void wpa_memcpy(void *dst, const void *src, uint32_t n)
 {
@@ -219,10 +230,35 @@ static bool wpa_derive_ptk(void)
         }
     }
 
-    wpa_prf(g_wpa.pmk, 32u, "Pairwise key expansion",
-            data, sizeof(data), g_wpa.ptk, 64u);
+    if (g_choice.keys == AIC_KEYS_PSK) {
+        wpa_prf(g_wpa.pmk, 32u, "Pairwise key expansion",
+                data, sizeof(data), g_wpa.ptk, WPA_PTK_LEN);
+    } else {
+        aic_kdf_sha256(g_wpa.pmk, 32u, "Pairwise key expansion",
+                       data, sizeof(data), g_wpa.ptk, WPA_PTK_LEN);
+    }
     g_wpa.ptk_valid = true;
     return true;
+}
+
+static uint16_t wpa_descriptor_version(void)
+{
+    if (g_choice.keys == AIC_KEYS_SAE) {
+        return 0u;
+    }
+    return (g_choice.keys == AIC_KEYS_PSK) ? WPA_KEY_INFO_TYPE_HMAC_SHA1_AES
+                                           : WPA_KEY_INFO_TYPE_CMAC_AES;
+}
+
+static void wpa_make_mic(const uint8_t *eapol, uint32_t len, uint8_t mic[WPA_MIC_LEN])
+{
+    if (g_choice.keys == AIC_KEYS_PSK) {
+        uint8_t whole[20];
+        aic_hmac_sha1(g_wpa.ptk, 16u, eapol, len, whole);
+        wpa_memcpy(mic, whole, WPA_MIC_LEN);
+    } else {
+        aic_aes128_cmac(g_wpa.ptk, eapol, len, mic);
+    }
 }
 
 static bool wpa_send_eapol_key(const uint8_t *body, uint16_t body_len, bool with_mic)
@@ -245,11 +281,10 @@ static bool wpa_send_eapol_key(const uint8_t *body, uint16_t body_len, bool with
     wpa_memcpy(frame + ETH_HDR_LEN + EAPOL_HDR_LEN, body, body_len);
 
     if (with_mic) {
-        uint8_t mic[20];
+        uint8_t mic[WPA_MIC_LEN];
 
         wpa_memset(frame + ETH_HDR_LEN + EAPOL_HDR_LEN + MIC_OFF, 0u, WPA_MIC_LEN);
-        aic_hmac_sha1(g_wpa.ptk, 16u, frame + ETH_HDR_LEN,
-                      EAPOL_HDR_LEN + body_len, mic);
+        wpa_make_mic(frame + ETH_HDR_LEN, EAPOL_HDR_LEN + body_len, mic);
         wpa_memcpy(frame + ETH_HDR_LEN + EAPOL_HDR_LEN + MIC_OFF, mic, WPA_MIC_LEN);
     }
 
@@ -284,10 +319,10 @@ static bool wpa_replay_newer(const uint8_t *candidate, const uint8_t *last)
 static void wpa_handle_m1(const uint8_t *key, uint16_t body_len)
 {
     uint16_t key_info;
-    uint8_t body[KEY_DATA_OFF + sizeof(g_wpa.rsn_ie)];
+    uint8_t body[KEY_DATA_OFF + AIC_OWN_ELEMENTS_MAX];
     uint16_t ki;
     uint32_t ie_len = 0u;
-    const uint8_t *rsn_ie;
+    const uint8_t *elements;
 
     if (g_wpa.state != AIC_WPA_WAIT_M1 && g_wpa.state != AIC_WPA_WAIT_M3 &&
         g_wpa.state != AIC_WPA_DONE) {
@@ -324,20 +359,16 @@ static void wpa_handle_m1(const uint8_t *key, uint16_t body_len)
 
     wpa_memset(body, 0u, sizeof(body));
     body[0] = EAPOL_KEY_TYPE_RSN;
-    ki = (uint16_t)(WPA_KEY_INFO_TYPE_HMAC_SHA1_AES |
+    ki = (uint16_t)(wpa_descriptor_version() |
                     WPA_KEY_INFO_KEY_TYPE | WPA_KEY_INFO_MIC);
     wpa_put_be16(body + KEY_INFO_OFF, ki);
     wpa_put_be16(body + KEY_LENGTH_OFF, 0u);
     wpa_memcpy(body + REPLAY_OFF, g_wpa.replay, WPA_REPLAY_LEN);
     wpa_memcpy(body + NONCE_OFF, g_wpa.snonce, WPA_NONCE_LEN);
 
-    rsn_ie = aic_wpa_rsn_ie(&ie_len);
-    if (rsn_ie == NULL || ie_len > sizeof(g_wpa.rsn_ie)) {
-        g_wpa.state = AIC_WPA_FAILED;
-        return;
-    }
+    elements = aic_wpa_elements(&ie_len);
     wpa_put_be16(body + KEY_DATA_LEN_OFF, (uint16_t)ie_len);
-    wpa_memcpy(body + KEY_DATA_OFF, rsn_ie, ie_len);
+    wpa_memcpy(body + KEY_DATA_OFF, elements, ie_len);
 
     if (!wpa_send_eapol_key(body, (uint16_t)(KEY_DATA_OFF + ie_len), true)) {
         g_wpa.state = AIC_WPA_FAILED;
@@ -347,50 +378,90 @@ static void wpa_handle_m1(const uint8_t *key, uint16_t body_len)
     g_wpa.state = AIC_WPA_WAIT_M3;
 }
 
-static bool wpa_parse_gtk_kde(const uint8_t *ies, uint32_t len,
-                              uint8_t *gtk_out, uint32_t *gtk_len_out,
-                              uint8_t *key_idx_out)
+static const uint8_t *wpa_find_kde(const uint8_t *ies, uint32_t len, uint8_t type,
+                                   uint32_t *len_out)
 {
     uint32_t pos = 0u;
 
     while (pos + 2u <= len) {
-        uint8_t id = ies[pos];
-        uint8_t elen = ies[pos + 1u];
+        const uint8_t *element = ies + pos;
+        const uint32_t elen = element[1];
 
-        if (id == 0u && elen == 0u) {
+        if (element[0] == 0u && elen == 0u) {
             break;
         }
         if (pos + 2u + elen > len) {
             break;
         }
-        if (id == 0xDDu && elen >= 6u &&
-            ies[pos + 2u] == 0x00u && ies[pos + 3u] == 0x0Fu &&
-            ies[pos + 4u] == 0xACu && ies[pos + 5u] == 0x01u) {
-            uint32_t gtk_len = (uint32_t)elen - 6u;
-            if (gtk_len == 0u || gtk_len > AIC_WPA_GTK_MAX) {
+        if (element[0] == AIC_IE_VENDOR_ID && elen >= 4u && element[2] == 0x00u &&
+            element[3] == 0x0Fu && element[4] == 0xACu && element[5] == type) {
+            *len_out = elen - 4u;
+            return element + 6u;
+        }
+        pos += 2u + elen;
+    }
+    return NULL;
+}
+
+static bool wpa_parse_gtk_kde(const uint8_t *ies, uint32_t len,
+                              uint8_t *gtk_out, uint32_t *gtk_len_out,
+                              uint8_t *key_idx_out)
+{
+    uint32_t kde_len = 0u;
+    const uint8_t *kde = wpa_find_kde(ies, len, WPA_KDE_GTK, &kde_len);
+
+    if (kde == NULL || kde_len <= 2u || kde_len - 2u > AIC_WPA_GTK_MAX) {
+        return false;
+    }
+    *key_idx_out = (uint8_t)(kde[0] & 0x03u);
+    *gtk_len_out = kde_len - 2u;
+    wpa_memcpy(gtk_out, kde + 2u, kde_len - 2u);
+    return true;
+}
+
+static bool wpa_stage_igtk(const uint8_t *ies, uint32_t len)
+{
+    uint32_t kde_len = 0u;
+    const uint8_t *kde = wpa_find_kde(ies, len, WPA_KDE_IGTK, &kde_len);
+
+    if (kde == NULL || kde_len != 2u + WPA_IGTK_PN_LEN + WPA_IGTK_LEN ||
+        (kde[0] != 4u && kde[0] != 5u) || kde[1] != 0u) {
+        return false;
+    }
+    g_wpa.igtk_idx = kde[0];
+    wpa_memcpy(g_wpa.igtk, kde + 2u + WPA_IGTK_PN_LEN, WPA_IGTK_LEN);
+    g_wpa.install_igtk = true;
+    return true;
+}
+
+static bool wpa_same_elements(const uint8_t *ies, uint32_t len)
+{
+    uint32_t pos = 0u;
+    uint32_t seen = 0u;
+
+    while (pos + 2u <= len && pos + 2u + ies[pos + 1u] <= len) {
+        const uint32_t whole = 2u + (uint32_t)ies[pos + 1u];
+        if (ies[pos] == AIC_IE_RSN_ID || ies[pos] == AIC_IE_RSNX_ID) {
+            if (seen + whole > g_choice.elements_len ||
+                !wpa_equal(g_choice.elements + seen, ies + pos, whole)) {
                 return false;
             }
-            *key_idx_out = (uint8_t)(ies[pos + 6u] & 0x03u);
-            wpa_memcpy(gtk_out, ies + pos + 8u, gtk_len);
-            *gtk_len_out = gtk_len;
-            return true;
+            seen += whole;
         }
-        pos += 2u + (uint32_t)elen;
+        pos += whole;
     }
-    return false;
+    return seen == g_choice.elements_len;
 }
 
 static bool wpa_key_data_has_gtk_kde(const uint8_t *ies, uint32_t len)
 {
-    uint8_t gtk[AIC_WPA_GTK_MAX];
-    uint32_t gtk_len = 0u;
-    uint8_t idx = 0u;
-    return wpa_parse_gtk_kde(ies, len, gtk, &gtk_len, &idx);
+    uint32_t kde_len = 0u;
+    return wpa_find_kde(ies, len, WPA_KDE_GTK, &kde_len) != NULL;
 }
 
 static void wpa_stage_gtk(const uint8_t *gtk, uint32_t gtk_len, uint8_t idx)
 {
-    if (g_wpa_group == AIC_RSN_GROUP_TKIP && gtk_len == 32u) {
+    if (g_choice.group == AIC_RSN_GROUP_TKIP && gtk_len == 32u) {
         wpa_memcpy(g_wpa.gtk, gtk, 16u);
         wpa_memcpy(g_wpa.gtk + 16u, gtk + 24u, 8u);
         wpa_memcpy(g_wpa.gtk + 24u, gtk + 16u, 8u);
@@ -405,13 +476,13 @@ static void wpa_stage_gtk(const uint8_t *gtk, uint32_t gtk_len, uint8_t idx)
 static bool wpa_verify_mic(uint8_t *key, uint8_t *eapol, uint16_t eapol_len)
 {
     uint8_t saved_mic[WPA_MIC_LEN];
-    uint8_t calc_mic[20];
+    uint8_t calc_mic[WPA_MIC_LEN];
 
     wpa_memcpy(saved_mic, key + MIC_OFF, WPA_MIC_LEN);
     wpa_memset(key + MIC_OFF, 0u, WPA_MIC_LEN);
-    aic_hmac_sha1(g_wpa.ptk, 16u, eapol, eapol_len, calc_mic);
+    wpa_make_mic(eapol, eapol_len, calc_mic);
     wpa_memcpy(key + MIC_OFF, saved_mic, WPA_MIC_LEN);
-    return wpa_equal(calc_mic, saved_mic, WPA_MIC_LEN);
+    return aic_same_secret(calc_mic, saved_mic, WPA_MIC_LEN);
 }
 
 static void wpa_handle_m3(uint8_t *key, uint16_t body_len,
@@ -470,11 +541,20 @@ static void wpa_handle_m3(uint8_t *key, uint16_t body_len,
             g_wpa.state = AIC_WPA_FAILED;
             return;
         }
-        if (wpa_parse_gtk_kde(unwrapped, unwrapped_len, gtk, &gtk_len, &idx)) {
+        const bool honest = wpa_same_elements(unwrapped, unwrapped_len) &&
+                            (!g_choice.protects_management ||
+                             wpa_stage_igtk(unwrapped, unwrapped_len));
+        if (honest && wpa_parse_gtk_kde(unwrapped, unwrapped_len, gtk, &gtk_len, &idx)) {
             wpa_stage_gtk(gtk, gtk_len, idx);
         }
-        wpa_memset(unwrapped, 0u, sizeof(unwrapped));
-    } else if (wpa_key_data_has_gtk_kde(key + KEY_DATA_OFF, kd_len)) {
+        aic_wipe(unwrapped, sizeof(unwrapped));
+        if (!honest) {
+            g_wpa.state = AIC_WPA_FAILED;
+            return;
+        }
+    } else if (g_choice.protects_management ||
+               !wpa_same_elements(key + KEY_DATA_OFF, kd_len) ||
+               wpa_key_data_has_gtk_kde(key + KEY_DATA_OFF, kd_len)) {
 
         g_wpa.state = AIC_WPA_FAILED;
         return;
@@ -484,7 +564,7 @@ static void wpa_handle_m3(uint8_t *key, uint16_t body_len,
     body[0] = EAPOL_KEY_TYPE_RSN;
     {
         uint16_t ki4 = (uint16_t)(key_info & WPA_KEY_INFO_SECURE);
-        ki4 = (uint16_t)(ki4 | WPA_KEY_INFO_TYPE_HMAC_SHA1_AES |
+        ki4 = (uint16_t)(ki4 | wpa_descriptor_version() |
                          WPA_KEY_INFO_KEY_TYPE | WPA_KEY_INFO_MIC);
         wpa_put_be16(body + KEY_INFO_OFF, ki4);
     }
@@ -540,14 +620,17 @@ static void wpa_handle_group_m1(uint8_t *key, uint16_t body_len,
         wpa_memset(unwrapped, 0u, sizeof(unwrapped));
         return;
     }
-    wpa_memset(unwrapped, 0u, sizeof(unwrapped));
+    if (g_choice.protects_management) {
+        (void)wpa_stage_igtk(unwrapped, unwrapped_len);
+    }
+    aic_wipe(unwrapped, sizeof(unwrapped));
     wpa_memcpy(g_wpa.replay, key + REPLAY_OFF, WPA_REPLAY_LEN);
     g_wpa.replay_valid = true;
 
     wpa_memset(body, 0u, sizeof(body));
     body[0] = EAPOL_KEY_TYPE_RSN;
     wpa_put_be16(body + KEY_INFO_OFF,
-                 (uint16_t)(WPA_KEY_INFO_TYPE_HMAC_SHA1_AES |
+                 (uint16_t)(wpa_descriptor_version() |
                             WPA_KEY_INFO_MIC | WPA_KEY_INFO_SECURE));
     wpa_memcpy(body + REPLAY_OFF, key + REPLAY_OFF, WPA_REPLAY_LEN);
     if (!wpa_send_eapol_key(body, KEY_DATA_OFF, true)) {
@@ -557,18 +640,50 @@ static void wpa_handle_group_m1(uint8_t *key, uint16_t body_len,
     g_wpa.install_attempts = 0u;
 }
 
-const uint8_t *aic_wpa_rsn_ie(uint32_t *out_len)
+static uint32_t put_suite(uint8_t *at, uint8_t type)
 {
-    g_rsn_ie[7] = (g_wpa_group == AIC_RSN_GROUP_TKIP) ? AIC_RSN_GROUP_TKIP
-                                                      : AIC_RSN_GROUP_CCMP;
-    *out_len = sizeof(g_rsn_ie);
-    return g_rsn_ie;
+    at[0] = 0x00u;
+    at[1] = 0x0Fu;
+    at[2] = 0xACu;
+    at[3] = type;
+    return 4u;
 }
 
-void aic_wpa_set_group_cipher(uint8_t group)
+const uint8_t *aic_wpa_elements(uint32_t *out_len)
 {
-    g_wpa_group = (group == AIC_RSN_GROUP_TKIP) ? AIC_RSN_GROUP_TKIP
-                                                : AIC_RSN_GROUP_CCMP;
+    uint8_t *e = g_elements;
+    uint32_t len = 2u;
+
+    e[0] = AIC_IE_RSN_ID;
+    aic_wr16(e + len, 1u);
+    len += 2u;
+    len += put_suite(e + len, g_choice.group);
+    aic_wr16(e + len, 1u);
+    len += 2u;
+    len += put_suite(e + len, AIC_RSN_GROUP_CCMP);
+    aic_wr16(e + len, 1u);
+    len += 2u;
+    len += put_suite(e + len, g_choice.keys);
+    aic_wr16(e + len, g_choice.protects_management ? AIC_RSN_CAP_MFPC | AIC_RSN_CAP_MFPR : 0u);
+    len += 2u;
+    if (g_choice.protects_management) {
+        aic_wr16(e + len, 0u);
+        len += 2u;
+        len += put_suite(e + len, AIC_RSN_GROUP_MGMT_CMAC_128);
+    }
+    e[1] = (uint8_t)(len - 2u);
+    if (g_choice.hash_to_element) {
+        e[len++] = AIC_IE_RSNX_ID;
+        e[len++] = 1u;
+        e[len++] = AIC_RSNX_HASH_TO_ELEMENT;
+    }
+    *out_len = len;
+    return e;
+}
+
+void aic_wpa_set_choice(const aic_wpa_choice_t *choice)
+{
+    g_choice = *choice;
 }
 
 static bool rsn_suite_is(const uint8_t *s, uint8_t type)
@@ -576,73 +691,111 @@ static bool rsn_suite_is(const uint8_t *s, uint8_t type)
     return s[0] == 0x00u && s[1] == 0x0Fu && s[2] == 0xACu && s[3] == type;
 }
 
-bool aic_wpa_rsn_usable(const uint8_t *ie, uint32_t ie_len, uint8_t *group_out)
+static bool rsn_read_suites(const uint8_t *ie, uint32_t end, uint32_t *pos, uint32_t *found)
 {
-    uint32_t pos;
-    uint32_t end;
-    uint16_t count;
-    bool ccmp = false;
-    bool psk = false;
-    uint8_t group;
+    const uint32_t count = aic_rd16(ie + *pos);
 
-    if (ie == NULL || ie_len < 2u || ie[0] != 0x30u) {
+    *pos += 2u;
+    *found = 0u;
+    if (count > (end - *pos) / 4u) {
         return false;
     }
-    end = 2u + (uint32_t)ie[1];
-    if (end > ie_len || end < 8u) {
-        return false;
-    }
-    if (ie[2] != 0x01u || ie[3] != 0x00u) {
-        return false;
-    }
-
-    if (rsn_suite_is(ie + 4u, AIC_RSN_GROUP_CCMP)) {
-        group = AIC_RSN_GROUP_CCMP;
-    } else if (rsn_suite_is(ie + 4u, AIC_RSN_GROUP_TKIP)) {
-        group = AIC_RSN_GROUP_TKIP;
-    } else {
-        return false;
-    }
-    pos = 8u;
-
-    if (pos + 2u > end) {
-        ccmp = true;
-        psk = true;
-    } else {
-        count = (uint16_t)(ie[pos] | (ie[pos + 1u] << 8));
-        pos += 2u;
-        for (uint16_t i = 0u; i < count; ++i, pos += 4u) {
-            if (pos + 4u > end) {
-                return false;
-            }
-            ccmp = ccmp || rsn_suite_is(ie + pos, 4u);
-        }
-
-        if (pos + 2u <= end) {
-            count = (uint16_t)(ie[pos] | (ie[pos + 1u] << 8));
-            pos += 2u;
-            for (uint16_t i = 0u; i < count; ++i, pos += 4u) {
-                if (pos + 4u > end) {
-                    return false;
-                }
-                psk = psk || rsn_suite_is(ie + pos, 2u);
-            }
-
-            if (pos + 2u <= end) {
-                uint16_t caps = (uint16_t)(ie[pos] | (ie[pos + 1u] << 8));
-                if ((caps & AIC_RSN_CAP_MFPR) != 0u) {
-                    return false;
-                }
+    for (uint32_t i = 0u; i < count; ++i, *pos += 4u) {
+        for (uint8_t type = 1u; type < 32u; ++type) {
+            if (rsn_suite_is(ie + *pos, type)) {
+                *found |= 1u << type;
             }
         }
     }
-    if (group_out != NULL) {
-        *group_out = group;
-    }
-    return ccmp && psk;
+    return true;
 }
 
-bool aic_wpa_start(const char *psk, const uint8_t *ssid, uint32_t ssid_len,
+static uint8_t rsn_choose_keys(uint32_t offered, uint32_t capabilities, bool cmac)
+{
+    const bool can_protect = (capabilities & AIC_RSN_CAP_MFPC) != 0u && cmac;
+
+    if (can_protect && (offered & (1u << AIC_KEYS_SAE)) != 0u) {
+        return AIC_KEYS_SAE;
+    }
+    if ((offered & (1u << AIC_KEYS_PSK)) != 0u && (capabilities & AIC_RSN_CAP_MFPR) == 0u) {
+        return AIC_KEYS_PSK;
+    }
+    if (can_protect && (offered & (1u << AIC_KEYS_PSK_SHA256)) != 0u) {
+        return AIC_KEYS_PSK_SHA256;
+    }
+    return (can_protect && (offered & (1u << AIC_KEYS_PSK)) != 0u) ? AIC_KEYS_PSK : 0u;
+}
+
+bool aic_wpa_choose(const uint8_t *ie, uint32_t rsn_len, const uint8_t *rsnx_ie,
+                    uint32_t rsnx_len, aic_wpa_choice_t *out)
+{
+    uint32_t pairwise = 1u << AIC_RSN_GROUP_CCMP;
+    uint32_t keys = 1u << AIC_KEYS_PSK;
+    uint32_t capabilities = 0u;
+    uint32_t pos = 8u;
+    bool cmac = true;
+
+    wpa_memset(out, 0u, sizeof(*out));
+    if (ie == NULL || rsn_len < 2u || ie[0] != AIC_IE_RSN_ID) {
+        return false;
+    }
+    const uint32_t end = 2u + (uint32_t)ie[1];
+    if (end > rsn_len || end < 8u || aic_rd16(ie + 2u) != 1u) {
+        return false;
+    }
+    if (rsn_suite_is(ie + 4u, AIC_RSN_GROUP_CCMP)) {
+        out->group = AIC_RSN_GROUP_CCMP;
+    } else if (rsn_suite_is(ie + 4u, AIC_RSN_GROUP_TKIP)) {
+        out->group = AIC_RSN_GROUP_TKIP;
+    } else {
+        return false;
+    }
+    if (pos + 2u <= end && !rsn_read_suites(ie, end, &pos, &pairwise)) {
+        return false;
+    }
+    if (pos + 2u <= end && !rsn_read_suites(ie, end, &pos, &keys)) {
+        return false;
+    }
+    if (pos + 2u <= end) {
+        capabilities = aic_rd16(ie + pos);
+        pos += 2u;
+    }
+    if (pos + 2u <= end) {
+        const uint32_t known = aic_rd16(ie + pos);
+        pos += 2u;
+        if (known > (end - pos) / 16u) {
+            return false;
+        }
+        pos += known * 16u;
+    }
+    if (pos + 4u <= end) {
+        cmac = rsn_suite_is(ie + pos, AIC_RSN_GROUP_MGMT_CMAC_128);
+    }
+
+    out->keys = rsn_choose_keys(keys, capabilities, cmac);
+    if ((pairwise & (1u << AIC_RSN_GROUP_CCMP)) == 0u || out->keys == 0u) {
+        return false;
+    }
+    out->protects_management = out->keys != AIC_KEYS_PSK ||
+                               (capabilities & AIC_RSN_CAP_MFPR) != 0u;
+    if (rsnx_ie == NULL || rsnx_len < 2u || 2u + (uint32_t)rsnx_ie[1] > rsnx_len) {
+        rsnx_len = 0u;
+    } else {
+        rsnx_len = 2u + (uint32_t)rsnx_ie[1];
+        out->hash_to_element = out->keys == AIC_KEYS_SAE && rsnx_len > 2u &&
+                               (rsnx_ie[2] & AIC_RSNX_HASH_TO_ELEMENT) != 0u;
+    }
+    if (end + rsnx_len > sizeof(out->elements)) {
+        return false;
+    }
+    wpa_memcpy(out->elements, ie, end);
+    wpa_memcpy(out->elements + end, rsnx_ie, rsnx_len);
+    out->elements_len = (uint8_t)(end + rsnx_len);
+    return true;
+}
+
+bool aic_wpa_start(const char *psk, const uint8_t *master_key,
+                   const uint8_t *ssid, uint32_t ssid_len,
                    const uint8_t *bssid, const uint8_t *own_mac)
 {
     uint32_t psk_len;
@@ -662,15 +815,15 @@ bool aic_wpa_start(const char *psk, const uint8_t *ssid, uint32_t ssid_len,
 
     wpa_memcpy(g_wpa.bssid, bssid, 6u);
     wpa_memcpy(g_wpa.own_mac, own_mac, 6u);
-    {
-        uint32_t ie_len = 0u;
-        const uint8_t *ie = aic_wpa_rsn_ie(&ie_len);
-        wpa_memcpy(g_wpa.rsn_ie, ie, ie_len);
-        g_wpa.rsn_ie_len = ie_len;
+    if (g_choice.keys == AIC_KEYS_SAE) {
+        if (master_key == NULL) {
+            return false;
+        }
+        wpa_memcpy(g_wpa.pmk, master_key, 32u);
+    } else {
+        aic_pbkdf2_sha1((const uint8_t *)psk, psk_len, ssid, ssid_len,
+                        4096u, g_wpa.pmk, 32u);
     }
-
-    aic_pbkdf2_sha1((const uint8_t *)psk, psk_len, ssid, ssid_len,
-                    4096u, g_wpa.pmk, 32u);
     g_wpa.pmk_valid = true;
 
     aic_random_bytes(g_wpa.snonce, WPA_NONCE_LEN);
@@ -685,7 +838,7 @@ bool aic_wpa_start(const char *psk, const uint8_t *ssid, uint32_t ssid_len,
 
 void aic_wpa_stop(void)
 {
-    wpa_memset(&g_wpa, 0u, sizeof(g_wpa));
+    aic_wipe(&g_wpa, sizeof(g_wpa));
     g_wpa.state = AIC_WPA_IDLE;
 }
 
@@ -739,6 +892,9 @@ bool aic_wpa_recv(const uint8_t *eth_frame, uint16_t frame_len)
 
     {
         uint16_t ki = wpa_get_be16(key + KEY_INFO_OFF);
+        if ((ki & WPA_KEY_INFO_TYPE_MASK) != wpa_descriptor_version()) {
+            return true;
+        }
         if ((ki & WPA_KEY_INFO_KEY_TYPE) == 0u) {
             wpa_handle_group_m1((uint8_t *)key, body_len, (uint8_t *)eapol,
                                 eapol_len);
@@ -793,7 +949,7 @@ void aic_wpa_tick(void)
 
             if (aic_mm_key_add(g_wpa.gtk_idx, 0xFFu, g_wpa.gtk,
                                (uint8_t)g_wpa.gtk_len,
-                               (g_wpa_group == AIC_RSN_GROUP_TKIP)
+                               (g_choice.group == AIC_RSN_GROUP_TKIP)
                                    ? AIC_MAC_CIPHER_TKIP
                                    : AIC_MAC_CIPHER_CCMP,
                                false)) {
@@ -804,7 +960,16 @@ void aic_wpa_tick(void)
                 ++g_wpa.install_attempts;
             }
         }
-        if (!g_wpa.install_ptk && !g_wpa.install_gtk) {
+        if (!g_wpa.install_ptk && g_wpa.install_igtk) {
+            if (aic_mm_key_add(g_wpa.igtk_idx, 0xFFu, g_wpa.igtk, WPA_IGTK_LEN,
+                               AIC_MAC_CIPHER_BIP_CMAC_128, false)) {
+                g_wpa.install_igtk = false;
+                aic_wipe(g_wpa.igtk, sizeof(g_wpa.igtk));
+            } else {
+                ++g_wpa.install_attempts;
+            }
+        }
+        if (!g_wpa.install_ptk && !g_wpa.install_gtk && !g_wpa.install_igtk) {
             g_wpa.keys_installed = true;
         }
         break;
