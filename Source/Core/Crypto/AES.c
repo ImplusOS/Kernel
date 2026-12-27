@@ -1,12 +1,10 @@
-#include "Core/Crypto/AES_XTS.h"
+#include "Core/Crypto/AES.h"
 
 #include <string.h>
 
 #include "Interfaces/AES_Blocks.h"
 
-#define BATCH            32u
-#define FIELD_POLYNOME   0x1Bu
-#define TWEAK_POLYNOME   0x87u
+#define FIELD_POLYNOME 0x1Bu
 
 static uint8_t g_substitute[256];
 static uint8_t g_restore[256];
@@ -88,22 +86,6 @@ static void soft_block(const uint8_t *keys, uint32_t rounds, uint8_t *block, boo
     }
 }
 
-static void run_blocks(const uint8_t *keys, const aes_xts_key_t *key, uint8_t *data,
-                       uint32_t blocks, bool encrypt)
-{
-    if (key->hardware) {
-        if (encrypt) {
-            arch_aes_encrypt(keys, key->rounds, data, blocks);
-        } else {
-            arch_aes_decrypt(keys, key->rounds, data, blocks);
-        }
-        return;
-    }
-    for (uint32_t i = 0u; i < blocks; ++i) {
-        soft_block(keys, key->rounds, data + (size_t)i * AES_BLOCK_BYTES, encrypt);
-    }
-}
-
 static void expand(uint8_t *out, const uint8_t *key, uint32_t words, uint32_t rounds)
 {
     uint8_t constant = 1u;
@@ -129,18 +111,15 @@ static void expand(uint8_t *out, const uint8_t *key, uint32_t words, uint32_t ro
     }
 }
 
-bool aes_xts_prepare(aes_xts_key_t *out, const uint8_t *key, uint32_t key_bytes)
+bool aes_prepare(aes_key_t *out, const uint8_t *key, uint32_t key_bytes)
 {
-    if (key_bytes != 32u && key_bytes != AES_XTS_KEY_MAX) {
+    if (key_bytes != 16u && key_bytes != 32u) {
         return false;
     }
-    const uint32_t half = key_bytes / 2u;
     make_tables();
-    memset(out, 0, sizeof(*out));
-    out->rounds = half == 32u ? 14u : 10u;
+    out->rounds = key_bytes == 32u ? 14u : 10u;
     out->hardware = arch_aes_available();
-    expand(out->encrypt, key, half / 4u, out->rounds);
-    expand(out->tweak, key + half, half / 4u, out->rounds);
+    expand(out->encrypt, key, key_bytes / 4u, out->rounds);
     for (uint32_t round = 0u; round <= out->rounds; ++round) {
         uint8_t *to = out->decrypt + (size_t)round * AES_BLOCK_BYTES;
         memcpy(to, out->encrypt + (size_t)(out->rounds - round) * AES_BLOCK_BYTES,
@@ -153,46 +132,24 @@ bool aes_xts_prepare(aes_xts_key_t *out, const uint8_t *key, uint32_t key_bytes)
     return true;
 }
 
-static void mask(uint8_t *data, const uint64_t (*tweaks)[2], uint32_t blocks)
+void aes_encrypt_blocks(const aes_key_t *key, uint8_t *data, uint32_t blocks)
 {
+    if (key->hardware) {
+        arch_aes_encrypt(key->encrypt, key->rounds, data, blocks);
+        return;
+    }
     for (uint32_t i = 0u; i < blocks; ++i) {
-        uint64_t half[2];
-        memcpy(half, data + (size_t)i * AES_BLOCK_BYTES, sizeof(half));
-        half[0] ^= tweaks[i][0];
-        half[1] ^= tweaks[i][1];
-        memcpy(data + (size_t)i * AES_BLOCK_BYTES, half, sizeof(half));
+        soft_block(key->encrypt, key->rounds, data + (size_t)i * AES_BLOCK_BYTES, true);
     }
 }
 
-static void run_unit(const aes_xts_key_t *key, uint64_t number, uint8_t *unit, uint32_t bytes,
-                     bool encrypt)
+void aes_decrypt_blocks(const aes_key_t *key, uint8_t *data, uint32_t blocks)
 {
-    uint64_t tweaks[BATCH][2];
-    uint64_t next[2] = { number, 0u };
-    run_blocks(key->tweak, key, (uint8_t *)next, 1u, true);
-    for (uint32_t left = bytes / AES_BLOCK_BYTES; left != 0u;) {
-        const uint32_t blocks = left < BATCH ? left : BATCH;
-        for (uint32_t i = 0u; i < blocks; ++i) {
-            tweaks[i][0] = next[0];
-            tweaks[i][1] = next[1];
-            const uint64_t carry = next[1] >> 63;
-            next[1] = next[1] << 1 | next[0] >> 63;
-            next[0] = next[0] << 1 ^ carry * TWEAK_POLYNOME;
-        }
-        mask(unit, tweaks, blocks);
-        run_blocks(encrypt ? key->encrypt : key->decrypt, key, unit, blocks, encrypt);
-        mask(unit, tweaks, blocks);
-        unit += (size_t)blocks * AES_BLOCK_BYTES;
-        left -= blocks;
+    if (key->hardware) {
+        arch_aes_decrypt(key->decrypt, key->rounds, data, blocks);
+        return;
     }
-}
-
-void aes_xts_encrypt(const aes_xts_key_t *key, uint64_t number, uint8_t *unit, uint32_t bytes)
-{
-    run_unit(key, number, unit, bytes, true);
-}
-
-void aes_xts_decrypt(const aes_xts_key_t *key, uint64_t number, uint8_t *unit, uint32_t bytes)
-{
-    run_unit(key, number, unit, bytes, false);
+    for (uint32_t i = 0u; i < blocks; ++i) {
+        soft_block(key->decrypt, key->rounds, data + (size_t)i * AES_BLOCK_BYTES, false);
+    }
 }

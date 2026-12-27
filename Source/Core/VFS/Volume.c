@@ -197,6 +197,10 @@ static void volume_identify(volume_entry_t *v)
         v->info.flags |= VOLUME_FLAG_FOREIGN;
         return;
     }
+    if (encrypted_probe(&source, v->info.fs_type)) {
+        v->info.flags |= VOLUME_FLAG_FOREIGN;
+        return;
+    }
     const fs_volume_ops_t *ops;
     for (uint32_t i = 0; (ops = fs_bridge_volume_ops(i)) != NULL; ++i) {
         if (ops->probe(&source, v->info.fs_type, v->info.label)) {
@@ -684,8 +688,7 @@ static bool volume_is_covered(const volume_info_t *info, bool *read_only)
 
 static int32_t volume_encrypted_slot(const volume_info_t *info)
 {
-    const uint32_t slots = strcmp(info->fs_type, VOLUME_TYPE_LUKS) == 0 ? mapped_disk_encrypted()
-                                                                        : 0u;
+    const uint32_t slots = encrypted_type(info->fs_type) ? mapped_disk_encrypted() : 0u;
     for (uint32_t slot = 0; slot < mapped_disk_slots(); ++slot) {
         if ((slots & 1u << slot) != 0u &&
             mapped_disk_touches(slot, info->disk, info->first_sector, info->sector_count)) {
@@ -731,6 +734,7 @@ bool volume_get(uint32_t index, volume_info_t *out)
         *out = g_volumes[index].info;
         out->flags = (out->flags & ~VOLUME_FLAG_SYSTEM) | volume_system_flag(out);
         out->flags |= volume_encrypted_slot(out) >= 0 ? VOLUME_FLAG_UNLOCKED : 0u;
+        out->flags |= encrypted_type(out->fs_type) ? VOLUME_FLAG_NEEDS_KEY : 0u;
         out->flags |= volume_encrypted_below(out->disk) >= 0 ? VOLUME_FLAG_ENCRYPTED : 0u;
         bool read_only = false;
         if ((out->flags & VOLUME_FLAG_FOREIGN) != 0u && volume_is_covered(out, &read_only)) {
@@ -880,53 +884,21 @@ os_status_t volume_format(uint32_t id, const char *fs_type, const char *label)
     return status;
 }
 
-static bool key_fits(const volume_info_t *info, const volume_key_t *key, uint64_t *sectors)
-{
-    const uint64_t bytes = info->sector_count * VOLUME_SECTOR;
-    const uint32_t unit = key->unit_bytes;
-    if (unit < VOLUME_SECTOR || unit > AES_XTS_UNIT_MAX || (unit & (unit - 1u)) != 0u ||
-        key->offset_bytes % unit != 0u || key->offset_bytes >= bytes ||
-        key->length_bytes > bytes - key->offset_bytes) {
-        return false;
-    }
-    const uint64_t length = key->length_bytes != 0u ? key->length_bytes
-                                                    : bytes - key->offset_bytes;
-    *sectors = length / unit * (unit / VOLUME_SECTOR);
-    return *sectors != 0u;
-}
-
 static os_status_t volume_add_encrypted(const volume_entry_t *v, const volume_key_t *key)
 {
-    mapped_plan_t plan = {
-        .model = "LUKS", .piece_count = 1u,
-        .writable = (v->info.flags & VOLUME_FLAG_DISK_WRITABLE) != 0u,
-    };
-    if (!key_fits(&v->info, key, &plan.sectors)) {
-        return OS_STATUS_INVALID_ARG;
+    mapped_plan_t plan;
+    const os_status_t planned = encrypted_plan(&v->info, key, &plan);
+    if (planned < 0) {
+        return planned;
     }
     append_text(plan.key, sizeof(plan.key), "luks-");
     append_number(plan.key, sizeof(plan.key), v->info.id);
     append_text(plan.name, sizeof(plan.name) - sizeof("-open") + 1u, v->info.name);
     append_text(plan.name, sizeof(plan.name), "-open");
-    plan.pieces = (mapped_piece_t *)calloc(1u, sizeof(*plan.pieces));
-    plan.cipher = (mapped_cipher_t *)calloc(1u, sizeof(*plan.cipher));
-    if (plan.pieces == NULL || plan.cipher == NULL) {
-        free(plan.pieces);
-        free(plan.cipher);
-        return OS_STATUS_LIMIT_REACHED;
-    }
-    plan.pieces[0] = (mapped_piece_t){
-        .count = plan.sectors, .legs = 1u,
-        .leg = { { v->info.disk, v->info.first_sector + key->offset_bytes / VOLUME_SECTOR } },
-    };
-    plan.cipher->unit_sectors = key->unit_bytes / VOLUME_SECTOR;
-    const bool prepared = aes_xts_prepare(&plan.cipher->key, key->key, key->key_bytes);
-    const int32_t slot = prepared ? mapped_disk_put(&plan, true) : -1;
+    const int32_t slot = mapped_disk_put(&plan, true);
     if (slot < 0) {
-        memset(plan.cipher, 0, sizeof(*plan.cipher));
-        free(plan.pieces);
-        free(plan.cipher);
-        return prepared ? OS_STATUS_LIMIT_REACHED : OS_STATUS_NOT_SUPPORTED;
+        encrypted_plan_drop(&plan);
+        return OS_STATUS_LIMIT_REACHED;
     }
     return (os_status_t)(disk_first_mapped() + (uint32_t)slot);
 }
@@ -941,7 +913,7 @@ os_status_t volume_unlock_encrypted(uint32_t id, const volume_key_t *key)
         volume_identify(v);
         volume_choose_name(v);
     }
-    if (v != NULL && strcmp(v->info.fs_type, VOLUME_TYPE_LUKS) != 0) {
+    if (v != NULL && !encrypted_type(v->info.fs_type)) {
         status = OS_STATUS_INVALID_ARG;
     } else if (v != NULL && volume_encrypted_slot(&v->info) >= 0) {
         status = OS_STATUS_ALREADY_EXISTS;

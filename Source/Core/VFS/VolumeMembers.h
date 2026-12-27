@@ -4,11 +4,14 @@
 #include <stdint.h>
 
 #include "Drivers/Module/FS_VFS_Bridge.h"
+#include "Kernel/Status.h"
 #include "Kernel/VolumeInfo.h"
+#include "Platform/IO/MappedDisk.h"
 
 #define VOLUME_TYPE_LVM  "lvm2"
 #define VOLUME_TYPE_RAID "linux_raid"
 #define VOLUME_TYPE_LUKS "luks"
+#define VOLUME_TYPE_BITLOCKER "bitlocker"
 #define VOLUME_TYPE_FAT32 "fat32"
 
 typedef struct {
@@ -24,3 +27,8 @@ bool raid_probe(const fs_volume_source_t *source, char label[VOLUME_LABEL_MAX],
                 bool *whole);
 uint32_t raid_assemble(const volume_member_t *members, uint32_t count, volume_slot_busy_t busy);
 uint32_t lvm_assemble(const volume_member_t *members, uint32_t count, volume_slot_busy_t busy);
+bool encrypted_probe(const fs_volume_source_t *source, char type[VOLUME_TYPE_MAX]);
+bool encrypted_type(const char *type);
+os_status_t encrypted_plan(const volume_info_t *info, const volume_key_t *key,
+                           mapped_plan_t *out);
+void encrypted_plan_drop(mapped_plan_t *plan);

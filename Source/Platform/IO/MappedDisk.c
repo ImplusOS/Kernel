@@ -28,7 +28,7 @@ static bool plan_is_sound(const mapped_plan_t *plan)
     for (uint32_t i = 0u; i < plan->piece_count; ++i) {
         const mapped_piece_t *piece = &plan->pieces[i];
         if (piece->start != at || piece->count == 0u || piece->count > UINT64_MAX - at ||
-            piece->legs == 0u || piece->legs > MAPPED_LEGS_MAX ||
+            piece->legs > MAPPED_LEGS_MAX ||
             (piece->legs > 1u && piece->chunk == 0u)) {
             return false;
         }
@@ -79,7 +79,7 @@ static int32_t free_slot(void)
     return -1;
 }
 
-static void wipe(mapped_cipher_t *cipher)
+void mapped_cipher_drop(mapped_cipher_t *cipher)
 {
     volatile uint8_t *bytes = (volatile uint8_t *)cipher;
     for (size_t i = 0u; cipher != NULL && i < sizeof(*cipher); ++i) {
@@ -129,7 +129,7 @@ static void replace(uint32_t slot, const mapped_plan_t *plan)
     while (cipher != NULL && __atomic_load_n(&g_slots[slot].readers, __ATOMIC_ACQUIRE) != 0u) {
         pause_spinning();
     }
-    wipe(cipher);
+    mapped_cipher_drop(cipher);
     free(old);
 }
 
@@ -249,6 +249,15 @@ static bool plain_io(uint32_t slot, uint64_t lba, uint8_t *read_buffer,
         }
         const uint64_t at = lba + done - piece.start;
         uint64_t run = piece.count - at;
+        if (piece.legs == 0u) {
+            run = run < sectors - done ? run : sectors - done;
+            if (read_buffer == NULL) {
+                return false;
+            }
+            memset(read_buffer + (size_t)done * SECTOR_BYTES, 0, (size_t)run * SECTOR_BYTES);
+            done += (uint32_t)run;
+            continue;
+        }
         uint64_t inside = at;
         const mapped_leg_t *leg = &piece.leg[0];
         if (piece.legs > 1u) {
@@ -269,21 +278,18 @@ static bool plain_io(uint32_t slot, uint64_t lba, uint8_t *read_buffer,
     return true;
 }
 
-static void crypt_units(const mapped_cipher_t *cipher, uint64_t lba, uint8_t *data,
+static void crypt_units(const mapped_cipher_t *cipher, uint64_t place, uint8_t *data,
                         uint32_t sectors, bool encrypt)
 {
     const uint32_t bytes = cipher->unit_sectors * SECTOR_BYTES;
+    const uint32_t step = cipher->by_place ? cipher->unit_sectors : 1u;
     for (uint32_t done = 0u; done < sectors; done += cipher->unit_sectors) {
-        uint8_t *unit = data + (size_t)done * SECTOR_BYTES;
-        if (encrypt) {
-            aes_xts_encrypt(&cipher->key, lba + done, unit, bytes);
-        } else {
-            aes_xts_decrypt(&cipher->key, lba + done, unit, bytes);
-        }
+        disk_cipher_run(&cipher->key, (place + done) / step, data + (size_t)done * SECTOR_BYTES,
+                        bytes, encrypt);
     }
 }
 
-static bool crypt_part(uint32_t slot, const mapped_cipher_t *cipher, uint64_t lba,
+static bool crypt_part(uint32_t slot, const mapped_cipher_t *cipher, uint64_t lba, uint64_t shift,
                        uint8_t *read_buffer, const uint8_t *write_buffer, uint32_t sectors,
                        uint8_t *bounce, mapped_io_t io)
 {
@@ -297,26 +303,27 @@ static bool crypt_part(uint32_t slot, const mapped_cipher_t *cipher, uint64_t lb
         if (!plain_io(slot, first, bounce, NULL, whole, io)) {
             return false;
         }
-        crypt_units(cipher, first, bounce, whole, false);
+        crypt_units(cipher, first + shift, bounce, whole, false);
     }
     if (read_buffer != NULL) {
         memcpy(read_buffer, inside, bytes);
         return true;
     }
     memcpy(inside, write_buffer, bytes);
-    crypt_units(cipher, first, bounce, whole, true);
+    crypt_units(cipher, first + shift, bounce, whole, true);
     return plain_io(slot, first, NULL, bounce, whole, io);
 }
 
-static bool crypt_io(uint32_t slot, mapped_cipher_t *cipher, uint64_t lba, uint8_t *read_buffer,
-                     const uint8_t *write_buffer, uint32_t sectors, mapped_io_t io)
+static bool crypt_io(uint32_t slot, mapped_cipher_t *cipher, uint64_t lba, uint64_t shift,
+                     uint8_t *read_buffer, const uint8_t *write_buffer, uint32_t sectors,
+                     mapped_io_t io)
 {
     const uint32_t unit = cipher->unit_sectors;
     if (read_buffer != NULL && lba % unit == 0u && sectors % unit == 0u) {
         if (!plain_io(slot, lba, read_buffer, NULL, sectors, io)) {
             return false;
         }
-        crypt_units(cipher, lba, read_buffer, sectors, false);
+        crypt_units(cipher, lba + shift, read_buffer, sectors, false);
         return true;
     }
     uint8_t *bounce = malloc(BOUNCE_SECTORS * SECTOR_BYTES);
@@ -329,7 +336,8 @@ static bool crypt_io(uint32_t slot, mapped_cipher_t *cipher, uint64_t lba, uint8
         const uint32_t room = BOUNCE_SECTORS - (uint32_t)((lba + done) % unit);
         const uint32_t part = sectors - done < room ? sectors - done : room;
         const size_t skip = (size_t)done * SECTOR_BYTES;
-        ok = crypt_part(slot, cipher, lba + done, read_buffer != NULL ? read_buffer + skip : NULL,
+        ok = crypt_part(slot, cipher, lba + done, shift,
+                        read_buffer != NULL ? read_buffer + skip : NULL,
                         write_buffer != NULL ? write_buffer + skip : NULL, part, bounce, io);
         done += part;
     }
@@ -337,6 +345,30 @@ static bool crypt_io(uint32_t slot, mapped_cipher_t *cipher, uint64_t lba, uint8
         __atomic_store_n(&cipher->writing, 0u, __ATOMIC_RELEASE);
     }
     free(bounce);
+    return ok;
+}
+
+static bool crypt_pieces(uint32_t slot, mapped_cipher_t *cipher, uint64_t lba,
+                         uint8_t *read_buffer, const uint8_t *write_buffer, uint32_t sectors,
+                         mapped_io_t io)
+{
+    mapped_piece_t piece;
+    bool ok = true;
+    for (uint32_t done = 0u; done < sectors && ok;) {
+        if (!find_piece(slot, lba + done, write_buffer != NULL, &piece)) {
+            return false;
+        }
+        const uint64_t room = piece.start + piece.count - (lba + done);
+        const uint32_t run = room < sectors - done ? (uint32_t)room : sectors - done;
+        const size_t skip = (size_t)done * SECTOR_BYTES;
+        uint8_t *to = read_buffer != NULL ? read_buffer + skip : NULL;
+        const uint8_t *from = write_buffer != NULL ? write_buffer + skip : NULL;
+        ok = piece.legs == 0u
+                 ? plain_io(slot, lba + done, to, from, run, io)
+                 : crypt_io(slot, cipher, lba + done,
+                            piece.leg[0].first - cipher->place_zero - piece.start, to, from, run, io);
+        done += run;
+    }
     return ok;
 }
 
@@ -350,7 +382,9 @@ bool mapped_disk_io(uint32_t slot, uint64_t lba, uint8_t *read_buffer,
     if (cipher == NULL) {
         return plain_io(slot, lba, read_buffer, write_buffer, sectors, io);
     }
-    const bool ok = crypt_io(slot, cipher, lba, read_buffer, write_buffer, sectors, io);
+    const bool ok = cipher->by_place
+                        ? crypt_pieces(slot, cipher, lba, read_buffer, write_buffer, sectors, io)
+                        : crypt_io(slot, cipher, lba, 0u, read_buffer, write_buffer, sectors, io);
     give_cipher(slot);
     return ok;
 }
@@ -364,7 +398,8 @@ bool mapped_disk_touches(uint32_t slot, uint32_t disk, uint64_t first, uint64_t 
     const uint32_t pieces = slot < g_slot_count && g_slots[slot].used ? plan->piece_count : 0u;
     for (uint32_t i = 0u; i < pieces && !touches; ++i) {
         const mapped_piece_t *piece = &plan->pieces[i];
-        const uint64_t span = piece->count / piece->legs + (piece->legs > 1u ? piece->chunk : 0u);
+        const uint64_t span = piece->legs <= 1u ? piece->count
+                                                : piece->count / piece->legs + piece->chunk;
         for (uint32_t leg = 0u; leg < piece->legs && !touches; ++leg) {
             touches = piece->leg[leg].disk == disk && piece->leg[leg].first < first + count &&
                       first < piece->leg[leg].first + span;

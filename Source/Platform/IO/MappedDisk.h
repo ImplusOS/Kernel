@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "Core/Crypto/AES_XTS.h"
+#include "Core/Crypto/DiskCipher.h"
 #include "Platform/IO/IO.h"
 
 #define MAPPED_DISKS_MAX 32u
@@ -27,7 +27,9 @@ typedef struct {
 typedef struct {
     uint32_t unit_sectors;
     uint32_t writing;
-    aes_xts_key_t key;
+    bool by_place;
+    uint64_t place_zero;
+    disk_cipher_key_t key;
 } mapped_cipher_t;
 
 typedef struct {
@@ -47,6 +49,7 @@ typedef bool (*mapped_io_t)(uint32_t disk, uint64_t lba, uint8_t *read_buffer,
 int32_t mapped_disk_put(const mapped_plan_t *plan, bool may_change);
 int32_t mapped_disk_find(const char *key);
 void mapped_disk_drop(uint32_t slot);
+void mapped_cipher_drop(mapped_cipher_t *cipher);
 uint32_t mapped_disk_slots(void);
 uint32_t mapped_disk_encrypted(void);
 bool mapped_disk_get_info(uint32_t slot, io_disk_info_t *out_info);
