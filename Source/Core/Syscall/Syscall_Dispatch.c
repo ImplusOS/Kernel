@@ -22,7 +22,7 @@
 #include "Core/Memory/SharedMemory.h"
 #include "Core/SysInfo/SystemInfo.h"
 #include "IPC/IPC.h"
-#include "Syscall_InputOwner.h"
+#include "Syscall_Desktop.h"
 
 typedef struct {
     int32_t pid;
@@ -328,6 +328,60 @@ static bool syscall_display_fb_map(void *kernel_fb, uint64_t size,
     }
     *user_fb_out = user_base + page_offset;
     return true;
+}
+
+static void syscall_display_fb_release(int32_t pid)
+{
+    uint64_t space = 0u;
+    uint64_t base = 0u;
+    uint64_t bytes = 0u;
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_display_fb_map_lock);
+    for (uint32_t i = 0u; i < OS_CONFIG_PROCESS_MAX_COUNT; ++i) {
+        syscall_display_fb_map_t *slot = &g_display_fb_maps[i];
+        if (slot->used && !slot->busy && slot->pid == pid) {
+            slot->busy = 1u;
+            space = slot->cr3;
+            base = slot->user_base;
+            bytes = slot->mapped_bytes;
+        }
+    }
+    spinlock_unlock(&g_display_fb_map_lock);
+    irq_restore(irq);
+    if (space == 0u) {
+        return;
+    }
+    if (space == process_get_current_cr3() && bytes != 0u) {
+        (void)paging_unmap_range(space, base, bytes);
+    }
+    const uint64_t again = irq_save_disable();
+    spinlock_lock(&g_display_fb_map_lock);
+    for (uint32_t i = 0u; i < OS_CONFIG_PROCESS_MAX_COUNT; ++i) {
+        if (g_display_fb_maps[i].used && g_display_fb_maps[i].pid == pid) {
+            memset(&g_display_fb_maps[i], 0, sizeof(g_display_fb_maps[i]));
+        }
+    }
+    spinlock_unlock(&g_display_fb_map_lock);
+    irq_restore(again);
+}
+
+static int32_t syscall_display_fb_foreign_user(int32_t next_pid)
+{
+    for (uint32_t i = 0u; i < OS_CONFIG_PROCESS_MAX_COUNT; ++i) {
+        const uint64_t irq = irq_save_disable();
+        spinlock_lock(&g_display_fb_map_lock);
+        const int32_t pid = g_display_fb_maps[i].used ? g_display_fb_maps[i].pid : -1;
+        spinlock_unlock(&g_display_fb_map_lock);
+        irq_restore(irq);
+        if (pid < 0 || pid == next_pid || !process_is_alive(pid)) {
+            continue;
+        }
+        const uint32_t uid = process_access_uid(pid);
+        if (uid != 0u && (next_pid <= 0 || uid != process_access_uid(next_pid))) {
+            return pid;
+        }
+    }
+    return 0;
 }
 
 extern int32_t kernel_boot_profile_count(void);
@@ -726,6 +780,23 @@ static bool syscall_uses_unix_socket(uint64_t syscall_number)
     }
 }
 
+static bool syscall_uses_screen(uint64_t syscall_number)
+{
+    switch (syscall_number) {
+        case SYSCALL_DISPLAY_DRAW_PIXEL:
+        case SYSCALL_DISPLAY_FILL_RECT:
+        case SYSCALL_DISPLAY_PRESENT:
+        case SYSCALL_DISPLAY_PRESENT_RECTS:
+        case SYSCALL_GET_DISPLAY_FRAMEBUFFER:
+        case SYSCALL_DISPLAY_GET_PIXEL:
+        case SYSCALL_DISPLAY_SET_MONITOR_MODE:
+        case SYSCALL_DISPLAY_POWER:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static const char *syscall_root_action(uint64_t syscall_number)
 {
     switch (syscall_number) {
@@ -736,6 +807,7 @@ static const char *syscall_root_action(uint64_t syscall_number)
         case SYSCALL_FIREWALL_SET:    return "change firewall";
         case SYSCALL_VOLUME_CONTROL:  return "change volumes";
         case SYSCALL_CLOCK_SETTIME:   return "set clock";
+        case SYSCALL_DESKTOP_SHOW:    return "choose the desktop";
         default:                      return NULL;
     }
 }
@@ -814,6 +886,15 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
     if (root_action != NULL && process_access_uid(current_pid) != 0u) {
         audit_denied("system call", root_action);
         syscall_fail(saved_rsp, num, OS_STATUS_ACCESS_DENIED, "root_only");
+        goto pre_schedule;
+    }
+
+    if (syscall_uses_screen(num) && !desktop_may_use_screen(current_pid)) {
+        if (num == SYSCALL_GET_DISPLAY_FRAMEBUFFER) {
+            set_syscall_result(saved_rsp, 0u);
+        } else {
+            set_syscall_status(saved_rsp, OS_STATUS_ACCESS_DENIED);
+        }
         goto pre_schedule;
     }
 
@@ -1529,8 +1610,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 break;
             }
             int32_t rc = 0;
-            int32_t owner_pid = syscall_input_owner_get();
-            if (owner_pid < 0 || owner_pid == current_pid) {
+            if (desktop_may_read_input(current_pid)) {
                 driver_keyboard_event_t event = {0};
                 rc = input_manager_read_keyboard(&event);
                 if (rc > 0 && copy_to_user_trusted(event_out, &event, sizeof(event)) != 0u) {
@@ -1549,8 +1629,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 break;
             }
             int32_t rc = 0;
-            int32_t owner_pid = syscall_input_owner_get();
-            if (owner_pid < 0 || owner_pid == current_pid) {
+            if (desktop_may_read_input(current_pid)) {
                 driver_mouse_event_t event = {0};
                 rc = input_manager_read_mouse(&event);
                 if (rc > 0 && copy_to_user_trusted(event_out, &event, sizeof(event)) != 0u) {
@@ -1579,7 +1658,9 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 break;
             }
 
-            os_status_t status = ipc_send_message(target_pid, message_copy, size);
+            const os_status_t status = desktop_may_talk(current_pid, target_pid)
+                                           ? ipc_send_message(target_pid, message_copy, size)
+                                           : OS_STATUS_ACCESS_DENIED;
             set_syscall_status(saved_rsp, status);
             break;
         }
@@ -1622,15 +1703,13 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 
         case SYSCALL_WINDOW_REGISTER_SERVICE: {
 
-            bool claimed = syscall_input_owner_claim(current_pid);
             set_syscall_status(saved_rsp,
-                               claimed ? OS_STATUS_OK : OS_STATUS_ACCESS_DENIED);
+                               desktop_register(current_pid) ? OS_STATUS_OK : OS_STATUS_ACCESS_DENIED);
             break;
         }
 
         case SYSCALL_WINDOW_GET_WM_PID: {
-            int32_t wm_pid = syscall_input_owner_get();
-            set_syscall_result(saved_rsp, (uint64_t)(int64_t)wm_pid);
+            set_syscall_result(saved_rsp, (uint64_t)(int64_t)desktop_of(current_pid));
             break;
         }
 
@@ -1849,6 +1928,36 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         case SYSCALL_DISPLAY_POWER:
             set_syscall_status(saved_rsp, display_manager_set_power(arg1 != 0u)
                                               ? OS_STATUS_OK : OS_STATUS_NOT_SUPPORTED);
+            break;
+
+        case SYSCALL_DESKTOP_SHOW: {
+            const int32_t next = (int32_t)arg1;
+            if (next > 0 && !process_is_alive(next)) {
+                set_syscall_status(saved_rsp, OS_STATUS_NOT_FOUND);
+                break;
+            }
+            desktop_show(DESKTOP_NONE);
+            drm_kms_end_scanout();
+            const int32_t in_the_way = syscall_display_fb_foreign_user(next);
+            if (in_the_way == 0) {
+                desktop_show(next);
+            }
+            set_syscall_i32(saved_rsp, in_the_way);
+            break;
+        }
+
+        case SYSCALL_DESKTOP_SHOWN:
+            set_syscall_i32(saved_rsp, desktop_shown());
+            break;
+
+        case SYSCALL_PROCESS_GET_UID:
+            set_syscall_result(saved_rsp,
+                               process_access_uid((int32_t)arg1 > 0 ? (int32_t)arg1 : current_pid));
+            break;
+
+        case SYSCALL_DISPLAY_RELEASE:
+            syscall_display_fb_release(current_pid);
+            set_syscall_status(saved_rsp, OS_STATUS_OK);
             break;
 
         case SYSCALL_PROCESS_WAITPID: {

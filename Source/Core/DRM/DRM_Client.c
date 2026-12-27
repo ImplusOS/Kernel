@@ -3,6 +3,7 @@
 #include "MemoryManagement/Memory.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
+#include "Core/Syscall/Syscall_Desktop.h"
 #include "Core/Usercopy/Usercopy.h"
 #include <stddef.h>
 #include <string.h>
@@ -156,7 +157,8 @@ static int64_t drm_ioctl_page_flip(uint64_t arg) {
     }
     spinlock_unlock(&g_drm_lock);
 
-    uint8_t *hw_fb = (uint8_t *)display_get_framebuffer();
+    uint8_t *hw_fb = desktop_may_use_screen(process_get_current_pid())
+                         ? (uint8_t *)display_get_framebuffer() : NULL;
     if (!dumb.used || hw_fb == NULL) return 0;
     const uint32_t hw_w = display_width();
     const uint32_t hw_h = display_height();

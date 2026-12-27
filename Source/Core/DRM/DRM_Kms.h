@@ -53,5 +53,6 @@ void     drm_set_fd_hooks(int32_t (*resolve)(int32_t fd),
 int drm_kms_set_mirror(uint64_t pixels, uint32_t width, uint32_t height);
 
 int drm_kms_mirror_take_dirty(void);
+void drm_kms_end_scanout(void);
 
 void drm_kms_notify_process_exit(int32_t pid);

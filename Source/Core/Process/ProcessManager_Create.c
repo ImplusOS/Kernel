@@ -36,7 +36,7 @@
 #include "Core/Syscall/Syscall_Socket.h"
 #include "Core/Syscall/Syscall.h"
 #include "Core/Syscall/Syscall_Futex.h"
-#include "Core/Syscall/Syscall_InputOwner.h"
+#include "Core/Syscall/Syscall_Desktop.h"
 #include "Core/Usercopy/Usercopy.h"
 #include "Core/Timer/Timer.h"
 #include "Core/Random/Random.h"
@@ -7839,7 +7839,7 @@ static void process_teardown(int32_t pid_to_exit)
 
     pnp_notifications_cleanup_process(pid_to_exit);
     ipc_cleanup_process_queue(pid_to_exit);
-    syscall_input_owner_release(pid_to_exit);
+    desktop_forget(pid_to_exit);
 
     extern void linux_compat_mshared_release_pid(int32_t pid);
     linux_compat_mshared_release_pid(pid_to_exit);

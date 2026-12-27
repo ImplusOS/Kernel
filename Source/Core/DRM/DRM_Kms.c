@@ -10,6 +10,7 @@
 #include "Core/SysInfo/GpuStats.h"
 #include "Core/VFS/DevFS.h"
 #include "Core/VFS/SysFS.h"
+#include "Core/Syscall/Syscall_Desktop.h"
 #include "Core/Syscall/Syscall_File.h"
 #include "Core/Syscall/Poll_Wait.h"
 #include "MMU/Paging.h"
@@ -25,6 +26,7 @@
 #define E_NODEV   (-19)
 #define E_NOENT   (-2)
 #define E_EXIST   (-17)
+#define E_ACCES   (-13)
 #define E_BUSY    (-16)
 #define E_NOSYS   (-38)
 #define E_RANGE   (-34)
@@ -983,6 +985,14 @@ static void render_scanout_release_locked(const driver_display_t *gpu)
     }
 }
 
+void drm_kms_end_scanout(void)
+{
+    ensure_init();
+    spinlock_lock(&g_lock);
+    render_scanout_release_locked(render_gpu_backend());
+    spinlock_unlock(&g_lock);
+}
+
 static bool render_release_gpu_bo_locked(drm_render_session_t *sess,
                                          drm_dumb_t *bo)
 {
@@ -1620,6 +1630,8 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
             (so.flags & ~(DRM_IMPLUS_SCANOUT_SET | DRM_IMPLUS_SCANOUT_FLUSH |
                           DRM_IMPLUS_SCANOUT_RELEASE)) != 0u) return E_INVAL;
         int64_t rc = 0;
+        if ((so.flags & DRM_IMPLUS_SCANOUT_RELEASE) == 0u &&
+            !desktop_may_use_screen(process_get_current_pid())) return E_ACCES;
         spinlock_lock(&g_lock);
         if ((so.flags & DRM_IMPLUS_SCANOUT_RELEASE) != 0u) {
             if (g_render_scanout_session == (const void *)sess) {
@@ -1934,7 +1946,7 @@ static void kms_copy_bo_locked(drm_session_t *s, const drm_dumb_t *bo,
 
     if (s->mirror_released) return;
 
-    void *hw = display_get_framebuffer();
+    void *hw = desktop_may_use_screen(process_get_current_pid()) ? display_get_framebuffer() : NULL;
     if (!hw) return;
     uint32_t hw_w = display_width();
     uint32_t hw_h = display_height();
