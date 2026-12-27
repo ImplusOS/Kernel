@@ -144,9 +144,7 @@ static void follow_card(uint32_t index)
     if (up && (!card->up || interface != card->interface)) {
         card->interface = interface;
         __atomic_add_fetch(&card->generation, 1u, __ATOMIC_RELEASE);
-        if (index == 0u) {
-            ipv6_link_up();
-        }
+        ipv6_restart(interface);
     }
     if (up != card->up) {
         card->up = up;

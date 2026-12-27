@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "Core/Timer/Timer.h"
@@ -182,9 +183,11 @@ static void icmp_on_ipv4(const ipv4_packet_info_t *info,
 
     if (hdr->type == ICMP_TYPE_ECHO_REQUEST && hdr->code == 0u &&
         ipv4_is_own_address(info->dst)) {
-        uint16_t data_len = (uint16_t)(payload_len - sizeof(icmp_header_t));
-        uint8_t reply[sizeof(icmp_header_t) + ICMP_MAX_PAYLOAD];
-        if (data_len > ICMP_MAX_PAYLOAD) data_len = ICMP_MAX_PAYLOAD;
+        const uint16_t data_len = (uint16_t)(payload_len - sizeof(icmp_header_t));
+        uint8_t *reply = malloc(payload_len);
+        if (reply == NULL) {
+            return;
+        }
 
         icmp_header_t *rhdr = (icmp_header_t *)reply;
         rhdr->type = ICMP_TYPE_ECHO_REPLY;
@@ -201,7 +204,9 @@ static void icmp_on_ipv4(const ipv4_packet_info_t *info,
         uint16_t total = (uint16_t)(sizeof(icmp_header_t) + data_len);
         rhdr->checksum = net_htons(icmp_checksum(reply, total));
 
-        (void)ipv4_send_from(info->dst, src_ip, ICMP_PROTOCOL_NUMBER, reply, total);
+        const ipv4_send_options_t options = { .ttl = 0u };
+        (void)ipv4_send_packet(info->dst, src_ip, ICMP_PROTOCOL_NUMBER, &options, reply, total);
+        free(reply);
     }
 }
 

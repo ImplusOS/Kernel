@@ -27,9 +27,9 @@
 #define PREFIX_AUTONOMOUS       0x40u
 
 #define NEIGHBOURS_MAX          128u
-#define ROUTERS_MAX             4u
-#define PREFIXES_MAX            8u
-#define DNS_MAX                 3u
+#define ROUTERS_MAX             16u
+#define PREFIXES_MAX            32u
+#define DNS_MAX                 6u
 #define WAITING_MAX       48u
 #define PROBES_MAX              3u
 #define REACHABLE_MS            30000u
@@ -55,6 +55,7 @@ typedef struct waiting_packet {
 
 typedef struct {
     neighbour_state_t state;
+    uint32_t interface;
     uint8_t  bytes[NET_ADDRESS_BYTES];
     uint8_t  mac[ETHERNET_ADDR_LEN];
     uint8_t  probes;
@@ -65,11 +66,13 @@ typedef struct {
 } neighbour_t;
 
 typedef struct {
+    uint32_t interface;
     uint8_t  bytes[NET_ADDRESS_BYTES];
     uint64_t until_ms;
 } timed_address_t;
 
 typedef struct {
+    uint32_t interface;
     uint8_t  bytes[NET_ADDRESS_BYTES];
     uint8_t  bits;
     uint64_t until_ms;
@@ -80,8 +83,8 @@ static neighbour_t      g_neighbours[NEIGHBOURS_MAX];
 static timed_address_t  g_routers[ROUTERS_MAX];
 static timed_address_t  g_dns[DNS_MAX];
 static on_link_prefix_t g_prefixes[PREFIXES_MAX];
-static uint32_t         g_solicits_left;
-static uint64_t         g_solicit_due_ms;
+static uint32_t         g_solicits_left[INTERFACE_MAX];
+static uint64_t         g_solicit_due_ms[INTERFACE_MAX];
 
 static uint64_t now_ms(void)
 {
@@ -111,20 +114,11 @@ static bool same(const uint8_t *a, const uint8_t *b)
     return memcmp(a, b, NET_ADDRESS_BYTES) == 0;
 }
 
-static bool prefix_covers(const uint8_t *prefix, uint32_t bits, const uint8_t *address)
-{
-    const uint32_t whole = bits / 8u;
-    if (memcmp(prefix, address, whole) != 0) {
-        return false;
-    }
-    const uint32_t rest = bits % 8u;
-    return rest == 0u || ((prefix[whole] ^ address[whole]) >> (8u - rest)) == 0u;
-}
-
-static neighbour_t *neighbour_locked(const uint8_t *bytes)
+static neighbour_t *neighbour_locked(uint32_t interface, const uint8_t *bytes)
 {
     for (uint32_t i = 0u; i < NEIGHBOURS_MAX; ++i) {
-        if (g_neighbours[i].state != NEIGHBOUR_FREE && same(g_neighbours[i].bytes, bytes)) {
+        if (g_neighbours[i].state != NEIGHBOUR_FREE && g_neighbours[i].interface == interface &&
+            same(g_neighbours[i].bytes, bytes)) {
             return &g_neighbours[i];
         }
     }
@@ -140,7 +134,8 @@ static void free_waiting(waiting_packet_t *packet)
     }
 }
 
-static neighbour_t *new_neighbour_locked(const uint8_t *bytes, waiting_packet_t **dropped)
+static neighbour_t *new_neighbour_locked(uint32_t interface, const uint8_t *bytes,
+                                         waiting_packet_t **dropped)
 {
     neighbour_t *pick = &g_neighbours[0];
     for (uint32_t i = 0u; i < NEIGHBOURS_MAX; ++i) {
@@ -155,140 +150,191 @@ static neighbour_t *new_neighbour_locked(const uint8_t *bytes, waiting_packet_t 
     }
     *dropped = pick->waiting;
     memset(pick, 0, sizeof(*pick));
+    pick->interface = interface;
     memcpy(pick->bytes, bytes, NET_ADDRESS_BYTES);
     return pick;
 }
 
-static void put_mac_option(uint8_t *option, uint8_t type)
+static void put_mac_option(uint32_t interface, uint8_t *option, uint8_t type)
 {
     option[0] = type;
     option[1] = 1u;
-    (void)ethernet_get_mac(ethernet_main(), option + 2);
+    (void)ethernet_get_mac(interface, option + 2);
 }
 
-static void solicited_group(const uint8_t *address, uint8_t out[NET_ADDRESS_BYTES])
+static void put_address(uint8_t *field, const uint8_t *address)
 {
-    static const uint8_t start[13] = { 0xFFu, 0x02u, [11] = 1u, [12] = 0xFFu };
-    memcpy(out, start, sizeof(start));
-    memcpy(out + 13, address + 13, 3u);
+    memcpy(field, address, NET_ADDRESS_BYTES);
+    net_address_set_scope(field, 0u);
 }
 
-static void solicit(const uint8_t *address, bool unicast)
+static void solicit(uint32_t interface, const uint8_t *address, bool unicast)
 {
     uint8_t source[NET_ADDRESS_BYTES];
     uint8_t group[NET_ADDRESS_BYTES];
     uint8_t message[SOLICIT_BYTES + 8u];
-    if (!ipv6_pick_source(address, source)) {
+    if (!ipv6_pick_source(address, interface, source)) {
         return;
     }
     memset(message, 0, sizeof(message));
     message[0] = TYPE_NEIGHBOUR_SOLICIT;
-    memcpy(message + 8, address, NET_ADDRESS_BYTES);
-    put_mac_option(message + SOLICIT_BYTES, OPTION_SOURCE_MAC);
-    solicited_group(address, group);
-    icmpv6_send(source, unicast ? address : group, IPV6_ND_HOP_LIMIT, message, sizeof(message));
+    put_address(message + 8, address);
+    put_mac_option(interface, message + SOLICIT_BYTES, OPTION_SOURCE_MAC);
+    ipv6_solicited_group(address, interface, group);
+    icmpv6_send(interface, source, unicast ? address : group, IPV6_ND_HOP_LIMIT, message,
+                sizeof(message));
 }
 
-void ndp_probe_own(const uint8_t *address)
+void ndp_probe_own(uint32_t interface, const uint8_t *address)
 {
     static const uint8_t none[NET_ADDRESS_BYTES];
     uint8_t group[NET_ADDRESS_BYTES];
     uint8_t message[SOLICIT_BYTES];
     memset(message, 0, sizeof(message));
     message[0] = TYPE_NEIGHBOUR_SOLICIT;
-    memcpy(message + 8, address, NET_ADDRESS_BYTES);
-    solicited_group(address, group);
-    icmpv6_send(none, group, IPV6_ND_HOP_LIMIT, message, sizeof(message));
+    put_address(message + 8, address);
+    ipv6_solicited_group(address, interface, group);
+    icmpv6_send(interface, none, group, IPV6_ND_HOP_LIMIT, message, sizeof(message));
 }
 
-static void send_router_solicit(void)
+static void send_router_solicit(uint32_t interface)
 {
-    static const uint8_t all_routers[NET_ADDRESS_BYTES] = { 0xFFu, 0x02u, [15] = 2u };
+    uint8_t all_routers[NET_ADDRESS_BYTES] = { 0xFFu, 0x02u, [15] = 2u };
     uint8_t source[NET_ADDRESS_BYTES];
     uint8_t message[16];
-    if (!ipv6_pick_source(all_routers, source)) {
+    net_address_set_scope(all_routers, interface);
+    if (!ipv6_pick_source(all_routers, interface, source)) {
         return;
     }
     memset(message, 0, sizeof(message));
     message[0] = TYPE_ROUTER_SOLICIT;
-    put_mac_option(message + 8, OPTION_SOURCE_MAC);
-    icmpv6_send(source, all_routers, IPV6_ND_HOP_LIMIT, message, sizeof(message));
+    put_mac_option(interface, message + 8, OPTION_SOURCE_MAC);
+    icmpv6_send(interface, source, all_routers, IPV6_ND_HOP_LIMIT, message, sizeof(message));
 }
 
-void ndp_solicit_routers(void)
+void ndp_solicit_routers(uint32_t interface)
 {
     const uint64_t flags = lock_ndp();
-    g_solicits_left = SOLICITS_MAX;
-    g_solicit_due_ms = 0u;
+    g_solicits_left[interface] = SOLICITS_MAX;
+    g_solicit_due_ms[interface] = 0u;
     unlock_ndp(flags);
 }
 
-void ndp_reset(void)
+static void forget_timed_locked(timed_address_t *list, uint32_t count, uint32_t interface)
+{
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (list[i].interface == interface) {
+            memset(&list[i], 0, sizeof(list[i]));
+        }
+    }
+}
+
+void ndp_reset(uint32_t interface)
 {
     const uint64_t flags = lock_ndp();
     for (uint32_t i = 0u; i < NEIGHBOURS_MAX; ++i) {
-        free_waiting(g_neighbours[i].waiting);
-    }
-    memset(g_neighbours, 0, sizeof(g_neighbours));
-    memset(g_routers, 0, sizeof(g_routers));
-    memset(g_prefixes, 0, sizeof(g_prefixes));
-    memset(g_dns, 0, sizeof(g_dns));
-    g_solicits_left = 0u;
-    unlock_ndp(flags);
-}
-
-static bool router_locked(uint8_t out[NET_ADDRESS_BYTES])
-{
-    const uint64_t now = now_ms();
-    const timed_address_t *pick = NULL;
-    for (uint32_t i = 0u; i < ROUTERS_MAX; ++i) {
-        if (g_routers[i].until_ms <= now) {
-            continue;
-        }
-        const neighbour_t *n = neighbour_locked(g_routers[i].bytes);
-        if (n != NULL && n->state != NEIGHBOUR_INCOMPLETE) {
-            pick = &g_routers[i];
-            break;
-        }
-        if (pick == NULL) {
-            pick = &g_routers[i];
+        if (g_neighbours[i].interface == interface) {
+            free_waiting(g_neighbours[i].waiting);
+            memset(&g_neighbours[i], 0, sizeof(g_neighbours[i]));
         }
     }
-    if (pick != NULL) {
-        memcpy(out, pick->bytes, NET_ADDRESS_BYTES);
-    }
-    return pick != NULL;
-}
-
-bool ndp_router(uint8_t out[NET_ADDRESS_BYTES])
-{
-    const uint64_t flags = lock_ndp();
-    const bool found = router_locked(out);
-    unlock_ndp(flags);
-    return found;
-}
-
-static bool on_link_locked(const uint8_t *address)
-{
-    if (ipv6_is_link_local(address)) {
-        return true;
-    }
-    const uint64_t now = now_ms();
     for (uint32_t i = 0u; i < PREFIXES_MAX; ++i) {
-        if (g_prefixes[i].until_ms > now &&
-            prefix_covers(g_prefixes[i].bytes, g_prefixes[i].bits, address)) {
-            return true;
+        if (g_prefixes[i].interface == interface) {
+            memset(&g_prefixes[i], 0, sizeof(g_prefixes[i]));
         }
     }
-    return false;
+    forget_timed_locked(g_routers, ROUTERS_MAX, interface);
+    forget_timed_locked(g_dns, DNS_MAX, interface);
+    g_solicits_left[interface] = 0u;
+    unlock_ndp(flags);
 }
 
-bool ndp_is_on_link(const uint8_t *address)
+static uint32_t metric_on(uint32_t interface, uint32_t metric)
 {
+    return metric + (interface != ethernet_main() ? interface : 0u);
+}
+
+static ipv6_route_t prefix_route(const on_link_prefix_t *prefix)
+{
+    ipv6_route_t route = {
+        .bits = prefix->bits, .interface = prefix->interface,
+        .metric = metric_on(prefix->interface, IPV6_METRIC_LINK),
+        .origin = IPV6_ROUTE_ADVERTISED,
+    };
+    memcpy(route.target, prefix->bytes, NET_ADDRESS_BYTES);
+    return route;
+}
+
+static ipv6_route_t router_route(const timed_address_t *router)
+{
+    ipv6_route_t route = {
+        .has_gateway = true, .interface = router->interface,
+        .metric = metric_on(router->interface, IPV6_METRIC_DEFAULT),
+        .origin = IPV6_ROUTE_ADVERTISED,
+    };
+    memcpy(route.gateway, router->bytes, NET_ADDRESS_BYTES);
+    return route;
+}
+
+static bool answers_locked(const timed_address_t *router)
+{
+    const neighbour_t *n = neighbour_locked(router->interface, router->bytes);
+    return n != NULL && n->state != NEIGHBOUR_INCOMPLETE;
+}
+
+static void router_locked(uint64_t now, uint32_t only, ipv6_route_t *best)
+{
+    ipv6_route_t silent = { .interface = INTERFACE_NONE };
+    ipv6_route_t good = { .interface = INTERFACE_NONE };
+    for (uint32_t i = 0u; i < ROUTERS_MAX; ++i) {
+        if (g_routers[i].until_ms > now &&
+            (only == INTERFACE_NONE || only == g_routers[i].interface)) {
+            const ipv6_route_t route = router_route(&g_routers[i]);
+            ipv6_route_consider(&route, answers_locked(&g_routers[i]) ? &good : &silent);
+        }
+    }
+    if (good.interface != INTERFACE_NONE) {
+        ipv6_route_consider(&good, best);
+    } else if (silent.interface != INTERFACE_NONE) {
+        ipv6_route_consider(&silent, best);
+    }
+}
+
+void ndp_route(const uint8_t *target, uint32_t only, ipv6_route_t *best)
+{
+    const uint64_t now = now_ms();
     const uint64_t flags = lock_ndp();
-    const bool result = on_link_locked(address);
+    for (uint32_t i = 0u; i < PREFIXES_MAX; ++i) {
+        const on_link_prefix_t *prefix = &g_prefixes[i];
+        if (prefix->until_ms > now && (only == INTERFACE_NONE || only == prefix->interface) &&
+            ipv6_prefix_covers(prefix->bytes, prefix->bits, target)) {
+            const ipv6_route_t route = prefix_route(prefix);
+            ipv6_route_consider(&route, best);
+        }
+    }
+    if (best->interface == INTERFACE_NONE || best->bits == 0u) {
+        router_locked(now, only, best);
+    }
     unlock_ndp(flags);
-    return result;
+}
+
+uint32_t ndp_list_routes(ipv6_route_t *out, uint32_t capacity)
+{
+    const uint64_t now = now_ms();
+    uint32_t count = 0u;
+    const uint64_t flags = lock_ndp();
+    for (uint32_t i = 0u; i < PREFIXES_MAX && count < capacity; ++i) {
+        if (g_prefixes[i].until_ms > now) {
+            out[count++] = prefix_route(&g_prefixes[i]);
+        }
+    }
+    for (uint32_t i = 0u; i < ROUTERS_MAX && count < capacity; ++i) {
+        if (g_routers[i].until_ms > now) {
+            out[count++] = router_route(&g_routers[i]);
+        }
+    }
+    unlock_ndp(flags);
+    return count;
 }
 
 static void queue_locked(neighbour_t *n, waiting_packet_t *packet, waiting_packet_t **dropped)
@@ -307,25 +353,17 @@ static void queue_locked(neighbour_t *n, waiting_packet_t *packet, waiting_packe
     }
 }
 
-static int32_t transmit_unicast(const uint8_t *target, const uint8_t *packet, uint16_t length)
+static int32_t transmit_unicast(const ipv6_way_t *way, const uint8_t *packet, uint16_t length)
 {
     waiting_packet_t *copy = NULL;
     for (;;) {
-        uint8_t hop[NET_ADDRESS_BYTES];
         uint8_t mac[ETHERNET_ADDR_LEN];
         waiting_packet_t *dropped = NULL;
         bool ready = false;
         bool ask = false;
         const uint64_t now = now_ms();
         const uint64_t flags = lock_ndp();
-        if (on_link_locked(target)) {
-            memcpy(hop, target, NET_ADDRESS_BYTES);
-        } else if (!router_locked(hop)) {
-            unlock_ndp(flags);
-            free(copy);
-            return -NET_ENETUNREACH;
-        }
-        neighbour_t *n = neighbour_locked(hop);
+        neighbour_t *n = neighbour_locked(way->interface, way->hop);
         ready = n != NULL && n->state != NEIGHBOUR_INCOMPLETE;
         if (ready) {
             n->used_ms = now;
@@ -337,7 +375,7 @@ static int32_t transmit_unicast(const uint8_t *target, const uint8_t *packet, ui
             memcpy(mac, n->mac, sizeof(mac));
         } else if (copy != NULL) {
             if (n == NULL) {
-                n = new_neighbour_locked(hop, &dropped);
+                n = new_neighbour_locked(way->interface, way->hop, &dropped);
                 n->state = NEIGHBOUR_INCOMPLETE;
                 n->probes = 1u;
                 n->due_ms = now + 1000u;
@@ -349,11 +387,12 @@ static int32_t transmit_unicast(const uint8_t *target, const uint8_t *packet, ui
         unlock_ndp(flags);
         free_waiting(dropped);
         if (ask) {
-            solicit(hop, false);
+            solicit(way->interface, way->hop, false);
         }
         if (ready) {
             free(copy);
-            return ethernet_send(ethernet_main(), IPV6_ETHERNET_TYPE, mac, packet, length) ? 0 : -NET_ENOBUFS;
+            return ethernet_send(way->interface, IPV6_ETHERNET_TYPE, mac, packet, length)
+                       ? 0 : -NET_ENOBUFS;
         }
         if (copy != NULL) {
             return 0;
@@ -368,21 +407,26 @@ static int32_t transmit_unicast(const uint8_t *target, const uint8_t *packet, ui
     }
 }
 
-int32_t ndp_transmit(const uint8_t *target, const uint8_t *packet, uint16_t length)
+int32_t ndp_transmit(const ipv6_way_t *way, const uint8_t *packet, uint16_t length)
 {
-    if (target[0] != 0xFFu) {
-        return transmit_unicast(target, packet, length);
+    if (!ethernet_has(way->interface)) {
+        return interface_send(way->interface, packet, length) ? 0 : -NET_ENOBUFS;
+    }
+    if (way->hop[0] != 0xFFu) {
+        return transmit_unicast(way, packet, length);
     }
     const uint8_t mac[ETHERNET_ADDR_LEN] = {
-        0x33u, 0x33u, target[12], target[13], target[14], target[15],
+        0x33u, 0x33u, way->hop[12], way->hop[13], way->hop[14], way->hop[15],
     };
-    return ethernet_send(ethernet_main(), IPV6_ETHERNET_TYPE, mac, packet, length) ? 0 : -NET_ENOBUFS;
+    return ethernet_send(way->interface, IPV6_ETHERNET_TYPE, mac, packet, length)
+               ? 0 : -NET_ENOBUFS;
 }
 
-static void send_waiting(waiting_packet_t *packet, const uint8_t mac[ETHERNET_ADDR_LEN])
+static void send_waiting(uint32_t interface, waiting_packet_t *packet,
+                         const uint8_t mac[ETHERNET_ADDR_LEN])
 {
     for (waiting_packet_t *p = packet; p != NULL; p = p->next) {
-        (void)ethernet_send(ethernet_main(), IPV6_ETHERNET_TYPE, mac, p->data, p->length);
+        (void)ethernet_send(interface, IPV6_ETHERNET_TYPE, mac, p->data, p->length);
     }
     free_waiting(packet);
 }
@@ -395,7 +439,8 @@ static waiting_packet_t *take_waiting_locked(neighbour_t *n)
     return waiting;
 }
 
-static void learn(const uint8_t *address, const uint8_t mac[ETHERNET_ADDR_LEN])
+static void learn(uint32_t interface, const uint8_t *address,
+                  const uint8_t mac[ETHERNET_ADDR_LEN])
 {
     static const uint8_t none[NET_ADDRESS_BYTES];
     if (same(address, none) || address[0] == 0xFFu || (mac[0] & 1u) != 0u) {
@@ -403,9 +448,9 @@ static void learn(const uint8_t *address, const uint8_t mac[ETHERNET_ADDR_LEN])
     }
     waiting_packet_t *dropped = NULL;
     const uint64_t flags = lock_ndp();
-    neighbour_t *n = neighbour_locked(address);
+    neighbour_t *n = neighbour_locked(interface, address);
     if (n == NULL) {
-        n = new_neighbour_locked(address, &dropped);
+        n = new_neighbour_locked(interface, address, &dropped);
         n->used_ms = now_ms();
     }
     if (n->state == NEIGHBOUR_FREE || n->state == NEIGHBOUR_INCOMPLETE ||
@@ -416,7 +461,7 @@ static void learn(const uint8_t *address, const uint8_t mac[ETHERNET_ADDR_LEN])
     waiting_packet_t *waiting = take_waiting_locked(n);
     unlock_ndp(flags);
     free_waiting(dropped);
-    send_waiting(waiting, mac);
+    send_waiting(interface, waiting, mac);
 }
 
 static const uint8_t *next_option(const uint8_t *options, uint32_t length, uint32_t *at)
@@ -445,47 +490,53 @@ static const uint8_t *mac_option(const uint8_t *options, uint32_t length, uint8_
     return NULL;
 }
 
-static void advertise(const uint8_t *address, const uint8_t *to, bool solicited)
+static void advertise(uint32_t interface, const uint8_t *address, const uint8_t *to,
+                      bool solicited)
 {
     uint8_t message[SOLICIT_BYTES + 8u];
     memset(message, 0, sizeof(message));
     message[0] = TYPE_NEIGHBOUR_ADVERT;
     message[4] = (uint8_t)(ADVERT_OVERRIDE | (solicited ? ADVERT_SOLICITED : 0u));
-    memcpy(message + 8, address, NET_ADDRESS_BYTES);
-    put_mac_option(message + SOLICIT_BYTES, OPTION_TARGET_MAC);
-    icmpv6_send(address, to, IPV6_ND_HOP_LIMIT, message, sizeof(message));
+    put_address(message + 8, address);
+    put_mac_option(interface, message + SOLICIT_BYTES, OPTION_TARGET_MAC);
+    icmpv6_send(interface, address, to, IPV6_ND_HOP_LIMIT, message, sizeof(message));
 }
 
 static void on_solicit(const ipv6_packet_t *p)
 {
     static const uint8_t none[NET_ADDRESS_BYTES];
-    static const uint8_t all_nodes[NET_ADDRESS_BYTES] = { 0xFFu, 0x02u, [15] = 1u };
-    const uint8_t *wanted = p->payload + 8;
+    uint8_t all_nodes[NET_ADDRESS_BYTES] = { 0xFFu, 0x02u, [15] = 1u };
+    uint8_t wanted[NET_ADDRESS_BYTES];
+    net_address_set_scope(all_nodes, p->interface);
+    memcpy(wanted, p->payload + 8, sizeof(wanted));
+    net_address_set_scope(wanted, p->interface);
     const bool probing = same(p->source, none);
-    if (!ipv6_owns(wanted, false)) {
+    if (!ipv6_owns(wanted, p->interface, false)) {
         if (probing) {
-            ipv6_on_duplicate(wanted);
+            ipv6_on_duplicate(p->interface, wanted);
         }
         return;
     }
     if (probing) {
-        advertise(wanted, all_nodes, false);
+        advertise(p->interface, wanted, all_nodes, false);
         return;
     }
     const uint8_t *mac = mac_option(p->payload + SOLICIT_BYTES, p->length - SOLICIT_BYTES,
                                     OPTION_SOURCE_MAC);
     if (mac != NULL) {
-        learn(p->source, mac);
+        learn(p->interface, p->source, mac);
     }
-    advertise(wanted, p->source, true);
+    advertise(p->interface, wanted, p->source, true);
 }
 
 static void on_advert(const ipv6_packet_t *p)
 {
-    const uint8_t *address = p->payload + 8;
+    uint8_t address[NET_ADDRESS_BYTES];
+    memcpy(address, p->payload + 8, sizeof(address));
+    net_address_set_scope(address, p->interface);
     const uint8_t advert_flags = p->payload[4];
-    if (ipv6_owns(address, true)) {
-        ipv6_on_duplicate(address);
+    if (ipv6_owns(address, p->interface, true)) {
+        ipv6_on_duplicate(p->interface, address);
         return;
     }
     const uint8_t *mac = mac_option(p->payload + SOLICIT_BYTES, p->length - SOLICIT_BYTES,
@@ -493,7 +544,7 @@ static void on_advert(const ipv6_packet_t *p)
     uint8_t known[ETHERNET_ADDR_LEN];
     waiting_packet_t *waiting = NULL;
     const uint64_t flags = lock_ndp();
-    neighbour_t *n = neighbour_locked(address);
+    neighbour_t *n = neighbour_locked(p->interface, address);
     if (n != NULL && (mac != NULL || n->state != NEIGHBOUR_INCOMPLETE)) {
         const bool differs = mac != NULL && memcmp(n->mac, mac, ETHERNET_ADDR_LEN) != 0;
         const bool accept = n->state == NEIGHBOUR_INCOMPLETE || !differs ||
@@ -514,7 +565,7 @@ static void on_advert(const ipv6_packet_t *p)
     }
     unlock_ndp(flags);
     if (waiting != NULL) {
-        send_waiting(waiting, known);
+        send_waiting(p->interface, waiting, known);
     }
 }
 
@@ -523,14 +574,14 @@ static uint64_t until(uint32_t seconds)
     return seconds == UINT32_MAX ? FOREVER : now_ms() + (uint64_t)seconds * 1000u;
 }
 
-static void keep_timed(timed_address_t *list, uint32_t count, const uint8_t *bytes,
-                       uint32_t seconds)
+static void keep_timed(timed_address_t *list, uint32_t count, uint32_t interface,
+                       const uint8_t *bytes, uint32_t seconds)
 {
     const uint64_t now = now_ms();
     const uint64_t flags = lock_ndp();
     timed_address_t *slot = NULL;
     for (uint32_t i = 0u; i < count; ++i) {
-        if (same(list[i].bytes, bytes)) {
+        if (list[i].interface == interface && same(list[i].bytes, bytes)) {
             slot = &list[i];
             break;
         }
@@ -539,13 +590,14 @@ static void keep_timed(timed_address_t *list, uint32_t count, const uint8_t *byt
         }
     }
     if (slot != NULL) {
+        slot->interface = interface;
         memcpy(slot->bytes, bytes, NET_ADDRESS_BYTES);
         slot->until_ms = seconds != 0u ? until(seconds) : 0u;
     }
     unlock_ndp(flags);
 }
 
-static void on_prefix(const uint8_t *option)
+static void on_prefix(uint32_t interface, const uint8_t *option)
 {
     const uint8_t bits = option[2];
     const uint32_t valid = be32_at(option + 4);
@@ -559,7 +611,8 @@ static void on_prefix(const uint8_t *option)
         const uint64_t flags = lock_ndp();
         on_link_prefix_t *slot = NULL;
         for (uint32_t i = 0u; i < PREFIXES_MAX; ++i) {
-            if (g_prefixes[i].bits == bits && same(g_prefixes[i].bytes, prefix)) {
+            if (g_prefixes[i].interface == interface && g_prefixes[i].bits == bits &&
+                same(g_prefixes[i].bytes, prefix)) {
                 slot = &g_prefixes[i];
                 break;
             }
@@ -568,6 +621,7 @@ static void on_prefix(const uint8_t *option)
             }
         }
         if (slot != NULL) {
+            slot->interface = interface;
             memcpy(slot->bytes, prefix, NET_ADDRESS_BYTES);
             slot->bits = bits;
             slot->until_ms = valid != 0u ? until(valid) : 0u;
@@ -575,7 +629,7 @@ static void on_prefix(const uint8_t *option)
         unlock_ndp(flags);
     }
     if ((option[3] & PREFIX_AUTONOMOUS) != 0u && bits == 64u) {
-        ipv6_autoconfigure(prefix, valid, preferred);
+        ipv6_autoconfigure(interface, prefix, valid, preferred);
     }
 }
 
@@ -589,30 +643,29 @@ static void on_router(const ipv6_packet_t *p)
     const uint32_t length = p->length - 16u;
     const uint8_t *mac = mac_option(options, length, OPTION_SOURCE_MAC);
     if (mac != NULL) {
-        learn(p->source, mac);
+        learn(p->interface, p->source, mac);
     }
-    keep_timed(g_routers, ROUTERS_MAX, p->source, lifetime);
+    keep_timed(g_routers, ROUTERS_MAX, p->interface, p->source, lifetime);
     uint32_t at = 0u;
     const uint8_t *option;
     while ((option = next_option(options, length, &at)) != NULL) {
         if (option[0] == OPTION_PREFIX && option[1] == 4u) {
-            on_prefix(option);
+            on_prefix(p->interface, option);
         } else if (option[0] == OPTION_MTU) {
-            ipv6_set_link_mtu(be32_at(option + 4));
+            ipv6_set_link_mtu(p->interface, be32_at(option + 4));
         } else if (option[0] == OPTION_DNS) {
             for (uint32_t i = 1u; i + 2u <= option[1]; i += 2u) {
-                keep_timed(g_dns, DNS_MAX, option + i * 8u, be32_at(option + 4));
+                keep_timed(g_dns, DNS_MAX, p->interface, option + i * 8u, be32_at(option + 4));
             }
         }
     }
     const uint64_t flags = lock_ndp();
-    g_solicits_left = 0u;
+    g_solicits_left[p->interface] = 0u;
     unlock_ndp(flags);
 }
 
-void ndp_receive(const ipv6_packet_t *p, const uint8_t mac[6])
+void ndp_receive(const ipv6_packet_t *p)
 {
-    (void)mac;
     const uint8_t type = p->payload[0];
     if (type == TYPE_ROUTER_ADVERT) {
         on_router(p);
@@ -625,14 +678,14 @@ void ndp_receive(const ipv6_packet_t *p, const uint8_t mac[6])
     }
 }
 
-static void report_lost(waiting_packet_t *waiting)
+static void report_lost(uint32_t interface, waiting_packet_t *waiting)
 {
     for (waiting_packet_t *w = waiting; w != NULL; w = w->next) {
         const uint8_t *p = w->data;
         if (w->length < IPV6_HEADER_BYTES + 4u) {
             continue;
         }
-        const uint32_t remote = net_address_intern(p + 24);
+        const uint32_t remote = net_address_intern_on(p + 24, interface);
         const uint16_t local_port = (uint16_t)(((uint16_t)p[40] << 8) | p[41]);
         const uint16_t remote_port = (uint16_t)(((uint16_t)p[42] << 8) | p[43]);
         if (p[6] == TCP_PROTOCOL_NUMBER) {
@@ -651,6 +704,7 @@ static void neighbour_timer(neighbour_t *n, uint64_t now)
     bool ask = false;
     bool unicast = false;
     const uint64_t flags = lock_ndp();
+    const uint32_t interface = n->interface;
     if (n->state == NEIGHBOUR_REACHABLE && now >= n->due_ms) {
         n->state = NEIGHBOUR_STALE;
     } else if ((n->state == NEIGHBOUR_INCOMPLETE || n->state == NEIGHBOUR_PROBE) &&
@@ -668,9 +722,9 @@ static void neighbour_timer(neighbour_t *n, uint64_t now)
     }
     unlock_ndp(flags);
     if (ask) {
-        solicit(address, unicast);
+        solicit(interface, address, unicast);
     }
-    report_lost(lost);
+    report_lost(interface, lost);
 }
 
 void ndp_timer(uint64_t now)
@@ -680,15 +734,17 @@ void ndp_timer(uint64_t now)
             neighbour_timer(&g_neighbours[i], now);
         }
     }
-    const uint64_t flags = lock_ndp();
-    const bool ask = g_solicits_left != 0u && now >= g_solicit_due_ms;
-    if (ask) {
-        --g_solicits_left;
-        g_solicit_due_ms = now + SOLICIT_INTERVAL_MS;
-    }
-    unlock_ndp(flags);
-    if (ask) {
-        send_router_solicit();
+    for (uint32_t i = INTERFACE_ETHERNET; i < INTERFACE_MAX; ++i) {
+        const uint64_t flags = lock_ndp();
+        const bool ask = g_solicits_left[i] != 0u && now >= g_solicit_due_ms[i];
+        if (ask) {
+            --g_solicits_left[i];
+            g_solicit_due_ms[i] = now + SOLICIT_INTERVAL_MS;
+        }
+        unlock_ndp(flags);
+        if (ask) {
+            send_router_solicit(i);
+        }
     }
 }
 

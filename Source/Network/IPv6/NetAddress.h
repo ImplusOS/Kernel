@@ -37,8 +37,14 @@ static inline bool net_address_is_private_loopback(uint32_t address)
 bool net_address_accepts(uint32_t bound, uint32_t actual);
 bool net_address_overlaps(uint32_t first, uint32_t second);
 
-uint32_t net_address_intern(const uint8_t bytes[NET_ADDRESS_BYTES]);
+uint32_t net_address_scope(const uint8_t bytes[NET_ADDRESS_BYTES]);
+void net_address_set_scope(uint8_t bytes[NET_ADDRESS_BYTES], uint32_t interface);
+
+uint32_t net_address_intern_scoped(const uint8_t bytes[NET_ADDRESS_BYTES]);
+uint32_t net_address_intern_on(const uint8_t bytes[NET_ADDRESS_BYTES], uint32_t interface);
+bool net_address_get_scoped(uint32_t address, uint8_t bytes[NET_ADDRESS_BYTES]);
 bool net_address_get(uint32_t address, uint8_t bytes[NET_ADDRESS_BYTES]);
+uint32_t net_address_interface(uint32_t address);
 void net_address_pin(uint32_t address);
 
 uint16_t net_address_path_mtu(uint32_t address);

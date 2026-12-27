@@ -91,7 +91,7 @@ static uint32_t netif_v6_list(netif_v6_t *out)
         const bool site = a->bytes[0] == 0xFEu && (a->bytes[1] & 0xC0u) == 0xC0u;
         netif_v6_t *entry = &out[i + 1u];
         entry->address = *a;
-        entry->index = ethernet_main();
+        entry->index = a->interface;
         entry->scope = a->link_local != 0u ? RT_SCOPE_LINK
                                            : site ? RT_SCOPE_SITE : RT_SCOPE_UNIVERSE;
         entry->proc_scope = a->link_local != 0u ? 0x20u : site ? 0x40u : 0u;
@@ -659,6 +659,7 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
 #define IFA_FLAGS     8u
 #define IFA_CACHEINFO 6u
 #define IFA_F_PERMANENT 0x80u
+#define IFA_F_NODAD     0x02u
 
 #define RTA_DST      1u
 #define RTA_OIF      4u
@@ -913,12 +914,6 @@ static void nl_route(nlbuf_t *b, const nl_route_t *r, uint8_t family, uint16_t f
     nl_end(b, at);
 }
 
-static uint32_t router_v6(void)
-{
-    uint8_t bytes[NET_ADDRESS_BYTES];
-    return ipv6_default_router(bytes) ? net_address_intern(bytes) : 0u;
-}
-
 static void nl_routes_v4(nlbuf_t *b, uint32_t seq, uint32_t portid)
 {
     static const uint8_t protocols[] = {
@@ -941,29 +936,33 @@ static void nl_routes_v4(nlbuf_t *b, uint32_t seq, uint32_t portid)
     free(routes);
 }
 
+static nl_route_t describe_route_v6(const ipv6_route_t *route)
+{
+    static const uint8_t protocols[] = {
+        [IPV6_ROUTE_ADDRESS] = RT_PROTO_KERNEL,
+        [IPV6_ROUTE_ADVERTISED] = RT_PROTO_ADVERT,
+        [IPV6_ROUTE_USER] = RT_PROTO_STATIC,
+    };
+    return (nl_route_t){
+        .target = route->bits != 0u ? net_address_intern_on(route->target, route->interface) : 0u,
+        .prefix = route->bits,
+        .gateway = route->has_gateway ? net_address_intern_on(route->gateway, route->interface)
+                                      : 0u,
+        .index = route->interface, .metric = route->metric,
+        .protocol = protocols[route->origin], .scope = RT_SCOPE_UNIVERSE, .type = RTN_UNICAST,
+    };
+}
+
 static void nl_routes_v6(nlbuf_t *b, uint32_t seq, uint32_t portid)
 {
-    netif_v6_t list[NETIF_V6_MAX];
-    const uint32_t count = netif_v6_list(list);
-    for (uint32_t i = 1u; i < count; ++i) {
-        uint8_t bytes[NET_ADDRESS_BYTES];
-        memcpy(bytes, list[i].address.bytes, sizeof(bytes));
-        memset(bytes + 8, 0, 8u);
-        const nl_route_t r = {
-            .target = net_address_intern(bytes), .prefix = list[i].address.prefix,
-            .index = ethernet_main(), .protocol = RT_PROTO_KERNEL, .scope = RT_SCOPE_UNIVERSE,
-            .type = RTN_UNICAST,
-        };
+    ipv6_route_t *routes = has_own_network() ? NULL
+                                             : malloc(IPV6_ROUTES_LISTED * sizeof(*routes));
+    const uint32_t count = routes != NULL ? ipv6_route_list(routes, IPV6_ROUTES_LISTED) : 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const nl_route_t r = describe_route_v6(&routes[i]);
         nl_route(b, &r, AF_INET6_, NLM_F_MULTI, seq, portid);
     }
-    const uint32_t gateway = router_v6();
-    if (gateway != 0u) {
-        const nl_route_t r = {
-            .gateway = gateway, .index = ethernet_main(), .protocol = RT_PROTO_ADVERT,
-            .scope = RT_SCOPE_UNIVERSE, .type = RTN_UNICAST,
-        };
-        nl_route(b, &r, AF_INET6_, NLM_F_MULTI, seq, portid);
-    }
+    free(routes);
 }
 
 static const uint8_t *nl_find(const uint8_t *m, uint32_t mlen, uint32_t header, uint16_t wanted,
@@ -1006,7 +1005,8 @@ static bool nl_route_target(const uint8_t *m, uint32_t mlen, uint8_t family, uin
 {
     const bool v6 = family == AF_INET6_;
     const uint8_t *p = nl_find(m, mlen, 12u, RTA_DST, v6 ? NET_ADDRESS_BYTES : 4u);
-    *out = p == NULL ? 0u : v6 ? net_address_intern(p) : get_be32(p);
+    *out = p == NULL ? 0u : v6 ? net_address_intern_on(p, nl_find_u32(m, mlen, 12u, RTA_OIF))
+                              : get_be32(p);
     return *out != 0u && net_address_is_v6(*out) == v6;
 }
 
@@ -1121,10 +1121,37 @@ static int32_t nl_change_link(const uint8_t *m, uint32_t mlen, uint16_t type, ui
     return error;
 }
 
+static int32_t nl_change_address_v6(const uint8_t *m, uint32_t mlen, bool add, uint16_t flags)
+{
+    uint32_t index;
+    if (mlen < NLMSG_HDRLEN + 8u) {
+        return LX_EINVAL;
+    }
+    const uint8_t prefix = m[NLMSG_HDRLEN + 1u];
+    const uint32_t wanted = m[NLMSG_HDRLEN + 2u] | nl_find_u32(m, mlen, 8u, IFA_FLAGS);
+    memcpy(&index, m + NLMSG_HDRLEN + 4, sizeof(index));
+    const uint8_t *address = nl_find(m, mlen, 8u, IFA_LOCAL, NET_ADDRESS_BYTES);
+    address = address != NULL ? address : nl_find(m, mlen, 8u, IFA_ADDRESS, NET_ADDRESS_BYTES);
+    if (address == NULL) {
+        return LX_EINVAL;
+    }
+    if (!add) {
+        return ipv6_remove_address(index, address);
+    }
+    if (ethernet_master(index) != INTERFACE_NONE) {
+        return LX_EOPNOTSUPP;
+    }
+    const int32_t error = ipv6_add_address(index, address, prefix, (wanted & IFA_F_NODAD) != 0u);
+    return error == -NET_EEXIST && (flags & NLM_F_REPLACE) != 0u ? 0 : error;
+}
+
 static int32_t nl_change_address(const uint8_t *m, uint32_t mlen, bool add, uint16_t flags)
 {
     interface_t about;
     uint32_t index;
+    if (mlen > NLMSG_HDRLEN && m[NLMSG_HDRLEN] == AF_INET6_) {
+        return nl_change_address_v6(m, mlen, add, flags);
+    }
     if (mlen < NLMSG_HDRLEN + 8u || m[NLMSG_HDRLEN] != AF_INET_) {
         return LX_EOPNOTSUPP;
     }
@@ -1148,19 +1175,59 @@ static int32_t nl_change_address(const uint8_t *m, uint32_t mlen, bool add, uint
     return set_address(index, address, mask_of(prefix), other != address ? other : 0u);
 }
 
+static int32_t change_route_v6(const uint8_t *m, uint32_t mlen, bool add, bool replace)
+{
+    ipv6_route_t route = {
+        .bits = m[NLMSG_HDRLEN + 1u],
+        .interface = nl_find_u32(m, mlen, 12u, RTA_OIF),
+        .metric = nl_find_u32(m, mlen, 12u, RTA_PRIORITY),
+        .origin = IPV6_ROUTE_USER,
+    };
+    const uint8_t *target = nl_find(m, mlen, 12u, RTA_DST, NET_ADDRESS_BYTES);
+    const uint8_t *gateway = nl_find(m, mlen, 12u, RTA_GATEWAY, NET_ADDRESS_BYTES);
+    if (target == NULL && route.bits != 0u) {
+        return LX_EINVAL;
+    }
+    if (target != NULL) {
+        memcpy(route.target, target, NET_ADDRESS_BYTES);
+    }
+    if (gateway != NULL) {
+        route.has_gateway = true;
+        memcpy(route.gateway, gateway, NET_ADDRESS_BYTES);
+        net_address_set_scope(route.gateway, route.interface);
+    }
+    if (!add) {
+        return ipv6_route_remove(&route);
+    }
+    route.metric = route.metric != 0u ? route.metric : IPV6_METRIC_DEFAULT;
+    if (route.interface == INTERFACE_NONE && gateway != NULL) {
+        ipv6_route_t towards;
+        if (!ipv6_route_find(route.gateway, INTERFACE_NONE, &towards)) {
+            return -NET_EHOSTUNREACH;
+        }
+        route.interface = towards.interface;
+    }
+    return ipv6_route_add(&route, replace);
+}
+
 static int32_t nl_change_route(const uint8_t *m, uint32_t mlen, bool add, uint16_t flags)
 {
-    if (mlen < NLMSG_HDRLEN + 12u || m[NLMSG_HDRLEN] != AF_INET_) {
+    if (mlen < NLMSG_HDRLEN + 12u ||
+        (m[NLMSG_HDRLEN] != AF_INET_ && m[NLMSG_HDRLEN] != AF_INET6_)) {
         return LX_EOPNOTSUPP;
     }
+    const bool v6 = m[NLMSG_HDRLEN] == AF_INET6_;
     const uint8_t *rtm = m + NLMSG_HDRLEN;
     const uint32_t table = nl_find_u32(m, mlen, 12u, RTA_TABLE);
-    if (rtm[1] > 32u) {
+    if (rtm[1] > (v6 ? 128u : 32u)) {
         return LX_EINVAL;
     }
     if ((table != 0u ? table : rtm[4]) % RT_TABLE_MAIN != 0u ||
         (add && rtm[7] != RTN_UNICAST) || rtm[2] != 0u) {
         return LX_EOPNOTSUPP;
+    }
+    if (v6) {
+        return change_route_v6(m, mlen, add, (flags & NLM_F_REPLACE) != 0u);
     }
     route_t route = {
         .target = nl_find_ipv4(m, mlen, 12u, RTA_DST),
@@ -1222,9 +1289,14 @@ static int32_t nl_route_lookup(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint
         r.index = INTERFACE_LOOPBACK;
         r.type = RTN_LOCAL;
     } else if (family == AF_INET6_) {
-        (void)net_address_get(target, bytes);
-        r.gateway = ipv6_is_on_link(bytes) ? 0u : router_v6();
-        if (r.gateway == 0u && !ipv6_is_on_link(bytes)) {
+        ipv6_route_t found;
+        (void)net_address_get_scoped(target, bytes);
+        if (net_address_scope(bytes) != 0u) {
+            r.index = net_address_scope(bytes);
+        } else if (ipv6_route_find(bytes, only, &found)) {
+            r.index = found.interface;
+            r.gateway = found.has_gateway ? net_address_intern_scoped(found.gateway) : 0u;
+        } else {
             return LX_ENETUNREACH;
         }
     } else if (route_find(target, only, &route)) {

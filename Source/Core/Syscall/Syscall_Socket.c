@@ -817,9 +817,11 @@ static ipv4_send_options_t socket_send_options(const kernel_socket_t *socket,
         .host_only = (uint8_t)(multicast && socket->ip.multicast_ttl == 0u),
         .interface = socket->tcp.interface,
     };
-    if (multicast && options.interface == 0u && !net_address_is_v6(ip)) {
-        options.interface = (uint8_t)interface_with_address(
-            net_ntohl(socket->ip.multicast_interface));
+    if (multicast && options.interface == 0u) {
+        options.interface = net_address_is_v6(ip)
+            ? (uint8_t)(net_address_interface(ip) != INTERFACE_NONE ? 0u
+                                                                    : socket->ip.multicast_index)
+            : (uint8_t)interface_with_address(net_ntohl(socket->ip.multicast_interface));
     }
     if (message != NULL) {
         if (message->has_ttl != 0u) options.ttl = message->ttl;
@@ -1203,6 +1205,18 @@ int32_t syscall_socket_get_type(int32_t fd)
     int32_t type = socket != NULL ? (int32_t)socket->type : -1;
     spinlock_unlock(&g_socket_lock);
     return type;
+}
+
+uint32_t syscall_socket_scope(int32_t fd, bool multicast)
+{
+    const kernel_socket_t *socket = socket_enter(fd);
+    if (socket == NULL) {
+        return INTERFACE_NONE;
+    }
+    const uint32_t scope = socket->tcp.interface != 0u ? socket->tcp.interface
+                           : multicast ? socket->ip.multicast_index : INTERFACE_NONE;
+    socket_leave();
+    return scope;
 }
 
 int32_t syscall_socket_get_family(int32_t fd, int *only_v6_out)

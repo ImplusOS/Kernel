@@ -2,6 +2,7 @@
 
 #include "Core/Sync/Spinlock.h"
 #include "Network/IPv4.h"
+#include "Network/IPv6/IPv6.h"
 #include "Network/IPv6/NetAddress.h"
 #include "Network/NetworkErrors.h"
 #include "Network/Route.h"
@@ -164,6 +165,7 @@ void interface_remove(uint32_t index)
     memset(&g_interfaces[index], 0, sizeof(g_interfaces[index]));
     leave(flags);
     route_forget_interface(index);
+    ipv6_follow(index);
     if (about.index != 0u) {
         tell(INTERFACE_REMOVED, &about);
     }
@@ -274,6 +276,7 @@ int32_t interface_set_up(uint32_t index, bool up)
         connect_network(&about);
     }
     if (changed) {
+        ipv6_follow(index);
         tell(INTERFACE_CHANGED, &about);
     }
     return 0;
@@ -308,6 +311,7 @@ void interface_set_carrier(uint32_t index, bool carrier)
     }
     leave(flags);
     if (changed) {
+        ipv6_follow(index);
         tell(INTERFACE_CHANGED, &about);
     }
 }

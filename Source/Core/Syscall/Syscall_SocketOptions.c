@@ -328,7 +328,13 @@ static int32_t socket_read_group(int32_t level, const void *value,
     if (length < NET_ADDRESS_BYTES + sizeof(uint32_t) || bytes[0] != 0xFFu) {
         return -NET_EINVAL;
     }
-    *group = net_address_intern(bytes);
+    uint32_t interface = 0u;
+    interface_t about;
+    memcpy(&interface, bytes + NET_ADDRESS_BYTES, sizeof(interface));
+    if (interface > INTERFACE_LOOPBACK && !interface_get(interface, &about)) {
+        return -NET_ENODEV;
+    }
+    *group = net_address_intern_on(bytes, interface);
     return *group != 0u ? 0 : -NET_ENOBUFS;
 }
 
@@ -438,6 +444,7 @@ static int32_t socket_set_ipv6(kernel_socket_t *s, int32_t option,
                                const void *value, uint32_t length)
 {
     int32_t number = 0;
+    interface_t about;
     const int32_t rc = socket_read_int(value, length, &number);
     if (s->family != SOCKET_FAMILY_INET6) {
         return -NET_ENOPROTOOPT;
@@ -467,7 +474,12 @@ static int32_t socket_set_ipv6(kernel_socket_t *s, int32_t option,
         s->ip.mtu_discover = number != 0 ? 2u : 1u;
         return 0;
     case IPV6_MULTICAST_IF_:
-        return number >= 0 && number <= 2 ? 0 : -NET_EINVAL;
+        if (number < 0 || (number > (int32_t)INTERFACE_LOOPBACK &&
+                           !interface_get((uint32_t)number, &about))) {
+            return -NET_ENODEV;
+        }
+        s->ip.multicast_index = (uint32_t)number;
+        return 0;
     case IPV6_AUTOFLOWLABEL_: case IPV6_ADDR_PREFERENCES_:
         return 0;
     default:
@@ -880,13 +892,14 @@ static int32_t socket_get_ipv6(const kernel_socket_t *s, int32_t option,
     case IPV6_TCLASS_:        return socket_get_ip(s, IP_TOS_, value, length);
     case IPV6_V6ONLY_:        number = s->only_v6; break;
     case IPV6_DONTFRAG_:      number = s->ip.mtu_discover >= 2u ? 1 : 0; break;
-    case IPV6_AUTOFLOWLABEL_: case IPV6_MULTICAST_IF_: case IPV6_ADDR_PREFERENCES_:
+    case IPV6_MULTICAST_IF_:  number = (int32_t)s->ip.multicast_index; break;
+    case IPV6_AUTOFLOWLABEL_: case IPV6_ADDR_PREFERENCES_:
         break;
     case IPV6_MTU_:
         if (s->udp_connected == 0u && s->connection_id < 0) {
             return -NET_ENOTCONN;
         }
-        number = (int32_t)ipv6_path_mtu(s->udp_peer_ip);
+        number = (int32_t)ipv6_path_mtu(s->udp_peer_ip, s->tcp.interface);
         break;
     default:
         return -NET_ENOPROTOOPT;

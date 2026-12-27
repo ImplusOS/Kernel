@@ -25,6 +25,7 @@ typedef struct {
     uint8_t  want_tos;
     uint8_t  want_errors;
     uint32_t multicast_interface;
+    uint32_t multicast_index;
 } socket_ip_options_t;
 
 typedef struct {

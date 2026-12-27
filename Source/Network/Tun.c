@@ -7,6 +7,7 @@
 #include "Core/Usercopy/Usercopy.h"
 #include "Network/Ethernet/Ethernet.h"
 #include "Network/IPv4.h"
+#include "Network/IPv6/IPv6.h"
 #include "Network/Interface.h"
 #include "Network/Network.h"
 #include "Network/NetworkErrors.h"
@@ -317,6 +318,9 @@ static int64_t device_read(vfs_file_t *file, uint8_t *buffer, uint64_t size, uin
     uint8_t prefix[PREFIX_BYTES] = { 0u, 0u, PROTOCOL_IPV4 >> 8, 0u };
     if (is_tap(tun)) {
         memcpy(prefix + 2, packet->bytes + 2u * ETHERNET_ADDR_LEN, 2u);
+    } else if (packet->length != 0u && (packet->bytes[0] >> 4) == 6u) {
+        prefix[2] = (uint8_t)(IPV6_ETHERNET_TYPE >> 8);
+        prefix[3] = (uint8_t)(IPV6_ETHERNET_TYPE & 0xFFu);
     }
     memcpy(buffer, prefix, front);
     const uint64_t part = packet->length < size - front ? packet->length : size - front;

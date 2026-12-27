@@ -533,7 +533,7 @@ uint32_t ipv4_source_on(uint32_t dst_ipv4_addr, uint32_t interface)
 {
     ipv4_way_t way;
     if (net_address_is_v6(dst_ipv4_addr)) {
-        return ipv6_source_for(dst_ipv4_addr);
+        return ipv6_source_on(dst_ipv4_addr, interface);
     }
     if ((dst_ipv4_addr >> 24) == 127u) {
         return IPV4_LOOPBACK_ADDR;
@@ -553,7 +553,7 @@ uint32_t ipv4_mtu_to(uint32_t dst_ipv4_addr, uint32_t interface)
 {
     ipv4_way_t way;
     if (net_address_is_v6(dst_ipv4_addr)) {
-        return ipv6_path_mtu(dst_ipv4_addr);
+        return ipv6_path_mtu(dst_ipv4_addr, interface);
     }
     return !ipv4_is_loopback(dst_ipv4_addr) && ipv4_find_way(dst_ipv4_addr, interface, &way)
                ? way.mtu : IPV4_MTU;
@@ -643,7 +643,11 @@ void ipv4_loopback_deliver(void)
         if (p->interface == INTERFACE_LOOPBACK) {
             ip_dispatch(&info, p->payload, p->len);
         } else if (interface_count_received(p->interface, p->len)) {
-            ipv4_receive(p->interface, p->payload, p->len);
+            if (p->len != 0u && (p->payload[0] >> 4) == 6u) {
+                ipv6_receive(p->interface, p->payload, p->len);
+            } else {
+                ipv4_receive(p->interface, p->payload, p->len);
+            }
         }
         free(p);
     }

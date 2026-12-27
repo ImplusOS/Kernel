@@ -1,6 +1,7 @@
 #include "Network/Ethernet/Ethernet.h"
 #include "Core/VFS/CgroupFS.h"
 #include "Core/Process/Cgroup.h"
+#include "Network/IPv6/IPv6.h"
 #include "Network/IPv6/NetAddress.h"
 #include "Network/Interface.h"
 #include "Core/Power/PowerManager.h"
@@ -4443,7 +4444,7 @@ static int64_t linux_copy_sockaddr_un(uint64_t addr_ptr, uint64_t addr_len, char
     return 0;
 }
 
-static int64_t linux_inet6_address(const linux_sockaddr_in6_t *addr, int only_v6,
+static int64_t linux_inet6_address(int32_t fd, const linux_sockaddr_in6_t *addr, int only_v6,
                                    uint32_t *ip_out)
 {
     static const uint8_t mapped[12] = { [10] = 0xFFu, [11] = 0xFFu };
@@ -4453,7 +4454,10 @@ static int64_t linux_inet6_address(const linux_sockaddr_in6_t *addr, int only_v6
         *ip_out = linux_be32_to_host(ip);
         return only_v6 || net_address_is_v6(*ip_out) ? LINUX_ENETUNREACH : 0;
     }
-    *ip_out = net_address_intern(addr->sin6_addr);
+    const uint32_t scope = addr->sin6_scope_id != 0u
+                               ? addr->sin6_scope_id
+                               : syscall_socket_scope(fd, addr->sin6_addr[0] == 0xFFu);
+    *ip_out = net_address_intern_on(addr->sin6_addr, scope);
     if (*ip_out == NET_ANY_V6 && !only_v6) {
         *ip_out = NET_ANY_DUAL;
     }
@@ -4485,7 +4489,7 @@ static int64_t linux_copy_sockaddr_inet(uint64_t fd, uint64_t addr_ptr,
             return LINUX_EFAULT;
         }
         *port_out = linux_be16_to_host(addr.sin6_port);
-        return linux_inet6_address(&addr, only_v6, ip_out);
+        return linux_inet6_address((int32_t)fd, &addr, only_v6, ip_out);
     }
     if (family != LINUX_AF_INET ||
         (own == SOCKET_FAMILY_INET6 &&
@@ -4517,9 +4521,7 @@ static uint32_t linux_make_sockaddr_inet(int32_t fd, uint32_t ip, uint16_t port,
     out->v6.sin6_family = LINUX_AF_INET6;
     out->v6.sin6_port = linux_be16_to_host(port);
     (void)net_address_get(ip, out->v6.sin6_addr);
-    if (out->v6.sin6_addr[0] == 0xFEu && (out->v6.sin6_addr[1] & 0xC0u) == 0x80u) {
-        out->v6.sin6_scope_id = ethernet_main();
-    }
+    out->v6.sin6_scope_id = net_address_interface(ip);
     return (uint32_t)sizeof(out->v6);
 }
 
@@ -4562,7 +4564,8 @@ static int64_t linux_copy_destination(uint64_t fd, uint64_t addr_ptr, uint64_t a
 
 static uint32_t linux_interface_holding(uint32_t address)
 {
-    const uint32_t found = interface_with_address(address);
+    const uint32_t found = net_address_is_v6(address) ? ipv6_interface_of(address)
+                                                      : interface_with_address(address);
     if (address == NET_LOOPBACK_V6 || (address >> 24) == 127u) {
         return INTERFACE_LOOPBACK;
     }
@@ -5749,7 +5752,8 @@ static int64_t linux_inet_read_control(const linux_msghdr_inet_t *msg,
         switch (header.cmsg_type | v6) {
         case LINUX_CONTROL_V6 | LINUX_IPV6_PKTINFO:
             if (length < sizeof(linux_in6_pktinfo_t)) return LINUX_EINVAL;
-            message->local_ip = net_address_intern(value);
+            message->local_ip = net_address_intern_on(
+                value, ((const linux_in6_pktinfo_t *)(const void *)value)->ipi6_ifindex);
             break;
         case LINUX_CONTROL_V6 | LINUX_IPV6_HOPLIMIT:
             if (number < -1 || number > 255) return LINUX_EINVAL;

@@ -4,10 +4,13 @@
 #include <string.h>
 
 #include "Core/Sync/Spinlock.h"
+#include "Network/Ethernet/Ethernet.h"
+#include "Network/Interface.h"
 #include "Network/RawSocket.h"
 #include "Network/TCP/TCP.h"
 #include "Network/UDP/UDP.h"
 
+#define SCOPE_AT        2u
 #define ADDRESS_MAX     8192u
 #define ADDRESS_BUCKETS 1024u
 #define ADDRESS_FIRST   8u
@@ -50,6 +53,26 @@ bool net_address_overlaps(uint32_t first, uint32_t second)
         return first == second || first == NET_ANY_DUAL || second == NET_ANY_DUAL;
     }
     return net_address_accepts(first, second) || net_address_accepts(second, first);
+}
+
+static bool has_scope(const uint8_t *bytes)
+{
+    const uint8_t range = bytes[1] & 0x0Fu;
+    return (bytes[0] == 0xFEu && (bytes[1] & 0xC0u) == 0x80u) ||
+           (bytes[0] == 0xFFu && (range == 1u || range == 2u));
+}
+
+uint32_t net_address_scope(const uint8_t bytes[NET_ADDRESS_BYTES])
+{
+    return has_scope(bytes) ? ((uint32_t)bytes[SCOPE_AT] << 8) | bytes[SCOPE_AT + 1u] : 0u;
+}
+
+void net_address_set_scope(uint8_t bytes[NET_ADDRESS_BYTES], uint32_t interface)
+{
+    if (has_scope(bytes)) {
+        bytes[SCOPE_AT] = (uint8_t)(interface >> 8);
+        bytes[SCOPE_AT + 1u] = (uint8_t)interface;
+    }
 }
 
 static uint32_t bucket_of(const uint8_t *bytes)
@@ -171,7 +194,7 @@ static uint32_t insert_locked(const uint8_t *bytes, uint32_t bucket)
     return index;
 }
 
-uint32_t net_address_intern(const uint8_t bytes[NET_ADDRESS_BYTES])
+uint32_t net_address_intern_scoped(const uint8_t bytes[NET_ADDRESS_BYTES])
 {
     static const uint8_t mapped[12] = { [10] = 0xFFu, [11] = 0xFFu };
     static const uint8_t none[NET_ADDRESS_BYTES];
@@ -208,7 +231,7 @@ static address_entry_t *entry_of(uint32_t address)
            g_addresses[index].used != 0u ? &g_addresses[index] : NULL;
 }
 
-bool net_address_get(uint32_t address, uint8_t bytes[NET_ADDRESS_BYTES])
+bool net_address_get_scoped(uint32_t address, uint8_t bytes[NET_ADDRESS_BYTES])
 {
     memset(bytes, 0, NET_ADDRESS_BYTES);
     if (address == NET_LOOPBACK_V6) {
@@ -236,6 +259,28 @@ bool net_address_get(uint32_t address, uint8_t bytes[NET_ADDRESS_BYTES])
     }
     unlock_addresses(flags);
     return e != NULL;
+}
+
+uint32_t net_address_intern_on(const uint8_t bytes[NET_ADDRESS_BYTES], uint32_t interface)
+{
+    uint8_t scoped[NET_ADDRESS_BYTES];
+    memcpy(scoped, bytes, sizeof(scoped));
+    net_address_set_scope(scoped, interface != INTERFACE_NONE ? interface : ethernet_main());
+    return net_address_intern_scoped(scoped);
+}
+
+bool net_address_get(uint32_t address, uint8_t bytes[NET_ADDRESS_BYTES])
+{
+    const bool found = net_address_get_scoped(address, bytes);
+    net_address_set_scope(bytes, 0u);
+    return found;
+}
+
+uint32_t net_address_interface(uint32_t address)
+{
+    uint8_t bytes[NET_ADDRESS_BYTES];
+    return net_address_is_v6(address) && net_address_get_scoped(address, bytes)
+               ? net_address_scope(bytes) : INTERFACE_NONE;
 }
 
 void net_address_pin(uint32_t address)
@@ -295,8 +340,12 @@ uint32_t net_sum_pseudo_v6(const uint8_t source[NET_ADDRESS_BYTES],
                            const uint8_t target[NET_ADDRESS_BYTES],
                            uint8_t protocol, uint32_t length)
 {
-    uint32_t sum = net_sum_bytes(0u, source, NET_ADDRESS_BYTES);
-    sum = net_sum_bytes(sum, target, NET_ADDRESS_BYTES);
+    uint8_t plain[2u * NET_ADDRESS_BYTES];
+    memcpy(plain, source, NET_ADDRESS_BYTES);
+    memcpy(plain + NET_ADDRESS_BYTES, target, NET_ADDRESS_BYTES);
+    net_address_set_scope(plain, 0u);
+    net_address_set_scope(plain + NET_ADDRESS_BYTES, 0u);
+    const uint32_t sum = net_sum_bytes(0u, plain, sizeof(plain));
     return sum + (length >> 16) + (length & 0xFFFFu) + protocol;
 }
 

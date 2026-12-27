@@ -21,6 +21,9 @@
 typedef struct {
     bool     used;
     bool     tentative;
+    bool     manual;
+    uint8_t  prefix;
+    uint32_t interface;
     uint8_t  bytes[NET_ADDRESS_BYTES];
     uint32_t token;
     uint64_t probed_ms;
@@ -33,12 +36,18 @@ typedef struct {
     uint32_t users;
 } group_t;
 
+typedef struct {
+    bool     up;
+    bool     ready;
+    uint8_t  hardware_id[PREFIX_BYTES];
+    uint8_t  private_id[PREFIX_BYTES];
+    uint16_t advertised_mtu;
+} link_t;
+
 static spinlock_t    g_ipv6_lock;
 static own_address_t g_own[IPV6_ADDRESSES_MAX];
 static group_t       g_groups[GROUPS_MAX];
-static uint8_t       g_hardware_id[PREFIX_BYTES];
-static uint8_t       g_private_id[PREFIX_BYTES];
-static uint16_t      g_link_mtu = IPV4_MTU;
+static link_t        g_links[INTERFACE_MAX];
 static uint32_t      g_fragment_ident;
 
 static uint64_t now_ms(void)
@@ -75,26 +84,41 @@ static uint32_t scope_of(const uint8_t *bytes)
     return bytes[0] == 0xFEu && (bytes[1] & 0xC0u) == 0xC0u ? 5u : 14u;
 }
 
-uint16_t ipv6_link_mtu(void)
+uint16_t ipv6_link_mtu(uint32_t interface)
 {
-    return __atomic_load_n(&g_link_mtu, __ATOMIC_RELAXED);
+    interface_t about;
+    if (interface >= INTERFACE_MAX || !interface_get(interface, &about) || !about.up ||
+        about.mtu < IPV6_MTU_MIN) {
+        return 0u;
+    }
+    const uint16_t advertised = __atomic_load_n(&g_links[interface].advertised_mtu,
+                                                __ATOMIC_RELAXED);
+    return advertised != 0u && advertised < about.mtu ? advertised : (uint16_t)about.mtu;
 }
 
-void ipv6_set_link_mtu(uint32_t mtu)
+void ipv6_set_link_mtu(uint32_t interface, uint32_t mtu)
 {
-    if (mtu >= IPV6_MTU_MIN && mtu <= IPV4_MTU) {
-        __atomic_store_n(&g_link_mtu, (uint16_t)mtu, __ATOMIC_RELAXED);
+    if (interface < INTERFACE_MAX && mtu >= IPV6_MTU_MIN && mtu <= IPV4_MTU) {
+        __atomic_store_n(&g_links[interface].advertised_mtu, (uint16_t)mtu, __ATOMIC_RELAXED);
     }
 }
 
-bool ipv6_owns(const uint8_t *bytes, bool include_tentative)
+static own_address_t *own_locked(uint32_t interface, const uint8_t *bytes)
 {
-    bool found = false;
+    for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX; ++i) {
+        if (g_own[i].used && g_own[i].interface == interface &&
+            memcmp(g_own[i].bytes, bytes, NET_ADDRESS_BYTES) == 0) {
+            return &g_own[i];
+        }
+    }
+    return NULL;
+}
+
+bool ipv6_owns(const uint8_t *bytes, uint32_t interface, bool include_tentative)
+{
     const uint64_t flags = lock_ipv6();
-    for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX && !found; ++i) {
-        found = g_own[i].used && (include_tentative || !g_own[i].tentative) &&
-                memcmp(g_own[i].bytes, bytes, NET_ADDRESS_BYTES) == 0;
-    }
+    const own_address_t *own = own_locked(interface, bytes);
+    const bool found = own != NULL && (include_tentative || !own->tentative);
     unlock_ipv6(flags);
     return found;
 }
@@ -113,6 +137,17 @@ bool ipv6_is_own_address(uint32_t address)
     return found;
 }
 
+uint32_t ipv6_interface_of(uint32_t address)
+{
+    uint32_t interface = net_address_interface(address);
+    const uint64_t flags = lock_ipv6();
+    for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX && interface == INTERFACE_NONE; ++i) {
+        interface = g_own[i].used && g_own[i].token == address ? g_own[i].interface : interface;
+    }
+    unlock_ipv6(flags);
+    return interface;
+}
+
 static uint32_t common_bits(const uint8_t *a, const uint8_t *b)
 {
     uint32_t bits = 0u;
@@ -123,12 +158,14 @@ static uint32_t common_bits(const uint8_t *a, const uint8_t *b)
     return bits;
 }
 
-static uint32_t source_score(const own_address_t *own, const uint8_t *target, uint64_t now)
+static uint32_t source_score(const own_address_t *own, const uint8_t *target,
+                             uint32_t interface, uint64_t now)
 {
     const uint32_t have = scope_of(own->bytes);
     const uint32_t want = scope_of(target);
     uint32_t score = common_bits(own->bytes, target) + 1u;
     score += own->preferred_until_ms > now ? 1000u : 0u;
+    score += own->interface == interface ? 500u : 0u;
     if (have == want) {
         score += 4000u;
     } else if (have > want) {
@@ -137,7 +174,7 @@ static uint32_t source_score(const own_address_t *own, const uint8_t *target, ui
     return score;
 }
 
-static const own_address_t *best_source_locked(const uint8_t *target)
+static const own_address_t *best_source_locked(const uint8_t *target, uint32_t interface)
 {
     const uint64_t now = now_ms();
     const bool link_only = scope_of(target) <= 2u;
@@ -145,10 +182,11 @@ static const own_address_t *best_source_locked(const uint8_t *target)
     uint32_t best_score = 0u;
     for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX; ++i) {
         const own_address_t *own = &g_own[i];
-        if (!own->used || own->tentative || (!link_only && ipv6_is_link_local(own->bytes))) {
+        if (!own->used || own->tentative || (link_only && own->interface != interface) ||
+            (!link_only && ipv6_is_link_local(own->bytes))) {
             continue;
         }
-        const uint32_t score = source_score(own, target, now);
+        const uint32_t score = source_score(own, target, interface, now);
         if (score > best_score) {
             best = own;
             best_score = score;
@@ -157,10 +195,10 @@ static const own_address_t *best_source_locked(const uint8_t *target)
     return best;
 }
 
-bool ipv6_pick_source(const uint8_t *target, uint8_t out[NET_ADDRESS_BYTES])
+bool ipv6_pick_source(const uint8_t *target, uint32_t interface, uint8_t out[NET_ADDRESS_BYTES])
 {
     const uint64_t flags = lock_ipv6();
-    const own_address_t *own = best_source_locked(target);
+    const own_address_t *own = best_source_locked(target, interface);
     if (own != NULL) {
         memcpy(out, own->bytes, NET_ADDRESS_BYTES);
     }
@@ -168,29 +206,49 @@ bool ipv6_pick_source(const uint8_t *target, uint8_t out[NET_ADDRESS_BYTES])
     return own != NULL;
 }
 
-uint32_t ipv6_source_for(uint32_t target)
+static uint32_t source_token(const uint8_t *target, uint32_t interface)
 {
-    if (ipv6_is_own_address(target)) {
-        return target;
-    }
-    uint8_t bytes[NET_ADDRESS_BYTES];
-    uint8_t router[NET_ADDRESS_BYTES];
-    if (!net_address_get(target, bytes) ||
-        (bytes[0] != 0xFFu && !ndp_is_on_link(bytes) && !ndp_router(router))) {
-        return 0u;
-    }
     const uint64_t flags = lock_ipv6();
-    const own_address_t *own = best_source_locked(bytes);
+    const own_address_t *own = best_source_locked(target, interface);
     const uint32_t token = own != NULL ? own->token : 0u;
     unlock_ipv6(flags);
     return token;
 }
 
-uint16_t ipv6_path_mtu(uint32_t target)
+static bool stays_here(uint32_t target, uint32_t interface)
 {
-    const uint16_t link = ipv6_link_mtu();
-    const uint16_t path = net_address_path_mtu(target);
+    const uint32_t scope = net_address_interface(target);
+    return net_address_is_v6_multicast(target) &&
+           (scope != INTERFACE_NONE ? scope : interface) == INTERFACE_LOOPBACK;
+}
+
+uint32_t ipv6_source_on(uint32_t target, uint32_t interface)
+{
+    uint8_t bytes[NET_ADDRESS_BYTES];
+    ipv6_way_t way;
+    if (ipv6_is_own_address(target)) {
+        return target;
+    }
+    if (stays_here(target, interface)) {
+        return NET_LOOPBACK_V6;
+    }
+    return net_address_get_scoped(target, bytes) && ipv6_find_way(bytes, interface, &way)
+               ? source_token(bytes, way.interface) : 0u;
+}
+
+static uint32_t path_mtu(uint32_t target, uint32_t link)
+{
+    const uint32_t path = net_address_path_mtu(target);
     return path != 0u && path < link ? path : link;
+}
+
+uint16_t ipv6_path_mtu(uint32_t target, uint32_t interface)
+{
+    uint8_t bytes[NET_ADDRESS_BYTES];
+    ipv6_way_t way;
+    return !ipv6_is_own_address(target) && net_address_get_scoped(target, bytes) &&
+                   ipv6_find_way(bytes, interface, &way)
+               ? (uint16_t)path_mtu(target, way.mtu) : IPV4_MTU;
 }
 
 static group_t *group_locked(const uint8_t *bytes)
@@ -240,7 +298,10 @@ static void leave_bytes(const uint8_t *bytes)
 bool ipv6_joined_bytes(const uint8_t *group)
 {
     static const uint8_t all_nodes[NET_ADDRESS_BYTES] = { 0xFFu, 0x02u, [15] = 1u };
-    if (memcmp(group, all_nodes, sizeof(all_nodes)) == 0) {
+    uint8_t plain[NET_ADDRESS_BYTES];
+    memcpy(plain, group, sizeof(plain));
+    net_address_set_scope(plain, 0u);
+    if (memcmp(plain, all_nodes, sizeof(all_nodes)) == 0) {
         return true;
     }
     const uint64_t flags = lock_ipv6();
@@ -249,7 +310,13 @@ bool ipv6_joined_bytes(const uint8_t *group)
     return joined;
 }
 
-void ipv6_report_all_groups(void)
+static uint32_t group_interface(const uint8_t *group)
+{
+    const uint32_t scope = net_address_scope(group);
+    return scope != 0u ? scope : ethernet_main();
+}
+
+void ipv6_report_all_groups(uint32_t interface)
 {
     for (uint32_t i = 0u; i < GROUPS_MAX; ++i) {
         uint8_t bytes[NET_ADDRESS_BYTES];
@@ -257,7 +324,7 @@ void ipv6_report_all_groups(void)
         const bool used = g_groups[i].users != 0u;
         memcpy(bytes, g_groups[i].bytes, NET_ADDRESS_BYTES);
         unlock_ipv6(flags);
-        if (used) {
+        if (used && group_interface(bytes) == interface) {
             icmpv6_report_group(bytes, true);
         }
     }
@@ -266,13 +333,13 @@ void ipv6_report_all_groups(void)
 int32_t ipv6_multicast_join(uint32_t group)
 {
     uint8_t bytes[NET_ADDRESS_BYTES];
-    return net_address_get(group, bytes) && bytes[0] == 0xFFu ? join_bytes(bytes) : -NET_EINVAL;
+    return net_address_get_scoped(group, bytes) && bytes[0] == 0xFFu ? join_bytes(bytes) : -NET_EINVAL;
 }
 
 void ipv6_multicast_leave(uint32_t group)
 {
     uint8_t bytes[NET_ADDRESS_BYTES];
-    if (net_address_get(group, bytes)) {
+    if (net_address_get_scoped(group, bytes)) {
         leave_bytes(bytes);
     }
 }
@@ -280,14 +347,16 @@ void ipv6_multicast_leave(uint32_t group)
 bool ipv6_multicast_joined(uint32_t group)
 {
     uint8_t bytes[NET_ADDRESS_BYTES];
-    return net_address_get(group, bytes) && ipv6_joined_bytes(bytes);
+    return net_address_get_scoped(group, bytes) && ipv6_joined_bytes(bytes);
 }
 
-static void solicited_group(const uint8_t *address, uint8_t out[NET_ADDRESS_BYTES])
+void ipv6_solicited_group(const uint8_t *address, uint32_t interface,
+                          uint8_t out[NET_ADDRESS_BYTES])
 {
     static const uint8_t start[13] = { 0xFFu, 0x02u, [11] = 1u, [12] = 0xFFu };
     memcpy(out, start, sizeof(start));
     memcpy(out + 13, address + 13, 3u);
+    net_address_set_scope(out, interface);
 }
 
 static uint64_t until(uint32_t seconds, uint64_t now)
@@ -295,52 +364,67 @@ static uint64_t until(uint32_t seconds, uint64_t now)
     return seconds == LIFETIME_FOREVER ? NEVER : now + (uint64_t)seconds * 1000u;
 }
 
-static void add_address(const uint8_t *bytes, uint32_t valid_s, uint32_t preferred_s)
+typedef struct {
+    uint32_t interface;
+    const uint8_t *bytes;
+    uint8_t  prefix;
+    bool     manual;
+    bool     unchecked;
+    uint32_t valid_s;
+    uint32_t preferred_s;
+} new_address_t;
+
+static int32_t add_address(const new_address_t *wanted)
 {
-    const uint32_t token = net_address_intern(bytes);
+    const uint32_t token = net_address_intern_scoped(wanted->bytes);
     if (token == 0u) {
-        return;
+        return -NET_ENOBUFS;
     }
     net_address_pin(token);
     const uint64_t now = now_ms();
-    bool added = false;
+    int32_t result = -NET_ENOBUFS;
     const uint64_t flags = lock_ipv6();
-    for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX && !added; ++i) {
+    if (own_locked(wanted->interface, wanted->bytes) != NULL) {
+        result = -NET_EEXIST;
+    }
+    for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX && result == -NET_ENOBUFS; ++i) {
         own_address_t *own = &g_own[i];
         if (!own->used) {
             *own = (own_address_t){
-                .used = true, .tentative = true, .token = token, .probed_ms = now,
-                .valid_until_ms = until(valid_s, now),
-                .preferred_until_ms = until(preferred_s, now),
+                .used = true, .tentative = !wanted->unchecked, .manual = wanted->manual,
+                .prefix = wanted->prefix, .interface = wanted->interface, .token = token,
+                .probed_ms = now, .valid_until_ms = until(wanted->valid_s, now),
+                .preferred_until_ms = until(wanted->preferred_s, now),
             };
-            memcpy(own->bytes, bytes, NET_ADDRESS_BYTES);
-            added = true;
+            memcpy(own->bytes, wanted->bytes, NET_ADDRESS_BYTES);
+            result = 0;
         }
     }
     unlock_ipv6(flags);
-    if (added) {
+    if (result == 0 && ethernet_has(wanted->interface)) {
         uint8_t group[NET_ADDRESS_BYTES];
-        solicited_group(bytes, group);
+        ipv6_solicited_group(wanted->bytes, wanted->interface, group);
         (void)join_bytes(group);
-        ndp_probe_own(bytes);
+        if (!wanted->unchecked) {
+            ndp_probe_own(wanted->interface, wanted->bytes);
+        }
     }
+    return result;
 }
 
-void ipv6_autoconfigure(const uint8_t *prefix, uint32_t valid_s, uint32_t preferred_s)
+void ipv6_autoconfigure(uint32_t interface, const uint8_t *prefix, uint32_t valid_s,
+                        uint32_t preferred_s)
 {
     uint8_t bytes[NET_ADDRESS_BYTES];
-    memcpy(bytes, prefix, PREFIX_BYTES);
-    memcpy(bytes + PREFIX_BYTES, ipv6_is_link_local(prefix) ? g_hardware_id : g_private_id,
-           PREFIX_BYTES);
     const uint64_t now = now_ms();
-    bool known = false;
+    memcpy(bytes, prefix, PREFIX_BYTES);
     const uint64_t flags = lock_ipv6();
-    for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX && !known; ++i) {
-        own_address_t *own = &g_own[i];
-        if (!own->used || memcmp(own->bytes, bytes, NET_ADDRESS_BYTES) != 0) {
-            continue;
-        }
-        known = true;
+    const link_t *link = &g_links[interface];
+    memcpy(bytes + PREFIX_BYTES,
+           ipv6_is_link_local(prefix) ? link->hardware_id : link->private_id, PREFIX_BYTES);
+    net_address_set_scope(bytes, interface);
+    own_address_t *own = own_locked(interface, bytes);
+    if (own != NULL && !own->manual) {
         const uint64_t left_ms = own->valid_until_ms > now ? own->valid_until_ms - now : 0u;
         own->preferred_until_ms = until(preferred_s, now);
         if (valid_s > TWO_HOURS_S || (uint64_t)valid_s * 1000u > left_ms) {
@@ -350,63 +434,169 @@ void ipv6_autoconfigure(const uint8_t *prefix, uint32_t valid_s, uint32_t prefer
         }
     }
     unlock_ipv6(flags);
-    if (!known && valid_s != 0u) {
-        add_address(bytes, valid_s, preferred_s);
+    if (own == NULL && valid_s != 0u) {
+        const new_address_t wanted = {
+            .interface = interface, .bytes = bytes, .prefix = PREFIX_BYTES * 8u,
+            .valid_s = valid_s, .preferred_s = preferred_s,
+        };
+        (void)add_address(&wanted);
     }
 }
 
-static void new_private_id_locked(void)
+int32_t ipv6_add_address(uint32_t interface, const uint8_t bytes[NET_ADDRESS_BYTES],
+                         uint8_t prefix, bool unchecked)
 {
-    kernel_random_bytes(g_private_id, sizeof(g_private_id));
-    g_private_id[0] &= 0xFDu;
+    static const uint8_t none[NET_ADDRESS_BYTES];
+    static const uint8_t loopback[NET_ADDRESS_BYTES] = { [15] = 1u };
+    uint8_t scoped[NET_ADDRESS_BYTES];
+    interface_t about;
+    if (prefix > 128u) {
+        return -NET_EINVAL;
+    }
+    if (bytes[0] == 0xFFu || memcmp(bytes, none, sizeof(none)) == 0 ||
+        memcmp(bytes, loopback, sizeof(loopback)) == 0) {
+        return -NET_EADDRNOTAVAIL;
+    }
+    if (!interface_get(interface, &about)) {
+        return -NET_ENODEV;
+    }
+    memcpy(scoped, bytes, sizeof(scoped));
+    net_address_set_scope(scoped, interface);
+    if (!net_address_is_v6(net_address_intern_scoped(scoped))) {
+        return -NET_EINVAL;
+    }
+    const new_address_t wanted = {
+        .interface = interface, .bytes = scoped, .prefix = prefix, .manual = true,
+        .unchecked = unchecked || !ethernet_has(interface),
+        .valid_s = LIFETIME_FOREVER, .preferred_s = LIFETIME_FOREVER,
+    };
+    return add_address(&wanted);
 }
 
 static void drop_address_locked(own_address_t *own, uint8_t group[NET_ADDRESS_BYTES])
 {
-    solicited_group(own->bytes, group);
+    ipv6_solicited_group(own->bytes, own->interface, group);
     memset(own, 0, sizeof(*own));
 }
 
-void ipv6_on_duplicate(const uint8_t *address)
+int32_t ipv6_remove_address(uint32_t interface, const uint8_t bytes[NET_ADDRESS_BYTES])
 {
+    uint8_t scoped[NET_ADDRESS_BYTES];
     uint8_t group[NET_ADDRESS_BYTES];
-    bool dropped = false;
+    memcpy(scoped, bytes, sizeof(scoped));
+    net_address_set_scope(scoped, interface);
+    const uint64_t flags = lock_ipv6();
+    own_address_t *own = own_locked(interface, scoped);
+    if (own != NULL) {
+        drop_address_locked(own, group);
+    }
+    unlock_ipv6(flags);
+    if (own == NULL) {
+        return -NET_EADDRNOTAVAIL;
+    }
+    leave_bytes(group);
+    return 0;
+}
+
+static void drop_addresses(uint32_t interface, bool manual_too)
+{
+    uint8_t groups[IPV6_ADDRESSES_MAX][NET_ADDRESS_BYTES];
+    uint32_t count = 0u;
     const uint64_t flags = lock_ipv6();
     for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX; ++i) {
-        if (g_own[i].used && g_own[i].tentative &&
-            memcmp(g_own[i].bytes, address, NET_ADDRESS_BYTES) == 0) {
-            drop_address_locked(&g_own[i], group);
-            dropped = true;
-            if (!ipv6_is_link_local(address)) {
-                new_private_id_locked();
-            }
+        if (g_own[i].used && g_own[i].interface == interface && (manual_too || !g_own[i].manual)) {
+            drop_address_locked(&g_own[i], groups[count++]);
         }
+    }
+    unlock_ipv6(flags);
+    for (uint32_t i = 0u; i < count; ++i) {
+        leave_bytes(groups[i]);
+    }
+}
+
+static void new_private_id_locked(link_t *link)
+{
+    kernel_random_bytes(link->private_id, sizeof(link->private_id));
+    link->private_id[0] &= 0xFDu;
+}
+
+void ipv6_on_duplicate(uint32_t interface, const uint8_t *address)
+{
+    uint8_t group[NET_ADDRESS_BYTES];
+    const uint64_t flags = lock_ipv6();
+    own_address_t *own = own_locked(interface, address);
+    const bool dropped = own != NULL && own->tentative;
+    const bool automatic = dropped && !own->manual;
+    if (dropped) {
+        drop_address_locked(own, group);
+    }
+    if (automatic && !ipv6_is_link_local(address)) {
+        new_private_id_locked(&g_links[interface]);
     }
     unlock_ipv6(flags);
     if (dropped) {
         leave_bytes(group);
-        ndp_solicit_routers();
+    }
+    if (automatic) {
+        ndp_solicit_routers(interface);
     }
 }
 
-void ipv6_link_up(void)
+static void start_link(uint32_t interface)
 {
-    uint8_t mac[ETHERNET_ADDR_LEN] = { 0 };
-    (void)ethernet_get_mac(ethernet_main(), mac);
-    const uint64_t flags = lock_ipv6();
-    memset(g_own, 0, sizeof(g_own));
-    new_private_id_locked();
-    g_hardware_id[0] = mac[0] ^ 0x02u;
-    g_hardware_id[1] = mac[1];
-    g_hardware_id[2] = mac[2];
-    g_hardware_id[3] = 0xFFu;
-    g_hardware_id[4] = 0xFEu;
-    memcpy(&g_hardware_id[5], &mac[3], 3u);
-    unlock_ipv6(flags);
-    __atomic_store_n(&g_link_mtu, (uint16_t)IPV4_MTU, __ATOMIC_RELAXED);
-    ndp_reset();
     static const uint8_t link_local[NET_ADDRESS_BYTES] = { 0xFEu, 0x80u };
-    ipv6_autoconfigure(link_local, LIFETIME_FOREVER, LIFETIME_FOREVER);
+    uint8_t mac[ETHERNET_ADDR_LEN] = { 0 };
+    (void)ethernet_get_mac(interface, mac);
+    drop_addresses(interface, false);
+    const uint64_t flags = lock_ipv6();
+    link_t *link = &g_links[interface];
+    new_private_id_locked(link);
+    link->hardware_id[0] = mac[0] ^ 0x02u;
+    link->hardware_id[1] = mac[1];
+    link->hardware_id[2] = mac[2];
+    link->hardware_id[3] = 0xFFu;
+    link->hardware_id[4] = 0xFEu;
+    memcpy(&link->hardware_id[5], &mac[3], 3u);
+    unlock_ipv6(flags);
+    __atomic_store_n(&link->advertised_mtu, 0u, __ATOMIC_RELAXED);
+    ndp_reset(interface);
+    ipv6_autoconfigure(interface, link_local, LIFETIME_FOREVER, LIFETIME_FOREVER);
+}
+
+void ipv6_follow(uint32_t interface)
+{
+    interface_t about;
+    if (interface <= INTERFACE_LOOPBACK || interface >= INTERFACE_MAX) {
+        return;
+    }
+    const bool up = interface_get(interface, &about) && about.up &&
+                    ethernet_master(interface) == INTERFACE_NONE;
+    const bool ready = up && about.carrier;
+    const uint64_t flags = lock_ipv6();
+    link_t *link = &g_links[interface];
+    const bool ends = link->up && !up;
+    const bool starts = ready && !link->ready;
+    link->up = up;
+    link->ready = ready;
+    unlock_ipv6(flags);
+    if (ends) {
+        drop_addresses(interface, true);
+        ipv6_route_forget(interface);
+        ndp_reset(interface);
+    }
+    if (starts && ethernet_has(interface)) {
+        start_link(interface);
+    }
+}
+
+void ipv6_restart(uint32_t interface)
+{
+    if (interface < INTERFACE_MAX) {
+        const uint64_t flags = lock_ipv6();
+        g_links[interface].ready = false;
+        unlock_ipv6(flags);
+        ipv6_follow(interface);
+    }
 }
 
 void ipv6_process_timer(void)
@@ -414,13 +604,16 @@ void ipv6_process_timer(void)
     const uint64_t now = now_ms();
     uint8_t expired[IPV6_ADDRESSES_MAX][NET_ADDRESS_BYTES];
     uint32_t count = 0u;
-    bool link_local_ready = false;
+    uint32_t link_local_ready = 0u;
+    for (uint32_t i = INTERFACE_ETHERNET; i < INTERFACE_MAX; ++i) {
+        ipv6_follow(i);
+    }
     const uint64_t flags = lock_ipv6();
     for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX; ++i) {
         own_address_t *own = &g_own[i];
         if (own->used && own->tentative && now - own->probed_ms >= 1000u) {
             own->tentative = false;
-            link_local_ready = link_local_ready || ipv6_is_link_local(own->bytes);
+            link_local_ready |= ipv6_is_link_local(own->bytes) ? 1u << own->interface : 0u;
         }
         if (own->used && own->valid_until_ms <= now) {
             drop_address_locked(own, expired[count++]);
@@ -430,10 +623,58 @@ void ipv6_process_timer(void)
     for (uint32_t i = 0u; i < count; ++i) {
         leave_bytes(expired[i]);
     }
-    if (link_local_ready) {
-        ndp_solicit_routers();
+    for (uint32_t i = INTERFACE_ETHERNET; i < INTERFACE_MAX; ++i) {
+        if ((link_local_ready & (1u << i)) != 0u) {
+            ndp_solicit_routers(i);
+        }
     }
     ndp_timer(now);
+}
+
+static ipv6_route_t route_of(const own_address_t *own)
+{
+    ipv6_route_t route = {
+        .bits = own->prefix, .interface = own->interface, .metric = IPV6_METRIC_LINK,
+        .origin = IPV6_ROUTE_ADDRESS,
+    };
+    memcpy(route.target, own->bytes, own->prefix / 8u);
+    if (own->prefix % 8u != 0u) {
+        const uint32_t at = own->prefix / 8u;
+        route.target[at] = (uint8_t)(own->bytes[at] & (0xFF00u >> (own->prefix % 8u)));
+    }
+    return route;
+}
+
+static bool gives_route(const own_address_t *own)
+{
+    return own->used && own->manual && !ipv6_is_link_local(own->bytes);
+}
+
+void ipv6_address_route(const uint8_t *target, uint32_t only, ipv6_route_t *best)
+{
+    const uint64_t flags = lock_ipv6();
+    for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX; ++i) {
+        const own_address_t *own = &g_own[i];
+        if (gives_route(own) && (only == INTERFACE_NONE || only == own->interface) &&
+            ipv6_prefix_covers(own->bytes, own->prefix, target)) {
+            const ipv6_route_t route = route_of(own);
+            ipv6_route_consider(&route, best);
+        }
+    }
+    unlock_ipv6(flags);
+}
+
+uint32_t ipv6_list_address_routes(ipv6_route_t *out, uint32_t capacity)
+{
+    uint32_t count = 0u;
+    const uint64_t flags = lock_ipv6();
+    for (uint32_t i = 0u; i < IPV6_ADDRESSES_MAX && count < capacity; ++i) {
+        if (gives_route(&g_own[i]) || (g_own[i].used && ipv6_is_link_local(g_own[i].bytes))) {
+            out[count++] = route_of(&g_own[i]);
+        }
+    }
+    unlock_ipv6(flags);
+    return count;
 }
 
 uint32_t ipv6_list_addresses(ipv6_address_info_t *out, uint32_t capacity)
@@ -449,7 +690,9 @@ uint32_t ipv6_list_addresses(ipv6_address_info_t *out, uint32_t capacity)
         ipv6_address_info_t *info = &out[count++];
         memset(info, 0, sizeof(*info));
         memcpy(info->bytes, own->bytes, NET_ADDRESS_BYTES);
-        info->prefix = PREFIX_BYTES * 8u;
+        net_address_set_scope(info->bytes, 0u);
+        info->interface = own->interface;
+        info->prefix = own->prefix;
         info->tentative = own->tentative ? 1u : 0u;
         info->deprecated = own->preferred_until_ms <= now ? 1u : 0u;
         info->link_local = ipv6_is_link_local(own->bytes) ? 1u : 0u;
@@ -461,16 +704,6 @@ uint32_t ipv6_list_addresses(ipv6_address_info_t *out, uint32_t capacity)
     }
     unlock_ipv6(flags);
     return count;
-}
-
-bool ipv6_is_on_link(const uint8_t *address)
-{
-    return ndp_is_on_link(address);
-}
-
-bool ipv6_default_router(uint8_t out[NET_ADDRESS_BYTES])
-{
-    return ndp_router(out);
 }
 
 static void write_header(uint8_t *out, const ipv6_packet_t *p, uint8_t traffic_class,
@@ -486,16 +719,18 @@ static void write_header(uint8_t *out, const ipv6_packet_t *p, uint8_t traffic_c
     out[7] = p->hop_limit;
     memcpy(out + 8, p->source, NET_ADDRESS_BYTES);
     memcpy(out + 24, p->target, NET_ADDRESS_BYTES);
+    net_address_set_scope(out + 8, 0u);
+    net_address_set_scope(out + 24, 0u);
 }
 
-int32_t ipv6_output(const ipv6_packet_t *p, uint8_t traffic_class, uint16_t mtu,
-                    bool may_fragment)
+int32_t ipv6_output(const ipv6_packet_t *p, const ipv6_way_t *way, uint8_t traffic_class,
+                    uint32_t mtu, bool may_fragment)
 {
     uint8_t packet[PACKET_MAX];
     if (p->length + IPV6_HEADER_BYTES <= mtu) {
         write_header(packet, p, traffic_class, p->next, p->length);
         memcpy(packet + IPV6_HEADER_BYTES, p->payload, p->length);
-        return ndp_transmit(p->target, packet, (uint16_t)(IPV6_HEADER_BYTES + p->length));
+        return ndp_transmit(way, packet, (uint16_t)(IPV6_HEADER_BYTES + p->length));
     }
     if (!may_fragment) {
         return -NET_EMSGSIZE;
@@ -516,7 +751,7 @@ int32_t ipv6_output(const ipv6_packet_t *p, uint8_t traffic_class, uint16_t mtu,
         }
         memcpy(fragment + FRAGMENT_HEADER, p->payload + offset, piece);
         const int32_t rc = ndp_transmit(
-            p->target, packet, (uint16_t)(IPV6_HEADER_BYTES + FRAGMENT_HEADER + piece));
+            way, packet, (uint16_t)(IPV6_HEADER_BYTES + FRAGMENT_HEADER + piece));
         if (rc != 0) {
             return rc;
         }
@@ -531,9 +766,10 @@ int32_t ipv6_send_packet(uint64_t source, uint32_t target, uint8_t protocol,
     const uint8_t hop_limit = options != NULL && options->ttl != 0u ? options->ttl
                                                                     : IPV6_HOP_LIMIT;
     const uint8_t traffic_class = options != NULL ? options->tos : 0u;
+    const uint32_t only = options != NULL ? options->interface : INTERFACE_NONE;
     uint32_t from = (uint32_t)source;
     if (source == IPV4_SRC_LOCAL) {
-        from = ipv6_source_for(target);
+        from = ipv6_source_on(target, only);
         if (from == 0u) {
             return -NET_ENETUNREACH;
         }
@@ -549,19 +785,23 @@ int32_t ipv6_send_packet(uint64_t source, uint32_t target, uint8_t protocol,
         (void)ip_loopback_queue(from, target, protocol, hop_limit, traffic_class, payload,
                                 (uint16_t)length);
     }
-    if (options != NULL && options->host_only != 0u) {
+    if ((options != NULL && options->host_only != 0u) || stays_here(target, only)) {
         return 0;
     }
     uint8_t from_bytes[NET_ADDRESS_BYTES];
     uint8_t to_bytes[NET_ADDRESS_BYTES];
-    if (!net_address_get(from, from_bytes) || !net_address_get(target, to_bytes)) {
+    ipv6_way_t way;
+    if (!net_address_get_scoped(from, from_bytes) || !net_address_get_scoped(target, to_bytes)) {
         return -NET_EHOSTUNREACH;
+    }
+    if (!ipv6_find_way(to_bytes, only, &way)) {
+        return -NET_ENETUNREACH;
     }
     const ipv6_packet_t packet = {
         .source = from_bytes, .target = to_bytes, .hop_limit = hop_limit, .next = protocol,
         .payload = payload, .length = length,
     };
-    return ipv6_output(&packet, traffic_class, ipv6_path_mtu(target),
+    return ipv6_output(&packet, &way, traffic_class, path_mtu(target, way.mtu),
                        options != NULL && options->dont_fragment == 0u);
 }
 
@@ -569,8 +809,9 @@ static void deliver(const ipv6_packet_t *p, uint8_t traffic_class, const uint8_t
 {
     ipv4_packet_info_t info;
     memset(&info, 0, sizeof(info));
-    info.src = net_address_intern(p->source);
-    info.dst = net_address_intern(p->target);
+    info.src = net_address_intern_scoped(p->source);
+    info.dst = net_address_intern_scoped(p->target);
+    info.interface = (uint8_t)p->interface;
     info.protocol = p->next;
     info.ttl = p->hop_limit;
     info.tos = traffic_class;
@@ -616,37 +857,49 @@ static bool skip_extensions(ipv6_packet_t *p, const uint8_t **fragment)
     return false;
 }
 
-static void on_ethernet(uint32_t interface, const uint8_t source_mac[6],
-                        const uint8_t target_mac[6],
-                        const uint8_t *payload, uint16_t payload_length)
+void ipv6_receive(uint32_t interface, const uint8_t *packet, uint32_t length)
 {
-    (void)target_mac;
-    if (interface != ethernet_main() || payload == NULL ||
-        payload_length < IPV6_HEADER_BYTES || (payload[0] >> 4) != 6u) {
+    uint8_t source[NET_ADDRESS_BYTES];
+    uint8_t target[NET_ADDRESS_BYTES];
+    if (packet == NULL || length < IPV6_HEADER_BYTES || (packet[0] >> 4) != 6u ||
+        ipv6_link_mtu(interface) == 0u) {
         return;
     }
+    memcpy(source, packet + 8, sizeof(source));
+    memcpy(target, packet + 24, sizeof(target));
+    net_address_set_scope(source, interface);
+    net_address_set_scope(target, interface);
     ipv6_packet_t p = {
-        .source = payload + 8, .target = payload + 24, .hop_limit = payload[7],
-        .next = payload[6], .payload = payload + IPV6_HEADER_BYTES,
-        .length = ((uint32_t)payload[4] << 8) | payload[5],
+        .source = source, .target = target, .hop_limit = packet[7],
+        .next = packet[6], .payload = packet + IPV6_HEADER_BYTES,
+        .length = ((uint32_t)packet[4] << 8) | packet[5], .interface = interface,
     };
-    if (p.length > (uint32_t)payload_length - IPV6_HEADER_BYTES || p.source[0] == 0xFFu ||
-        net_address_intern(p.source) == NET_LOOPBACK_V6) {
+    if (p.length > length - IPV6_HEADER_BYTES || source[0] == 0xFFu ||
+        net_address_intern_scoped(source) == NET_LOOPBACK_V6) {
         return;
     }
-    const bool mine = p.target[0] == 0xFFu ? ipv6_joined_bytes(p.target)
-                                           : ipv6_owns(p.target, true);
+    const bool to_group = target[0] == 0xFFu;
+    const bool mine = to_group ? ipv6_joined_bytes(target) : ipv6_owns(target, interface, true);
     const uint8_t *fragment = NULL;
     if (!mine || !skip_extensions(&p, &fragment)) {
         return;
     }
     if (p.next == ICMPV6_PROTOCOL && fragment == NULL) {
-        icmpv6_receive(&p, source_mac);
+        icmpv6_receive(&p);
         return;
     }
-    if (p.target[0] == 0xFFu || ipv6_owns(p.target, false)) {
-        deliver(&p, (uint8_t)((payload[0] << 4) | (payload[1] >> 4)), fragment);
+    if (to_group || ipv6_owns(target, interface, false)) {
+        deliver(&p, (uint8_t)((packet[0] << 4) | (packet[1] >> 4)), fragment);
     }
+}
+
+static void on_ethernet(uint32_t interface, const uint8_t source_mac[6],
+                        const uint8_t target_mac[6],
+                        const uint8_t *payload, uint16_t payload_length)
+{
+    (void)source_mac;
+    (void)target_mac;
+    ipv6_receive(interface, payload, payload_length);
 }
 
 void ipv6_init(void)

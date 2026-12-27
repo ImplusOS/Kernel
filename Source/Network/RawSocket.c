@@ -588,8 +588,9 @@ static int32_t send_summed(const raw_endpoint_t *e, uint32_t target, uint64_t so
     put_be16(copy + at, 0u);
     uint32_t sum = 0u;
     if (e->v6) {
-        const uint32_t from = source == IPV4_SRC_LOCAL ? ipv6_source_for(target)
-                                                       : (uint32_t)source;
+        const uint32_t from = source == IPV4_SRC_LOCAL
+                                  ? ipv4_source_on(target, options->interface)
+                                  : (uint32_t)source;
         sum = net_sum_pseudo(from, target, protocol, length);
         source = from;
     }
