@@ -3,6 +3,7 @@
 #include "Core/Process/Cgroup.h"
 #include "Network/IPv6/NetAddress.h"
 #include "Network/Interface.h"
+#include "Network/TCP/TCP.h"
 #include "Core/Sound/ALSA.h"
 #include "Core/DRM/DRM_Kms.h"
 #include <stddef.h>
@@ -79,6 +80,9 @@ int64_t write(int fd, const void *buf, uint64_t count);
 #define LINUX_ESRCH  (-3LL)
 #define LINUX_ENODATA (-61LL)
 #define LINUX_ENOTSUP (-95LL)
+#define LINUX_ENOTCONN (-107LL)
+#define LINUX_ECONNREFUSED (-111LL)
+#define LINUX_EADDRINUSE (-98LL)
 #define LINUX_ENOTTY (-25LL)
 #define LINUX_EINPROGRESS (-115LL)
 #define LINUX_EALREADY (-114LL)
@@ -1021,7 +1025,7 @@ int64_t write(int fd, const void *buf, uint64_t count)
     uint64_t total = 0;
 
     if (unix_socket_fd_in_range(fd)) {
-        return unix_socket_send_user(fd, (uint64_t)(uintptr_t)buf, count);
+        return unix_socket_send_user(fd, (uint64_t)(uintptr_t)buf, count, NULL);
     }
 
     if (syscall_socket_fd_in_range(fd)) {
@@ -1407,6 +1411,7 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 #define LINUX_AF_PACKET     17u
 #define LINUX_SOCK_RAW      3u
 #define LINUX_PROTOCOL_ICMP 1u
+#define LINUX_PROTOCOL_TCP  6u
 #define LINUX_PROTOCOL_UDP  17u
 #define LINUX_PROTOCOL_ICMPV6 58u
 #define LINUX_SO_ATTACH_FILTER 26u
@@ -2741,7 +2746,7 @@ static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
 
     const uint64_t piece = count < LINUX_MAX_IO_BYTES ? count : LINUX_MAX_IO_BYTES;
     if (unix_socket_fd_in_range((int32_t)fd)) {
-        return unix_socket_recv_user((int32_t)fd, buf, piece, 0u);
+        return unix_socket_recv_user((int32_t)fd, buf, piece, 0u, NULL);
     }
 
     if (syscall_socket_fd_in_range((int32_t)fd)) {
@@ -4351,63 +4356,88 @@ static int64_t linux_sockaddr_family(uint64_t addr_ptr, uint16_t *family_out)
 }
 
 #define LINUX_PRIVATE_NAME_PREFIX 7u
+#define LINUX_NAME_ESCAPE         '\002'
+#define LINUX_UN_FAMILY_SIZE      2u
 
-static int64_t linux_copy_sockaddr_un(uint64_t addr_ptr, uint64_t addr_len,
-                                      char *path_out, uint64_t path_cap)
+static int32_t linux_abstract_prefix(char *out, size_t capacity)
 {
+    const namespace_set_t *spaces = process_namespaces();
+    const uint32_t network = spaces != NULL ? spaces->net : 0u;
+    return network == 0u ? snprintf(out, capacity, "@")
+                         : snprintf(out, capacity, "@\001%05x", network);
+}
+
+static void linux_encode_abstract(const char *raw, size_t length, char *out)
+{
+    size_t used = 0u;
+    for (size_t i = 0u; i < length; ++i) {
+        if ((uint8_t)raw[i] <= (uint8_t)LINUX_NAME_ESCAPE) {
+            out[used++] = LINUX_NAME_ESCAPE;
+            out[used++] = (char)(raw[i] + 1);
+        } else {
+            out[used++] = raw[i];
+        }
+    }
+    out[used] = '\0';
+}
+
+static uint32_t linux_make_sockaddr_un(const char *name, linux_sockaddr_un_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->sun_family = LINUX_AF_UNIX;
+    if (name[0] == '\0') {
+        return LINUX_UN_FAMILY_SIZE;
+    }
+    const size_t room = sizeof(out->sun_path);
+    if (name[0] != '@') {
+        const size_t length = strlen(name);
+        const size_t part = length < room ? length : room;
+        memcpy(out->sun_path, name, part);
+        return (uint32_t)(LINUX_UN_FAMILY_SIZE + (part < room ? part + 1u : part));
+    }
+    size_t used = 1u;
+    for (const char *at = name + (name[1] == '\001' ? LINUX_PRIVATE_NAME_PREFIX : 1u);
+         *at != '\0' && used < room; ++at) {
+        if (*at == LINUX_NAME_ESCAPE && at[1] != '\0') {
+            ++at;
+            out->sun_path[used++] = (char)(*at - 1);
+        } else {
+            out->sun_path[used++] = *at;
+        }
+    }
+    return (uint32_t)(LINUX_UN_FAMILY_SIZE + used);
+}
+
+static int64_t linux_copy_sockaddr_un(uint64_t addr_ptr, uint64_t addr_len, char *path_out,
+                                      uint64_t path_cap)
+{
+    linux_sockaddr_un_t addr;
+    char path[sizeof(addr.sun_path) + 1u];
     if (addr_ptr == 0u) {
         return LINUX_EFAULT;
     }
-    linux_sockaddr_un_t addr;
+    if (addr_len <= LINUX_UN_FAMILY_SIZE || addr_len > sizeof(addr)) {
+        return LINUX_EINVAL;
+    }
     memset(&addr, 0, sizeof(addr));
-    if (copy_from_user(&addr, (const void *)(uintptr_t)addr_ptr,
-                       sizeof(addr)) != 0u) {
+    if (copy_from_user(&addr, (const void *)(uintptr_t)addr_ptr, addr_len) != 0u) {
         return LINUX_EFAULT;
     }
     if (addr.sun_family != LINUX_AF_UNIX) {
-        return LINUX_EAFNOSUPPORT;
+        return LINUX_EINVAL;
     }
-    addr.sun_path[sizeof(addr.sun_path) - 1] = '\0';
-
-    const uint64_t path_off = offsetof(linux_sockaddr_un_t, sun_path);
-
-    if (addr.sun_path[0] == '\0') {
-
-        if (addr_len <= path_off) {
-            return LINUX_EINVAL;
-        }
-        uint64_t avail = addr_len - path_off;
-        if (avail > sizeof(addr.sun_path) - 1u) {
-            avail = sizeof(addr.sun_path) - 1u;
-        }
-        uint64_t len = strlen(addr.sun_path + 1);
-        if (len > avail - 1u) {
-            len = avail - 1u;
-        }
-        if (len == 0u) {
-            return LINUX_EINVAL;
-        }
-        if (len + 2u > path_cap) {
-            return LINUX_ENAMETOOLONG;
-        }
-        const namespace_set_t *spaces = process_namespaces();
-        const uint32_t network = spaces != NULL ? spaces->net : 0u;
-        const int prefix = network == 0u ? snprintf(path_out, path_cap, "@")
-                                         : snprintf(path_out, path_cap, "@\001%05x", network);
-        if ((uint64_t)prefix + len + 1u > path_cap) {
-            return LINUX_ENAMETOOLONG;
-        }
-        memcpy(path_out + prefix, addr.sun_path + 1, len);
-        path_out[(uint64_t)prefix + len] = '\0';
-        return 0;
-    }
-
-    const char *const here = addr.sun_path[0] == '@' ? "./" : "";
-    const uint64_t len = strlen(here) + strlen(addr.sun_path);
-    if (len + 1u > path_cap) {
+    const size_t length = addr_len - LINUX_UN_FAMILY_SIZE;
+    if (path_cap < LINUX_PRIVATE_NAME_PREFIX + 2u * sizeof(addr.sun_path)) {
         return LINUX_ENAMETOOLONG;
     }
-    (void)snprintf(path_out, path_cap, "%s%s", here, addr.sun_path);
+    if (addr.sun_path[0] == '\0') {
+        const int32_t prefix = linux_abstract_prefix(path_out, path_cap);
+        linux_encode_abstract(addr.sun_path + 1, length - 1u, path_out + prefix);
+        return 0;
+    }
+    memcpy(path, addr.sun_path, length);
+    path[length] = '\0';
+    (void)snprintf(path_out, path_cap, "%s%s", path[0] == '@' ? "./" : "", path);
     return 0;
 }
 
@@ -4621,7 +4651,8 @@ static int64_t linux_socket_create(uint64_t domain, uint64_t type,
         fd = syscall_socket_create_raw((int32_t)domain, RAW_IP, (uint16_t)protocol);
     } else if (base_type == LINUX_SOCK_DGRAM && protocol == icmp) {
         fd = syscall_socket_create_raw((int32_t)domain, RAW_PING, (uint16_t)protocol);
-    } else if (base_type == LINUX_SOCK_STREAM ||
+    } else if ((base_type == LINUX_SOCK_STREAM &&
+                (protocol == 0u || protocol == LINUX_PROTOCOL_TCP)) ||
                (base_type == LINUX_SOCK_DGRAM &&
                 (protocol == 0u || protocol == LINUX_PROTOCOL_UDP))) {
         fd = syscall_socket_create_family((int32_t)domain, (int32_t)base_type);
@@ -4636,27 +4667,6 @@ static int64_t linux_socket_create(uint64_t domain, uint64_t type,
         (void)syscall_socket_set_nonblocking(fd, 1);
     }
     return (int64_t)fd;
-}
-
-static void linux_absolutize_unix_path(char *path, uint64_t cap)
-{
-    if (path[0] == '/' || path[0] == '@' || path[0] == '\0') {
-        return;
-    }
-    char full[256];
-    uint64_t len = strlen(path);
-    if (len + 1u > sizeof(full)) {
-        return;
-    }
-    memcpy(full, path, len + 1u);
-    if (linux_resolve_path(full, sizeof(full)) < 0) {
-        return;
-    }
-    uint64_t flen = strlen(full);
-    if (flen + 1u > cap) {
-        return;
-    }
-    memcpy(path, full, flen + 1u);
 }
 
 static int64_t linux_netlink_bind(uint64_t fd, uint64_t addr_ptr, uint64_t addr_len)
@@ -4680,6 +4690,108 @@ static const char *linux_socket_name(const char *path, char *real, size_t capaci
     return path[0] == '/' && mount_translate(path, real, capacity, &read_only) ? real : path;
 }
 
+static int64_t linux_unix_bind_any(int32_t fd)
+{
+    static uint32_t next;
+    char name[UNIX_SOCK_PATH_MAX];
+    if (unix_socket_name(fd, 0, name, sizeof(name))) {
+        return 0;
+    }
+    int64_t rc = LINUX_EADDRINUSE;
+    for (uint32_t tries = 0u; tries < 4096u && rc == LINUX_EADDRINUSE; ++tries) {
+        const uint32_t number = __atomic_add_fetch(&next, 1u, __ATOMIC_RELAXED) & 0xFFFFFu;
+        const int32_t prefix = linux_abstract_prefix(name, sizeof(name));
+        (void)snprintf(name + prefix, sizeof(name) - (size_t)prefix, "%05x", number);
+        rc = unix_socket_bind(fd, name, true);
+    }
+    return rc;
+}
+
+static int64_t linux_unix_bind(int32_t fd, uint64_t addr_ptr, uint64_t addr_len)
+{
+    char path[UNIX_SOCK_PATH_MAX];
+    char real[UNIX_SOCK_PATH_MAX];
+    if (!unix_socket_fd_in_range(fd)) {
+        return LINUX_EINVAL;
+    }
+    int64_t rc = linux_copy_sockaddr_un(addr_ptr, addr_len, path, sizeof(path));
+    if (rc < 0) {
+        return rc;
+    }
+    if (path[0] == '@') {
+        return unix_socket_bind(fd, path, true);
+    }
+    if (unix_socket_name(fd, 0, real, sizeof(real))) {
+        return LINUX_EINVAL;
+    }
+    rc = linux_resolve_path(path, sizeof(path));
+    if (rc >= 0) {
+        rc = linux_parent_error(path);
+    }
+    if (rc < 0) {
+        return rc;
+    }
+    if (!vfs_may_change_entry(path)) {
+        return LINUX_EACCES;
+    }
+    const uint32_t umask = process_get_umask(process_get_current_pid());
+    const int32_t made = syscall_file_make_special(path, VFS_TYPE_SOCKET | (0777u & ~umask));
+    if (made == LINUX_EEXIST) {
+        return LINUX_EADDRINUSE;
+    }
+    if (made < 0 && made != LINUX_EPERM && made != LINUX_ENOTSUP) {
+        return made;
+    }
+    rc = unix_socket_bind(fd, linux_socket_name(path, real, sizeof(real)), true);
+    if (rc < 0 && made == 0) {
+        (void)syscall_file_unlink(path);
+    } else if (rc == 0 && made != 0) {
+        syscall_file_notify_path(path, FSNOTIFY_CREATE);
+    }
+    return rc;
+}
+
+static int64_t linux_unix_destination(uint64_t addr_ptr, uint64_t addr_len, char *name)
+{
+    char path[UNIX_SOCK_PATH_MAX];
+    int64_t rc = linux_copy_sockaddr_un(addr_ptr, addr_len, path, sizeof(path));
+    if (rc >= 0 && path[0] != '@') {
+        rc = linux_resolve_path(path, sizeof(path));
+    }
+    if (rc < 0) {
+        return rc;
+    }
+    vfs_file_t file;
+    if (path[0] == '/' && !vfs_may_reach(path)) {
+        return LINUX_EACCES;
+    }
+    if (path[0] == '/' && vfs_find_file(path, &file)) {
+        const bool allowed = vfs_may(path, VFS_MAY_WRITE);
+        vfs_release_lookup(&file);
+        if (!allowed) {
+            return LINUX_EACCES;
+        }
+    }
+    const char *const real = linux_socket_name(path, name, UNIX_SOCK_PATH_MAX);
+    if (real != name) {
+        (void)strcpy(name, real);
+    }
+    return 0;
+}
+
+static int64_t linux_unix_refusal(int64_t rc, const char *name)
+{
+    vfs_file_t file;
+    if (rc != LINUX_ECONNREFUSED || name[0] != '/' || unix_socket_path_bound(name)) {
+        return rc;
+    }
+    if (vfs_find_file(name, &file)) {
+        vfs_release_lookup(&file);
+        return rc;
+    }
+    return linux_path_exists(name) ? rc : LINUX_ENOENT;
+}
+
 static int64_t linux_socket_bind(uint64_t fd, uint64_t addr_ptr,
                                  uint64_t addr_len)
 {
@@ -4692,21 +4804,8 @@ static int64_t linux_socket_bind(uint64_t fd, uint64_t addr_ptr,
         return rc;
     }
     if (family == LINUX_AF_UNIX) {
-        char path[110];
-        rc = linux_copy_sockaddr_un(addr_ptr, addr_len, path, sizeof(path));
-        if (rc < 0) return rc;
-        linux_absolutize_unix_path(path, sizeof(path));
-        char real[256];
-        rc = path[0] == '/' && !vfs_may_change_entry(path)
-                 ? LINUX_EACCES : unix_socket_bind((int32_t)fd, linux_socket_name(path, real,
-                                                                                  sizeof(real)));
-        if (rc < 0) {
-            return LINUX_EINVAL;
-        }
-        if (path[0] == '/') {
-            syscall_file_notify_path(path, FSNOTIFY_CREATE);
-        }
-        return rc;
+        return addr_len == LINUX_UN_FAMILY_SIZE ? linux_unix_bind_any((int32_t)fd)
+                                                : linux_unix_bind((int32_t)fd, addr_ptr, addr_len);
     }
     if (linux_is_packet_socket(fd)) {
         linux_sockaddr_ll_t link;
@@ -4735,18 +4834,13 @@ static int64_t linux_socket_connect(uint64_t fd, uint64_t addr_ptr,
     if (rc < 0) {
         return rc;
     }
+    if (unix_socket_fd_in_range((int32_t)fd) && family == 0u) {
+        return unix_socket_connect((int32_t)fd, NULL);
+    }
     if (family == LINUX_AF_UNIX) {
-        char path[110];
-        rc = linux_copy_sockaddr_un(addr_ptr, addr_len, path, sizeof(path));
-        if (rc < 0) return rc;
-        linux_absolutize_unix_path(path, sizeof(path));
-        char real[256];
-        const char *name = linux_socket_name(path, real, sizeof(real));
-        rc = path[0] == '/' && !vfs_may_reach(path)
-                 ? LINUX_EACCES : unix_socket_connect((int32_t)fd, name);
-        if (rc == -111 && path[0] == '/' && !unix_socket_path_bound(name)) return LINUX_ENOENT;
-        if (rc == -14) return LINUX_EINVAL;
-        return rc;
+        char name[UNIX_SOCK_PATH_MAX];
+        rc = linux_unix_destination(addr_ptr, addr_len, name);
+        return rc < 0 ? rc : linux_unix_refusal(unix_socket_connect((int32_t)fd, name), name);
     }
     if (family == 0u) {
         return syscall_socket_disconnect((int32_t)fd) == 0 ? 0 : LINUX_EINVAL;
@@ -5296,8 +5390,24 @@ static int64_t linux_unix_send_resumed(const linux_socket_wait_t *wait,
 static int64_t linux_unix_sendmsg(const linux_socket_wait_t *wait, int32_t fd,
                                   uint64_t msg_ptr, uint64_t flags)
 {
-    if (!linux_unix_stream_blocks(wait, fd, flags)) {
-        const int64_t sent = unix_socket_sendmsg(fd, msg_ptr);
+    char to[UNIX_SOCK_PATH_MAX];
+    linux_msghdr_inet_t msg;
+    if (copy_from_user(&msg, (const void *)(uintptr_t)msg_ptr, sizeof(msg)) != 0u) {
+        return LINUX_EFAULT;
+    }
+    const bool addressed = msg.msg_name != 0u && msg.msg_namelen != 0u &&
+                           !unix_socket_is_netlink(fd);
+    if (addressed) {
+        const int64_t bad = linux_unix_destination(msg.msg_name, msg.msg_namelen, to);
+        if (bad < 0) {
+            return bad;
+        }
+    }
+    if (addressed || !linux_unix_stream_blocks(wait, fd, flags)) {
+        int64_t sent = unix_socket_sendmsg(fd, msg_ptr, addressed ? to : NULL);
+        if (addressed) {
+            sent = linux_unix_refusal(sent, to);
+        }
         if (sent == LINUX_EAGAIN && wait != NULL &&
             (flags & LINUX_MSG_DONTWAIT) == 0u &&
             !unix_socket_is_nonblock(fd) && linux_socket_wait(wait, fd, 1)) {
@@ -5305,17 +5415,13 @@ static int64_t linux_unix_sendmsg(const linux_socket_wait_t *wait, int32_t fd,
         }
         return linux_broken_pipe(sent, flags);
     }
-    linux_msghdr_inet_t msg;
-    if (copy_from_user(&msg, (const void *)(uintptr_t)msg_ptr, sizeof(msg)) != 0u) {
-        return LINUX_EFAULT;
-    }
     linux_io_t io;
     int64_t rc = linux_io_load(&io, msg.msg_iov, msg.msg_iovlen);
     if (rc == 0) {
         const uint64_t key = linux_write_key(wait->num, fd, wait->key1, wait->key2);
         uint64_t done = process_take_current_write_progress(key);
         if (done == 0u) {
-            rc = unix_socket_sendmsg(fd, msg_ptr);
+            rc = unix_socket_sendmsg(fd, msg_ptr, NULL);
             done = rc > 0 ? (uint64_t)rc : 0u;
         }
         if (done != 0u && done < io.total) {
@@ -5343,12 +5449,24 @@ static int64_t linux_socket_sendto(const linux_socket_wait_t *wait,
         return LINUX_EFAULT;
     }
     if (unix_socket_fd_in_range((int32_t)fd)) {
-        if (linux_unix_stream_blocks(wait, (int32_t)fd, flags)) {
+        char to[UNIX_SOCK_PATH_MAX];
+        const bool addressed = addr_ptr != 0u && addr_len != 0u &&
+                               !unix_socket_is_netlink((int32_t)fd);
+        if (addressed) {
+            const int64_t bad = linux_unix_destination(addr_ptr, addr_len, to);
+            if (bad < 0) {
+                return bad;
+            }
+        }
+        if (!addressed && linux_unix_stream_blocks(wait, (int32_t)fd, flags)) {
             linux_io_t whole;
             linux_io_single(&whole, buf, len);
             return linux_unix_send_resumed(wait, (int32_t)fd, &whole, flags);
         }
-        const int64_t sent = unix_socket_send_user((int32_t)fd, buf, len);
+        int64_t sent = unix_socket_send_user((int32_t)fd, buf, len, addressed ? to : NULL);
+        if (addressed) {
+            sent = linux_unix_refusal(sent, to);
+        }
         if (sent == LINUX_EAGAIN && wait != NULL &&
             (flags & LINUX_MSG_DONTWAIT) == 0u &&
             !unix_socket_is_nonblock((int32_t)fd) &&
@@ -5403,7 +5521,8 @@ static int64_t linux_socket_recvfrom(const linux_socket_wait_t *wait,
         return LINUX_EFAULT;
     }
     if (unix_socket_fd_in_range((int32_t)fd)) {
-        int64_t got = unix_socket_recv_user((int32_t)fd, buf, len, flags);
+        char from[UNIX_SOCK_PATH_MAX];
+        int64_t got = unix_socket_recv_user((int32_t)fd, buf, len, flags, from);
         if (got == LINUX_EAGAIN && wait != NULL &&
             (flags & LINUX_MSG_DONTWAIT) == 0u &&
             !unix_socket_is_nonblock((int32_t)fd) &&
@@ -5423,6 +5542,16 @@ static int64_t linux_socket_recvfrom(const linux_socket_wait_t *wait,
                     room >= (int32_t)sizeof(nl) &&
                     copy_to_user((void *)(uintptr_t)addr_ptr, nl, sizeof(nl)) == 0u) {
                     addr_len = (int32_t)sizeof(nl);
+                }
+            } else if (addr_ptr != 0u && from[0] != '\0') {
+                linux_sockaddr_un_t un;
+                int32_t room = 0;
+                addr_len = (int32_t)linux_make_sockaddr_un(from, &un);
+                if (copy_from_user(&room, (const void *)(uintptr_t)addr_len_ptr,
+                                   sizeof(room)) != 0u || room < 0 ||
+                    copy_to_user((void *)(uintptr_t)addr_ptr, &un,
+                                 (uint64_t)(room < addr_len ? room : addr_len)) != 0u) {
+                    return LINUX_EFAULT;
                 }
             }
             (void)copy_to_user((void *)(uintptr_t)addr_len_ptr, &addr_len,
@@ -6019,9 +6148,26 @@ static bool linux_dir_has_entries(const char *path)
 #define LINUX_REMOVE_LINK_BYTES 256u
 #define LINUX_AT_REMOVEDIR      0x200u
 
+static int64_t linux_rename_node(const char *from, const char *to)
+{
+    char real_from[UNIX_SOCK_PATH_MAX];
+    char real_to[UNIX_SOCK_PATH_MAX];
+    const int64_t rc = (int64_t)syscall_file_rename(from, to);
+    if (rc == 0) {
+        unix_socket_rename_path(linux_socket_name(from, real_from, sizeof(real_from)),
+                                linux_socket_name(to, real_to, sizeof(real_to)));
+    }
+    return rc;
+}
+
 static int64_t linux_remove_path(const char *path)
 {
+    char real[UNIX_SOCK_PATH_MAX];
     int64_t rc = (int64_t)syscall_file_unlink(path);
+    if ((rc == 0 || rc == LINUX_ENOENT) &&
+        unix_socket_forget_path(linux_socket_name(path, real, sizeof(real)))) {
+        return 0;
+    }
     if (rc < 0 && rc != LINUX_EBUSY && linux_dir_has_entries(path)) {
         return LINUX_ENOTEMPTY;
     }
@@ -7346,19 +7492,18 @@ static int64_t linux_getsockname_common(uint64_t fd, uint64_t addr_ptr,
 
     if (unix_socket_fd_in_range((int32_t)fd)) {
         linux_sockaddr_un_t un;
-        memset(&un, 0, sizeof(un));
-        un.sun_family = LINUX_AF_UNIX;
-        int32_t out_len = (int32_t)offsetof(linux_sockaddr_un_t, sun_path);
-        char name[256];
-        if (unix_socket_name((int32_t)fd, want_peer, name, sizeof(name))) {
-            const uint32_t skip = name[0] != '@' ? 0u : name[1] == '\001' ? LINUX_PRIVATE_NAME_PREFIX : 1u;
-            const uint32_t first = skip != 0u ? 1u : 0u;
-            const uint32_t length = (uint32_t)strlen(name + skip);
-            const uint32_t room = (uint32_t)sizeof(un.sun_path) - 1u;
-            const uint32_t part = length < room ? length : room;
-            memcpy(un.sun_path + first, name + skip, part);
-            out_len += (int32_t)(part + 1u);
+        char name[UNIX_SOCK_PATH_MAX];
+        unix_socket_state_t state;
+        if (unix_socket_get_state((int32_t)fd, &state) != 0) {
+            return LINUX_EBADF;
         }
+        if (want_peer && !state.connected) {
+            return LINUX_ENOTCONN;
+        }
+        if (!unix_socket_name((int32_t)fd, want_peer, name, sizeof(name))) {
+            name[0] = '\0';
+        }
+        const int32_t out_len = (int32_t)linux_make_sockaddr_un(name, &un);
         uint32_t copy = (uint32_t)((caller_len < out_len) ? caller_len : out_len);
         if (copy != 0u &&
             copy_to_user((void *)(uintptr_t)addr_ptr, &un, copy) != 0u) {
@@ -7387,6 +7532,11 @@ static int64_t linux_getsockname_common(uint64_t fd, uint64_t addr_ptr,
         return copy_to_user((void *)(uintptr_t)addr_ptr, &own, part) == 0u &&
                        copy_to_user((void *)(uintptr_t)addr_len_ptr, &whole, sizeof(whole)) == 0u
                    ? 0 : LINUX_EFAULT;
+    }
+    const bool unreachable = syscall_socket_get_type((int32_t)fd) == (int32_t)LINUX_SOCK_STREAM &&
+                             (info.state == TCP_STATE_CLOSED || info.state == TCP_STATE_SYN_SENT);
+    if (want_peer && (info.remote_port == 0u || unreachable)) {
+        return LINUX_ENOTCONN;
     }
     linux_sockaddr_inet_t addr;
     int32_t out_len = (int32_t)linux_make_sockaddr_inet(
@@ -7746,6 +7896,28 @@ static int64_t linux_times(uint64_t times_ptr)
 #define LINUX_MSGHDR_SIZE   56u
 #define LINUX_MMSGHDR_SIZE  64u
 
+static int64_t linux_unix_recvmsg(int32_t fd, uint64_t msg_ptr, uint64_t flags)
+{
+    char from[UNIX_SOCK_PATH_MAX];
+    linux_msghdr_inet_t msg;
+    const int64_t got = unix_socket_recvmsg(fd, msg_ptr, flags, from);
+    if (got < 0 || unix_socket_is_netlink(fd)) {
+        return got;
+    }
+    if (copy_from_user(&msg, (const void *)(uintptr_t)msg_ptr, sizeof(msg)) != 0u) {
+        return LINUX_EFAULT;
+    }
+    linux_sockaddr_un_t un;
+    const uint32_t whole = msg.msg_name != 0u && from[0] != '\0'
+                               ? linux_make_sockaddr_un(from, &un) : 0u;
+    const uint32_t part = whole < msg.msg_namelen ? whole : msg.msg_namelen;
+    if (part != 0u && copy_to_user((void *)(uintptr_t)msg.msg_name, &un, part) != 0u) {
+        return LINUX_EFAULT;
+    }
+    return copy_to_user((void *)(uintptr_t)(msg_ptr + offsetof(linux_msghdr_inet_t, msg_namelen)),
+                        &whole, sizeof(whole)) == 0u ? got : LINUX_EFAULT;
+}
+
 static int64_t linux_sendmmsg(const linux_socket_wait_t *wait, uint64_t fd,
                               uint64_t msgvec, uint64_t vlen, uint64_t flags)
 {
@@ -7765,7 +7937,7 @@ static int64_t linux_sendmmsg(const linux_socket_wait_t *wait, uint64_t fd,
         uint64_t hdr = msgvec + i * LINUX_MMSGHDR_SIZE;
         int64_t rc = inet ? linux_inet_sendmsg(sent == 0u ? wait : NULL, fd,
                                                hdr, flags)
-                          : unix_socket_sendmsg((int32_t)fd, hdr);
+                          : linux_unix_sendmsg(sent == 0u ? wait : NULL, (int32_t)fd, hdr, flags);
         if (*wait->restart != 0) {
             return 0;
         }
@@ -7800,7 +7972,7 @@ static int64_t linux_recvmmsg(const linux_socket_wait_t *wait, uint64_t fd,
     for (uint64_t i = 0; i < vlen; ++i) {
         uint64_t hdr = msgvec + i * LINUX_MMSGHDR_SIZE;
 
-        int64_t rc = !inet ? unix_socket_recvmsg((int32_t)fd, hdr, flags)
+        int64_t rc = !inet ? linux_unix_recvmsg((int32_t)fd, hdr, flags)
                    : linux_inet_recvmsg(got == 0u ? wait : NULL, fd, hdr, flags);
         if (*wait->restart != 0) {
             return 0;
@@ -8324,12 +8496,12 @@ static int32_t lx_scm_resolve(int32_t u)
     return lx_current_is_linux() ? lxfd_get(u) : u;
 }
 
-static int32_t lx_scm_install(int32_t g)
+static int32_t lx_scm_install(int32_t g, bool cloexec)
 {
     if (!lx_current_is_linux()) {
         return g;
     }
-    int32_t u = lxfd_install(g, 0, 0);
+    int32_t u = lxfd_install(g, cloexec ? 1 : 0, 0);
     if (u < 0) {
 
         if (!syscall_socket_fd_in_range(g) || lxfd_count(g) == 0) {
@@ -9921,7 +10093,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 result = rc;
                 break;
             }
-            result = (int64_t)syscall_file_rename(old_path, new_path);
+            result = linux_rename_node(old_path, new_path);
             break;
         }
 
@@ -10579,7 +10751,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 result = linux_unix_sendmsg(&lx_wait, sock, arg2, arg3);
                 break;
             }
-            result = unix_socket_recvmsg(sock, arg2, arg3);
+            result = linux_unix_recvmsg(sock, arg2, arg3);
             if (result == LINUX_EAGAIN && (arg3 & LINUX_MSG_DONTWAIT) == 0u &&
                 !unix_socket_is_nonblock(sock) &&
                 linux_socket_wait(&lx_wait, sock, 0)) {
@@ -11277,7 +11449,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             }
             result = linux_parent_error(new_path);
             if (result == 0) {
-                result = (int64_t)syscall_file_rename(old_path, new_path);
+                result = linux_rename_node(old_path, new_path);
             }
             break;
         }

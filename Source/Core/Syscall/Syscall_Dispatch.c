@@ -2703,7 +2703,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
         case SYSCALL_UNIX_BIND: {
-            extern int64_t unix_socket_bind(int32_t, const char*);
+            extern int64_t unix_socket_bind(int32_t, const char*, bool);
             char kpath[108];
 
             if (arg2 == 0 || copy_user_cstring(kpath, sizeof(kpath), (const char*)(uintptr_t)arg2) != 0) {
@@ -2714,7 +2714,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 syscall_fail(saved_rsp, num, OS_STATUS_ACCESS_DENIED, "unix_bind_denied");
                 break;
             }
-            set_syscall_result(saved_rsp, (uint64_t)unix_socket_bind((int32_t)arg1, kpath));
+            set_syscall_result(saved_rsp, (uint64_t)unix_socket_bind((int32_t)arg1, kpath, false));
             break;
         }
         case SYSCALL_UNIX_PEER_UID:
@@ -2816,13 +2816,13 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
         case SYSCALL_UNIX_SENDMSG: {
-            extern int64_t unix_socket_sendmsg(int32_t, uint64_t);
-            set_syscall_result(saved_rsp, (uint64_t)unix_socket_sendmsg((int32_t)arg1, arg2));
+            extern int64_t unix_socket_sendmsg(int32_t, uint64_t, const char*);
+            set_syscall_result(saved_rsp, (uint64_t)unix_socket_sendmsg((int32_t)arg1, arg2, NULL));
             break;
         }
         case SYSCALL_UNIX_RECVMSG: {
-            extern int64_t unix_socket_recvmsg(int32_t, uint64_t, uint64_t);
-            set_syscall_result(saved_rsp, (uint64_t)unix_socket_recvmsg((int32_t)arg1, arg2, 0u));
+            extern int64_t unix_socket_recvmsg(int32_t, uint64_t, uint64_t, char*);
+            set_syscall_result(saved_rsp, (uint64_t)unix_socket_recvmsg((int32_t)arg1, arg2, 0u, NULL));
             break;
         }
         case SYSCALL_UNIX_CLOSE: {

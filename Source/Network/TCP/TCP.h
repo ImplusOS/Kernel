@@ -61,6 +61,7 @@ typedef enum {
 typedef struct {
     uint8_t  nodelay;
     uint8_t  cork;
+    uint8_t  delays_acks;
     uint8_t  keepalive;
     uint8_t  ttl;
     uint8_t  tos;

@@ -624,8 +624,11 @@ static uint32_t tcp_slots_in_use_locked(void)
 
 static void tcp_release_locked(tcp_connection_t *c)
 {
+    const bool still_wanted = c->user_ref != 0u ||
+                              (c->accept_pending != 0u && (c->state == TCP_STATE_ESTABLISHED ||
+                                                           c->state == TCP_STATE_CLOSE_WAIT));
     c->state = TCP_STATE_CLOSED;
-    if (c->user_ref == 0u) {
+    if (!still_wanted) {
         tcp_slot_free_locked(c);
     }
 }
@@ -1207,8 +1210,7 @@ static void tcp_on_ipv4(const ipv4_packet_info_t *info,
 
                 if (candidate->in_use != 0u &&
                     candidate->parent_conn_id == listen_id &&
-                    candidate->accept_pending != 0u &&
-                    candidate->state != TCP_STATE_CLOSED) {
+                    candidate->accept_pending != 0u) {
                     ++queued;
                 }
             }
@@ -1641,6 +1643,13 @@ int tcp_set_listen_backlog(int32_t conn_id, uint16_t backlog)
     return 0;
 }
 
+static bool tcp_can_be_accepted(const tcp_connection_t *c, int32_t listener)
+{
+    return c->in_use != 0u && c->accept_pending != 0u && c->parent_conn_id == listener &&
+           (c->state == TCP_STATE_ESTABLISHED || c->state == TCP_STATE_CLOSE_WAIT ||
+            c->state == TCP_STATE_CLOSED);
+}
+
 int32_t tcp_accept(int32_t listen_conn_id)
 {
     if (listen_conn_id < 0 || listen_conn_id >= (int32_t)TCP_MAX_CONNECTIONS) return -1;
@@ -1657,10 +1666,7 @@ int32_t tcp_accept(int32_t listen_conn_id)
 
     for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
         tcp_connection_t *c = &g_tcp_connections[i];
-        if (c->in_use != 0u &&
-            c->parent_conn_id == listen_conn_id &&
-            c->accept_pending != 0u &&
-            c->state == TCP_STATE_ESTABLISHED) {
+        if (tcp_can_be_accepted(c, listen_conn_id)) {
             c->accept_pending = 0u;
             c->user_ref = 1u;
             spinlock_unlock(&g_tcp_lock);
@@ -2233,9 +2239,7 @@ uint32_t tcp_poll(int32_t conn_id, uint32_t events)
         if ((events & 0x0001u) != 0u) {
             for (uint32_t i = 0; i < TCP_MAX_CONNECTIONS; ++i) {
                 const tcp_connection_t *c = &g_tcp_connections[i];
-                if (c->in_use != 0u && c->parent_conn_id == conn_id &&
-                    c->accept_pending != 0u &&
-                    c->state == TCP_STATE_ESTABLISHED) {
+                if (tcp_can_be_accepted(c, conn_id)) {
                     ready |= 0x0001u;
                     break;
                 }

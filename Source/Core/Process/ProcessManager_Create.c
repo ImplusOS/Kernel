@@ -714,6 +714,8 @@ static void user_holes_add(process_t *proc, uint64_t start, uint64_t end)
 
 static void signal_state_clear_locked(process_t *proc);
 
+#define SIGNALS_WITHOUT_QUEUE 0x7FFFFFFFull
+
 static void inherit_seccomp(process_t *proc, const process_t *from)
 {
     seccomp_filter_t *held = proc->seccomp;
@@ -2020,6 +2022,12 @@ static int process_signal_blocked_locked(const process_t *proc, int32_t signum)
 {
     return (proc->signal_mask & ~PROCESS_SIGNAL_UNBLOCKABLE &
             PROCESS_SIGNAL_BIT(signum)) != 0u;
+}
+
+static bool signal_waits_for_delivery_locked(process_t *proc)
+{
+    return ((proc->pending_signals | signal_table(proc)->shared_signals) &
+            (~proc->signal_mask | PROCESS_SIGNAL_UNBLOCKABLE)) != 0u;
 }
 
 static void signal_queue_drop_locked(int32_t *head, uint64_t signals)
@@ -7190,7 +7198,10 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
     const process_t *caller = &g_processes[pid];
     const uint64_t kept_mask = caller->signal_mask_swapped != 0u ? caller->saved_signal_mask
                                                                  : caller->signal_mask;
-    signal_state_clear_locked(proc);
+    if (caller != proc) {
+        proc->pending_signals |= caller->pending_signals & SIGNALS_WITHOUT_QUEUE;
+    }
+    proc->signal_mask_swapped = 0u;
     capability_set_exec(&proc->linux_capabilities, proc->uid);
     proc->altstack_sp = 0;
     proc->altstack_size = 0;
@@ -7478,7 +7489,6 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
     proc->altstack_size = 0;
     proc->altstack_flags = 2u;
     proc->signal_mask = kept_mask;
-    signal_state_clear_locked(proc);
     proc->fs_base = 0;
     proc->gs_base = 0;
     proc->undumpable = 0;
@@ -8546,6 +8556,9 @@ uint64_t process_schedule_on_syscall(uint64_t current_saved_rsp,
         if (do_switch && original_state != PROCESS_STATE_BLOCKED) {
             current->state = PROCESS_STATE_READY;
             process_perf_mark_ready_locked(current, now_ns);
+        } else if (original_state == PROCESS_STATE_BLOCKED &&
+                   signal_waits_for_delivery_locked(current)) {
+            (void)process_wake_locked(current);
         }
     }
 

@@ -1738,6 +1738,10 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
             snprintf(out, capacity, "anon_inode:[implusos-fd%d]", (int)fd);
             return 0;
         }
+        if (fd <= 2) {
+            snprintf(out, capacity, "/dev/console");
+            return 0;
+        }
         return -1;
     }
 }

@@ -1005,6 +1005,9 @@ static int32_t open_file_as(const char *path, uint64_t flags, bool quiet)
 
     {
         int32_t procfs_fd = procfs_parse_fd_path(path);
+        if (procfs_fd >= 0 && procfs_fd <= 2 && g_files[procfs_fd].used == 0) {
+            return open_file_as("/dev/console", flags, quiet);
+        }
         if (procfs_fd >= 0) {
             return syscall_file_reopen_fd(procfs_fd, flags);
         }

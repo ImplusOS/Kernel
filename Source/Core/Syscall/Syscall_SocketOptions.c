@@ -272,6 +272,9 @@ static int32_t socket_set_base(kernel_socket_t *s, int32_t option,
     case SO_BROADCAST_:
         s->broadcast = on;
         return 0;
+    case SO_OOBINLINE_:
+        s->urgent_inline = on;
+        return 0;
     case SO_KEEPALIVE_:
         s->tcp.keepalive = on;
         return 0;
@@ -500,6 +503,7 @@ static int32_t socket_set_tcp(kernel_socket_t *s, int32_t option,
         s->tcp.cork = number != 0 ? 1u : 0u;
         return 0;
     case TCP_QUICKACK_:
+        s->tcp.delays_acks = number == 0 ? 1u : 0u;
         return 0;
     case TCP_MAXSEG_:
         if (number != 0 && (number < TCP_MSS_MIN || number > 32767)) {
@@ -690,8 +694,9 @@ static int32_t socket_get_base(kernel_socket_t *s, int32_t option,
     case SO_SNDLOWAT_:   pair[0] = 1; break;
     case SO_PRIORITY_:   pair[0] = s->priority; break;
     case SO_MARK_:       pair[0] = (int32_t)s->mark; break;
-    case SO_DEBUG_: case SO_DONTROUTE_: case SO_OOBINLINE_:
+    case SO_DEBUG_: case SO_DONTROUTE_:
         break;
+    case SO_OOBINLINE_:  pair[0] = s->urgent_inline; break;
     case SO_LINGER_:
         pair[0] = s->linger_on;
         pair[1] = (int32_t)s->linger_s;
@@ -796,7 +801,7 @@ static int32_t socket_get_tcp(const kernel_socket_t *s, int32_t option,
     switch (option) {
     case TCP_NODELAY_:       number = s->tcp.nodelay; break;
     case TCP_CORK_:          number = s->tcp.cork; break;
-    case TCP_QUICKACK_:      number = 1; break;
+    case TCP_QUICKACK_:      number = s->tcp.delays_acks == 0u; break;
     case TCP_KEEPIDLE_:      number = (int32_t)s->tcp.keep_idle_s; break;
     case TCP_KEEPINTVL_:     number = (int32_t)s->tcp.keep_interval_s; break;
     case TCP_KEEPCNT_:       number = (int32_t)s->tcp.keep_count; break;

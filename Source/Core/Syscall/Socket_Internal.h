@@ -46,6 +46,7 @@ typedef struct {
     uint8_t reuse_address;
     uint8_t reuse_port;
     uint8_t broadcast;
+    uint8_t urgent_inline;
     uint8_t listening;
     uint8_t connecting;
     uint8_t shutdown_read;
