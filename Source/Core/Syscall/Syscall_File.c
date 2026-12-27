@@ -234,6 +234,12 @@ static int  fd_extra_owner_test(const kernel_file_t *f, int32_t pid);
 static void fd_extra_owner_clear(kernel_file_t *f, int32_t pid);
 static int  fd_promote_owner_locked(kernel_file_t *f);
 static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len);
+
+static bool fd_never_waits(int32_t fd)
+{
+    return (g_files[fd].status_flags & FILE_O_NONBLOCK) != 0u || process_current_never_blocks();
+}
+
 static int64_t syscall_pipe_write(int32_t fd, const uint8_t *buffer, uint64_t len);
 
 static uint64_t timer_ms_now(void)
@@ -1171,8 +1177,7 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
     }
 
     if (file->file.fs_driver != NULL && file->file.fs_driver->dev_read != NULL) {
-        uint32_t nonblock =
-            (g_files[fd].status_flags & FILE_O_NONBLOCK) ? 1u : 0u;
+        const uint32_t nonblock = fd_never_waits(fd) ? 1u : 0u;
         return vfs_dev_read(&file->file, buffer, len, nonblock);
     }
 
@@ -1374,15 +1379,14 @@ int64_t syscall_file_write(int32_t fd, const uint8_t *buffer, uint64_t len)
     }
 
     if (file->writable == 0) {
-        return (int64_t)OS_STATUS_ACCESS_DENIED;
+        return (int64_t)OS_STATUS_BAD_HANDLE;
     }
     if (len == 0 && !vfs_file_takes_messages(&file->file)) {
         return 0;
     }
 
     if (vfs_file_has_dev_write(&file->file)) {
-        uint32_t nonblock =
-            (g_files[fd].status_flags & FILE_O_NONBLOCK) ? 1u : 0u;
+        const uint32_t nonblock = fd_never_waits(fd) ? 1u : 0u;
         return vfs_dev_write(&file->file, buffer, len, nonblock);
     }
     sleep_lock_take(&file->io_lock);
@@ -1426,7 +1430,7 @@ int64_t syscall_file_pwrite(int32_t fd, const uint8_t *buffer, uint64_t len,
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
     if (file->writable == 0) {
-        return (int64_t)OS_STATUS_ACCESS_DENIED;
+        return (int64_t)OS_STATUS_BAD_HANDLE;
     }
     if (len == 0) {
         return 0;
@@ -2135,7 +2139,7 @@ static int64_t syscall_pipe_read(int32_t fd, uint8_t *buffer, uint64_t len)
         if (writers == 0u) {
             return 0;
         }
-        if ((g_files[fd].status_flags & FILE_O_NONBLOCK) != 0u) {
+        if (fd_never_waits(fd)) {
             return -11;
         }
         if (waited_ms >= PIPE_READ_WAIT_MAX_MS) {
@@ -2167,7 +2171,7 @@ static int64_t pipe_broken(void)
 static int64_t syscall_pipe_write_wait(int32_t fd, kernel_pipe_t *pipe,
                                        const uint8_t *buffer, uint64_t len)
 {
-    if ((g_files[fd].status_flags & FILE_O_NONBLOCK) != 0u) {
+    if (fd_never_waits(fd)) {
         return -11;
     }
 
@@ -2473,8 +2477,7 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
         }
         uint32_t ready = 0u;
         if ((events & POLL_IN) != 0u) ready |= POLL_IN;
-        if ((events & POLL_OUT) != 0u && file->writable != 0u)
-            ready |= POLL_OUT;
+        if ((events & POLL_OUT) != 0u) ready |= POLL_OUT;
         return ready;
     }
 
@@ -2801,7 +2804,7 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
     }
     kernel_open_file_t *file = fd_open_file(fd);
     if (file == NULL || file->writable == 0u) {
-        return (int32_t)OS_STATUS_ACCESS_DENIED;
+        return (int32_t)OS_STATUS_INVALID_ARG;
     }
     if (length > vfs_max_file_size(&file->file)) {
         return (int32_t)OS_STATUS_FILE_TOO_LARGE;
@@ -2863,7 +2866,8 @@ int32_t syscall_file_get_status_flags(int32_t fd)
         !fd_is_owned_by_current_process(fd)) {
         return (int32_t)OS_STATUS_FAULT;
     }
-    return (int32_t)g_files[fd].status_flags;
+    return (int32_t)(g_files[fd].status_flags |
+                     (process_current_never_blocks() ? FILE_O_NONBLOCK : 0u));
 }
 
 int32_t syscall_file_set_status_flags(int32_t fd, uint32_t flags)
@@ -3594,7 +3598,7 @@ int64_t syscall_file_wait_message(int32_t fd)
     if (file == NULL || !fd_is_owned_by_current_process(fd)) {
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
-    return (g_files[fd].status_flags & FILE_O_NONBLOCK) != 0u ? 0 : vfs_dev_wait(&file->file);
+    return fd_never_waits(fd) ? 0 : vfs_dev_wait(&file->file);
 }
 
 bool syscall_file_is_event_source(int32_t fd)

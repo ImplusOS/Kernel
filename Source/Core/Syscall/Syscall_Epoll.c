@@ -451,6 +451,12 @@ static uint32_t epoll_poll_fd_at(int32_t fd, uint32_t requested,
     return EPOLLERR;
 }
 
+uint32_t syscall_fd_ready_seq(int32_t fd)
+{
+    epoll_ensure_init();
+    return epoll_fd_ready_seq(fd);
+}
+
 uint32_t syscall_poll_one_fd(int32_t fd, uint32_t events)
 {
     epoll_ensure_init();
@@ -652,7 +658,8 @@ int32_t syscall_eventfd_get_status_flags(int32_t fd)
     if (idx < 0 || idx >= EVENTFD_MAX_INSTANCES) return -9;
     spinlock_lock(&g_eventfd_lock);
     const eventfd_instance_t *e = &g_eventfd_instances[idx];
-    const int32_t result = e->used ? (2 | (e->flags & (int)LINUX_EFD_NONBLOCK)) : -9;
+    const int waits = process_current_never_blocks() ? (int)LINUX_EFD_NONBLOCK : 0;
+    const int32_t result = e->used ? (2 | waits | (e->flags & (int)LINUX_EFD_NONBLOCK)) : -9;
     spinlock_unlock(&g_eventfd_lock);
     return result;
 }

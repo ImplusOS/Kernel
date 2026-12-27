@@ -1423,7 +1423,7 @@ int unix_socket_exists(int32_t fd)
 int unix_socket_is_nonblock(int32_t fd)
 {
     unix_sock_t *s = usock_get(fd);
-    return (s && s->nonblock) ? 1 : 0;
+    return s != NULL && (s->nonblock != 0u || process_current_never_blocks()) ? 1 : 0;
 }
 
 uint32_t unix_socket_rx_seq(int32_t fd)

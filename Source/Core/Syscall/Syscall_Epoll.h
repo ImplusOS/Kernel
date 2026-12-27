@@ -24,6 +24,7 @@ int32_t syscall_epoll_wait_ex(int32_t epfd, epoll_event_t *events,
                               int *should_switch_out);
 
 uint32_t syscall_poll_one_fd(int32_t fd, uint32_t events);
+uint32_t syscall_fd_ready_seq(int32_t fd);
 
 int32_t syscall_eventfd(uint64_t initval, uint64_t flags);
 int  syscall_eventfd_is_valid(int32_t fd);

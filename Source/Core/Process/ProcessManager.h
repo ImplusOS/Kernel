@@ -517,6 +517,9 @@ int process_is_alive(int32_t pid);
 
 int process_sleep_current_ms(uint64_t ms);
 int process_park_current(void);
+int32_t process_start_worker(void (*entry)(void *argument), void *argument, const char *name);
+int process_current_set_never_blocks(int on);
+int process_current_never_blocks(void);
 int process_task_is_live(int32_t tid);
 int process_fatal_signal_waits(void);
 int process_block_current(void);

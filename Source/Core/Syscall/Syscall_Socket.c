@@ -1439,6 +1439,9 @@ int32_t syscall_socket_get_status_flags(int32_t fd)
 int32_t syscall_socket_is_nonblocking(int32_t fd)
 {
     int32_t flags = syscall_socket_get_status_flags(fd);
+    if (flags >= 0 && process_current_never_blocks()) {
+        return 1;
+    }
     return flags < 0 ? 0 : ((flags & 0x0800) != 0 ? 1 : 0);
 }
 

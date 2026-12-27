@@ -96,6 +96,7 @@ enum {
     X64_preadv2 = 327, X64_pwritev2 = 328, X64_statx = 332, X64_rseq = 334,
     X64_clone3 = 435, X64_close_range = 436, X64_openat2 = 437,
     X64_faccessat2 = 439, X64_epoll_pwait2 = 441,
+    X64_io_uring_setup = 425, X64_io_uring_enter = 426, X64_io_uring_register = 427,
 };
 
 #define LX_CLONE_VM             0x00000100u

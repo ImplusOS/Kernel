@@ -23,6 +23,7 @@ typedef struct {
 
     void (*park_context)(uint64_t *saved_stack, void (*entry)(void));
     void (*resume_context)(uint64_t saved_stack);
+    uint64_t (*prepare_context)(uint64_t stack_top, void (*entry)(void));
 } arch_ops_t;
 
 const arch_ops_t *arch_ops_get(void);

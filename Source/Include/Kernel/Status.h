@@ -8,6 +8,7 @@ enum {
     OS_STATUS_OK            = 0,
     OS_STATUS_INVALID_ARG   = -22,
     OS_STATUS_NOT_FOUND     = -2,
+    OS_STATUS_BAD_HANDLE    = -9,
     OS_STATUS_ACCESS_DENIED = -13,
     OS_STATUS_LIMIT_REACHED = -24,
     OS_STATUS_IO_ERROR      = -5,

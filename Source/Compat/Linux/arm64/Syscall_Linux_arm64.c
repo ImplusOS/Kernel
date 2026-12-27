@@ -1,4 +1,5 @@
 #include "Compat/Linux/Linux_FrontEnd.h"
+#include "Compat/Linux/Syscall_LinuxCompat.h"
 #include "Compat/CompatRegistry.h"
 #include <string.h>
 
@@ -6,6 +7,9 @@
 #include "CPU/Exception.h"
 
 #define A64_SVC_INSN_BYTES 4u
+
+_Static_assert(sizeof(arm64_exception_frame_t) <= LINUX_SCRATCH_FRAME_QWORDS * sizeof(uint64_t),
+               "a system call made inside the kernel needs a whole frame");
 
 void linux_frame_set_result(uint64_t saved_rsp, uint8_t abi, int64_t value)
 {
@@ -112,6 +116,7 @@ static const uint16_t g_a64_direct[][2] = {
     {279, X64_memfd_create}, {281, X64_execveat}, {283, X64_membarrier},
     {284, X64_mlock2}, {285, X64_copy_file_range}, {286, X64_preadv2},
     {287, X64_pwritev2}, {291, X64_statx}, {436, X64_close_range},
+    {425, X64_io_uring_setup}, {426, X64_io_uring_enter}, {427, X64_io_uring_register},
     {439, X64_faccessat2},
 };
 
@@ -136,6 +141,11 @@ static uint64_t a64_oflags_in(uint64_t f)
     if (f & A64_O_DIRECT)    out |= X64_O_DIRECT;
     if (f & A64_O_LARGEFILE) out |= X64_O_LARGEFILE;
     return out;
+}
+
+uint64_t linux_open_flags_in(uint64_t flags)
+{
+    return a64_oflags_in(flags);
 }
 
 static uint64_t a64_oflags_out(uint64_t f)

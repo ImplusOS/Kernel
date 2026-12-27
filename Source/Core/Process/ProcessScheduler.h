@@ -54,6 +54,8 @@ typedef struct __attribute__((aligned(16))) process {
     uint8_t state;
     uint8_t is_thread;
     uint8_t thread_detached;
+    uint8_t is_worker;
+    uint8_t never_blocks;
     uint8_t abi_mode;
     uint8_t user_stack_exchanged;
     process_capability_mask_t capability_mask;
@@ -61,6 +63,8 @@ typedef struct __attribute__((aligned(16))) process {
     uint64_t saved_rsp;
     uint64_t saved_user_rsp;
     uint64_t parked_stack;
+    void (*worker_entry)(void *argument);
+    void *worker_argument;
     uint64_t main_phdr_vaddr;
     uint64_t main_phent;
     uint64_t main_phnum;

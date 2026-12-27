@@ -59,6 +59,19 @@ static void x86_64_run_on_stack(uint64_t stack_top, void (*entry)(void))
 extern void x86_64_park_context(uint64_t *saved_stack, void (*entry)(void));
 extern void x86_64_resume_context(uint64_t saved_stack);
 
+#define PARKED_CONTEXT_QWORDS 8u
+#define PARKED_CONTEXT_RETURN 6u
+
+static uint64_t x86_64_prepare_context(uint64_t stack_top, void (*entry)(void))
+{
+    uint64_t *frame = (uint64_t *)(uintptr_t)(stack_top & ~0xFULL) - PARKED_CONTEXT_QWORDS;
+    for (uint32_t i = 0; i < PARKED_CONTEXT_QWORDS; ++i) {
+        frame[i] = 0u;
+    }
+    frame[PARKED_CONTEXT_RETURN] = (uint64_t)(uintptr_t)entry;
+    return (uint64_t)(uintptr_t)frame;
+}
+
 extern const timer_hal_t lapic_timer_hal;
 
 static const timer_hal_t *x86_64_get_timer_hal(void)
@@ -79,6 +92,7 @@ static const arch_ops_t g_x86_64_arch_ops = {
     .run_on_stack = x86_64_run_on_stack,
     .park_context = x86_64_park_context,
     .resume_context = x86_64_resume_context,
+    .prepare_context = x86_64_prepare_context,
 };
 
 const arch_ops_t *arch_ops_get(void)

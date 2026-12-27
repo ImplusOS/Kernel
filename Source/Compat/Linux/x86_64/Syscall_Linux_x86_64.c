@@ -1,7 +1,16 @@
 #include "Compat/Linux/Linux_FrontEnd.h"
+#include "Compat/Linux/Syscall_LinuxCompat.h"
 #include "Compat/CompatRegistry.h"
 
 #if defined(__x86_64__)
+
+_Static_assert(SYSCALL_FRAME_QWORDS <= LINUX_SCRATCH_FRAME_QWORDS,
+               "a system call made inside the kernel needs a whole frame");
+
+uint64_t linux_open_flags_in(uint64_t flags)
+{
+    return flags;
+}
 
 #define X64_ARCH_SET_GS 0x1001u
 #define X64_ARCH_SET_FS 0x1002u

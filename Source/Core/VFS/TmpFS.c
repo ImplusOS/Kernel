@@ -1157,6 +1157,8 @@ static uint32_t tmpfs_vfs_get_links(const char *path, vfs_file_t *file)
     return links;
 }
 
+static bool tmpfs_has_children_locked(const char *path, size_t len);
+
 static bool tmpfs_vfs_unlink(const char *path)
 {
     if (!tmpfs_path_ok(path)) {
@@ -1167,7 +1169,8 @@ static bool tmpfs_vfs_unlink(const char *path)
     vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
     tmpfs_slot_t *slot = tmpfs_find_name_locked(path);
-    if (slot == NULL) {
+    if (slot == NULL ||
+        (slot->is_dir != 0u && tmpfs_has_children_locked(path, strlen(path)))) {
         spinlock_unlock(&g_tmpfs_lock);
         return false;
     }

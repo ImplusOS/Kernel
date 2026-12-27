@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define LXFD_MAX 4096
@@ -15,6 +16,10 @@ int32_t lxfd_get(int32_t ufd);
 int32_t lxfd_install(int32_t global, int cloexec, int32_t min_ufd);
 
 int32_t lxfd_count(int32_t global);
+
+int32_t lxfd_hold(int32_t ufd);
+bool lxfd_hold_number(int32_t global);
+bool lxfd_release_held(int32_t global);
 
 int32_t lxfd_set(int32_t ufd, int32_t global, int cloexec,
                  int32_t *replaced, int *replaced_last);

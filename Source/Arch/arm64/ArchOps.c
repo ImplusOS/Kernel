@@ -33,6 +33,19 @@ static void arm64_run_on_stack(uint64_t stack_top, void (*entry)(void))
 extern void arm64_park_context(uint64_t *saved_stack, void (*entry)(void));
 extern void arm64_resume_context(uint64_t saved_stack);
 
+#define PARKED_CONTEXT_QWORDS 12u
+#define PARKED_CONTEXT_RETURN 1u
+
+static uint64_t arm64_prepare_context(uint64_t stack_top, void (*entry)(void))
+{
+    uint64_t *frame = (uint64_t *)(uintptr_t)(stack_top & ~0xFULL) - PARKED_CONTEXT_QWORDS;
+    for (uint32_t i = 0; i < PARKED_CONTEXT_QWORDS; ++i) {
+        frame[i] = 0u;
+    }
+    frame[PARKED_CONTEXT_RETURN] = (uint64_t)(uintptr_t)entry;
+    return (uint64_t)(uintptr_t)frame;
+}
+
 extern const timer_hal_t generic_timer_hal;
 
 static const timer_hal_t *arm64_get_timer_hal(void)
@@ -54,6 +67,7 @@ static const arch_ops_t g_arm64_arch_ops = {
     .run_on_stack = arm64_run_on_stack,
     .park_context = arm64_park_context,
     .resume_context = arm64_resume_context,
+    .prepare_context = arm64_prepare_context,
 };
 
 const arch_ops_t *arch_ops_get(void)

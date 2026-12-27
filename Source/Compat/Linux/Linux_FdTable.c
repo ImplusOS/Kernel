@@ -20,7 +20,12 @@ typedef struct {
     uint32_t nofile_max;
     int32_t *global;
     uint8_t *cloexec;
+    int32_t *held;
+    uint32_t held_count;
+    uint32_t held_capacity;
 } lxfd_table_t;
+
+#define LXFD_FIRST_HELD 32u
 
 static lxfd_table_t *g_lxfd[OS_CONFIG_PROCESS_MAX_COUNT];
 static spinlock_t g_lxfd_lock;
@@ -57,6 +62,7 @@ static void lxfd_free_table(lxfd_table_t *t)
     if (t != NULL) {
         free(t->global);
         free(t->cloexec);
+        free(t->held);
         free(t);
     }
 }
@@ -73,6 +79,9 @@ static lxfd_table_t *lxfd_alloc_table(int32_t cap)
         lxfd_free_table(t);
         return NULL;
     }
+    t->held = NULL;
+    t->held_count = 0u;
+    t->held_capacity = 0u;
     t->cap = cap;
     t->nofile_cur = LXFD_NOFILE_DEFAULT;
     t->nofile_max = LXFD_MAX;
@@ -166,7 +175,30 @@ static int32_t lxfd_refs_locked(const lxfd_table_t *t, int32_t global)
             ++n;
         }
     }
+    for (uint32_t i = 0; i < t->held_count; ++i) {
+        n += t->held[i] == global ? 1 : 0;
+    }
     return n;
+}
+
+static bool lxfd_hold_locked(lxfd_table_t *t, int32_t global)
+{
+    if (t->held_count == t->held_capacity) {
+        const uint32_t capacity = t->held_capacity != 0u ? t->held_capacity * 2u
+                                                         : LXFD_FIRST_HELD;
+        int32_t *grown = (int32_t *)malloc((size_t)capacity * sizeof(int32_t));
+        if (grown == NULL) {
+            return false;
+        }
+        if (t->held_count != 0u) {
+            memcpy(grown, t->held, (size_t)t->held_count * sizeof(int32_t));
+        }
+        free(t->held);
+        t->held = grown;
+        t->held_capacity = capacity;
+    }
+    t->held[t->held_count++] = global;
+    return true;
 }
 
 void lxfd_fork(int32_t parent_pid, int32_t child_pid)
@@ -598,4 +630,41 @@ int lxfd_set_nofile(uint32_t cur, uint32_t max)
     }
     lxfd_unlock(flags);
     return rc;
+}
+
+int32_t lxfd_hold(int32_t ufd)
+{
+    const uint64_t flags = lxfd_lock();
+    lxfd_table_t *t = lxfd_current_locked();
+    int32_t global = -9;
+    if (t != NULL && ufd >= 0 && ufd < t->cap && t->global[ufd] != LXFD_EMPTY) {
+        global = lxfd_hold_locked(t, t->global[ufd]) ? t->global[ufd] : -12;
+    }
+    lxfd_unlock(flags);
+    return global;
+}
+
+bool lxfd_hold_number(int32_t global)
+{
+    const uint64_t flags = lxfd_lock();
+    lxfd_table_t *t = lxfd_current_locked();
+    const bool held = t != NULL && lxfd_hold_locked(t, global);
+    lxfd_unlock(flags);
+    return held;
+}
+
+bool lxfd_release_held(int32_t global)
+{
+    const uint64_t flags = lxfd_lock();
+    lxfd_table_t *t = lxfd_current_locked();
+    bool last = false;
+    for (uint32_t i = 0; t != NULL && i < t->held_count; ++i) {
+        if (t->held[i] == global) {
+            t->held[i] = t->held[--t->held_count];
+            last = lxfd_refs_locked(t, global) == 0;
+            break;
+        }
+    }
+    lxfd_unlock(flags);
+    return last;
 }

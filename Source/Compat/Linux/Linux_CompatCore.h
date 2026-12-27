@@ -8,6 +8,8 @@ typedef struct {
     int64_t  result;
 } linux_call_t;
 
+#define LINUX_SCRATCH_FRAME_QWORDS 128u
+
 uint64_t linux_syscall_core(uint64_t saved_rsp, linux_call_t *call,
                             uint64_t num,
                             uint64_t arg1, uint64_t arg2, uint64_t arg3,

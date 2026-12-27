@@ -847,6 +847,10 @@ static void reset_process_slot(process_t *proc)
     proc->wake_boost = 0;
     proc->is_thread = 0;
     proc->thread_detached = 0;
+    proc->is_worker = 0;
+    proc->never_blocks = 0;
+    proc->worker_entry = NULL;
+    proc->worker_argument = NULL;
     proc->user_stack_exchanged = 0;
     proc->capability_mask = 0;
     proc->entry = 0;
@@ -5601,6 +5605,7 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
     reset_process_slot(thread);
     thread->state = PROCESS_STATE_INIT;
     thread->is_thread = 1;
+    thread->thread_detached = 1;
     thread->memory_owner_pid = owner_pid;
     thread->parent_pid = owner_pid;
     thread->pgid = owner->pgid;
@@ -8028,7 +8033,8 @@ static int process_group_has_living_member_locked(int32_t leader_pid)
     }
     for (int32_t i = 1; i < g_process_capacity; ++i) {
         process_t *thread = &g_processes[i];
-        if (thread->is_thread && thread->memory_owner_pid == leader_pid &&
+        if (thread->is_thread && !thread->is_worker &&
+            thread->memory_owner_pid == leader_pid &&
             thread->state != PROCESS_STATE_UNUSED &&
             thread->state != PROCESS_STATE_DEAD &&
             thread->state != PROCESS_STATE_ZOMBIE) {
@@ -10855,6 +10861,64 @@ int process_park_current(void)
     process_scheduler_clear_leaving_pid();
     irq_restore(irq_flags);
     return 0;
+}
+
+static void process_worker_begin(void)
+{
+    process_scheduler_clear_leaving_pid();
+    const process_t *self = &g_processes[current_pid_get()];
+    void (*const entry)(void *) = self->worker_entry;
+    void *const argument = self->worker_argument;
+    hal_cpu_enable_interrupts();
+    entry(argument);
+    hal_cpu_disable_interrupts();
+    process_retire_current_thread();
+    process_leave_dead_current();
+}
+
+int32_t process_start_worker(void (*entry)(void *argument), void *argument, const char *name)
+{
+    static const uint64_t no_frame[PROCESS_CONTEXT_QWORDS];
+    const int32_t tid = process_create_thread_clone((uint64_t)(uintptr_t)no_frame, PAGE_SIZE,
+                                                    1, 0u, NULL);
+    if (tid < 0) {
+        return -1;
+    }
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    process_t *worker = &g_processes[tid];
+    worker->is_worker = 1;
+    worker->worker_entry = entry;
+    worker->worker_argument = argument;
+    worker->signal_mask = ~PROCESS_SIGNAL_UNBLOCKABLE;
+    strncpy(worker->name, name, sizeof(worker->name) - 1);
+    worker->name[sizeof(worker->name) - 1] = '\0';
+    worker->parked_stack = arch_ops_get()->prepare_context(worker->saved_rsp,
+                                                           process_worker_begin);
+    worker->timeslice = g_timeslice_ticks;
+    worker->state = PROCESS_STATE_READY;
+    process_perf_mark_ready_locked(worker, process_perf_now_ns());
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+    process_scheduler_request_reschedule();
+    return tid;
+}
+
+int process_current_set_never_blocks(int on)
+{
+    const int32_t tid = current_pid_get();
+    if (!is_valid_pid(tid)) {
+        return 0;
+    }
+    const int before = g_processes[tid].never_blocks;
+    g_processes[tid].never_blocks = on != 0 ? 1u : 0u;
+    return before;
+}
+
+int process_current_never_blocks(void)
+{
+    const int32_t tid = current_pid_get();
+    return is_valid_pid(tid) && g_processes[tid].never_blocks != 0u;
 }
 
 int process_task_is_live(int32_t tid)
