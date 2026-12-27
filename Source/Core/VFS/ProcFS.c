@@ -1,6 +1,7 @@
 #include "Compat/Linux/Linux_CoreDump.h"
 #include "Core/Process/ProcessHandle.h"
 #include "Core/Process/Cgroup.h"
+#include "Core/VFS/BpfFS.h"
 #include "Core/VFS/MountTable.h"
 #include "Core/VFS/Volume.h"
 #include "ProcFS.h"
@@ -644,6 +645,7 @@ static const procfs_mount_t g_procfs_mounts[] = {
     { "/proc", "proc", "rw,nosuid,nodev,noexec" },
     { "/sys", "sysfs", "rw,nosuid,nodev,noexec" },
     { CGROUP_MOUNT, "cgroup2", "rw,nosuid,nodev,noexec" },
+    { BPF_FS_MOUNT, "bpf", "rw,nosuid,nodev,noexec" },
     { "/dev", "devtmpfs", "rw,nosuid" },
     { "/dev/shm", "tmpfs", "rw,nosuid,nodev" },
     { "/tmp", "tmpfs", "rw,nosuid,nodev" },
@@ -944,6 +946,7 @@ static const procfs_static_scalar_t g_procfs_static_scalars[] = {
     { "/proc/sys/kernel/threads-max",        "16384\n" },
     { "/proc/sys/kernel/core_pattern",       LINUX_CORE_PATTERN "\n" },
     { "/proc/sys/kernel/perf_event_paranoid", "2\n" },
+    { "/proc/sys/kernel/unprivileged_bpf_disabled", "2\n" },
     { "/proc/sys/kernel/perf_event_max_sample_rate", "250\n" },
     { "/proc/sys/kernel/perf_event_mlock_kb", "516\n" },
     { "/proc/sys/kernel/perf_event_max_stack", "127\n" },
@@ -1806,7 +1809,8 @@ int procfs_readlink(const char *path, char *out, uint32_t capacity)
         vfs_file_t vf;
         if (syscall_file_get_file_info(fd, &vf, NULL) == 0) {
 
-            snprintf(out, capacity, "anon_inode:[implusos-fd%d]", (int)fd);
+            snprintf(out, capacity, "anon_inode:%s",
+                     vf.fs_driver != NULL && vf.fs_driver->fs_type != NULL ? vf.fs_driver->fs_type : "[file]");
             return 0;
         }
         if (fd <= 2) {

@@ -1,6 +1,7 @@
 #include "Compat/Linux/Linux_CoreDump.h"
 #include "Core/Process/Cgroup.h"
 #include "Core/VFS/BlockFS.h"
+#include "Core/VFS/BpfFS.h"
 #include "Core/VFS/CgroupFS.h"
 #include "VFS_Pseudo.h"
 
@@ -33,6 +34,7 @@ static const vfs_pseudo_fs_t g_vfs_pseudo_table[] = {
 
     { sysfs_init,   "/sys",     sysfs_vfs_get_driver, false, false },
     { NULL,         CGROUP_MOUNT, cgroupfs_vfs_get_driver, false, false },
+    { NULL,         BPF_FS_MOUNT, bpf_fs_get_driver, false, false },
     { NULL,         "/dev",     devfs_vfs_get_driver, false, false },
     { NULL,         BLOCKFS_PREFIX, blockfs_get_vfs_driver, false, false },
     { NULL,         FUSE_DEVICE_PREFIX, fuse_device_get_vfs_driver, false, false },

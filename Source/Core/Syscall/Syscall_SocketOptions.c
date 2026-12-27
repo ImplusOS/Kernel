@@ -1,6 +1,7 @@
 #include "Syscall_Socket.h"
 #include "Socket_Internal.h"
 
+#include "Core/Ebpf/EbpfProgram.h"
 #include "Core/Timer/Timer.h"
 #include "Kernel/Status.h"
 #include "Network/IPv4.h"
@@ -604,6 +605,18 @@ int32_t syscall_socket_attach_filter(int32_t fd, const bpf_insn_t *program, uint
                            : -NET_ENOPROTOOPT;
     socket_leave();
     return rc;
+}
+
+int32_t syscall_socket_attach_program(int32_t fd, ebpf_program_t *program)
+{
+    const kernel_socket_t *s = socket_enter(fd);
+    if (s == NULL) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    const bool is_raw = s->type == SOCKET_TYPE_RAW;
+    const int32_t key = is_raw ? socket_udp_key(s) : 0;
+    socket_leave();
+    return is_raw ? raw_set_extended_program(key, program) : -NET_ENOPROTOOPT;
 }
 
 int32_t syscall_socket_setsockopt(int32_t fd, int32_t level, int32_t option,

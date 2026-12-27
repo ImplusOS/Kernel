@@ -33,6 +33,16 @@ typedef struct {
 static vfs_directory_handle_t g_vfs_directory_handles[VFS_DIRECTORIES_MAX];
 static spinlock_t g_vfs_lock;
 
+uint64_t vfs_directory_identity(const char *path)
+{
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    for (const char *p = path; *p != '\0'; ++p) {
+        hash ^= (uint8_t)*p;
+        hash *= 0x100000001b3ULL;
+    }
+    return (hash | (1ULL << 62)) & ~(1ULL << 63);
+}
+
 bool vfs_mount_overlay(const char *prefix, const vfs_driver_t *driver) {
     if (!vfs_mount(prefix, driver)) {
         return false;

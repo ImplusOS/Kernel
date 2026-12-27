@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Ebpf/EbpfCgroup.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessTable.h"
 #include "Core/Syscall/Poll_Wait.h"
@@ -498,6 +499,7 @@ int32_t cgroup_remove(uint32_t group)
         } else {
             cgroup_at(group)->state = CGROUP_DYING;
             ++cgroup_at(group)->event_seq;
+            ebpf_cgroup_forget(group);
             collect_dying_locked();
             cgroup_weights_changed_locked();
         }

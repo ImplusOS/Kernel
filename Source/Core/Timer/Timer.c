@@ -3,6 +3,7 @@
 #include "Timer.h"
 #include "Core/Sound/ALSA.h"
 #include "Core/Hardening/Watchdog.h"
+#include "Core/Ebpf/EbpfMap.h"
 #include "Core/Perf/PerfEvents.h"
 #include "Debug/Panic/Panic.h"
 #include "Interfaces/HAL_CPU.h"
@@ -76,6 +77,7 @@ static void timer_core_handler(void) {
     if (__atomic_load_n(&g_timer_services_started, __ATOMIC_ACQUIRE) != 0u) {
         process_on_timer_tick();
         perf_events_deliver();
+        ebpf_rings_deliver();
     }
 
     g_tick_count++;

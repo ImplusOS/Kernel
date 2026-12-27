@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "Compat/Linux/Linux_BpfInternal.h"
 #include "Compat/Linux/Linux_FdTable.h"
 #include "Compat/Linux/Syscall_LinuxCompat.h"
 #include "Core/Perf/PerfEvents.h"
@@ -46,6 +47,7 @@
 #define CONTROL_SET_OUTPUT 0x2405u
 #define CONTROL_ID         0x80082407u
 #define CONTROL_PAUSE      0x40042409u
+#define CONTROL_SET_PROGRAM 0x40042408u
 #define CONTROL_GROUP      1u
 
 #define PROTECT_WRITE      2u
@@ -62,7 +64,7 @@ static int64_t event_file_mmap(vfs_file_t *file, uint64_t offset, uint64_t lengt
                                uint64_t flags);
 
 static const vfs_driver_t g_event_files = {
-    .fs_type = "perf_event",
+    .fs_type = "[perf_event]",
     .close_file = event_file_close,
     .dev_read = event_file_read,
     .dev_poll = event_file_poll,
@@ -75,7 +77,7 @@ static uint64_t event_of(const vfs_file_t *file)
     return (uint64_t)(uintptr_t)file->driver_data;
 }
 
-static uint64_t event_of_descriptor(int32_t fd)
+uint64_t linux_perf_event_of(int32_t fd)
 {
     vfs_file_t file;
     const int32_t number = lxfd_get(fd);
@@ -136,8 +138,16 @@ static int64_t event_file_ioctl(vfs_file_t *file, uint64_t request, uint64_t arg
         return copy_to_user((void *)(uintptr_t)argument, &id, sizeof(id)) != 0u ? ERROR_FAULT : 0;
     case CONTROL_SET_OUTPUT: {
         if ((int32_t)argument == -1) return perf_event_share_ring(id, 0u);
-        const uint64_t other = event_of_descriptor((int32_t)argument);
+        const uint64_t other = linux_perf_event_of((int32_t)argument);
         return other != 0u ? perf_event_share_ring(id, other) : ERROR_BAD_FILE;
+    }
+    case CONTROL_SET_PROGRAM: {
+        ebpf_program_t *program = linux_bpf_program_of((int32_t)argument);
+        if (program == NULL) return ERROR_BAD_FILE;
+        const int32_t rc = program->shape.type == EBPF_PROGRAM_PERF_EVENT
+                               ? perf_event_set_program(id, program) : ERROR_INVALID;
+        ebpf_object_drop(&program->object, false);
+        return rc;
     }
     default:
         return ERROR_NOT_TTY;
@@ -306,7 +316,7 @@ int64_t linux_perf_event_open(uint64_t attributes_at, uint64_t task_seen, uint64
     if (rc != 0) return rc;
     uint64_t leader = 0u;
     if ((int32_t)group_fd != -1) {
-        leader = event_of_descriptor((int32_t)group_fd);
+        leader = linux_perf_event_of((int32_t)group_fd);
         if (leader == 0u) return ERROR_BAD_FILE;
     }
     rc = find_task((int32_t)task_seen, &task);

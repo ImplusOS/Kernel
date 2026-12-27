@@ -107,7 +107,7 @@ static const uint16_t g_a64_direct[][2] = {
     {227, X64_msync}, {228, X64_mlock}, {229, X64_munlock},
     {230, X64_mlockall}, {231, X64_munlockall}, {232, X64_mincore},
     {233, X64_madvise}, {240, X64_rt_tgsigqueueinfo},
-    {241, X64_perf_event_open}, {242, X64_accept4}, {243, X64_recvmmsg},
+    {241, X64_perf_event_open}, {280, X64_bpf}, {242, X64_accept4}, {243, X64_recvmmsg},
     {260, X64_wait4}, {261, X64_prlimit64}, {264, X64_name_to_handle_at},
     {263, X64_fanotify_mark},
     {267, X64_syncfs}, {268, X64_setns}, {269, X64_sendmmsg},

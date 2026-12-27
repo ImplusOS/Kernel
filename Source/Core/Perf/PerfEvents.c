@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Ebpf/EbpfProgram.h"
 #include "Core/Memory/SharedMemory.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessTable.h"
@@ -17,6 +18,10 @@
 #define ERROR_NO_PROCESS (-3)
 #define ERROR_BAD_FILE   (-9)
 #define ERROR_NO_MEMORY  (-12)
+#define ERROR_EXISTS     (-17)
+#define ERROR_NOT_FOUND  (-2)
+#define ERROR_TOO_BIG    (-7)
+#define ERROR_UNSUPPORTED (-95)
 #define ERROR_PERMISSION (-1)
 #define ERROR_INVALID    (-22)
 #define ERROR_NO_SPACE   (-28)
@@ -26,6 +31,7 @@
 #define TICK_SLACK_NS    1000000ull
 #define CPU_UNKNOWN      UINT32_MAX
 #define VALUES_EACH_MAX  5u
+#define RAW_BYTES_MAX    60000u
 
 #define POLL_IN          0x01u
 #define POLL_HANGUP      0x10u
@@ -203,6 +209,7 @@ static void collect(void)
     perf_unlock(flags);
     while (event != NULL) {
         perf_event_t *next = event->next;
+        if (event->program != NULL) ebpf_object_drop(&event->program->object, false);
         free(event);
         event = next;
     }
@@ -331,6 +338,22 @@ static bool is_excluded(const perf_event_t *event, const perf_context_t *at)
            (at->idle && perf_event_has(event, PERF_ATTR_EXCLUDE_IDLE));
 }
 
+static bool program_wants_sample(const perf_event_t *event, const perf_context_t *at,
+                                 const perf_sample_t *sample)
+{
+    const ebpf_program_t *program = event->root != NULL ? event->root->program : event->program;
+    if (program == NULL) return true;
+    uint64_t context[PERF_REGISTER_MAX + 3u];
+    uint32_t words = perf_registers_for_program(at->registers, context, PERF_REGISTER_MAX + 1u);
+    context[words++] = sample->period;
+    context[words++] = sample->address;
+    const ebpf_input_t input = {
+        .context = (uint8_t *)context, .context_size = words * (uint32_t)sizeof(uint64_t),
+        .user_registers = at->user_registers, .under_perf_lock = true,
+    };
+    return (uint32_t)ebpf_program_run(program, &input).value != 0u;
+}
+
 static void overflow(perf_event_t *event, const perf_context_t *at, uint64_t period, uint64_t address)
 {
     const perf_sample_t sample = { .period = period, .address = address };
@@ -340,7 +363,7 @@ static void overflow(perf_event_t *event, const perf_context_t *at, uint64_t per
         if (event->ring != NULL) perf_ring_ready(event->ring);
         set_state(event, PERF_STATE_OFF, at->now);
     }
-    perf_write_sample(event, at, &sample);
+    if (program_wants_sample(event, at, &sample)) (void)perf_write_sample(event, at, &sample);
 }
 
 static uint64_t wanted_interval_ns(const perf_event_t *event)
@@ -938,6 +961,46 @@ int32_t perf_event_share_ring(uint64_t id, uint64_t other)
                                                                       : share_ring(event, from);
     perf_unlock(flags);
     collect();
+    return rc;
+}
+
+int32_t perf_event_set_program(uint64_t id, ebpf_program_t *program)
+{
+    ebpf_program_t *dropped = program;
+    if (program != NULL) ebpf_object_hold(&program->object, false);
+    const uint64_t flags = perf_lock();
+    perf_event_t *event = find_open(id);
+    int32_t rc = event == NULL ? ERROR_BAD_FILE : 0;
+    if (rc == 0 && program != NULL && event->program != NULL) rc = ERROR_EXISTS;
+    if (rc == 0) {
+        dropped = event->program;
+        event->program = program;
+    }
+    perf_unlock(flags);
+    if (dropped != NULL) ebpf_object_drop(&dropped->object, false);
+    return rc;
+}
+
+int32_t perf_event_write_raw(uint64_t id, const void *data, uint32_t size,
+                             const perf_registers_t *registers, bool locked)
+{
+    static const perf_registers_t nowhere;
+    if (size > RAW_BYTES_MAX) return ERROR_TOO_BIG;
+    const uint64_t flags = locked ? 0u : perf_lock();
+    perf_event_t *event = find_open(id);
+    int32_t rc = 0;
+    if (event == NULL || event->attributes.type != PERF_TYPE_SOFTWARE ||
+        event->attributes.config != PERF_BPF_OUTPUT) {
+        rc = event == NULL ? ERROR_NOT_FOUND : ERROR_INVALID;
+    } else if (!event->counting || (event->cpu >= 0 && (uint32_t)event->cpu != smp_get_current_cpu_id())) {
+        rc = ERROR_UNSUPPORTED;
+    } else {
+        const perf_context_t at = context_of(process_scheduler_running_pid(smp_get_current_cpu_id()),
+                                             registers != NULL ? registers : &nowhere);
+        const perf_sample_t sample = { .raw = data, .raw_bytes = size };
+        rc = perf_write_sample(event, &at, &sample) ? 0 : ERROR_NO_SPACE;
+    }
+    if (!locked) perf_unlock(flags);
     return rc;
 }
 

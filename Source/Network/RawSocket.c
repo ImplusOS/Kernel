@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Ebpf/EbpfProgram.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Syscall/Poll_Wait.h"
 #include "Core/Timer/Timer.h"
@@ -18,6 +19,8 @@
 #define ICMP_HEADER_BYTES 8u
 #define ICMPV6_ECHO_REQUEST 128u
 #define ICMPV6_ECHO_REPLY   129u
+#define FILTER_PACKET_MAX 65556u
+#define PACKET_VIEW_WORDS 48u
 #define NO_CHECKSUM      (-1)
 #define NOBODY           0
 
@@ -51,6 +54,8 @@ typedef struct raw_endpoint {
     uint32_t     groups[GROUPS_MAX];
     bpf_insn_t  *program;
     uint32_t     program_count;
+    ebpf_program_t *extended;
+    uint8_t     *scratch;
     raw_packet_t *head;
     raw_packet_t *tail;
 } raw_endpoint_t;
@@ -154,6 +159,10 @@ void raw_close(int32_t key)
         e->head = packet->next;
         free(packet);
     }
+    if (e->extended != NULL) {
+        ebpf_object_drop(&e->extended->object, false);
+    }
+    free(e->scratch);
     free(e->program);
     free(e);
 }
@@ -293,13 +302,50 @@ int32_t raw_set_program(int32_t key, const bpf_insn_t *program, uint32_t count)
     const uint64_t flags = raw_lock();
     raw_endpoint_t *e = find_locked(key);
     bpf_insn_t *old = copy;
+    ebpf_program_t *extended = NULL;
     if (e != NULL) {
         old = e->program;
+        extended = e->extended;
+        e->extended = NULL;
         e->program = copy;
         e->program_count = count;
     }
     raw_unlock(flags);
     free(old);
+    if (extended != NULL) {
+        ebpf_object_drop(&extended->object, false);
+    }
+    return e != NULL ? 0 : -NET_EINVAL;
+}
+
+int32_t raw_set_extended_program(int32_t key, ebpf_program_t *program)
+{
+    uint8_t *scratch = malloc(FILTER_PACKET_MAX);
+    if (scratch == NULL) {
+        return -NET_ENOBUFS;
+    }
+    ebpf_object_hold(&program->object, false);
+    ebpf_program_t *dropped = program;
+    bpf_insn_t *old = NULL;
+    const uint64_t flags = raw_lock();
+    raw_endpoint_t *e = find_locked(key);
+    if (e != NULL) {
+        dropped = e->extended;
+        old = e->program;
+        e->program = NULL;
+        e->program_count = 0u;
+        e->extended = program;
+        if (e->scratch == NULL) {
+            e->scratch = scratch;
+            scratch = NULL;
+        }
+    }
+    raw_unlock(flags);
+    free(scratch);
+    free(old);
+    if (dropped != NULL) {
+        ebpf_object_drop(&dropped->object, false);
+    }
     return e != NULL ? 0 : -NET_EINVAL;
 }
 
@@ -354,12 +400,41 @@ static bool load_packet(const void *context, uint32_t offset, uint32_t bytes, ui
     return true;
 }
 
+static uint32_t run_extended(const raw_endpoint_t *e, const raw_view_t *view, uint32_t whole)
+{
+    enum { LENGTH = 0, KIND = 1, PROTOCOL = 4, ARRIVED = 9, INTERFACE = 10, DATA = 19, DATA_END = 20 };
+    uint32_t context[PACKET_VIEW_WORDS] __attribute__((aligned(8))) = { 0u };
+    if (whole > FILTER_PACKET_MAX) {
+        return 0u;
+    }
+    if (view->header_bytes != 0u) {
+        memcpy(e->scratch, view->header, view->header_bytes);
+    }
+    memcpy(e->scratch + view->header_bytes, view->data, view->length);
+    context[LENGTH] = whole;
+    context[KIND] = view->message->link.direction;
+    context[PROTOCOL] = net_htons((uint16_t)view->message->link.type);
+    context[ARRIVED] = view->message->link.interface;
+    context[INTERFACE] = view->message->link.interface;
+    context[DATA] = (uint32_t)EBPF_ADDRESS_PACKET;
+    context[DATA_END] = (uint32_t)EBPF_ADDRESS_PACKET + whole;
+    const ebpf_input_t input = {
+        .context = (uint8_t *)context, .context_size = sizeof(context),
+        .packet = e->scratch, .packet_size = whole, .cookie = (uint32_t)e->key,
+    };
+    return (uint32_t)ebpf_program_run(e->extended, &input).value;
+}
+
 static void queue_locked(raw_endpoint_t *e, const raw_view_t *view)
 {
     uint32_t whole = view->header_bytes + view->length;
     if (e->program != NULL) {
         const bpf_input_t input = { view, whole, load_packet };
         const uint32_t kept = bpf_run(e->program, e->program_count, &input);
+        whole = kept < whole ? kept : whole;
+    }
+    if (e->extended != NULL) {
+        const uint32_t kept = run_extended(e, view, whole);
         whole = kept < whole ? kept : whole;
     }
     const uint32_t cost = (uint32_t)sizeof(raw_packet_t) + whole;

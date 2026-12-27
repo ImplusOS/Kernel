@@ -60,6 +60,15 @@ uint32_t cgroupfs_group_of(const char *path)
     return group_at_path(mount_translate(path, real, sizeof(real), &read_only) ? real : path);
 }
 
+uint64_t cgroupfs_identity(uint32_t group)
+{
+    char path[PATH_BYTES] = CGROUP_MOUNT;
+    if (group != CGROUP_ROOT) {
+        cgroup_path(group, path + sizeof(CGROUP_MOUNT) - 1u, sizeof(path) - (uint32_t)sizeof(CGROUP_MOUNT) + 1u);
+    }
+    return vfs_directory_identity(path);
+}
+
 static uint32_t split(const char *path, const char **name)
 {
     char folder[PATH_BYTES];

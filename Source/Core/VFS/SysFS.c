@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "Core/Process/Cgroup.h"
+#include "Core/VFS/BpfFS.h"
 #include "DevFS.h"
 #include "SysBlock.h"
 #include "SysPower.h"
@@ -280,6 +281,7 @@ void sysfs_init(void)
     sysfs_add_dir("/sys/fs");
     sysfs_add_dir("/sys/power");
     sysfs_add_dir(CGROUP_MOUNT);
+    sysfs_add_dir(BPF_FS_MOUNT);
     sysfs_add_dir("/sys/kernel");
     sysfs_add_dir("/sys/kernel/cgroup");
     sysfs_add_file("/sys/kernel/cgroup/delegate", CGROUP_DELEGATED_FILES);

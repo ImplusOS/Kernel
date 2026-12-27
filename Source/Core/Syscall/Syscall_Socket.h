@@ -26,6 +26,7 @@ typedef struct {
 int32_t syscall_socket_create(int32_t type);
 int32_t syscall_socket_create_family(int32_t family, int32_t type);
 int32_t syscall_socket_create_raw(int32_t family, raw_kind_t kind, uint16_t protocol);
+int32_t syscall_socket_attach_program(int32_t fd, struct ebpf_program *program);
 int32_t syscall_socket_attach_filter(int32_t fd, const bpf_insn_t *program, uint32_t count);
 int32_t syscall_socket_get_family(int32_t fd, int *only_v6_out);
 uint32_t syscall_socket_scope(int32_t fd, bool multicast);

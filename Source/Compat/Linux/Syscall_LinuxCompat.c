@@ -59,6 +59,8 @@
 #include "Compat/Linux/Linux_ProcessHandle.h"
 #include "Core/Random/Random.h"
 #include "Compat/Linux/Linux_Limits.h"
+#include "Compat/Linux/Linux_Bpf.h"
+#include "Core/Ebpf/EbpfCgroup.h"
 #include "Compat/Linux/Linux_Perf.h"
 #include "Compat/Linux/Linux_Uring.h"
 #include "Core/Perf/PerfEvents.h"
@@ -1228,6 +1230,7 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_PREADV2       327u
 #define LINUX_SYS_PWRITEV2      328u
 #define LINUX_SYS_PERF_EVENT_OPEN   298u
+#define LINUX_SYS_BPF               321u
 #define LINUX_SYS_IO_URING_SETUP    425u
 #define LINUX_SYS_IO_URING_ENTER    426u
 #define LINUX_SYS_IO_URING_REGISTER 427u
@@ -1423,6 +1426,7 @@ void linux_mmap_debug_eager_stats(uint32_t *count_out, uint64_t *bytes_out)
 #define LINUX_PROTOCOL_UDP  17u
 #define LINUX_PROTOCOL_ICMPV6 58u
 #define LINUX_SO_ATTACH_FILTER 26u
+#define LINUX_SO_ATTACH_BPF 50u
 #define LINUX_SOCK_STREAM   1u
 #define LINUX_SOCK_DGRAM    2u
 #define LINUX_SOL_SOCKET    1u
@@ -3253,6 +3257,7 @@ static int64_t linux_resolve_path_raw(char *path, uint64_t capacity)
 
 static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode);
 static bool linux_names_folder(const char *path);
+static bool linux_device_is_allowed(const char *path, uint64_t flags);
 static void linux_apply_create_mode(const char *path, uint64_t mode);
 static bool linux_path_exists(const char *path);
 
@@ -3335,6 +3340,9 @@ static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode)
         if (frc < 0) {
             return frc;
         }
+    }
+    if (!linux_device_is_allowed(path, flags)) {
+        return LINUX_EPERM;
     }
     if ((flags & LINUX_O_DIRECTORY) != 0u) {
         const int64_t rc = linux_follow_descriptor_link(path, 256u);
@@ -3499,16 +3507,6 @@ static void linux_stat_fill_common(linux_stat64_t *st, uint64_t size)
     linux_stat_fill_common_ino(st, size, 0u);
 }
 
-static uint64_t linux_dir_ino(const char *path)
-{
-    uint64_t h = 0xcbf29ce484222325ULL;
-    for (const char *p = path; *p != '\0'; ++p) {
-        h ^= (uint8_t)*p;
-        h *= 0x100000001b3ULL;
-    }
-    return (h | (1ULL << 62)) & ~(1ULL << 63);
-}
-
 static int64_t linux_fill_stat_for_fd(int32_t fd, linux_stat64_t *st,
                                       vfs_times_t *times);
 
@@ -3571,7 +3569,7 @@ static int64_t linux_fill_stat_for_path_node(const char *path, linux_stat64_t *s
         char target[256];
         int32_t n = vfs_readlink(path, target, (uint32_t)sizeof(target));
         if (n > 0) {
-            linux_stat_fill_common_ino(st, (uint64_t)n, linux_dir_ino(real));
+            linux_stat_fill_common_ino(st, (uint64_t)n, vfs_directory_identity(real));
             st->st_mode = 0xA000u | 0x1FFu;
             linux_stat_set_owner(st, path, NULL);
             (void)vfs_get_times(path, NULL, times);
@@ -3625,7 +3623,7 @@ static int64_t linux_fill_stat_for_path_node(const char *path, linux_stat64_t *s
         return LINUX_ENOENT;
     }
     (void)vfs_closedir(dir_handle);
-    linux_stat_fill_common_ino(st, 0, linux_dir_ino(real));
+    linux_stat_fill_common_ino(st, 0, vfs_directory_identity(real));
     (void)vfs_get_times(path, NULL, times);
 
     int32_t stored = vfs_get_mode(path);
@@ -3754,7 +3752,7 @@ static int64_t linux_fill_stat_for_fd_node(int32_t fd, linux_stat64_t *st,
         uint64_t dino = 0u;
         int32_t stored = -1;
         if (syscall_file_get_dir_path(fd, dpath, sizeof(dpath)) == 0) {
-            dino = linux_dir_ino(dpath);
+            dino = vfs_directory_identity(dpath);
             (void)vfs_get_times(dpath, NULL, times);
             stored = vfs_get_mode(dpath);
         }
@@ -3834,7 +3832,7 @@ static uint64_t linux_entry_ino(const char *dir, const vfs_dirent_t *entry)
     const bool is_dots = strcmp(entry->name, ".") == 0 || strcmp(entry->name, "..") == 0;
     (void)snprintf(path, sizeof(path), "%.*s%s%s", (int)length, dir,
                    is_dots && length != 0u ? "" : "/", is_dots ? "" : entry->name);
-    return linux_dir_ino(path);
+    return vfs_directory_identity(path);
 }
 
 static void linux_ask_for_entry(const char *dir, linux_dirent64_t *out)
@@ -5970,6 +5968,42 @@ static int64_t linux_attach_filter(int32_t fd, const uint8_t *value, uint32_t le
     return rc;
 }
 
+static int64_t linux_attach_program(int32_t fd, const uint8_t *value, uint32_t length)
+{
+    int32_t program_fd = -1;
+    if (length != sizeof(program_fd)) {
+        return LINUX_EINVAL;
+    }
+    memcpy(&program_fd, value, sizeof(program_fd));
+    ebpf_program_t *program = linux_bpf_program_of(program_fd);
+    if (program == NULL) {
+        return LINUX_EBADF;
+    }
+    const int64_t rc = program->shape.type == EBPF_PROGRAM_SOCKET_FILTER
+                           ? syscall_socket_attach_program(fd, program) : LINUX_EINVAL;
+    ebpf_object_drop(&program->object, false);
+    return rc;
+}
+
+static bool linux_device_is_allowed(const char *path, uint64_t flags)
+{
+    linux_stat64_t st;
+    vfs_times_t times;
+    if (!ebpf_cgroups_watch(EBPF_ATTACH_DEVICE) ||
+        linux_fill_stat_for_path_node(path, &st, &times) != 0) {
+        return true;
+    }
+    const uint32_t type = st.st_mode & 0xF000u;
+    if (type != LINUX_S_IFBLK && type != LINUX_S_IFCHR) {
+        return true;
+    }
+    const uint32_t mode = (uint32_t)flags & 3u;
+    const uint32_t access = (mode != 1u ? EBPF_DEVICE_READ : 0u) | (mode != 0u ? EBPF_DEVICE_WRITE : 0u);
+    const uint32_t major = (uint32_t)(st.st_rdev >> 8) & 0xFFFu;
+    const uint32_t minor = ((uint32_t)st.st_rdev & 0xFFu) | ((uint32_t)(st.st_rdev >> 12) & 0xFFFFF00u);
+    return ebpf_cgroup_allows_device(type == LINUX_S_IFBLK, major, minor, access);
+}
+
 static int64_t linux_socket_setsockopt(uint64_t fd, uint64_t level,
                                        uint64_t option, uint64_t value_ptr,
                                        uint64_t value_len)
@@ -5989,6 +6023,9 @@ static int64_t linux_socket_setsockopt(uint64_t fd, uint64_t level,
     }
     if (level == LINUX_SOL_SOCKET && option == LINUX_SO_ATTACH_FILTER) {
         return linux_attach_filter((int32_t)fd, value, length);
+    }
+    if (level == LINUX_SOL_SOCKET && option == LINUX_SO_ATTACH_BPF) {
+        return linux_attach_program((int32_t)fd, value, length);
     }
     return syscall_socket_setsockopt((int32_t)fd, (int32_t)level,
                                      (int32_t)option, value, length);
@@ -6795,6 +6832,7 @@ static int64_t linux_statfs_magic(const vfs_driver_t *driver)
         int64_t magic;
     } known[] = {
         { "cgroup2", 0x63677270L }, { "procfs", 0x9fa0L }, { "sysfs", 0x62656572L },
+        { "bpf", 0xcafe4a11L },
     };
     for (uint32_t i = 0u; driver != NULL && i < sizeof(known) / sizeof(known[0]); ++i) {
         if (strcmp(driver->fs_type, known[i].type) == 0) {
@@ -10882,6 +10920,9 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             result = linux_vector_at(arg1, arg2, arg3, arg4, arg6, num == LINUX_SYS_PWRITEV2);
             break;
 
+        case LINUX_SYS_BPF:
+            result = linux_bpf(arg1, arg2, arg3);
+            break;
         case LINUX_SYS_PERF_EVENT_OPEN:
             result = linux_perf_event_open(arg1, arg2, arg3, arg4, arg5);
             break;

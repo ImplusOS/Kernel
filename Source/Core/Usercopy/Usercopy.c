@@ -1,6 +1,7 @@
 #include "Usercopy.h"
 
 #include "Core/Process/ProcessManager.h"
+#include "Core/Sync/Spinlock.h"
 #include "Debug/Serial/Serial.h"
 #include "Kernel/Config.h"
 #include "MMU/Paging.h"
@@ -141,12 +142,14 @@ bool user_space_peek(void *dst, uint64_t user_address, uint64_t bytes)
         !paging_addr_is_user(user_address + bytes - 1u)) {
         return bytes == 0u;
     }
+    const uint64_t flags = irq_save_disable();
     const uint32_t cpu = smp_get_current_cpu_id();
     g_peeking[cpu] = 1u;
     __asm__ volatile("" ::: "memory");
     const bool copied = usercopy_raw(dst, (const void *)(uintptr_t)user_address, bytes) == 0;
     __asm__ volatile("" ::: "memory");
     g_peeking[cpu] = 0u;
+    irq_restore(flags);
     return copied;
 }
 

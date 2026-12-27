@@ -12,6 +12,8 @@
 #define PERF_READ_WORDS_MAX  256u
 #define PERF_MLOCK_KIB       516u
 
+struct ebpf_program;
+
 enum {
     PERF_CONTROL_ENABLE,
     PERF_CONTROL_DISABLE,
@@ -34,6 +36,11 @@ void     perf_event_close(uint64_t id);
 int32_t  perf_event_read(uint64_t id, uint64_t *words, uint32_t room, uint32_t *used);
 int32_t  perf_event_control(uint64_t id, uint32_t action, bool group, uint64_t value);
 int32_t  perf_event_share_ring(uint64_t id, uint64_t other);
+int32_t  perf_event_set_program(uint64_t id, struct ebpf_program *program);
+int32_t  perf_event_write_raw(uint64_t id, const void *data, uint32_t size,
+                              const perf_registers_t *registers, bool locked);
+uint32_t perf_user_chain(const perf_registers_t *registers, uint64_t *frames, uint32_t room);
+void     perf_task_ids(int32_t task, uint32_t *pid, uint32_t *tid);
 int32_t  perf_event_map(uint64_t id, uint64_t bytes, bool writable, uint64_t allowed_pages,
                         void **mapped);
 uint32_t perf_event_poll(uint64_t id);

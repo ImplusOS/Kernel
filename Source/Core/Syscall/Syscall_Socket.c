@@ -1,6 +1,7 @@
 #include "Syscall_Socket.h"
 #include "Socket_Internal.h"
 
+#include "Core/Ebpf/EbpfCgroup.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Syscall/Poll_Wait.h"
 #include "Core/Sync/Spinlock.h"
@@ -329,6 +330,13 @@ static int32_t socket_create(int32_t family, int32_t type, raw_kind_t kind,
     if (type == SOCKET_TYPE_RAW && private_loopback != 0u) {
         return -NET_EPERM;
     }
+    const ebpf_socket_view_t view = {
+        .family = family, .type = type,
+        .protocol = type == SOCKET_TYPE_STREAM ? 6 : type == SOCKET_TYPE_DGRAM ? 17 : protocol,
+    };
+    if (!ebpf_cgroup_allows_socket(EBPF_ATTACH_SOCKET_CREATE, &view)) {
+        return -NET_EPERM;
+    }
     socket_ensure_initialized();
     char report[128];
     spinlock_lock(&g_socket_lock);
@@ -466,8 +474,45 @@ static int32_t socket_connect_progress(int32_t fd, int32_t connection_id)
     return reported != 0 ? -reported : -NET_ECONNREFUSED;
 }
 
+static int32_t socket_protocol(const kernel_socket_t *socket)
+{
+    return socket->type == SOCKET_TYPE_STREAM ? 6 : socket->type == SOCKET_TYPE_DGRAM ? 17
+                                                                                      : socket->raw_protocol;
+}
+
+static int32_t socket_ask_programs(int32_t fd, uint32_t attach_v4, uint32_t *ip, uint16_t *port)
+{
+    if (!ebpf_cgroups_watch(attach_v4) && !ebpf_cgroups_watch(attach_v4 + 1u)) {
+        return 0;
+    }
+    const kernel_socket_t *socket = socket_enter(fd);
+    if (socket == NULL) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    ebpf_socket_view_t view = {
+        .family = socket->family, .type = socket->type, .protocol = socket_protocol(socket),
+        .ip = *ip, .port = *port, .cookie = (uint32_t)fd,
+    };
+    const bool settled = socket->connection_id >= 0;
+    socket_leave();
+    if (settled || (view.family != SOCKET_FAMILY_INET && view.family != SOCKET_FAMILY_INET6)) {
+        return 0;
+    }
+    const uint32_t attach = view.family == SOCKET_FAMILY_INET6 ? attach_v4 + 1u : attach_v4;
+    if (!ebpf_cgroup_changes_address(attach, &view)) {
+        return -NET_EPERM;
+    }
+    *ip = view.ip;
+    *port = view.port;
+    return 0;
+}
+
 int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
 {
+    const int32_t asked = socket_ask_programs(fd, EBPF_ATTACH_CONNECT4, &ip, &port);
+    if (asked != 0) {
+        return asked;
+    }
     kernel_socket_t *socket = socket_enter(fd);
     if (socket == NULL) {
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -611,8 +656,42 @@ static int socket_tcp_bind_conflict_locked(const kernel_socket_t *socket,
     return tcp_local_port_in_use(ip, port);
 }
 
+static int32_t socket_finish_bind(int32_t fd)
+{
+    if (!ebpf_cgroups_watch(EBPF_ATTACH_POST_BIND4) && !ebpf_cgroups_watch(EBPF_ATTACH_POST_BIND6)) {
+        return 0;
+    }
+    kernel_socket_t *socket = socket_enter(fd);
+    if (socket == NULL) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    const ebpf_socket_view_t view = {
+        .family = socket->family, .type = socket->type, .protocol = socket_protocol(socket),
+        .ip = socket->bound_ip, .port = socket->bound_port, .cookie = (uint32_t)fd,
+    };
+    socket_leave();
+    if (ebpf_cgroup_allows_socket(view.family == SOCKET_FAMILY_INET6 ? EBPF_ATTACH_POST_BIND6
+                                                                     : EBPF_ATTACH_POST_BIND4, &view)) {
+        return 0;
+    }
+    socket = socket_enter(fd);
+    if (socket != NULL) {
+        if (socket->type == SOCKET_TYPE_DGRAM && socket->bound_port != 0u) {
+            (void)udp_user_unbind(socket_udp_key(socket), socket->bound_port);
+        }
+        socket->bound_port = 0u;
+        socket->bound_ip = socket_any_address(socket);
+        socket_leave();
+    }
+    return -NET_EPERM;
+}
+
 int32_t syscall_socket_bind_addr(int32_t fd, uint32_t ip, uint16_t port)
 {
+    const int32_t asked = socket_ask_programs(fd, EBPF_ATTACH_BIND4, &ip, &port);
+    if (asked != 0) {
+        return asked;
+    }
     kernel_socket_t *socket = socket_enter(fd);
     if (socket == NULL) {
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -653,7 +732,7 @@ int32_t syscall_socket_bind_addr(int32_t fd, uint32_t ip, uint16_t port)
         }
     }
     socket_leave();
-    return rc;
+    return rc == 0 ? socket_finish_bind(fd) : rc;
 }
 
 int32_t syscall_socket_listen(int32_t fd)
@@ -942,6 +1021,16 @@ int64_t syscall_socket_send_message(int32_t fd, const void *data,
                                     const socket_message_t *message,
                                     uint32_t flags)
 {
+    socket_message_t changed;
+    if (message != NULL && message->remote_port != 0u) {
+        changed = *message;
+        const int32_t asked = socket_ask_programs(fd, EBPF_ATTACH_SEND4, &changed.remote_ip,
+                                                  &changed.remote_port);
+        if (asked != 0) {
+            return asked;
+        }
+        message = &changed;
+    }
     kernel_socket_t *socket = socket_enter(fd);
     if (socket == NULL) {
         return (int64_t)OS_STATUS_INVALID_ARG;

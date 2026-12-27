@@ -38,6 +38,7 @@ typedef struct perf_event {
     struct perf_event *root;
     struct perf_event *leader;
     perf_ring_t       *ring;
+    struct ebpf_program *program;
     perf_attributes_t  attributes;
     uint64_t     id;
     int32_t      task;
@@ -73,6 +74,8 @@ typedef struct {
 typedef struct {
     uint64_t period;
     uint64_t address;
+    const void *raw;
+    uint32_t raw_bytes;
 } perf_sample_t;
 
 typedef struct {
@@ -87,10 +90,9 @@ static inline bool perf_event_has(const perf_event_t *event, uint64_t flag)
 }
 
 uint32_t perf_event_values(perf_event_t *event, bool with_children, uint64_t *words, uint32_t room);
-void perf_task_ids(int32_t task, uint32_t *pid, uint32_t *tid);
 
 void perf_ring_ready(perf_ring_t *ring);
-void perf_write_sample(perf_event_t *event, const perf_context_t *at, const perf_sample_t *sample);
+bool perf_write_sample(perf_event_t *event, const perf_context_t *at, const perf_sample_t *sample);
 void perf_write_read(perf_event_t *event, const perf_context_t *at);
 void perf_write_task(perf_event_t *event, const perf_context_t *at, bool is_exit,
                      const uint32_t ids[4]);

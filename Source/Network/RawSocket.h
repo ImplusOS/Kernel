@@ -6,6 +6,8 @@
 #include "Core/Hardening/ClassicBpf.h"
 #include "Network/IPv4.h"
 
+struct ebpf_program;
+
 #define RAW_PROTOCOL_HEADER 255u
 #define RAW_LINK_ALL        3u
 #define RAW_FRAME_MAX       1514u
@@ -45,6 +47,7 @@ void raw_set_buffer(int32_t key, uint32_t bytes);
 void raw_set_header_included(int32_t key, bool included);
 int32_t raw_set_checksum_offset(int32_t key, int32_t offset);
 void raw_set_icmp_filter(int32_t key, const uint32_t blocked[RAW_ICMP_FILTER_WORDS]);
+int32_t raw_set_extended_program(int32_t key, struct ebpf_program *program);
 int32_t raw_set_program(int32_t key, const bpf_insn_t *program, uint32_t count);
 int32_t raw_set_membership(int32_t key, uint32_t group, bool join);
 

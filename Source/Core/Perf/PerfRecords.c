@@ -193,14 +193,13 @@ static bool finish(perf_record_t *record, perf_event_t *event, const perf_contex
     return true;
 }
 
-static uint32_t chain_of_user(const perf_registers_t *registers, bool narrow, uint32_t used,
-                              uint32_t limit)
+static uint32_t walk_user(const perf_registers_t *registers, bool narrow, uint64_t *out, uint32_t room)
 {
     uint64_t frame = registers->fp;
-    if (used + 2u > limit + 1u) return used;
-    g_chain[used++] = CONTEXT_USER;
-    g_chain[used++] = registers->ip;
-    while (used < limit && frame != 0u) {
+    uint32_t used = 0u;
+    if (room == 0u) return 0u;
+    out[used++] = registers->ip;
+    while (used < room && frame != 0u) {
         uint64_t next[2] = { 0u, 0u };
         uint32_t next_narrow[2];
         if (narrow) {
@@ -211,11 +210,25 @@ static uint32_t chain_of_user(const perf_registers_t *registers, bool narrow, ui
             break;
         }
         if (next[1] == 0u) break;
-        g_chain[used++] = next[1];
+        out[used++] = next[1];
         if (next[0] <= frame) break;
         frame = next[0];
     }
     return used;
+}
+
+uint32_t perf_user_chain(const perf_registers_t *registers, uint64_t *frames, uint32_t room)
+{
+    const process_t *task = process_table_at(process_get_current_tid());
+    return walk_user(registers, task != NULL && PROCESS_ABI_IS_COMPAT32(task->abi_mode), frames, room);
+}
+
+static uint32_t chain_of_user(const perf_registers_t *registers, bool narrow, uint32_t used,
+                              uint32_t limit)
+{
+    if (used + 2u > limit + 1u) return used;
+    g_chain[used++] = CONTEXT_USER;
+    return used + walk_user(registers, narrow, g_chain + used, limit > used ? limit - used : 1u);
 }
 
 static void put_chain(perf_record_t *record, const perf_event_t *event, const perf_context_t *at,
@@ -269,7 +282,16 @@ static void put_stack(perf_record_t *record, const perf_event_t *event,
     put_word(record, copied & ~7u);
 }
 
-void perf_write_sample(perf_event_t *event, const perf_context_t *at, const perf_sample_t *sample)
+static void put_raw(perf_record_t *record, const perf_sample_t *sample)
+{
+    static const uint64_t zeros = 0u;
+    const uint32_t size = ((sample->raw_bytes + 4u + 7u) & ~7u) - 4u;
+    put(record, &size, sizeof(size));
+    put(record, sample->raw, sample->raw_bytes);
+    put(record, &zeros, size - sample->raw_bytes);
+}
+
+bool perf_write_sample(perf_event_t *event, const perf_context_t *at, const perf_sample_t *sample)
 {
     const perf_attributes_t *how = &event->attributes;
     const uint64_t wanted = how->sample_type;
@@ -290,7 +312,7 @@ void perf_write_sample(perf_event_t *event, const perf_context_t *at, const perf
         put(&record, g_values, words * (uint32_t)sizeof(uint64_t));
     }
     if ((wanted & PERF_SAMPLE_CALLCHAIN) != 0u) put_chain(&record, event, at, narrow);
-    if ((wanted & PERF_SAMPLE_RAW) != 0u) put_pair(&record, sizeof(uint32_t), 0u);
+    if ((wanted & PERF_SAMPLE_RAW) != 0u) put_raw(&record, sample);
     if ((wanted & PERF_SAMPLE_REGS_USER) != 0u) {
         put_registers(&record, at->user_registers, how->registers_user, narrow);
     }
@@ -308,15 +330,14 @@ void perf_write_sample(perf_event_t *event, const perf_context_t *at, const perf
         put_word(&record, sample->address != 0u ? PAGE_SIZE : 0u);
     }
     if ((wanted & PERF_SAMPLE_CODE_PAGE_SIZE) != 0u) put_word(&record, PAGE_SIZE);
-    if (!finish(&record, event, at) || perf_event_has(event, PERF_ATTR_WATERMARK) ||
-        how->wakeup == 0u) {
-        return;
-    }
+    if (!finish(&record, event, at)) return false;
+    if (perf_event_has(event, PERF_ATTR_WATERMARK) || how->wakeup == 0u) return true;
     perf_ring_t *ring = event->root != NULL ? event->root->ring : event->ring;
     if (++ring->samples_since_wake >= how->wakeup) {
         ring->samples_since_wake = 0u;
         perf_ring_ready(ring);
     }
+    return true;
 }
 
 void perf_write_read(perf_event_t *event, const perf_context_t *at)

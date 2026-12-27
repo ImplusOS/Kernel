@@ -14,6 +14,15 @@ uint64_t perf_registers_known(void)
     return (UINT64_C(1) << PERF_REGISTER_MAX) - 1u;
 }
 
+uint32_t perf_registers_for_program(const perf_registers_t *from, uint64_t *words, uint32_t room)
+{
+    const uint32_t count = PERF_REGISTER_MAX + 1u;
+    if (room < count) return 0u;
+    memcpy(words, from->values, sizeof(from->values));
+    words[PERF_REGISTER_MAX] = 0u;
+    return count;
+}
+
 void perf_registers_take(const void *frame, perf_registers_t *out)
 {
     const arm64_exception_frame_t *from = frame;

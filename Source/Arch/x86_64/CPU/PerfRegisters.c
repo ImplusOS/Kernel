@@ -22,6 +22,18 @@ uint64_t perf_registers_known(void)
     return ((1u << PERF_COUNT) - 1u) & ~SEGMENT_REGISTERS;
 }
 
+uint32_t perf_registers_for_program(const perf_registers_t *from, uint64_t *words, uint32_t room)
+{
+    static const uint8_t order[] = {
+        PERF_R15, PERF_R14, PERF_R13, PERF_R12, PERF_BP, PERF_BX, PERF_R11, PERF_R10, PERF_R9,
+        PERF_R8, PERF_AX, PERF_CX, PERF_DX, PERF_SI, PERF_DI, PERF_AX, PERF_IP, PERF_CS,
+        PERF_FLAGS, PERF_SP, PERF_SS,
+    };
+    if (room < sizeof(order)) return 0u;
+    for (uint32_t i = 0u; i < sizeof(order); ++i) words[i] = from->values[order[i]];
+    return sizeof(order);
+}
+
 static void finish(perf_registers_t *out)
 {
     out->ip = out->values[PERF_IP];
