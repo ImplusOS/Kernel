@@ -23,6 +23,11 @@ os_status_t volume_unlock_encrypted(uint32_t id, const volume_key_t *key);
 os_status_t volume_lock_encrypted(uint32_t id);
 os_status_t volume_enclosing_encrypted(uint32_t id);
 os_status_t volume_make_root(uint32_t id);
+os_status_t volume_snapshot_add(uint32_t id, const char *name);
+os_status_t volume_snapshot_remove(uint32_t id);
+os_status_t volume_snapshot_restore(uint32_t id);
+os_status_t volume_snapshot_origin(uint32_t id);
+os_status_t volume_make_group(uint32_t id, uint32_t kept_percent);
 os_status_t volume_format(uint32_t id, const char *fs_type, const char *label);
 
 bool volume_begin_raw_write(uint32_t disk, uint64_t first_sector, uint64_t sector_count);

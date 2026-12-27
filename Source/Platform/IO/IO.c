@@ -853,6 +853,23 @@ static bool disk_on_io(uint32_t index, uint64_t lba, uint8_t *read_buffer,
     return ok;
 }
 
+bool disk_snapshot_state(uint32_t index, bool *spoiled)
+{
+    snapshot_usage_t usage = { .spoiled = true };
+    if (index < g_detected_disk_count || !mapped_disk_is_snapshot(index - g_detected_disk_count)) {
+        return false;
+    }
+    *spoiled = !mapped_snapshot_usage(index - g_detected_disk_count, &usage, disk_on_io) ||
+               usage.spoiled;
+    return true;
+}
+
+bool disk_snapshot_restore(uint32_t index)
+{
+    return index >= g_detected_disk_count &&
+           mapped_snapshot_restore(index - g_detected_disk_count, disk_on_io);
+}
+
 bool disk_read_on(uint32_t index, uint64_t lba, uint8_t *buffer, uint32_t sectors)
 {
     return buffer != NULL && disk_on_io(index, lba, buffer, NULL, sectors);

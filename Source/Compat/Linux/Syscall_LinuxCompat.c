@@ -3359,7 +3359,7 @@ static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode)
         } else if (result == LINUX_ENOENT && (flags & 3u) == 0u) {
 
             int32_t dir_fd = syscall_file_register_dir(path);
-            if (dir_fd >= 0) {
+            if (dir_fd >= 0 || dir_fd == (int32_t)LINUX_EACCES) {
                 result = (int64_t)dir_fd;
             }
         }

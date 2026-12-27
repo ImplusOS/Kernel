@@ -9,6 +9,20 @@
 #define SECTOR_BYTES   512u
 #define BOUNCE_SECTORS 32u
 
+struct mapped_snapshot {
+    char origin[MAPPED_KEY_BYTES];
+    uint64_t origin_sectors;
+    uint64_t store_sectors;
+    bool keeps;
+    uint32_t busy;
+    snapshot_store_t *store;
+};
+
+typedef struct {
+    uint32_t slot;
+    mapped_io_t io;
+} snapshot_place_t;
+
 typedef struct {
     mapped_plan_t plan;
     uint32_t readers;
@@ -37,10 +51,19 @@ static bool plan_is_sound(const mapped_plan_t *plan)
     return at == plan->sectors;
 }
 
+static bool same_snapshot(const mapped_snapshot_t *a, const mapped_snapshot_t *b)
+{
+    return a == NULL || b == NULL
+               ? a == b
+               : strcmp(a->origin, b->origin) == 0 && a->keeps == b->keeps &&
+                     a->origin_sectors == b->origin_sectors && a->store_sectors == b->store_sectors;
+}
+
 static bool same_plan(const mapped_plan_t *a, const mapped_plan_t *b)
 {
     if (a->sectors != b->sectors || a->piece_count != b->piece_count ||
-        a->writable != b->writable || strcmp(a->name, b->name) != 0) {
+        a->writable != b->writable || strcmp(a->name, b->name) != 0 ||
+        !same_snapshot(a->snapshot, b->snapshot)) {
         return false;
     }
     for (uint32_t i = 0u; i < a->piece_count; ++i) {
@@ -88,6 +111,34 @@ void mapped_cipher_drop(mapped_cipher_t *cipher)
     free(cipher);
 }
 
+mapped_snapshot_t *mapped_snapshot_new(const char *origin, uint64_t origin_sectors,
+                                       uint64_t store_sectors, uint32_t chunk, bool keeps)
+{
+    mapped_snapshot_t *snapshot = calloc(1u, sizeof(*snapshot));
+    if (snapshot == NULL || strlen(origin) >= sizeof(snapshot->origin)) {
+        free(snapshot);
+        return NULL;
+    }
+    memcpy(snapshot->origin, origin, strlen(origin) + 1u);
+    snapshot->origin_sectors = origin_sectors;
+    snapshot->store_sectors = store_sectors;
+    snapshot->keeps = keeps;
+    snapshot->store = snapshot_store_new(origin_sectors, store_sectors, chunk);
+    if (snapshot->store == NULL) {
+        free(snapshot);
+        return NULL;
+    }
+    return snapshot;
+}
+
+void mapped_snapshot_drop(mapped_snapshot_t *snapshot)
+{
+    if (snapshot != NULL) {
+        snapshot_store_free(snapshot->store);
+        free(snapshot);
+    }
+}
+
 static void pause_spinning(void)
 {
     smp_tlb_poll();
@@ -106,9 +157,34 @@ static mapped_cipher_t *take_cipher(uint32_t slot)
     return cipher;
 }
 
-static void give_cipher(uint32_t slot)
+static void give_back(uint32_t slot)
 {
     __atomic_sub_fetch(&g_slots[slot].readers, 1u, __ATOMIC_ACQ_REL);
+}
+
+static mapped_snapshot_t *take_snapshot(uint32_t slot, const char *origin)
+{
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_lock);
+    mapped_snapshot_t *snapshot = slot < g_slot_count && g_slots[slot].used
+                                      ? g_slots[slot].plan.snapshot : NULL;
+    if (snapshot != NULL && origin != NULL && strcmp(snapshot->origin, origin) != 0) {
+        snapshot = NULL;
+    }
+    g_slots[slot].readers += snapshot != NULL ? 1u : 0u;
+    spinlock_unlock(&g_lock);
+    irq_restore(flags);
+    while (snapshot != NULL &&
+           __atomic_exchange_n(&snapshot->busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        pause_spinning();
+    }
+    return snapshot;
+}
+
+static void give_snapshot(uint32_t slot, mapped_snapshot_t *snapshot)
+{
+    __atomic_store_n(&snapshot->busy, 0u, __ATOMIC_RELEASE);
+    give_back(slot);
 }
 
 static void replace(uint32_t slot, const mapped_plan_t *plan)
@@ -117,6 +193,7 @@ static void replace(uint32_t slot, const mapped_plan_t *plan)
     spinlock_lock(&g_lock);
     mapped_cipher_t *cipher = g_slots[slot].used ? g_slots[slot].plan.cipher : NULL;
     mapped_piece_t *old = g_slots[slot].used ? g_slots[slot].plan.pieces : NULL;
+    mapped_snapshot_t *snapshot = g_slots[slot].used ? g_slots[slot].plan.snapshot : NULL;
     g_slots[slot].used = plan != NULL;
     if (plan != NULL) {
         g_slots[slot].plan = *plan;
@@ -126,10 +203,12 @@ static void replace(uint32_t slot, const mapped_plan_t *plan)
     }
     spinlock_unlock(&g_lock);
     irq_restore(flags);
-    while (cipher != NULL && __atomic_load_n(&g_slots[slot].readers, __ATOMIC_ACQUIRE) != 0u) {
+    while ((cipher != NULL || snapshot != NULL) &&
+           __atomic_load_n(&g_slots[slot].readers, __ATOMIC_ACQUIRE) != 0u) {
         pause_spinning();
     }
     mapped_cipher_drop(cipher);
+    mapped_snapshot_drop(snapshot);
     free(old);
 }
 
@@ -141,6 +220,7 @@ int32_t mapped_disk_put(const mapped_plan_t *plan, bool may_change)
     }
     if (slot >= 0 && (!may_change || same_plan(&g_slots[slot].plan, plan))) {
         free(plan->pieces);
+        mapped_snapshot_drop(plan->snapshot);
         return slot;
     }
     slot = slot >= 0 ? slot : free_slot();
@@ -192,6 +272,30 @@ bool mapped_disk_get_name(uint32_t slot, char out[MAPPED_NAME_BYTES])
     return used;
 }
 
+bool mapped_disk_get_key(uint32_t slot, char out[MAPPED_KEY_BYTES])
+{
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_lock);
+    const bool used = slot < g_slot_count && g_slots[slot].used;
+    if (used) {
+        memcpy(out, g_slots[slot].plan.key, MAPPED_KEY_BYTES);
+    }
+    spinlock_unlock(&g_lock);
+    irq_restore(flags);
+    return used;
+}
+
+bool mapped_disk_is_snapshot(uint32_t slot)
+{
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_lock);
+    const bool snapshot = slot < g_slot_count && g_slots[slot].used &&
+                          g_slots[slot].plan.snapshot != NULL;
+    spinlock_unlock(&g_lock);
+    irq_restore(flags);
+    return snapshot;
+}
+
 bool mapped_disk_get_info(uint32_t slot, io_disk_info_t *out_info)
 {
     memset(out_info, 0, sizeof(*out_info));
@@ -203,7 +307,8 @@ bool mapped_disk_get_info(uint32_t slot, io_disk_info_t *out_info)
         copy_text(out_info->disk_name, sizeof(out_info->disk_name), plan->name);
         copy_text(out_info->model, sizeof(out_info->model), plan->model);
         out_info->protocol = IO_PROTOCOL_TYPE_NONE;
-        out_info->total_bytes = plan->sectors * SECTOR_BYTES;
+        out_info->total_bytes =
+            (plan->snapshot != NULL ? plan->snapshot->origin_sectors : plan->sectors) * SECTOR_BYTES;
         out_info->sector_size =
             SECTOR_BYTES * (plan->cipher != NULL ? plan->cipher->unit_sectors : 1u);
         out_info->flags = plan->writable ? IO_DISK_FLAG_WRITABLE : 0u;
@@ -213,13 +318,12 @@ bool mapped_disk_get_info(uint32_t slot, io_disk_info_t *out_info)
     return used;
 }
 
-static bool find_piece(uint32_t slot, uint64_t lba, bool writing, mapped_piece_t *out)
+static bool find_piece(uint32_t slot, uint64_t lba, mapped_piece_t *out)
 {
     bool found = false;
     const uint64_t flags = irq_save_disable();
     spinlock_lock(&g_lock);
-    if (slot < g_slot_count && g_slots[slot].used && lba < g_slots[slot].plan.sectors &&
-        (!writing || g_slots[slot].plan.writable)) {
+    if (slot < g_slot_count && g_slots[slot].used && lba < g_slots[slot].plan.sectors) {
         const mapped_plan_t *plan = &g_slots[slot].plan;
         uint32_t low = 0u;
         uint32_t high = plan->piece_count;
@@ -244,7 +348,7 @@ static bool plain_io(uint32_t slot, uint64_t lba, uint8_t *read_buffer,
 {
     mapped_piece_t piece;
     for (uint32_t done = 0u; done < sectors;) {
-        if (!find_piece(slot, lba + done, write_buffer != NULL, &piece)) {
+        if (!find_piece(slot, lba + done, &piece)) {
             return false;
         }
         const uint64_t at = lba + done - piece.start;
@@ -355,7 +459,7 @@ static bool crypt_pieces(uint32_t slot, mapped_cipher_t *cipher, uint64_t lba,
     mapped_piece_t piece;
     bool ok = true;
     for (uint32_t done = 0u; done < sectors && ok;) {
-        if (!find_piece(slot, lba + done, write_buffer != NULL, &piece)) {
+        if (!find_piece(slot, lba + done, &piece)) {
             return false;
         }
         const uint64_t room = piece.start + piece.count - (lba + done);
@@ -372,10 +476,109 @@ static bool crypt_pieces(uint32_t slot, mapped_cipher_t *cipher, uint64_t lba,
     return ok;
 }
 
+static bool snapshot_run(void *context, uint64_t sector, uint8_t *read_buffer,
+                         const uint8_t *write_buffer, uint32_t sectors)
+{
+    const snapshot_place_t *place = (const snapshot_place_t *)context;
+    return plain_io(place->slot, sector, read_buffer, write_buffer, sectors, place->io);
+}
+
+static bool keep_for_snapshots(uint32_t origin, uint64_t lba, uint32_t sectors, mapped_io_t io)
+{
+    char key[MAPPED_KEY_BYTES];
+    bool ok = mapped_disk_get_key(origin, key);
+    for (uint32_t slot = 0u; slot < mapped_disk_slots() && ok; ++slot) {
+        mapped_snapshot_t *snapshot = take_snapshot(slot, key);
+        if (snapshot != NULL) {
+            snapshot_place_t place = { slot, io };
+            const snapshot_disk_t disk = { snapshot_run, &place };
+            ok = snapshot_store_keep(snapshot->store, &disk, lba, sectors);
+            give_snapshot(slot, snapshot);
+        }
+    }
+    return ok;
+}
+
+static bool is_writable(uint32_t slot)
+{
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_lock);
+    const bool writable = slot < g_slot_count && g_slots[slot].used && g_slots[slot].plan.writable;
+    spinlock_unlock(&g_lock);
+    irq_restore(flags);
+    return writable;
+}
+
+bool mapped_snapshot_keeps(const char *key)
+{
+    const int32_t slot = mapped_disk_find(key);
+    return slot >= 0 && g_slots[slot].plan.snapshot != NULL && g_slots[slot].plan.snapshot->keeps;
+}
+
+int32_t mapped_snapshot_origin(uint32_t slot)
+{
+    mapped_snapshot_t *snapshot = slot < MAPPED_DISKS_MAX ? take_snapshot(slot, NULL) : NULL;
+    if (snapshot == NULL) {
+        return -1;
+    }
+    const int32_t origin = mapped_disk_find(snapshot->origin);
+    give_snapshot(slot, snapshot);
+    return origin;
+}
+
+bool mapped_snapshot_usage(uint32_t slot, snapshot_usage_t *out, mapped_io_t io)
+{
+    snapshot_place_t place = { slot, io };
+    const snapshot_disk_t disk = { snapshot_run, &place };
+    mapped_snapshot_t *snapshot = slot < MAPPED_DISKS_MAX ? take_snapshot(slot, NULL) : NULL;
+    const bool ok = snapshot != NULL && snapshot_store_usage(snapshot->store, &disk, out);
+    if (snapshot != NULL) {
+        give_snapshot(slot, snapshot);
+    }
+    return ok;
+}
+
+bool mapped_snapshot_restore(uint32_t slot, mapped_io_t io)
+{
+    snapshot_usage_t usage;
+    const int32_t origin = mapped_snapshot_origin(slot);
+    if (origin < 0 || !mapped_snapshot_usage(slot, &usage, io) || usage.spoiled) {
+        return false;
+    }
+    const mapped_snapshot_t *snapshot = g_slots[slot].plan.snapshot;
+    uint8_t *data = malloc(BOUNCE_SECTORS * SECTOR_BYTES);
+    uint32_t cursor = 0u;
+    uint64_t sector;
+    uint32_t sectors;
+    bool ok = data != NULL;
+    while (ok && snapshot_store_next(snapshot->store, &cursor, &sector, &sectors)) {
+        for (uint32_t done = 0u; ok && done < sectors;) {
+            const uint32_t run = sectors - done < BOUNCE_SECTORS ? sectors - done : BOUNCE_SECTORS;
+            ok = mapped_disk_io(slot, sector + done, data, NULL, run, io) &&
+                 mapped_disk_io((uint32_t)origin, sector + done, NULL, data, run, io);
+            done += run;
+        }
+    }
+    free(data);
+    return ok;
+}
+
 bool mapped_disk_io(uint32_t slot, uint64_t lba, uint8_t *read_buffer,
                     const uint8_t *write_buffer, uint32_t sectors, mapped_io_t io)
 {
-    if (slot >= MAPPED_DISKS_MAX) {
+    if (slot >= MAPPED_DISKS_MAX || (write_buffer != NULL && !is_writable(slot))) {
+        return false;
+    }
+    mapped_snapshot_t *snapshot = take_snapshot(slot, NULL);
+    if (snapshot != NULL) {
+        snapshot_place_t place = { slot, io };
+        const snapshot_disk_t disk = { snapshot_run, &place };
+        const bool done = snapshot_store_io(snapshot->store, &disk, lba, read_buffer, write_buffer,
+                                            sectors);
+        give_snapshot(slot, snapshot);
+        return done;
+    }
+    if (write_buffer != NULL && !keep_for_snapshots(slot, lba, sectors, io)) {
         return false;
     }
     mapped_cipher_t *cipher = take_cipher(slot);
@@ -385,7 +588,7 @@ bool mapped_disk_io(uint32_t slot, uint64_t lba, uint8_t *read_buffer,
     const bool ok = cipher->by_place
                         ? crypt_pieces(slot, cipher, lba, read_buffer, write_buffer, sectors, io)
                         : crypt_io(slot, cipher, lba, 0u, read_buffer, write_buffer, sectors, io);
-    give_cipher(slot);
+    give_back(slot);
     return ok;
 }
 

@@ -1,4 +1,4 @@
-#include "Core/VFS/VolumeMembers.h"
+#include "Core/VFS/VolumeLvm.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -6,397 +6,26 @@
 #include "Debug/Serial/Serial.h"
 #include "Platform/IO/MappedDisk.h"
 
-#define SECTOR            512u
-#define LABEL_SECTORS     4u
-#define READ_SECTORS      8u
-#define TEXT_MAX          (4u << 20)
-#define AREA_HEADER_BYTES 512u
-#define CHECKSUM_START    0xF597A6CFu
-#define CHECKSUM_POLYNOME 0xEDB88320u
-#define ID_CHARACTERS     32u
-#define ID_TEXT_BYTES     40u
-#define LOCATION_IGNORED  1u
-#define LOCATIONS_MAX     16u
-#define LV_NAMES_MAX      128u
+#define KEY_START "lvm-"
+
+typedef enum { ROLE_PLAIN, ROLE_UNPROTECTED, ROLE_HIDDEN } role_t;
 
 typedef struct {
-    const char *at;
-    const char *end;
-} span_t;
+    lvm_span_t origin;
+    lvm_span_t store;
+    uint64_t chunk;
+    bool merging;
+} snapshot_t;
 
-typedef struct {
-    span_t name;
-    span_t body;
-    bool section;
-} entry_t;
-
-typedef struct {
-    const volume_member_t *member;
-    char id[ID_CHARACTERS];
-    bool valid;
-    bool done;
-    char *text;
-    span_t group_name;
-    span_t group;
-    uint64_t sequence;
-} physical_t;
-
-typedef struct {
-    const physical_t *physicals;
-    uint32_t count;
-    const physical_t *owner;
-    uint64_t extent;
-    bool writable;
-} group_t;
-
-static uint32_t load32(const uint8_t *p)
+bool lvm_place_leg(const group_t *group, const lvm_span_t *name, uint64_t extent,
+                   uint64_t sectors, mapped_leg_t *leg, bool *writable)
 {
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
-static uint64_t load64(const uint8_t *p)
-{
-    return (uint64_t)load32(p) | (uint64_t)load32(p + 4) << 32;
-}
-
-static uint32_t checksum(const uint8_t *data, size_t bytes)
-{
-    uint32_t value = CHECKSUM_START;
-    for (size_t i = 0u; i < bytes; ++i) {
-        value ^= data[i];
-        for (uint32_t bit = 0u; bit < 8u; ++bit) {
-            value = (value >> 1) ^ ((value & 1u) != 0u ? CHECKSUM_POLYNOME : 0u);
-        }
-    }
-    return value;
-}
-
-static bool read_range(const volume_member_t *member, uint64_t byte, uint8_t *out, uint32_t sectors)
-{
-    const uint64_t first = byte / SECTOR;
-    if (byte % SECTOR != 0u || first > member->sector_count ||
-        sectors > member->sector_count - first) {
-        return false;
-    }
-    for (uint32_t done = 0u; done < sectors;) {
-        const uint32_t run = sectors - done < READ_SECTORS ? sectors - done : READ_SECTORS;
-        if (!disk_read_on(member->disk, member->first_sector + first + done,
-                          out + (size_t)done * SECTOR, run)) {
-            return false;
-        }
-        done += run;
-    }
-    return true;
-}
-
-static bool is_space(char c)
-{
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',';
-}
-
-static bool is_word(char c)
-{
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-           c == '_' || c == '.' || c == '-' || c == '+' || c == '/';
-}
-
-static void skip_space(span_t *from)
-{
-    while (from->at < from->end && (is_space(*from->at) || *from->at == '#')) {
-        if (*from->at == '#') {
-            while (from->at < from->end && *from->at != '\n') {
-                ++from->at;
-            }
-        } else {
-            ++from->at;
-        }
-    }
-}
-
-static bool next_value(span_t *from, span_t *out)
-{
-    skip_space(from);
-    if (from->at >= from->end || *from->at == ']') {
-        return false;
-    }
-    const bool quoted = *from->at == '"';
-    from->at += quoted ? 1 : 0;
-    out->at = from->at;
-    while (from->at < from->end && (quoted ? *from->at != '"' : is_word(*from->at))) {
-        from->at += quoted && *from->at == '\\' && from->at + 1 < from->end ? 2 : 1;
-    }
-    out->end = from->at;
-    if (!quoted) {
-        return out->end != out->at;
-    }
-    if (from->at >= from->end) {
-        return false;
-    }
-    ++from->at;
-    return true;
-}
-
-static bool skip_block(span_t *from, char open, char close)
-{
-    uint32_t depth = 1u;
-    while (from->at < from->end) {
-        const char c = *from->at;
-        if (c == '"') {
-            span_t text;
-            if (!next_value(from, &text)) {
-                return false;
-            }
-            continue;
-        }
-        if (c == '#') {
-            skip_space(from);
-            continue;
-        }
-        depth += c == open ? 1u : 0u;
-        depth -= c == close ? 1u : 0u;
-        if (depth == 0u) {
-            return true;
-        }
-        ++from->at;
-    }
-    return false;
-}
-
-static bool next_entry(span_t *from, entry_t *out)
-{
-    skip_space(from);
-    out->name.at = from->at;
-    while (from->at < from->end && is_word(*from->at)) {
-        ++from->at;
-    }
-    out->name.end = from->at;
-    skip_space(from);
-    if (out->name.at == out->name.end || from->at >= from->end) {
-        return false;
-    }
-    out->section = *from->at == '{';
-    if (!out->section && *from->at != '=') {
-        return false;
-    }
-    ++from->at;
-    skip_space(from);
-    out->body.at = from->at;
-    if (out->section || (from->at < from->end && *from->at == '[')) {
-        const char open = out->section ? '{' : '[';
-        if (!out->section) {
-            out->body.at = ++from->at;
-        }
-        if (!skip_block(from, open, out->section ? '}' : ']')) {
-            return false;
-        }
-        out->body.end = from->at++;
-        return true;
-    }
-    span_t ignored;
-    if (!next_value(from, &ignored)) {
-        return false;
-    }
-    out->body.end = from->at;
-    return true;
-}
-
-static bool is_text(const span_t *span, const char *text)
-{
-    const size_t length = strlen(text);
-    return (size_t)(span->end - span->at) == length && memcmp(span->at, text, length) == 0;
-}
-
-static bool same_span(const span_t *a, const span_t *b)
-{
-    return a->end - a->at == b->end - b->at &&
-           memcmp(a->at, b->at, (size_t)(a->end - a->at)) == 0;
-}
-
-static bool find_entry(span_t body, const char *name, entry_t *out)
-{
-    while (next_entry(&body, out)) {
-        if (is_text(&out->name, name)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool find_text(span_t body, const char *name, span_t *out)
-{
-    entry_t entry;
-    return find_entry(body, name, &entry) && !entry.section && next_value(&entry.body, out);
-}
-
-static bool to_number(const span_t *text, uint64_t *out)
-{
-    uint64_t value = 0u;
-    for (const char *p = text->at; p < text->end; ++p) {
-        if (*p < '0' || *p > '9' || value > (UINT64_MAX >> 10) / 10u) {
-            return false;
-        }
-        value = value * 10u + (uint64_t)(*p - '0');
-    }
-    *out = value;
-    return text->at != text->end;
-}
-
-static bool find_number(span_t body, const char *name, uint64_t *out)
-{
-    span_t text;
-    return find_text(body, name, &text) && to_number(&text, out);
-}
-
-static bool list_has(span_t body, const char *name, const char *wanted)
-{
-    entry_t entry;
-    span_t text;
-    if (!find_entry(body, name, &entry) || entry.section) {
-        return false;
-    }
-    while (next_value(&entry.body, &text)) {
-        if (is_text(&text, wanted)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static void plain_id(const span_t *text, char out[ID_CHARACTERS])
-{
-    uint32_t used = 0u;
-    memset(out, 0, ID_CHARACTERS);
-    for (const char *p = text->at; p < text->end && used < ID_CHARACTERS; ++p) {
-        if (*p != '-') {
-            out[used++] = *p;
-        }
-    }
-}
-
-static void report(const span_t *name, const char *what)
-{
-    char text[64] = "[lvm] ";
-    size_t length = (size_t)(name->end - name->at);
-    length = length < sizeof(text) - 7u ? length : sizeof(text) - 7u;
-    memcpy(text + 6, name->at, length);
-    text[6u + length] = '\0';
-    serial_write_string(text);
-    serial_write_string(what);
-}
-
-static bool read_text(physical_t *pv, uint64_t area, uint64_t area_bytes, const uint8_t *location)
-{
-    const uint64_t offset = load64(location);
-    const uint64_t bytes = load64(location + 8);
-    if (offset < AREA_HEADER_BYTES || offset % SECTOR != 0u || offset >= area_bytes ||
-        bytes == 0u || bytes > TEXT_MAX || bytes > area_bytes - AREA_HEADER_BYTES) {
-        return false;
-    }
-    const uint32_t sectors = (uint32_t)((bytes + SECTOR - 1u) / SECTOR);
-    const uint64_t straight = (area_bytes - offset) / SECTOR;
-    const uint32_t head = sectors < straight ? sectors : (uint32_t)straight;
-    char *text = malloc((size_t)sectors * SECTOR);
-    if (text == NULL) {
-        return false;
-    }
-    entry_t group;
-    span_t all = { text, text + bytes };
-    if (!read_range(pv->member, area + offset, (uint8_t *)text, head) ||
-        !read_range(pv->member, area + AREA_HEADER_BYTES, (uint8_t *)text + (size_t)head * SECTOR,
-                    sectors - head) ||
-        checksum((const uint8_t *)text, (size_t)bytes) != load32(location + 16) ||
-        !next_entry(&all, &group) || !group.section ||
-        !find_number(group.body, "seqno", &pv->sequence)) {
-        free(text);
-        return false;
-    }
-    pv->text = text;
-    pv->group_name = group.name;
-    pv->group = group.body;
-    return true;
-}
-
-static bool read_area(physical_t *pv, uint64_t area, uint64_t area_bytes)
-{
-    static const char magic[] = " LVM2 x[5A%r0N*>";
-    uint8_t header[AREA_HEADER_BYTES];
-    if (!read_range(pv->member, area, header, 1u) || memcmp(header + 4, magic, 16u) != 0 ||
-        load32(header) != checksum(header + 4, sizeof(header) - 4u) ||
-        load64(header + 24) != area || load64(header + 32) > area_bytes) {
-        return false;
-    }
-    const uint8_t *location = header + 40;
-    return load64(location) != 0u && (load32(location + 20) & LOCATION_IGNORED) == 0u &&
-           read_text(pv, area, load64(header + 32), location);
-}
-
-static void read_physical(physical_t *pv)
-{
-    uint8_t sectors[LABEL_SECTORS * SECTOR];
-    if (!read_range(pv->member, 0u, sectors, LABEL_SECTORS)) {
-        return;
-    }
-    const uint8_t *label = NULL;
-    for (uint32_t i = 0u; i < LABEL_SECTORS && label == NULL; ++i) {
-        const uint8_t *at = sectors + (size_t)i * SECTOR;
-        if (memcmp(at, "LABELONE", 8u) == 0 && load64(at + 8) == i &&
-            memcmp(at + 24, "LVM2 001", 8u) == 0 &&
-            load32(at + 16) == checksum(at + 20, SECTOR - 20u)) {
-            label = at;
-        }
-    }
-    const uint32_t offset = label != NULL ? load32(label + 20) : SECTOR;
-    if (offset > SECTOR - 40u) {
-        return;
-    }
-    memcpy(pv->id, label + offset, sizeof(pv->id));
-    pv->valid = true;
-    uint32_t at = offset + 40u;
-    uint32_t lists = 0u;
-    for (uint32_t i = 0u; i < LOCATIONS_MAX && at + 16u <= SECTOR && lists < 2u; ++i, at += 16u) {
-        const uint64_t place = load64(label + at);
-        if (place == 0u) {
-            ++lists;
-        } else if (lists == 1u && pv->text == NULL) {
-            (void)read_area(pv, place, load64(label + at + 8u));
-        }
-    }
-}
-
-static const physical_t *find_physical(const group_t *group, const span_t *name, span_t *about)
-{
-    entry_t list;
-    entry_t entry;
-    span_t id;
-    char plain[ID_CHARACTERS];
-    if (!find_entry(group->owner->group, "physical_volumes", &list)) {
-        return NULL;
-    }
-    while (next_entry(&list.body, &entry)) {
-        if (!entry.section || !same_span(&entry.name, name) || !find_text(entry.body, "id", &id)) {
-            continue;
-        }
-        plain_id(&id, plain);
-        *about = entry.body;
-        for (uint32_t i = 0u; i < group->count; ++i) {
-            if (group->physicals[i].valid &&
-                memcmp(group->physicals[i].id, plain, sizeof(plain)) == 0) {
-                return &group->physicals[i];
-            }
-        }
-    }
-    return NULL;
-}
-
-static bool place_leg(const group_t *group, const span_t *name, uint64_t extent,
-                      uint64_t sectors, mapped_leg_t *leg, bool *writable)
-{
-    span_t about;
+    lvm_span_t about;
     uint64_t start;
     uint64_t extents;
-    const physical_t *pv = find_physical(group, name, &about);
-    if (pv == NULL || !find_number(about, "pe_start", &start) ||
-        !find_number(about, "pe_count", &extents) || extent > extents ||
+    const physical_t *pv = lvm_find_physical(group, name, &about);
+    if (pv == NULL || !lvm_find_number(about, "pe_start", &start) ||
+        !lvm_find_number(about, "pe_count", &extents) || extent > extents ||
         start > pv->member->sector_count) {
         return false;
     }
@@ -410,20 +39,20 @@ static bool place_leg(const group_t *group, const span_t *name, uint64_t extent,
     return true;
 }
 
-static bool lay_segment(const group_t *group, span_t segment, mapped_piece_t *piece, bool *writable)
+static bool lay_segment(const group_t *group, lvm_span_t segment, mapped_piece_t *piece, bool *writable)
 {
     uint64_t start;
     uint64_t extents;
     uint64_t legs;
     uint64_t chunk = 0u;
-    span_t type;
-    entry_t stripes;
-    if (!find_number(segment, "start_extent", &start) || start > UINT32_MAX ||
-        !find_number(segment, "extent_count", &extents) || extents > UINT32_MAX ||
-        !find_text(segment, "type", &type) || !is_text(&type, "striped") ||
-        !find_number(segment, "stripe_count", &legs) || legs == 0u || legs > MAPPED_LEGS_MAX ||
-        extents % legs != 0u || !find_entry(segment, "stripes", &stripes) ||
-        (legs > 1u && (!find_number(segment, "stripe_size", &chunk) || chunk == 0u ||
+    lvm_span_t type;
+    lvm_entry_t stripes;
+    if (!lvm_find_number(segment, "start_extent", &start) || start > UINT32_MAX ||
+        !lvm_find_number(segment, "extent_count", &extents) || extents > UINT32_MAX ||
+        !lvm_find_text(segment, "type", &type) || !lvm_is_text(&type, "striped") ||
+        !lvm_find_number(segment, "stripe_count", &legs) || legs == 0u || legs > MAPPED_LEGS_MAX ||
+        extents % legs != 0u || !lvm_find_entry(segment, "stripes", &stripes) ||
+        (legs > 1u && (!lvm_find_number(segment, "stripe_size", &chunk) || chunk == 0u ||
                        chunk > UINT32_MAX))) {
         return false;
     }
@@ -432,36 +61,45 @@ static bool lay_segment(const group_t *group, span_t segment, mapped_piece_t *pi
     piece->legs = (uint32_t)legs;
     piece->chunk = (uint32_t)chunk;
     for (uint32_t i = 0u; i < piece->legs; ++i) {
-        span_t name;
-        span_t where;
+        lvm_span_t name;
+        lvm_span_t where;
         uint64_t extent;
-        if (!next_value(&stripes.body, &name) || !next_value(&stripes.body, &where) ||
-            !to_number(&where, &extent) ||
-            !place_leg(group, &name, extent, piece->count / legs, &piece->leg[i], writable)) {
+        if (!lvm_next_value(&stripes.body, &name) || !lvm_next_value(&stripes.body, &where) ||
+            !lvm_to_number(&where, &extent) ||
+            !lvm_place_leg(group, &name, extent, piece->count / legs, &piece->leg[i], writable)) {
             return false;
         }
     }
     return true;
 }
 
-static bool is_segment(const entry_t *entry)
+static bool is_segment(const lvm_entry_t *entry)
 {
     return entry->section && entry->name.end - entry->name.at > 7 &&
            memcmp(entry->name.at, "segment", 7u) == 0;
 }
 
-static bool lay_out(const group_t *group, span_t volume, mapped_plan_t *plan)
+static bool lay_out(const group_t *group, lvm_span_t volume, mapped_plan_t *plan)
 {
-    entry_t entry;
+    lvm_entry_t entry;
     uint32_t segments = 0u;
-    for (span_t rest = volume; next_entry(&rest, &entry);) {
+    for (lvm_span_t rest = volume; lvm_next_entry(&rest, &entry);) {
         segments += is_segment(&entry) ? 1u : 0u;
     }
-    plan->pieces = segments != 0u ? calloc(segments, sizeof(*plan->pieces)) : NULL;
-    if (plan->pieces == NULL) {
+    if (segments == 0u) {
         return false;
     }
-    for (span_t rest = volume; next_entry(&rest, &entry);) {
+    mapped_piece_t *pieces = calloc((size_t)plan->piece_count + segments, sizeof(*pieces));
+    if (pieces == NULL) {
+        return false;
+    }
+    if (plan->piece_count != 0u) {
+        memcpy(pieces, plan->pieces, (size_t)plan->piece_count * sizeof(*pieces));
+    }
+    free(plan->pieces);
+    plan->pieces = pieces;
+    const uint64_t base = plan->sectors;
+    for (lvm_span_t rest = volume; lvm_next_entry(&rest, &entry);) {
         if (!is_segment(&entry)) {
             continue;
         }
@@ -469,44 +107,48 @@ static bool lay_out(const group_t *group, span_t volume, mapped_plan_t *plan)
         if (!lay_segment(group, entry.body, piece, &plan->writable)) {
             return false;
         }
+        piece->start += base;
         plan->sectors += piece->count;
     }
     return true;
 }
 
-typedef enum { ROLE_PLAIN, ROLE_ORIGIN, ROLE_HIDDEN } role_t;
-
-static role_t role_of(span_t volumes, const span_t *name)
+static bool read_snapshot(const lvm_entry_t *volume, snapshot_t *out)
 {
-    role_t role = ROLE_PLAIN;
-    entry_t volume;
-    entry_t segment;
-    while (next_entry(&volumes, &volume)) {
-        while (volume.section && next_entry(&volume.body, &segment)) {
-            span_t type;
-            span_t text;
-            if (!is_segment(&segment) || !find_text(segment.body, "type", &type) ||
-                !is_text(&type, "snapshot")) {
-                continue;
-            }
-            const bool merging = find_text(segment.body, "merging_store", &text);
-            if ((merging || find_text(segment.body, "cow_store", &text)) && same_span(&text, name)) {
-                return ROLE_HIDDEN;
-            }
-            if (find_text(segment.body, "origin", &text) && same_span(&text, name)) {
-                role = merging ? ROLE_HIDDEN : role == ROLE_HIDDEN ? role : ROLE_ORIGIN;
-            }
-        }
+    lvm_entry_t segment;
+    lvm_span_t type;
+    if (!volume->section || !lvm_find_entry(volume->body, "segment1", &segment) ||
+        !segment.section || !lvm_find_text(segment.body, "type", &type) ||
+        !lvm_is_text(&type, "snapshot") || !lvm_find_text(segment.body, "origin", &out->origin)) {
+        return false;
     }
-    return role;
+    out->merging = lvm_find_text(segment.body, "merging_store", &out->store);
+    if (!lvm_find_number(segment.body, "chunk_size", &out->chunk) || out->chunk > UINT32_MAX) {
+        out->chunk = 0u;
+    }
+    return out->merging || lvm_find_text(segment.body, "cow_store", &out->store);
 }
 
-static bool is_snapshot(span_t volume)
+bool lvm_snapshot_of_store(lvm_span_t volumes, const lvm_span_t *store, lvm_entry_t *out)
 {
-    entry_t segment;
-    span_t type;
-    return find_entry(volume, "segment1", &segment) && find_text(segment.body, "type", &type) &&
-           is_text(&type, "snapshot");
+    snapshot_t snapshot;
+    while (lvm_next_entry(&volumes, out)) {
+        if (read_snapshot(out, &snapshot) && !snapshot.merging &&
+            lvm_same_span(&snapshot.store, store)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool find_volume(lvm_span_t volumes, const lvm_span_t *name, lvm_entry_t *out)
+{
+    while (lvm_next_entry(&volumes, out)) {
+        if (out->section && lvm_same_span(&out->name, name)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void add_text(char *out, size_t cap, const char *text, size_t length)
@@ -518,62 +160,161 @@ static void add_text(char *out, size_t cap, const char *text, size_t length)
     out[used] = '\0';
 }
 
-static int32_t assemble_volume(const group_t *group, const entry_t *volume, span_t volumes,
+static void add_span(char *out, size_t cap, const lvm_span_t *span)
+{
+    add_text(out, cap, span->at, (size_t)(span->end - span->at));
+}
+
+bool lvm_is_volume_key(const char *key)
+{
+    return strncmp(key, KEY_START, sizeof(KEY_START) - 1u) == 0;
+}
+
+bool lvm_volume_key(const lvm_entry_t *volume, char out[MAPPED_KEY_BYTES])
+{
+    lvm_span_t id;
+    out[0] = '\0';
+    if (!volume->section || !lvm_find_text(volume->body, "id", &id)) {
+        return false;
+    }
+    add_text(out, MAPPED_KEY_BYTES, KEY_START, sizeof(KEY_START) - 1u);
+    add_span(out, MAPPED_KEY_BYTES, &id);
+    return true;
+}
+
+static void drop_plan(mapped_plan_t *plan)
+{
+    free(plan->pieces);
+    mapped_snapshot_drop(plan->snapshot);
+}
+
+static int32_t put_plan(mapped_plan_t *plan, volume_slot_busy_t busy)
+{
+    const int32_t known = mapped_disk_find(plan->key);
+    const int32_t slot = mapped_disk_put(plan, known < 0 || !busy((uint32_t)known));
+    if (slot < 0) {
+        drop_plan(plan);
+    }
+    return slot;
+}
+
+static int32_t assemble_snapshot(const group_t *group, const snapshot_t *snapshot,
+                                 lvm_span_t volumes, volume_slot_busy_t busy)
+{
+    mapped_plan_t plan = { .model = "Linux LVM snapshot", .writable = group->writable };
+    char origin_key[MAPPED_KEY_BYTES];
+    lvm_entry_t origin;
+    lvm_entry_t store;
+    if (!find_volume(volumes, &snapshot->origin, &origin) || !lvm_volume_key(&origin, origin_key) ||
+        !find_volume(volumes, &snapshot->store, &store) || !lvm_volume_key(&store, plan.key)) {
+        return -1;
+    }
+    add_span(plan.name, sizeof(plan.name), &store.name);
+    bool laid = lay_out(group, origin.body, &plan);
+    const uint64_t origin_sectors = plan.sectors;
+    laid = laid && lay_out(group, store.body, &plan);
+    if (laid) {
+        plan.snapshot = mapped_snapshot_new(origin_key, origin_sectors,
+                                            plan.sectors - origin_sectors,
+                                            (uint32_t)snapshot->chunk, plan.writable);
+    }
+    if (plan.snapshot == NULL) {
+        lvm_report(&store.name, ": snapshot not opened\n");
+        drop_plan(&plan);
+        return -1;
+    }
+    plan.writable = plan.writable && lvm_list_has(store.body, "status", "WRITE");
+    return put_plan(&plan, busy);
+}
+
+static role_t role_of(lvm_span_t volumes, const lvm_span_t *name)
+{
+    role_t role = ROLE_PLAIN;
+    lvm_entry_t volume;
+    lvm_entry_t store;
+    snapshot_t snapshot;
+    char key[MAPPED_KEY_BYTES];
+    for (lvm_span_t rest = volumes; lvm_next_entry(&rest, &volume);) {
+        if (!read_snapshot(&volume, &snapshot)) {
+            continue;
+        }
+        if (lvm_same_span(&snapshot.store, name) || lvm_same_span(&volume.name, name)) {
+            return ROLE_HIDDEN;
+        }
+        if (!lvm_same_span(&snapshot.origin, name)) {
+            continue;
+        }
+        if (snapshot.merging) {
+            return ROLE_HIDDEN;
+        }
+        const bool kept = find_volume(volumes, &snapshot.store, &store) &&
+                          lvm_volume_key(&store, key) && mapped_snapshot_keeps(key);
+        role = kept ? role : ROLE_UNPROTECTED;
+    }
+    return role;
+}
+
+static int32_t assemble_volume(const group_t *group, const lvm_entry_t *volume, lvm_span_t volumes,
                                volume_slot_busy_t busy)
 {
     mapped_plan_t plan = { .model = "Linux LVM" };
     const role_t role = role_of(volumes, &volume->name);
-    span_t id;
-    if (!list_has(volume->body, "status", "VISIBLE") || role == ROLE_HIDDEN ||
-        is_snapshot(volume->body) || !find_text(volume->body, "id", &id)) {
+    if (!lvm_list_has(volume->body, "status", "VISIBLE") || role == ROLE_HIDDEN ||
+        !lvm_volume_key(volume, plan.key)) {
         return -1;
     }
     plan.writable = group->writable && role == ROLE_PLAIN &&
-                    list_has(volume->body, "status", "WRITE");
-    add_text(plan.key, sizeof(plan.key), "lvm-", 4u);
-    add_text(plan.key, sizeof(plan.key), id.at, (size_t)(id.end - id.at));
-    const span_t *group_name = &group->owner->group_name;
-    add_text(plan.name, sizeof(plan.name), group_name->at,
-             (size_t)(group_name->end - group_name->at));
+                    lvm_list_has(volume->body, "status", "WRITE");
+    add_span(plan.name, sizeof(plan.name), &group->owner->group_name);
     add_text(plan.name, sizeof(plan.name), "-", 1u);
-    add_text(plan.name, sizeof(plan.name), volume->name.at,
-             (size_t)(volume->name.end - volume->name.at));
+    add_span(plan.name, sizeof(plan.name), &volume->name);
     if (!lay_out(group, volume->body, &plan)) {
-        report(&volume->name, ": not opened (kind not supported, or a disk is missing)\n");
-        free(plan.pieces);
+        lvm_report(&volume->name, ": not opened (kind not supported, or a disk is missing)\n");
+        drop_plan(&plan);
         return -1;
     }
-    const int32_t known = mapped_disk_find(plan.key);
-    const int32_t slot = mapped_disk_put(&plan, known < 0 || !busy((uint32_t)known));
-    if (slot < 0) {
-        free(plan.pieces);
+    return put_plan(&plan, busy);
+}
+
+bool lvm_open_group(const physical_t *physicals, uint32_t count, const physical_t *owner,
+                    group_t *group)
+{
+    lvm_span_t text;
+    *group = (group_t){ .physicals = physicals, .count = count, .owner = owner };
+    const bool shared = lvm_list_has(owner->group, "status", "CLUSTERED") ||
+                        (lvm_find_text(owner->group, "lock_type", &text) &&
+                         !lvm_is_text(&text, "none"));
+    if (shared || lvm_list_has(owner->group, "status", "EXPORTED") ||
+        !lvm_find_number(owner->group, "extent_size", &group->extent) || group->extent == 0u ||
+        group->extent > UINT32_MAX) {
+        return false;
     }
-    return slot;
+    group->writable = lvm_list_has(owner->group, "status", "WRITE") &&
+                      !(lvm_find_text(owner->group, "system_id", &text) && text.at != text.end);
+    return true;
 }
 
 static uint32_t assemble_group(const physical_t *physicals, uint32_t count,
                                const physical_t *owner, volume_slot_busy_t busy)
 {
     uint32_t slots = 0u;
-    entry_t volumes;
-    entry_t volume;
-    span_t text;
-    group_t group = { .physicals = physicals, .count = count, .owner = owner };
-    const bool shared = list_has(owner->group, "status", "CLUSTERED") ||
-                        (find_text(owner->group, "lock_type", &text) && !is_text(&text, "none"));
-    if (shared || list_has(owner->group, "status", "EXPORTED") ||
-        !find_number(owner->group, "extent_size", &group.extent) || group.extent == 0u ||
-        group.extent > UINT32_MAX) {
-        report(&owner->group_name, ": exported, shared or damaged, not opened\n");
+    lvm_entry_t volumes;
+    lvm_entry_t volume;
+    snapshot_t snapshot;
+    group_t group;
+    if (!lvm_open_group(physicals, count, owner, &group)) {
+        lvm_report(&owner->group_name, ": exported, shared or damaged, not opened\n");
         return 0u;
     }
-    group.writable = list_has(owner->group, "status", "WRITE") &&
-                     !(find_text(owner->group, "system_id", &text) && text.at != text.end);
-    if (!find_entry(owner->group, "logical_volumes", &volumes)) {
+    if (!lvm_find_entry(owner->group, "logical_volumes", &volumes)) {
         return 0u;
     }
-    span_t rest = volumes.body;
-    while (next_entry(&rest, &volume)) {
+    for (lvm_span_t rest = volumes.body; lvm_next_entry(&rest, &volume);) {
+        const int32_t slot = read_snapshot(&volume, &snapshot) && !snapshot.merging
+                                 ? assemble_snapshot(&group, &snapshot, volumes.body, busy) : -1;
+        slots |= slot >= 0 ? 1u << (uint32_t)slot : 0u;
+    }
+    for (lvm_span_t rest = volumes.body; lvm_next_entry(&rest, &volume);) {
         const int32_t slot = volume.section
                                  ? assemble_volume(&group, &volume, volumes.body, busy) : -1;
         slots |= slot >= 0 ? 1u << (uint32_t)slot : 0u;
@@ -583,19 +324,18 @@ static uint32_t assemble_group(const physical_t *physicals, uint32_t count,
 
 static bool same_group(const physical_t *a, const physical_t *b)
 {
-    span_t one;
-    span_t other;
-    return find_text(a->group, "id", &one) && find_text(b->group, "id", &other) &&
-           same_span(&one, &other);
+    lvm_span_t one;
+    lvm_span_t other;
+    return lvm_find_text(a->group, "id", &one) && lvm_find_text(b->group, "id", &other) &&
+           lvm_same_span(&one, &other);
 }
 
-uint32_t lvm_assemble(const volume_member_t *members, uint32_t count, volume_slot_busy_t busy)
+physical_t *lvm_read_all(const volume_member_t *members, uint32_t count)
 {
-    uint32_t slots = 0u;
-    physical_t *physicals = calloc(count, sizeof(*physicals));
+    physical_t *physicals = calloc(count != 0u ? count : 1u, sizeof(*physicals));
     for (uint32_t i = 0u; physicals != NULL && i < count; ++i) {
         physicals[i].member = &members[i];
-        read_physical(&physicals[i]);
+        lvm_read_physical(&physicals[i]);
         for (uint32_t k = 0u; k < i; ++k) {
             if (physicals[i].valid && physicals[k].valid &&
                 memcmp(physicals[i].id, physicals[k].id, ID_CHARACTERS) == 0) {
@@ -605,23 +345,45 @@ uint32_t lvm_assemble(const volume_member_t *members, uint32_t count, volume_slo
             }
         }
     }
+    return physicals;
+}
+
+void lvm_drop_all(physical_t *physicals, uint32_t count)
+{
     for (uint32_t i = 0u; physicals != NULL && i < count; ++i) {
+        free(physicals[i].text);
+    }
+    free(physicals);
+}
+
+const physical_t *lvm_next_group(physical_t *physicals, uint32_t count)
+{
+    for (uint32_t i = 0u; i < count; ++i) {
         const physical_t *newest = &physicals[i];
         if (physicals[i].text == NULL || physicals[i].done) {
             continue;
         }
-        for (uint32_t k = i; k < count; ++k) {
+        physicals[i].done = true;
+        for (uint32_t k = i + 1u; k < count; ++k) {
             if (physicals[k].text != NULL && !physicals[k].done &&
                 same_group(&physicals[i], &physicals[k])) {
                 physicals[k].done = true;
                 newest = physicals[k].sequence > newest->sequence ? &physicals[k] : newest;
             }
         }
-        slots |= assemble_group(physicals, count, newest, busy);
+        return newest;
     }
-    for (uint32_t i = 0u; physicals != NULL && i < count; ++i) {
-        free(physicals[i].text);
+    return NULL;
+}
+
+uint32_t lvm_assemble(const volume_member_t *members, uint32_t count, volume_slot_busy_t busy)
+{
+    uint32_t slots = 0u;
+    physical_t *physicals = lvm_read_all(members, count);
+    const physical_t *owner;
+    while (physicals != NULL && (owner = lvm_next_group(physicals, count)) != NULL) {
+        slots |= assemble_group(physicals, count, owner, busy);
     }
-    free(physicals);
+    lvm_drop_all(physicals, count);
     return slots;
 }

@@ -84,6 +84,8 @@ void disk_set_root(const disk_root_t *root);
 uint64_t disk_get_partition_lba(void);
 uint32_t disk_get_count(void);
 uint32_t disk_first_mapped(void);
+bool disk_snapshot_state(uint32_t index, bool *spoiled);
+bool disk_snapshot_restore(uint32_t index);
 bool disk_get_info(uint32_t index, io_disk_info_t *out_info);
 
 bool disk_get_stats(uint32_t index, system_disk_stats_t *out_stats);

@@ -2175,6 +2175,23 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 case VOLUME_CONTROL_MAKE_ROOT:
                     status = volume_make_root((uint32_t)arg2);
                     break;
+                case VOLUME_CONTROL_SNAPSHOT:
+                    status = copy_user_cstring(label, sizeof(label),
+                                               (const char *)(uintptr_t)arg3) < 0
+                                 ? OS_STATUS_FAULT : volume_snapshot_add((uint32_t)arg2, label);
+                    break;
+                case VOLUME_CONTROL_SNAPSHOT_REMOVE:
+                    status = volume_snapshot_remove((uint32_t)arg2);
+                    break;
+                case VOLUME_CONTROL_SNAPSHOT_RESTORE:
+                    status = volume_snapshot_restore((uint32_t)arg2);
+                    break;
+                case VOLUME_CONTROL_SNAPSHOT_ORIGIN:
+                    status = volume_snapshot_origin((uint32_t)arg2);
+                    break;
+                case VOLUME_CONTROL_MAKE_GROUP:
+                    status = volume_make_group((uint32_t)arg2, (uint32_t)arg3);
+                    break;
                 case VOLUME_CONTROL_RESCAN:
                     status = volume_rescan(arg2 != 0u);
                     break;

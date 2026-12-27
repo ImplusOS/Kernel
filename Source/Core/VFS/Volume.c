@@ -29,6 +29,7 @@ typedef struct {
     bool                   seen;
     bool                   keep_unmounted;
     bool                   rewritten;
+    bool                   restoring;
 } volume_entry_t;
 
 typedef struct {
@@ -124,6 +125,12 @@ static void volume_device_name(const volume_info_t *info, char out[VOLUME_NAME_M
     }
 }
 
+static bool volume_is_snapshot(const volume_info_t *info)
+{
+    return info->disk >= disk_first_mapped() &&
+           mapped_disk_is_snapshot(info->disk - disk_first_mapped());
+}
+
 static void volume_choose_name(volume_entry_t *v)
 {
     char base[VOLUME_NAME_MAX - 4u];
@@ -131,10 +138,12 @@ static void volume_choose_name(volume_entry_t *v)
     size_t pos = 0;
     bool useful = false;
     const uint32_t first_mapped = disk_first_mapped();
-    if (v->info.label[0] == '\0' && v->info.partition == 0u && v->info.disk >= first_mapped) {
+    const bool snapshot = volume_is_snapshot(&v->info);
+    const bool labelled = v->info.label[0] != '\0' && !snapshot;
+    if (!labelled && v->info.partition == 0u && v->info.disk >= first_mapped) {
         (void)mapped_disk_get_name(v->info.disk - first_mapped, mapped);
     }
-    const char *wanted = v->info.label[0] != '\0' ? v->info.label : mapped;
+    const char *wanted = labelled ? v->info.label : mapped;
     for (const char *s = wanted; *s != '\0' && pos + 1u < sizeof(base); ++s) {
         const uint8_t c = (uint8_t)*s;
         const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -230,7 +239,8 @@ static bool volume_slot_is_covered(uint32_t slot)
     bool used = mapped_slot_has_writer(slot);
     for (uint32_t i = 0; i < g_volume_count && !used; ++i) {
         used = g_volumes[i].info.disk == disk &&
-               (g_volumes[i].info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) != 0u;
+               (g_volumes[i].restoring ||
+                (g_volumes[i].info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) != 0u);
     }
     for (uint32_t upper = 0; upper < mapped_disk_slots() && !used; ++upper) {
         used = upper != slot && mapped_disk_touches(upper, disk, 0u, INT64_MAX) &&
@@ -277,7 +287,7 @@ static os_status_t volume_mount_locked(volume_entry_t *v, uint32_t mount_flags)
     if ((v->info.flags & VOLUME_FLAG_MOUNTED) != 0u) {
         return OS_STATUS_ALREADY_EXISTS;
     }
-    if ((v->info.flags & VOLUME_FLAG_SYSTEM) != 0u) {
+    if ((v->info.flags & VOLUME_FLAG_SYSTEM) != 0u || v->restoring) {
         return OS_STATUS_BUSY;
     }
     if (blockfs_has_writer(v->info.disk, v->info.first_sector, v->info.sector_count) ||
@@ -520,6 +530,10 @@ static void scan_disk(uint32_t index, uint8_t *sector)
         .boot = (info.flags & IO_DISK_FLAG_BOOT) != 0u,
     };
     if (!disk_read_on(index, 0u, sector, 1u)) {
+        bool spoiled;
+        if (disk_snapshot_state(index, &spoiled) && spoiled) {
+            volume_found(&disk, 0u, 0u, disk.sectors, false);
+        }
         return;
     }
     if (whole_disk_is_member(&disk)) {
@@ -547,7 +561,7 @@ static void volume_forget_missing(void)
     uint32_t kept = 0;
     for (uint32_t i = 0; i < g_volume_count; ++i) {
         volume_entry_t *v = &g_volumes[i];
-        if (!v->seen && (v->info.flags & VOLUME_FLAG_MOUNTED) == 0u) {
+        if (!v->seen && !v->restoring && (v->info.flags & VOLUME_FLAG_MOUNTED) == 0u) {
             continue;
         }
         if (kept != i) {
@@ -626,7 +640,8 @@ static void volume_scan_locked(bool mount_new)
     for (uint32_t i = 0; mount_new && i < g_volume_count; ++i) {
         volume_entry_t *v = &g_volumes[i];
         const uint32_t skip = VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI;
-        if ((v->info.flags & skip) == 0u && v->ops != NULL && !v->keep_unmounted) {
+        if ((v->info.flags & skip) == 0u && v->ops != NULL && !v->keep_unmounted &&
+            !volume_is_snapshot(&v->info)) {
             (void)volume_mount_locked(v, 0u);
         }
     }
@@ -719,6 +734,26 @@ static int32_t volume_encrypted_below(uint32_t disk)
     return found;
 }
 
+static bool volume_lvm_key(const volume_info_t *info, char out[MAPPED_KEY_BYTES])
+{
+    const uint32_t first_mapped = disk_first_mapped();
+    return info->disk >= first_mapped && info->partition == 0u &&
+           mapped_disk_get_key(info->disk - first_mapped, out) && lvm_is_volume_key(out);
+}
+
+static uint32_t volume_snapshot_flags(const volume_info_t *info)
+{
+    char key[MAPPED_KEY_BYTES];
+    bool spoiled = false;
+    if (!volume_lvm_key(info, key)) {
+        return 0u;
+    }
+    if (disk_snapshot_state(info->disk, &spoiled)) {
+        return VOLUME_FLAG_SNAPSHOT | (spoiled ? VOLUME_FLAG_SPOILED : 0u);
+    }
+    return (info->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u ? VOLUME_FLAG_CAN_SNAPSHOT : 0u;
+}
+
 bool volume_get(uint32_t index, volume_info_t *out)
 {
     volume_ensure_scanned();
@@ -736,6 +771,7 @@ bool volume_get(uint32_t index, volume_info_t *out)
         out->flags |= volume_encrypted_slot(out) >= 0 ? VOLUME_FLAG_UNLOCKED : 0u;
         out->flags |= encrypted_type(out->fs_type) ? VOLUME_FLAG_NEEDS_KEY : 0u;
         out->flags |= volume_encrypted_below(out->disk) >= 0 ? VOLUME_FLAG_ENCRYPTED : 0u;
+        out->flags |= volume_snapshot_flags(out);
         bool read_only = false;
         if ((out->flags & VOLUME_FLAG_FOREIGN) != 0u && volume_is_covered(out, &read_only)) {
             out->flags |= VOLUME_FLAG_MOUNTED | (read_only ? VOLUME_FLAG_READ_ONLY : 0u);
@@ -849,18 +885,20 @@ os_status_t volume_unmount(uint32_t id)
     return status;
 }
 
+static bool volume_is_free(const volume_entry_t *v)
+{
+    return (v->info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) == 0u && !v->restoring &&
+           !blockfs_has_writer(v->info.disk, v->info.first_sector, v->info.sector_count) &&
+           !volume_range_is_mapped(v->info.disk, v->info.first_sector, v->info.sector_count);
+}
+
 os_status_t volume_format(uint32_t id, const char *fs_type, const char *label)
 {
     volume_ensure_scanned();
     volume_lock();
     volume_entry_t *v = volume_by_id(id);
     os_status_t status = OS_STATUS_NOT_FOUND;
-    if (v != NULL && (v->info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) != 0u) {
-        status = OS_STATUS_BUSY;
-    } else if (v != NULL && (blockfs_has_writer(v->info.disk, v->info.first_sector,
-                                                v->info.sector_count) ||
-                             volume_range_is_mapped(v->info.disk, v->info.first_sector,
-                                                    v->info.sector_count))) {
+    if (v != NULL && !volume_is_free(v)) {
         status = OS_STATUS_BUSY;
     } else if (v != NULL && (v->info.flags & VOLUME_FLAG_DISK_WRITABLE) == 0u) {
         status = OS_STATUS_ACCESS_DENIED;
@@ -999,6 +1037,129 @@ os_status_t volume_lock_encrypted(uint32_t id)
     } else if (slot >= 0) {
         mapped_disk_drop((uint32_t)slot);
         volume_scan_locked(true);
+    }
+    volume_unlock();
+    return status;
+}
+
+static volume_entry_t *volume_snapshot_origin_locked(const volume_entry_t *snapshot)
+{
+    const uint32_t first_mapped = disk_first_mapped();
+    const int32_t slot = snapshot->info.disk >= first_mapped
+                             ? mapped_snapshot_origin(snapshot->info.disk - first_mapped) : -1;
+    for (uint32_t i = 0; slot >= 0 && i < g_volume_count; ++i) {
+        if (g_volumes[i].info.disk == first_mapped + (uint32_t)slot &&
+            g_volumes[i].info.partition == 0u) {
+            return &g_volumes[i];
+        }
+    }
+    return NULL;
+}
+
+os_status_t volume_snapshot_origin(uint32_t id)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    const volume_entry_t *v = volume_by_id(id);
+    const volume_entry_t *origin = v != NULL ? volume_snapshot_origin_locked(v) : NULL;
+    const os_status_t status = origin != NULL ? (os_status_t)origin->info.id
+                                              : OS_STATUS_NOT_FOUND;
+    volume_unlock();
+    return status;
+}
+
+static os_status_t volume_change_group(const volume_entry_t *v, const char *name)
+{
+    char key[MAPPED_KEY_BYTES];
+    if (!volume_lvm_key(&v->info, key) || (name != NULL) == volume_is_snapshot(&v->info)) {
+        return OS_STATUS_INVALID_ARG;
+    }
+    if (!volume_is_free(v)) {
+        return OS_STATUS_BUSY;
+    }
+    volume_member_t *members = malloc(VOLUME_MAX * sizeof(*members));
+    if (members == NULL) {
+        return OS_STATUS_LIMIT_REACHED;
+    }
+    const uint32_t count = collect_members(VOLUME_TYPE_LVM, members);
+    const os_status_t status = name != NULL ? lvm_snapshot_add(members, count, key, name)
+                                            : lvm_snapshot_remove(members, count, key);
+    free(members);
+    volume_scan_locked(false);
+    return status;
+}
+
+os_status_t volume_snapshot_add(uint32_t id, const char *name)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    const volume_entry_t *v = volume_by_id(id);
+    const os_status_t status = v != NULL ? volume_change_group(v, name) : OS_STATUS_NOT_FOUND;
+    volume_unlock();
+    return status;
+}
+
+os_status_t volume_snapshot_remove(uint32_t id)
+{
+    return volume_snapshot_add(id, NULL);
+}
+
+os_status_t volume_snapshot_restore(uint32_t id)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    volume_entry_t *v = volume_by_id(id);
+    volume_entry_t *origin = v != NULL ? volume_snapshot_origin_locked(v) : NULL;
+    if (origin == NULL || !volume_is_free(v) || !volume_is_free(origin)) {
+        volume_unlock();
+        return origin == NULL ? OS_STATUS_NOT_FOUND : OS_STATUS_BUSY;
+    }
+    const uint32_t disk = v->info.disk;
+    const uint32_t origin_id = origin->info.id;
+    v->restoring = true;
+    origin->restoring = true;
+    volume_unlock();
+    const bool done = disk_snapshot_restore(disk);
+    volume_lock();
+    v = volume_by_id(id);
+    origin = volume_by_id(origin_id);
+    if (v != NULL) {
+        v->restoring = false;
+    }
+    if (origin != NULL) {
+        origin->restoring = false;
+        origin->rewritten = true;
+    }
+    volume_unlock();
+    return done ? OS_STATUS_OK : OS_STATUS_IO_ERROR;
+}
+
+os_status_t volume_make_group(uint32_t id, uint32_t kept_percent)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    volume_entry_t *v = volume_by_id(id);
+    os_status_t status = OS_STATUS_NOT_FOUND;
+    if (v != NULL && (kept_percent >= 100u || v->info.disk >= disk_first_mapped() ||
+                      (v->info.flags & VOLUME_FLAG_EFI) != 0u)) {
+        status = OS_STATUS_INVALID_ARG;
+    } else if (v != NULL && !volume_is_free(v)) {
+        status = OS_STATUS_BUSY;
+    } else if (v != NULL) {
+        const volume_member_t member = {
+            .disk = v->info.disk,
+            .first_sector = v->info.first_sector,
+            .sector_count = v->info.sector_count,
+            .writable = (v->info.flags & VOLUME_FLAG_DISK_WRITABLE) != 0u,
+        };
+        const volume_info_t made = v->info;
+        status = lvm_make_group(&member, kept_percent);
+        volume_scan_locked(false);
+        for (uint32_t slot = 0; status == OS_STATUS_OK && slot < mapped_disk_slots(); ++slot) {
+            if (mapped_disk_touches(slot, made.disk, made.first_sector, made.sector_count)) {
+                status = (os_status_t)(disk_first_mapped() + slot);
+            }
+        }
     }
     volume_unlock();
     return status;
