@@ -1,6 +1,7 @@
 #include "DriverModule.h"
 #include "InterruptManager.h"
 #include "Kernel/Config.h"
+#include "Core/Hardening/BootTrust.h"
 #include "Core/Sync/Spinlock.h"
 
 #include "Drivers/Module/PCI.h"
@@ -522,6 +523,8 @@ static const driver_binary_t g_driver_api = {
         .current_task = process_get_current_tid,
         .power_work_ready = power_work_ready,
         .power_event = power_event,
+        .acpi_table = acpi_table,
+        .acpi_memory = power_device_memory,
     },
 };
 
@@ -912,7 +915,7 @@ bool driver_module_manager_load_from_vfs(const char *path)
 
     bool read_ok = vfs_read_at(&file, 0u, buf, size);
     vfs_close_file(&file);
-    if (!read_ok) {
+    if (!read_ok || !boot_trust_admit(path, buf, size)) {
         free(buf);
         return false;
     }

@@ -2,6 +2,7 @@
 
 #include "Kernel/Interfaces/VFS_Types.h"
 
+bool devfs_file_is_taken(const vfs_file_t *file);
 void devfs_init(void);
 const vfs_driver_t *devfs_vfs_get_driver(void);
 

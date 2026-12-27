@@ -21,3 +21,4 @@ bool power_get_supply(uint32_t index, driver_power_supply_t *out);
 uint32_t power_zone_count(void);
 bool power_get_zone(uint32_t index, driver_thermal_zone_t *out);
 bool power_get_lid(bool *open);
+bool power_device_memory(const char *device_id, uint64_t *base, uint64_t *size);

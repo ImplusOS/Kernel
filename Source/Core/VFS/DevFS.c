@@ -1,4 +1,5 @@
 #include "Core/VFS/BlockFS.h"
+#include "Core/Hardening/TPM.h"
 #include "Core/Sound/ALSA.h"
 #include "Core/VFS/DevFS.h"
 
@@ -36,6 +37,7 @@ typedef enum {
     DEVFS_KIND_APPLOG,
     DEVFS_KIND_SND_CTL,
     DEVFS_KIND_SND_PCM,
+    DEVFS_KIND_TPM,
 
     DEVFS_KIND_DRM_PRIME,
 
@@ -93,6 +95,7 @@ typedef struct {
 #define DEVFS_O_NOCTTY 0x0100u
 #define DEVFS_PTS_DIR  "/dev/pts"
 #define DEVFS_DEFAULT_MODE 0666
+#define DEVFS_PRIVATE_MODE 0600
 
 static const devfs_entry_t g_devfs_entries[] = {
     { "/dev/null",    DEVFS_KIND_NULL,    0u,                1u },
@@ -112,9 +115,15 @@ static const devfs_entry_t g_devfs_entries[] = {
     { "/dev/applog",           DEVFS_KIND_APPLOG,       0u, 1u },
     { "/dev/snd/controlC0",    DEVFS_KIND_SND_CTL,      0u, 1u },
     { "/dev/snd/pcmC0D0p",     DEVFS_KIND_SND_PCM,      0u, 1u },
+    { "/dev/tpm0",             DEVFS_KIND_TPM,          0u, 1u },
 };
 
 #define DEVFS_ENTRY_COUNT (sizeof(g_devfs_entries) / sizeof(g_devfs_entries[0]))
+
+static bool devfs_is_there(const devfs_entry_t *entry)
+{
+    return entry->kind != DEVFS_KIND_TPM || tpm_is_present();
+}
 
 static const devfs_entry_t *devfs_lookup(const char *path)
 {
@@ -123,7 +132,7 @@ static const devfs_entry_t *devfs_lookup(const char *path)
     }
     for (uint32_t i = 0; i < DEVFS_ENTRY_COUNT; ++i) {
         if (strcmp(path, g_devfs_entries[i].name) == 0) {
-            return &g_devfs_entries[i];
+            return devfs_is_there(&g_devfs_entries[i]) ? &g_devfs_entries[i] : NULL;
         }
     }
     return NULL;
@@ -309,6 +318,8 @@ static bool devfs_vfs_open_file(vfs_file_t *file, uint64_t flags)
             return true;
         }
 
+        case DEVFS_KIND_TPM:
+            return tpm_open();
         case DEVFS_KIND_SND_CTL:
             return alsa_ctl_open() == 0;
         case DEVFS_KIND_SND_PCM: {
@@ -376,6 +387,10 @@ static int64_t devfs_vfs_dev_write(vfs_file_t *file, const uint8_t *buffer,
     if (kind == DEVFS_KIND_PTMX || kind == DEVFS_KIND_PTS) {
         return pty_write(devfs_pty_index_of(file), kind == DEVFS_KIND_PTMX,
                          buffer, length, nonblock);
+    }
+
+    if (kind == DEVFS_KIND_TPM) {
+        return tpm_write(buffer, length);
     }
 
     return devfs_vfs_write_at(file, 0u, buffer, (uint32_t)length) ?
@@ -572,6 +587,9 @@ static int32_t devfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
     while (h->cursor < DEVFS_ENTRY_COUNT) {
         const devfs_entry_t *entry = &g_devfs_entries[h->cursor];
         ++h->cursor;
+        if (!devfs_is_there(entry)) {
+            continue;
+        }
         const char *base_name;
         if (h->nested) {
             const char *name = entry->name;
@@ -664,6 +682,8 @@ static bool devfs_vfs_close_file(vfs_file_t *file)
             pty_slave_release(devfs_pty_index_of(file));
         } else if (kind == DEVFS_KIND_KMSG || kind == DEVFS_KIND_APPLOG) {
             devfs_kmsg_close(devfs_pty_index_of(file));
+        } else if (kind == DEVFS_KIND_TPM) {
+            tpm_close();
         } else if (kind == DEVFS_KIND_SND_CTL) {
             alsa_ctl_close();
         } else if (kind == DEVFS_KIND_SND_PCM) {
@@ -739,6 +759,8 @@ static int64_t devfs_vfs_dev_read(vfs_file_t *file, uint8_t *buffer,
         case DEVFS_KIND_APPLOG:
             return devfs_kmsg_read(devfs_pty_index_of(file), buffer, length,
                                    nonblock);
+        case DEVFS_KIND_TPM:
+            return tpm_read(buffer, length);
         case DEVFS_KIND_NULL:
         case DEVFS_KIND_CONSOLE:
             return 0;
@@ -784,6 +806,8 @@ static uint32_t devfs_vfs_dev_poll(vfs_file_t *file, uint32_t events)
         case DEVFS_KIND_KMSG:
         case DEVFS_KIND_APPLOG:
             return devfs_kmsg_poll(devfs_pty_index_of(file), events);
+        case DEVFS_KIND_TPM:
+            return tpm_poll(events);
         case DEVFS_KIND_SND_PCM:
             return alsa_pcm_poll(devfs_pty_index_of(file), events);
         default:
@@ -845,7 +869,12 @@ static int32_t devfs_vfs_get_mode(const char *path, vfs_file_t *file)
     if (pty_get_identity(devfs_terminal_of(path, file), &identity)) {
         return (int32_t)identity.mode;
     }
-    return file != NULL || devfs_lookup(path) != NULL ? DEVFS_DEFAULT_MODE : -1;
+    const devfs_entry_t *entry = file == NULL ? devfs_lookup(path) : NULL;
+    if (file == NULL && entry == NULL) {
+        return -1;
+    }
+    const devfs_kind_t kind = file != NULL ? devfs_kind_of(file) : entry->kind;
+    return kind == DEVFS_KIND_TPM ? DEVFS_PRIVATE_MODE : DEVFS_DEFAULT_MODE;
 }
 
 static bool devfs_vfs_set_mode(const char *path, vfs_file_t *file, uint32_t mode)
@@ -1011,6 +1040,11 @@ static uint64_t devfs_kind_rdev(devfs_kind_t kind)
     return kind < DEVFS_KIND_COUNT && numbers[kind].major != 0u
                ? devfs_linux_makedev(numbers[kind].major, numbers[kind].minor)
                : devfs_linux_makedev(10u, 240u + ((uint32_t)kind & 7u));
+}
+
+bool devfs_file_is_taken(const vfs_file_t *file)
+{
+    return devfs_kind_of(file) == DEVFS_KIND_TPM && tpm_is_open();
 }
 
 uint64_t devfs_path_rdev(const char *path)

@@ -83,6 +83,7 @@ static const driver_power_t g_power = {
     .get_zone = zones_get,
     .get_lid = buttons_lid,
     .leave = leave,
+    .device_memory = memory_of_device,
 };
 
 static const driver_module_descriptor_t g_module = {

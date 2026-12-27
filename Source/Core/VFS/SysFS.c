@@ -11,6 +11,7 @@
 #include "SysBlock.h"
 #include "SysPower.h"
 #include "Drivers/Module/PCI.h"
+#include "Kernel/BootInfo.h"
 #include "Drivers/Module/DisplayManager.h"
 #include "Drivers/Module/Display.h"
 
@@ -27,10 +28,13 @@ typedef enum {
 typedef struct {
     sysfs_kind_t kind;
     char path[SYSFS_PATH_MAX];
+    uint32_t length;
     char text[SYSFS_TEXT_MAX];
 } sysfs_node_t;
 
 #define SYSFS_NODE_MAX 96u
+#define EFI_VARIABLE_SHOWN 0x06u
+#define EFI_GLOBAL_VARIABLE "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 #define SYSFS_LIVE_MAX 1024u
 #define CGROUP_DELEGATED_FILES \
     "cgroup.procs\ncgroup.threads\ncgroup.subtree_control\nmemory.oom.group\nmemory.reclaim\n"
@@ -63,7 +67,8 @@ static sysfs_node_t *sysfs_add(sysfs_kind_t kind, const char *path,
     node->kind = kind;
     memcpy(node->path, path, strlen(path) + 1u);
     if (text != NULL) {
-        memcpy(node->text, text, strlen(text) + 1u);
+        node->length = (uint32_t)strlen(text);
+        memcpy(node->text, text, node->length + 1u);
     }
     return node;
 }
@@ -76,6 +81,15 @@ static void sysfs_add_dir(const char *path)
 static void sysfs_add_file(const char *path, const char *text)
 {
     (void)sysfs_add(SYSFS_FILE, path, text);
+}
+
+static void sysfs_add_bytes(const char *path, const void *bytes, uint32_t length)
+{
+    sysfs_node_t *node = sysfs_add(SYSFS_FILE, path, NULL);
+    if (node != NULL && length < SYSFS_TEXT_MAX) {
+        memcpy(node->text, bytes, length);
+        node->length = length;
+    }
 }
 
 static void sysfs_add_link(const char *path, const char *target)
@@ -265,6 +279,28 @@ static void sysfs_publish_input_event_node(uint32_t major_num, uint32_t minor_nu
     sysfs_add_file(file, text);
 }
 
+static void sysfs_publish_firmware(void)
+{
+    extern const BOOT_INFO *kernel_get_boot_info(void);
+    const BOOT_INFO *boot_info = kernel_get_boot_info();
+    sysfs_add_dir("/sys/firmware");
+    if (boot_info->Uefi != 0u) {
+        const uint8_t secure[] = { EFI_VARIABLE_SHOWN, 0u, 0u, 0u, boot_info->SecureBoot };
+        sysfs_add_dir("/sys/firmware/efi");
+        sysfs_add_file("/sys/firmware/efi/fw_platform_size", "64\n");
+        sysfs_add_dir("/sys/firmware/efi/efivars");
+        sysfs_add_bytes("/sys/firmware/efi/efivars/SecureBoot-" EFI_GLOBAL_VARIABLE, secure,
+                        (uint32_t)sizeof(secure));
+    }
+}
+
+void sysfs_publish_tpm(void)
+{
+    sysfs_add_dir("/sys/class/tpm");
+    sysfs_add_dir("/sys/class/tpm/tpm0");
+    sysfs_add_file("/sys/class/tpm/tpm0/tpm_version_major", "2\n");
+}
+
 void sysfs_init(void)
 {
     sysfs_add_dir("/sys");
@@ -280,6 +316,7 @@ void sysfs_init(void)
     sysfs_add_dir("/sys/bus/event_source/devices/software");
     sysfs_add_file("/sys/bus/event_source/devices/software/type", "1\n");
     sysfs_add_dir("/sys/fs");
+    sysfs_publish_firmware();
     sysfs_add_dir("/sys/power");
     sysfs_add_dir("/sys/devices");
     sysfs_add_dir(SYS_MACHINE_ROOT);
@@ -328,6 +365,15 @@ void sysfs_publish_drm_nodes(void)
 static bool sysfs_text_is_static(const char *text)
 {
     return text >= (const char *)g_sysfs_nodes && text < (const char *)(g_sysfs_nodes + SYSFS_NODE_MAX);
+}
+
+static uint32_t sysfs_text_length(const char *text)
+{
+    if (!sysfs_text_is_static(text)) {
+        return (uint32_t)strlen(text);
+    }
+    const size_t index = (size_t)(text - (const char *)g_sysfs_nodes) / sizeof(sysfs_node_t);
+    return g_sysfs_nodes[index].length;
 }
 
 static bool is_live(const char *path)
@@ -395,7 +441,7 @@ static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     }
     memset(out_file, 0, sizeof(*out_file));
     out_file->internal_id = (uint64_t)(node - g_sysfs_nodes) + 1u;
-    out_file->size = (uint32_t)strlen(node->text);
+    out_file->size = node->length;
     out_file->driver_data = node->text;
     return true;
 }
@@ -407,7 +453,7 @@ static bool sysfs_vfs_read_at(vfs_file_t *file, uint64_t offset,
         return false;
     }
     const char *text = (const char *)file->driver_data;
-    uint32_t total = (uint32_t)strlen(text);
+    const uint32_t total = sysfs_text_length(text);
     if (offset > total || size > total - offset) {
         return false;
     }
@@ -472,7 +518,7 @@ static uint64_t sysfs_vfs_get_file_size(vfs_file_t *file)
         return 0u;
     }
     if (file->driver_data != NULL) {
-        return strlen((const char *)file->driver_data);
+        return sysfs_text_length((const char *)file->driver_data);
     }
     return file->size;
 }
@@ -578,7 +624,7 @@ static int32_t sysfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
         strncpy(out_entry->name, rel, sizeof(out_entry->name) - 1u);
         out_entry->name[sizeof(out_entry->name) - 1u] = '\0';
         out_entry->size = (node->kind == SYSFS_FILE)
-                              ? (uint32_t)strlen(node->text)
+                              ? node->length
                               : 0u;
         out_entry->is_directory = (node->kind == SYSFS_DIR);
         return 1;

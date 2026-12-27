@@ -9,7 +9,7 @@
 #include "Kernel/Interfaces/VFS_File.h"
 
 #define DRIVER_API_VERSION_MAJOR 4u
-#define DRIVER_API_VERSION_MINOR 2u
+#define DRIVER_API_VERSION_MINOR 3u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -251,6 +251,8 @@ typedef struct {
     int32_t (*current_task)(void);
     void (*power_work_ready)(void);
     void (*power_event)(driver_power_event_t event);
+    const void *(*acpi_table)(const char signature[4], uint32_t *length);
+    bool (*acpi_memory)(const char *device_id, uint64_t *base, uint64_t *size);
 } driver_api_platform_t;
 
 typedef struct {
@@ -394,7 +396,13 @@ typedef struct {
     bool (*get_zone)(uint32_t index, driver_thermal_zone_t *out);
     bool (*get_lid)(bool *open);
     bool (*leave)(bool restart);
+    bool (*device_memory)(const char *device_id, uint64_t *base, uint64_t *size);
 } driver_power_t;
+
+typedef struct {
+    bool (*start)(void);
+    int32_t (*transmit)(uint8_t *buffer, uint32_t command_bytes, uint32_t capacity);
+} driver_tpm_t;
 
 #define DRIVER_BLOCK_FLAG_WRITABLE  (1u << 0)
 #define DRIVER_BLOCK_FLAG_REMOVABLE (1u << 1)

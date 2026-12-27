@@ -41,5 +41,6 @@ void zones_refresh(void);
 uint32_t zones_count(void);
 bool zones_get(uint32_t index, driver_thermal_zone_t *out);
 
+bool memory_of_device(const char *id, uint64_t *base, uint64_t *size);
 bool firmware_number(uacpi_namespace_node *node, const char *name, uint64_t *out);
 void firmware_copy_name(uacpi_namespace_node *node, char *out, uint32_t capacity);

@@ -93,6 +93,12 @@ typedef struct {
     uint64_t KernelPhysBase;
 
     uint64_t BootWallClock;
+
+    uint64_t ManifestAddress;
+    uint64_t ManifestSize;
+    uint8_t  SecureBoot;
+    uint8_t  Uefi;
+    uint8_t  SecureBootReserved[6];
 } BOOT_INFO;
 #pragma pack(pop)
 

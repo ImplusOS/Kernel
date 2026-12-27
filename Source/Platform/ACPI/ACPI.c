@@ -156,6 +156,8 @@ typedef struct {
 
 static acpi_info_t g_info;
 static int g_ready = 0;
+static uint64_t g_root_table;
+static int g_root_is_xsdt;
 
 #include "Platform/IO/IO.h"
 
@@ -492,6 +494,8 @@ int acpi_init(const BOOT_INFO *boot_info)
         return -1;
     }
 
+    g_root_table = sdt_addr;
+    g_root_is_xsdt = use_xsdt;
     parse_madt((const madt_t *)madt_hdr);
 
     const sdt_header_t *fadt_hdr = find_sdt_entry(root, use_xsdt, "FACP");
@@ -535,6 +539,16 @@ int acpi_init(const BOOT_INFO *boot_info)
 uint64_t acpi_root(void)
 {
     return g_ready ? g_info.root : 0u;
+}
+
+const void *acpi_table(const char signature[4], uint32_t *length)
+{
+    const sdt_header_t *root =
+        g_ready ? validate_sdt(map_mmio_virt(g_root_table), g_root_is_xsdt ? "XSDT" : "RSDT")
+                : NULL;
+    const sdt_header_t *table = find_sdt_entry(root, g_root_is_xsdt, signature);
+    *length = table != NULL ? table->length : 0u;
+    return table;
 }
 
 bool acpi_legacy_line(uint32_t number, uint32_t *line, bool *level, bool *active_low)

@@ -2,6 +2,9 @@
 #include "Kernel/Platform.h"
 #include "MemoryManagement/Memory.h"
 #include "MemoryManagement/KernelImage.h"
+#include "Core/Hardening/BootTrust.h"
+#include "Core/Hardening/TPM.h"
+#include "Core/VFS/SysFS.h"
 #include "Core/Memory/Compact.h"
 #include "Core/Memory/Swap.h"
 #include "MMU/Paging.h"
@@ -315,6 +318,7 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     timer_switch_lapic();
     timer_start_clock();
     phase_ns = boot_profile_begin();
+    boot_trust_init(boot_info);
     driver_module_manager_init(boot_info);
     boot_profile_end("driver_module_load", phase_ns);
 
@@ -412,6 +416,9 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
             }
         }
 
+        if (!boot_trust_admit_file(OS_CONFIG_USERLAND_INIT_PATH)) {
+            kernel_panic("The first program is not signed.", "kernel_main");
+        }
         if (process_register_boot_process(OS_CONFIG_USERLAND_INIT_PATH, &user_entry) < 0) {
             const char *elf_err = elf_loader_last_error();
             char panic_msg[128];
@@ -434,6 +441,9 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     driver_module_init_deferred();
     irq_restore(deferred_irq_flags);
     boot_profile_end("driver_module_deferred", phase_ns);
+    if (tpm_is_present()) {
+        sysfs_publish_tpm();
+    }
 
     phase_ns = boot_profile_begin();
     audio_manager_init();

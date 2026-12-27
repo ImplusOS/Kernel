@@ -1036,9 +1036,10 @@ static int32_t open_file_as(const char *path, uint64_t flags, bool quiet)
         vfs_release_lookup(&file);
         return PIPE_NO_READER;
     }
-    const bool block_device = file.fs_driver->block_device;
+    const bool one_user = file.fs_driver->block_device ||
+                          (file.fs_driver == devfs_vfs_get_driver() && devfs_file_is_taken(&file));
     if (!vfs_open_file(&file, flags)) {
-        return (int32_t)(block_device ? OS_STATUS_BUSY : OS_STATUS_IO_ERROR);
+        return (int32_t)(one_user ? OS_STATUS_BUSY : OS_STATUS_IO_ERROR);
     }
     if (!quiet && !is_device(&file) && !fanotify_ask(path, FANOTIFY_OPEN_PERMISSION, false)) {
         (void)vfs_close_file(&file);

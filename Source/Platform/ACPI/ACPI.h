@@ -58,6 +58,7 @@ typedef struct {
 int  acpi_init(const BOOT_INFO *boot_info);
 const acpi_info_t *acpi_get_info(void);
 uint64_t acpi_root(void);
+const void *acpi_table(const char signature[4], uint32_t *length);
 bool acpi_legacy_line(uint32_t number, uint32_t *line, bool *level, bool *active_low);
 void acpi_shutdown(void);
 void acpi_reboot(void);

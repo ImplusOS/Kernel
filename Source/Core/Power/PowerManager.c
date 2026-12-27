@@ -28,6 +28,8 @@
 #define FIRMWARE_LEAVE_MS 1000u
 #define SIGNAL_TERMINATE  15
 #define HOT_READINGS_MAX  2u
+#define START_WAIT_MS     5000u
+#define START_POLL_MS     10u
 
 typedef enum {
     LEAVE_NOT = 0,
@@ -50,6 +52,7 @@ static volatile uint32_t g_work_ready;
 static volatile uint32_t g_woken;
 static volatile uint32_t g_asleep;
 static volatile uint32_t g_leave;
+static volatile uint32_t g_started;
 static volatile uint32_t g_leave_politely;
 static uint64_t g_sleeps_asked;
 static uint64_t g_sleeps_over;
@@ -260,6 +263,7 @@ static void power_main(void *argument)
         g_driver = driver;
         publish();
     }
+    __atomic_store_n(&g_started, 1u, __ATOMIC_RELEASE);
     uint64_t refreshed = timer_monotonic_ns();
     for (;;) {
         run_driver();
@@ -283,6 +287,18 @@ static void power_main(void *argument)
         }
         wait_for_work(IDLE_WAIT_MS);
     }
+}
+
+bool power_device_memory(const char *device_id, uint64_t *base, uint64_t *size)
+{
+    for (uint32_t waited = 0u; __atomic_load_n(&g_started, __ATOMIC_ACQUIRE) == 0u;
+         waited += START_POLL_MS) {
+        if (waited >= START_WAIT_MS) {
+            return false;
+        }
+        power_sleep_in_place(START_POLL_MS);
+    }
+    return g_driver != NULL && g_driver->device_memory(device_id, base, size);
 }
 
 void power_manager_start(void)
