@@ -1647,7 +1647,7 @@ uint64_t paging_swap_out(uint64_t address_space, uint64_t *hand, uint64_t pages,
             } else if ((desc & ARM64_PTE_INCOMPRESSIBLE) == 0u &&
                        swap_wants_frame(desc & ARM64_DESC_ADDR_MASK)) {
                 const uint64_t phys = desc & ARM64_DESC_ADDR_MASK;
-                const uint64_t slot = swap_store(user_page_ptr(phys));
+                const uint64_t slot = swap_store(user_page_ptr(phys), phys);
                 if (slot == SWAP_NO_ROOM) {
                     break;
                 }

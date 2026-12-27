@@ -49,6 +49,7 @@ typedef struct {
 
 #define PROCESS_STOPPED_GROUP 1u
 #define PROCESS_STOPPED_TRACE 2u
+#define PROCESS_STOPPED_FREEZE 4u
 
 typedef struct __attribute__((aligned(16))) process {
     uint8_t state;
@@ -107,6 +108,11 @@ typedef struct __attribute__((aligned(16))) process {
     uint8_t  priority;
     int8_t   nice;
     uint64_t cpu_mask;
+
+    uint16_t cgroup;
+    uint16_t child_cgroup;
+    uint64_t cgroup_cpus;
+    uint64_t cgroup_charged_ns;
 
     uint8_t  rt_policy;
     uint8_t  rt_priority;

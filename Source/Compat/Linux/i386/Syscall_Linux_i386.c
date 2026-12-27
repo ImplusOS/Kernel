@@ -11,7 +11,7 @@
 #define LOHI(lo, hi) (((uint64_t)(uint32_t)(hi) << 32) | (uint64_t)(uint32_t)(lo))
 
 enum {
-    I386_exit = 1, I386_waitpid = 7, I386_execve = 11, I386_time = 13,
+    I386_exit = 1, I386_waitpid = 7, I386_execve = 11, I386_execveat = 358, I386_time = 13,
     I386_lchown16 = 16, I386_lseek = 19, I386_umount = 22, I386_setuid16 = 23,
     I386_getuid16 = 24, I386_utime = 30, I386_times = 43, I386_setgid16 = 46,
     I386_getgid16 = 47, I386_signal = 48, I386_geteuid16 = 49,
@@ -1190,6 +1190,13 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
 
     case I386_exit:
         return x64(c, X64_exit, SX(a[0]), 0, 0, 0, 0, 0);
+
+    case I386_execveat: {
+        uint64_t argv = 0, envp = 0;
+        if ((rc = ptr_array_in(c, a[2], &argv)) < 0) return rc;
+        if ((rc = ptr_array_in(c, a[3], &envp)) < 0) return rc;
+        return x64(c, X64_execveat, SX(a[0]), a[1], argv, envp, a[4], 0);
+    }
 
     case I386_execve: {
         uint64_t argv = 0, envp = 0;

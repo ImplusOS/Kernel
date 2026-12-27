@@ -1,5 +1,6 @@
 #include "Core/Process/ProcessTrace.h"
 
+#include "Core/Process/Cgroup.h"
 #include "Core/Process/ProcessMemory.h"
 #include "Core/Process/ProcessTable.h"
 #include "Core/Syscall/Syscall.h"
@@ -105,7 +106,7 @@ static void stop_now(process_t *proc, int32_t code, trace_view_t view)
     trace->group_stop = 0u;
     trace->code = code;
     trace->view = (uint8_t)view;
-    proc->stopped |= PROCESS_STOPPED_TRACE;
+    proc->stopped |= PROCESS_STOPPED_TRACE | cgroup_freeze_bit(proc);
     process_scheduler_request_reschedule();
     tell_tracer(proc, PROCESS_CLD_TRAPPED, code & 0xFF);
 }
@@ -242,7 +243,7 @@ static void run_again(process_t *proc)
 {
     proc->trace.stopped = 0u;
     proc->trace.view = TRACE_VIEW_PLAIN;
-    proc->stopped = 0u;
+    proc->stopped = cgroup_freeze_bit(proc);
     process_table_wake(proc);
 }
 
@@ -335,7 +336,12 @@ int32_t process_trace_attach(int32_t tid, bool seize, uint32_t options)
         proc->trace.tracer = current_process();
         proc->trace.seized = seize ? 1u : 0u;
         proc->trace.options = options;
-        rc = seize ? 0 : process_table_signal(proc, TRACE_SIGNAL_STOP, NULL, false);
+        if (!seize) {
+            rc = process_table_signal(proc, TRACE_SIGNAL_STOP, NULL, false);
+            proc->stopped &= (uint8_t)~PROCESS_STOPPED_FREEZE;
+        } else {
+            rc = 0;
+        }
     }
     process_table_leave(irq);
     return rc;
@@ -416,6 +422,7 @@ int32_t process_trace_interrupt(int32_t tid)
     } else if (proc != NULL) {
         if (proc->trace.stopped == 0u) {
             proc->trace.wants_stop = 1u;
+            proc->stopped &= (uint8_t)~PROCESS_STOPPED_FREEZE;
             process_table_wake(proc);
             process_scheduler_kick_cpu_of(tid);
         }
@@ -434,7 +441,7 @@ int32_t process_trace_listen(int32_t tid)
         rc = proc->trace.seized != 0u && proc->trace.group_stop != 0u ? 0 : ERROR_IO;
         if (rc == 0) {
             proc->trace.stopped = 0u;
-            proc->stopped = PROCESS_STOPPED_GROUP;
+            proc->stopped = PROCESS_STOPPED_GROUP | cgroup_freeze_bit(proc);
         }
     }
     process_table_leave(irq);

@@ -1,10 +1,13 @@
 #include "Compat/Linux/Linux_CoreDump.h"
+#include "Core/Process/Cgroup.h"
 #include "Core/VFS/BlockFS.h"
+#include "Core/VFS/CgroupFS.h"
 #include "VFS_Pseudo.h"
 
 #include "MountTable.h"
 #include "VFS.h"
 #include "DevFS.h"
+#include "MemfdFS.h"
 #include "Fuse/FuseFS.h"
 #include "TmpFS.h"
 #include "ProcFS.h"
@@ -29,11 +32,13 @@ static const vfs_pseudo_fs_t g_vfs_pseudo_table[] = {
     { drm_kms_init, NULL,       NULL, false, false },
 
     { sysfs_init,   "/sys",     sysfs_vfs_get_driver, false, false },
+    { NULL,         CGROUP_MOUNT, cgroupfs_vfs_get_driver, false, false },
     { NULL,         "/dev",     devfs_vfs_get_driver, false, false },
     { NULL,         BLOCKFS_PREFIX, blockfs_get_vfs_driver, false, false },
     { NULL,         FUSE_DEVICE_PREFIX, fuse_device_get_vfs_driver, false, false },
     { NULL,         TUN_DEVICE_PATH, tun_get_vfs_driver, false, false },
     { NULL,         FUSE_FS_PREFIX, fuse_fs_get_vfs_driver, false, false },
+    { NULL,         MEMFD_FS_PREFIX, memfd_fs_get_vfs_driver, false, false },
     { tmpfs_init,   "/dev/shm", tmpfs_vfs_get_driver, false, false },
     { NULL,         "/tmp",     tmpfs_vfs_get_driver, false, false },
     { NULL,         "/run",     tmpfs_vfs_get_driver, false, false },

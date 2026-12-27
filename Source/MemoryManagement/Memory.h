@@ -26,6 +26,7 @@ uint64_t physical_memory_unused_by_kernel_until(uint64_t base, uint64_t limit);
 
 void* alloc_page(void);
 void* alloc_user_page(void);
+void* alloc_user_frame(void);
 void* alloc_movable_pages(uint32_t want, uint32_t *got);
 void  free_page(void* addr);
 void* alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages);

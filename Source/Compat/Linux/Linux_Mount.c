@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "Core/Process/Cgroup.h"
 #include "Core/Hardening/Audit.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/VFS/Fuse/FuseFS.h"
@@ -194,6 +195,20 @@ static int64_t mount_volume(const char *source, const char *target, const char *
     return mount_add(&request);
 }
 
+static int32_t mount_cgroups(const char *target, bool read_only)
+{
+    char inside[CGROUP_PATH_MAX];
+    char source[MOUNT_PATH_MAX];
+    const namespace_set_t *here = process_namespaces();
+    cgroup_path(here != NULL ? here->cgroup_root : CGROUP_ROOT, inside, sizeof(inside));
+    (void)snprintf(source, sizeof(source), CGROUP_MOUNT "%s", inside[1] != '\0' ? inside : "");
+    const mount_request_t request = {
+        .source = source, .target = target, .type = "cgroup2",
+        .device = "cgroup2", .read_only = read_only, .source_is_real = true,
+    };
+    return mount_add(&request);
+}
+
 int64_t linux_mount(const char *source, const char *target, const char *type, uint64_t flags)
 {
     if (!may_mount()) {
@@ -252,6 +267,9 @@ int64_t linux_mount(const char *source, const char *target, const char *type, ui
             };
             return mount_add(&request);
         }
+    }
+    if (strcmp(type, "cgroup2") == 0) {
+        return mount_cgroups(target, read_only);
     }
     return source[0] == '/' ? mount_volume(source, target, type, read_only) : ERROR_NO_DEVICE;
 }

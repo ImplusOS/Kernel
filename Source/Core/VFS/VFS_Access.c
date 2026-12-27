@@ -1,4 +1,5 @@
 #include "VFS_Access.h"
+#include "Core/Process/Cgroup.h"
 #include "Core/VFS/Volume.h"
 
 #include <stddef.h>
@@ -45,7 +46,7 @@ static bool is_assigned(const char *path, const char *tree)
 
 static bool is_generated(const char *path)
 {
-    return is_inside(path, "/proc") || is_inside(path, "/sys");
+    return is_inside(path, "/proc") || (is_inside(path, "/sys") && !is_inside(path, CGROUP_MOUNT));
 }
 
 static bool is_shared_memory(const char *path)

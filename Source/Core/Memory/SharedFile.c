@@ -1,5 +1,6 @@
 #include "SharedFile.h"
 
+#include "Core/Process/Cgroup.h"
 #include "Core/Memory/SharedMemory.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/SleepLock.h"
@@ -174,6 +175,7 @@ static bool sf_cover_locked(shared_file_t *e, uint32_t first, uint32_t count)
         if (shared_memory_sparse_page(e->shm, page) != NULL) continue;
         uint8_t *frame = (uint8_t *)alloc_page();
         if (frame == NULL) return false;
+        cgroup_charge_frame((uint64_t)(uintptr_t)frame, true);
         memset(frame, 0, PAGE_SIZE);
         const uint64_t at = (uint64_t)page * PAGE_SIZE;
         if (at < size) {

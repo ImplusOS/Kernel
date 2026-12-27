@@ -1,5 +1,6 @@
 #include "Compact.h"
 
+#include "Core/Process/Cgroup.h"
 #include "Core/Memory/FileMap.h"
 #include "Core/Memory/Swap.h"
 #include "Core/Timer/Timer.h"
@@ -67,7 +68,7 @@ static uint64_t copy_page(compact_job_t *job, uint64_t phys)
     uint64_t target = 0;
     do {
         uint32_t got = 0;
-        void *fresh = cached ? alloc_movable_pages(1u, &got) : alloc_user_page();
+        void *fresh = cached ? alloc_movable_pages(1u, &got) : alloc_user_frame();
         if (fresh == NULL) {
             return 0u;
         }
@@ -77,6 +78,7 @@ static uint64_t copy_page(compact_job_t *job, uint64_t phys)
         }
     } while (in_window(job, target / PAGE_SIZE));
     memcpy(user_page_ptr(target), user_page_ptr(phys), PAGE_SIZE);
+    cgroup_move_frame(phys, target);
     return target;
 }
 

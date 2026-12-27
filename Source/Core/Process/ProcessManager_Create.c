@@ -1,4 +1,5 @@
 #include "Compat/Linux/Linux_CoreDump.h"
+#include "Core/Process/Cgroup.h"
 #include "Core/Process/ProcessTable.h"
 #include "Core/Process/ProcessTimers.h"
 #include "Core/Process/ProcessTrace.h"
@@ -512,6 +513,7 @@ static void process_perf_account_runtime_locked(process_t *proc, uint64_t now_ns
     if (proc == NULL || proc->last_scheduled_ns == 0u) {
         return;
     }
+    cgroup_charge_run(proc, now_ns);
     if (now_ns >= proc->last_scheduled_ns) {
         proc->runtime_ns += now_ns - proc->last_scheduled_ns;
     }
@@ -738,6 +740,10 @@ static bool split_namespaces(namespace_set_t *set, uint32_t options)
     if ((options & PROCESS_FORK_NEWUSER) != 0u) set->user = namespace_new_id();
     if ((options & PROCESS_FORK_NEWNS) != 0u) set->mount = namespace_new_id();
     if ((options & PROCESS_FORK_NEWPID) != 0u) set->pid = namespace_new_id();
+    if ((options & PROCESS_FORK_NEWCGROUP) != 0u) {
+        set->cgroup = namespace_new_id();
+        set->cgroup_root = cgroup_current();
+    }
     return true;
 }
 
@@ -918,6 +924,10 @@ static void reset_process_slot(process_t *proc)
     proc->start_vector_size = 0;
     proc->nice = 0;
     proc->cpu_mask = 0u;
+    proc->cgroup = CGROUP_ROOT;
+    proc->child_cgroup = 0u;
+    proc->cgroup_cpus = 0u;
+    proc->cgroup_charged_ns = 0u;
     memset(proc->exe_path, 0, sizeof(proc->exe_path));
     memset(proc->launch_argument, 0, sizeof(proc->launch_argument));
     proc->parent_pid = -1;
@@ -2125,7 +2135,7 @@ static void signal_state_clear_locked(process_t *proc)
     proc->signal_queue = 0;
     proc->shared_queue = 0;
     proc->signal_mask_swapped = 0u;
-    proc->stopped = 0u;
+    proc->stopped &= PROCESS_STOPPED_FREEZE;
     proc->stop_signal = 0u;
     proc->stop_report = STOP_REPORT_NONE;
 }
@@ -2233,7 +2243,11 @@ static void signal_end_trace_stops_locked(process_t *owner)
     const int32_t leader = (int32_t)(owner - g_processes);
     for (int32_t i = 1; i < g_process_capacity; ++i) {
         process_t *thread = &g_processes[i];
-        if (signal_in_group(thread, leader) && thread->trace.stopped != 0u) {
+        if (!signal_in_group(thread, leader)) {
+            continue;
+        }
+        thread->stopped &= (uint8_t)~PROCESS_STOPPED_FREEZE;
+        if (thread->trace.stopped != 0u) {
             thread->trace.stopped = 0u;
             thread->trace.due = 0u;
             thread->stopped = 0u;
@@ -4866,6 +4880,9 @@ int32_t process_join_namespace(int32_t pid, uint32_t option)
         set->ipc = target->namespaces.ipc;
     } else if (option == PROCESS_FORK_NEWNET) {
         set->net = target->namespaces.net;
+    } else if (option == PROCESS_FORK_NEWCGROUP) {
+        set->cgroup = target->namespaces.cgroup;
+        set->cgroup_root = target->namespaces.cgroup_root;
     } else if (option == PROCESS_FORK_NEWNS) {
         held = self->mounts;
         self->mounts = mount_table_hold(target->mounts);
@@ -5305,7 +5322,9 @@ static int32_t process_create_user_internal(uint64_t entry,
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_process_table_lock);
 
-    int32_t pid = find_free_slot();
+    process_t *const creator = is_valid_pid(current_pid_get()) ? &g_processes[current_pid_get()] : NULL;
+    const uint32_t group = creator != NULL ? cgroup_for_child_locked(creator) : CGROUP_ROOT;
+    int32_t pid = cgroup_admits_locked(group) ? find_free_slot() : -1;
     if (pid < 0) {
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
@@ -5317,6 +5336,7 @@ static int32_t process_create_user_internal(uint64_t entry,
 
     proc->state = PROCESS_STATE_INIT;
     proc->memory_owner_pid = pid;
+    cgroup_adopt_locked(proc, group);
 
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
@@ -5416,7 +5436,7 @@ int32_t process_create_thread(uint64_t entry,
         return -1;
     }
 
-    int32_t tid = find_free_slot();
+    int32_t tid = cgroup_admits_locked(owner->cgroup) ? find_free_slot() : -1;
     if (tid < 0) {
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
@@ -5439,6 +5459,7 @@ int32_t process_create_thread(uint64_t entry,
     process_t *thread = &g_processes[tid];
     reset_process_slot(thread);
     thread->state = PROCESS_STATE_INIT;
+    cgroup_adopt_locked(thread, owner->cgroup);
     thread->is_thread = 1;
     thread->memory_owner_pid = owner_pid;
     thread->parent_pid = owner_pid;
@@ -5593,7 +5614,7 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
         return -1;
     }
 
-    int32_t tid = find_free_slot();
+    int32_t tid = cgroup_admits_locked(owner->cgroup) ? find_free_slot() : -1;
     if (tid < 0) {
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
@@ -5604,6 +5625,7 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
     process_t *thread = &g_processes[tid];
     reset_process_slot(thread);
     thread->state = PROCESS_STATE_INIT;
+    cgroup_adopt_locked(thread, owner->cgroup);
     thread->is_thread = 1;
     thread->thread_detached = 1;
     thread->memory_owner_pid = owner_pid;
@@ -6409,8 +6431,17 @@ static void swap_claim_locked(process_swap_claim_t *claim, process_t *owner,
     __atomic_store_n(space_out, owner->cr3, __ATOMIC_SEQ_CST);
 }
 
+static bool is_in_scope(const process_t *proc, const process_swap_scope_t *scope)
+{
+    if (scope == NULL) {
+        return true;
+    }
+    return scope->group != CGROUP_ROOT ? cgroup_holds(scope->group, proc->cgroup)
+                                       : !cgroup_is_protected(proc->cgroup, scope->urgent);
+}
+
 bool process_swap_claim(process_swap_claim_t *claim, int32_t from, bool caller_is_clean,
-                        uint64_t *space_out)
+                        const process_swap_scope_t *scope, uint64_t *space_out)
 {
     if (!process_table_ready()) {
         return false;
@@ -6425,7 +6456,7 @@ bool process_swap_claim(process_swap_claim_t *claim, int32_t from, bool caller_i
             process_t *p = &g_processes[(uint32_t)(from + step) % (uint32_t)limit];
             if (p->is_thread || p->cr3 == 0u || p->fork_hold_tid >= 0 ||
                 p->state == PROCESS_STATE_UNUSED || p->state == PROCESS_STATE_DEAD ||
-                g_swap_group_busy[p - g_processes] != 0u) {
+                g_swap_group_busy[p - g_processes] != 0u || !is_in_scope(p, scope)) {
                 continue;
             }
             p->fork_hold_tid = PROCESS_HOLD_SWAP;
@@ -6548,7 +6579,8 @@ static int32_t process_fork_impl(uint64_t child_user_rsp, uint32_t opts,
     }
     process_t *parent = owner;
 
-    int32_t child_pid = find_free_slot();
+    const uint32_t group = cgroup_for_child_locked(caller);
+    int32_t child_pid = cgroup_admits_locked(group) ? find_free_slot() : -1;
     if (child_pid < 0) {
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
@@ -6559,6 +6591,7 @@ static int32_t process_fork_impl(uint64_t child_user_rsp, uint32_t opts,
     reset_process_slot(child);
     child->state = PROCESS_STATE_INIT;
     child->memory_owner_pid = child_pid;
+    cgroup_adopt_locked(child, group);
 
     int32_t parent_pid_saved = (int32_t)(parent - g_processes);
     if (parent->namespaces.children_get_pid && parent->namespaces.children_init < 0) {
@@ -6817,7 +6850,18 @@ int32_t process_execve(const char *path, const char *const *argv,
     if (located < 0) {
         return (int32_t)located;
     }
-    path_len = strlen(path_buf);
+    return process_execve_located(path_buf, argv, envp);
+}
+
+int32_t process_execve_located(const char *located_path, const char *const *argv,
+                               const char *const *envp)
+{
+    char path_buf[256];
+    uint64_t path_len = strlen(located_path);
+    if (path_len >= sizeof(path_buf)) {
+        return -36;
+    }
+    memcpy(path_buf, located_path, path_len + 1u);
 
     if (path_buf[0] != '/') {
         char cwd_buf[256];
@@ -7040,7 +7084,12 @@ int32_t process_execve(const char *path, const char *const *argv,
         vfs_file_t probe;
         memset(&probe, 0, sizeof(probe));
         if (!vfs_find_file(path_buf, &probe)) {
-            return -2;
+            const int32_t directory = vfs_opendir(path_buf);
+            if (directory < 0) {
+                return -2;
+            }
+            (void)vfs_closedir(directory);
+            return -13;
         }
         uint8_t magic[4];
         const bool is_program = probe.size >= sizeof(magic) &&
@@ -10255,6 +10304,12 @@ static uint64_t process_online_cpus(void)
     return (1ULL << count) - 1u;
 }
 
+static uint64_t cpus_offered_to(const process_t *proc)
+{
+    return proc->cgroup_cpus != 0u ? proc->cgroup_cpus & process_online_cpus()
+                                   : process_online_cpus();
+}
+
 int process_get_affinity(int32_t tid, uint64_t *mask_out)
 {
     int rc = -3;
@@ -10262,7 +10317,8 @@ int process_get_affinity(int32_t tid, uint64_t *mask_out)
     spinlock_lock(&g_process_table_lock);
     if (is_valid_pid(tid) && g_processes[tid].state != PROCESS_STATE_UNUSED) {
         const uint64_t mask = g_processes[tid].cpu_mask;
-        *mask_out = mask == 0u ? process_online_cpus() : mask & process_online_cpus();
+        const uint64_t offered = cpus_offered_to(&g_processes[tid]);
+        *mask_out = mask == 0u ? offered : mask & offered;
         rc = 0;
     }
     spinlock_unlock(&g_process_table_lock);
@@ -10287,6 +10343,8 @@ int process_set_affinity(int32_t tid, uint64_t mask)
         const process_t *owner = process_memory_owner_locked(proc);
         if (self->uid != 0u && (owner == NULL || owner->uid != self->uid)) {
             rc = -1;
+        } else if ((mask & cpus_offered_to(proc)) == 0u) {
+            rc = -22;
         } else {
             proc->cpu_mask = (mask & online) == online ? 0u : mask & online;
             rc = 0;
@@ -10384,13 +10442,13 @@ static bool may_be_killed_for_memory(const process_t *proc)
            proc->memory_kill_bias > -PROCESS_MEMORY_KILL_BIAS_MAX;
 }
 
-static int32_t choose_memory_victim_locked(void)
+static int32_t choose_memory_victim_locked(uint32_t group)
 {
     int32_t victim = -1;
     int64_t most = 0;
     for (int32_t i = MEMORY_KILL_FIRST_PID + 1; i < g_process_capacity; ++i) {
         const process_t *proc = &g_processes[i];
-        if (!may_be_killed_for_memory(proc)) {
+        if (!may_be_killed_for_memory(proc) || !cgroup_holds(group, proc->cgroup)) {
             continue;
         }
         const int64_t points = memory_kill_points_locked(proc);
@@ -10432,6 +10490,53 @@ static bool memory_victim_is_leaving_locked(uint64_t now)
     return proc->state != PROCESS_STATE_UNUSED && proc->cr3 == g_memory_victim_space;
 }
 
+static bool has_left_locked(const process_group_kill_t *kill, uint64_t now)
+{
+    if (!is_valid_pid(*kill->victim) || now - *kill->since_ns >= MEMORY_KILL_WAIT_NS) {
+        return true;
+    }
+    const process_t *proc = &g_processes[*kill->victim];
+    return proc->state == PROCESS_STATE_UNUSED || proc->cr3 != *kill->space;
+}
+
+static void report_memory_kill(int32_t victim, const char *name, const char *reason)
+{
+    serial_write_string(reason);
+    serial_write_uint32((uint32_t)victim);
+    serial_write_string(" ");
+    serial_write_string(name);
+    serial_write_string("\n");
+}
+
+int32_t process_kill_in_cgroup(const process_group_kill_t *kill)
+{
+    int32_t from = -1;
+    char name[sizeof(g_processes[0].name)] = { 0 };
+    int32_t victim = -1;
+    const uint64_t now = timer_monotonic_ns();
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    if (has_left_locked(kill, now)) {
+        victim = choose_memory_victim_locked(kill->group);
+        *kill->victim = victim;
+        if (victim >= 0) {
+            *kill->space = g_processes[victim].cr3;
+            *kill->since_ns = now;
+            from = g_processes[victim].cgroup;
+            memcpy(name, g_processes[victim].name, sizeof(name) - 1u);
+        }
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq);
+    if (victim < 0) {
+        return -1;
+    }
+    report_memory_kill(victim, name, "[mem] cgroup over its limit: ending pid ");
+    const process_siginfo_t info = { .code = PROCESS_SI_KERNEL };
+    (void)process_signal_send(victim, MEMORY_KILL_SIGNAL, &info, 1);
+    return from;
+}
+
 bool process_free_memory_by_kill(int32_t pid, uint64_t address, uint64_t error_code)
 {
     if (!is_valid_pid(pid) || vma_refuses(pid, address, error_code) ||
@@ -10458,7 +10563,7 @@ bool process_free_memory_by_kill(int32_t pid, uint64_t address, uint64_t error_c
     const bool leaving = memory_victim_is_leaving_locked(now) ||
                          (may_wait && memory_is_being_given_back_locked());
     if (!leaving) {
-        victim = choose_memory_victim_locked();
+        victim = choose_memory_victim_locked(CGROUP_ROOT);
         g_memory_victim = victim;
         if (victim >= 0) {
             g_memory_victim_space = g_processes[victim].cr3;
@@ -10474,11 +10579,7 @@ bool process_free_memory_by_kill(int32_t pid, uint64_t address, uint64_t error_c
     if (victim < 0) {
         return false;
     }
-    serial_write_string("[mem] out of memory: ending pid ");
-    serial_write_uint32((uint32_t)victim);
-    serial_write_string(" ");
-    serial_write_string(name);
-    serial_write_string("\n");
+    report_memory_kill(victim, name, "[mem] out of memory: ending pid ");
     const process_siginfo_t info = { .code = PROCESS_SI_KERNEL };
     return process_signal_send(victim, MEMORY_KILL_SIGNAL, &info, 1) == 0;
 }
@@ -10752,6 +10853,11 @@ int process_is_stopped(int32_t pid)
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
     return stopped;
+}
+
+bool process_awaits_collection(int32_t pid)
+{
+    return is_valid_pid(pid) && g_processes[pid].state == PROCESS_STATE_ZOMBIE;
 }
 
 int process_is_alive(int32_t pid)

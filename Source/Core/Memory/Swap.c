@@ -1,5 +1,6 @@
 #include "Swap.h"
 
+#include "Core/Process/Cgroup.h"
 #include "Core/Memory/FileMap.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
@@ -49,6 +50,7 @@ typedef struct {
     swap_part_t part[2];
     uint32_t refs;
     uint32_t next;
+    uint32_t cgroup;
 } swap_slot_t;
 
 typedef struct {
@@ -95,6 +97,7 @@ static uint64_t g_evicted_space;
 static int32_t g_evicted_pid = -1;
 static uint64_t g_dropped_pages;
 static bool g_any_frame_helps;
+static uint32_t g_evicted_group;
 static uint64_t g_low;
 static uint64_t g_high;
 static uint64_t g_urgent;
@@ -262,7 +265,7 @@ static void *table_at(const swap_table_t *table, uint32_t index)
 
 static uint64_t frame_for_store_locked(void)
 {
-    void *frame = alloc_user_page();
+    void *frame = alloc_user_frame();
     if (frame != NULL) {
         return (uint64_t)(uintptr_t)frame;
     }
@@ -445,8 +448,11 @@ static uint64_t slot_store_locked(const uint8_t *data, uint32_t size)
     return (uint64_t)index + 1u;
 }
 
-uint64_t swap_store(const void *page)
+uint64_t swap_store(const void *page, uint64_t frame)
 {
+    if (!cgroup_may_store(frame)) {
+        return SWAP_NO_ROOM;
+    }
     if (page_is_zero(page)) {
         __atomic_add_fetch(&g_zero_used, 1u, __ATOMIC_RELAXED);
         ++g_pages_out;
@@ -462,6 +468,7 @@ uint64_t swap_store(const void *page)
     spinlock_unlock(&g_swap_lock);
     irq_restore(irq);
     if (slot != SWAP_NO_ROOM) {
+        slot_at(slot)->cgroup = cgroup_charge_stored(frame, size);
         ++g_pages_out;
     }
     return slot;
@@ -474,6 +481,7 @@ void swap_take_frame(uint64_t frame)
         const uint64_t irq = irq_save_disable();
         spinlock_lock(&g_swap_lock);
         if (g_reserve_count < SWAP_RESERVE) {
+            cgroup_uncharge_frame(frame);
             g_reserve[g_reserve_count++] = frame;
             kept = true;
         }
@@ -539,6 +547,7 @@ void swap_release(uint64_t slot)
     spinlock_lock(&g_swap_lock);
     swap_slot_t *item = slot_at(slot);
     if (item != NULL && --item->refs == 0u) {
+        cgroup_uncharge_stored(item->cgroup, (uint32_t)item->part[0].size + item->part[1].size);
         part_free_locked(&item->part[0]);
         part_free_locked(&item->part[1]);
         item->next = g_slots.free_head;
@@ -599,6 +608,9 @@ static uint64_t pages_for_everyone(void)
 
 bool swap_wants_frame(uint64_t phys)
 {
+    if (g_evicted_group != CGROUP_ROOT) {
+        return cgroup_owns_frame(g_evicted_group, phys);
+    }
     return g_any_frame_helps || pmm_page_is_user_only(phys) == 0;
 }
 
@@ -656,8 +668,9 @@ static void rest_after(uint64_t started_ns)
     g_rest_until_ns = now + (rest > SWAP_REST_MOST_NS ? SWAP_REST_MOST_NS : rest);
 }
 
-static uint64_t evict_pages(uint64_t pages, bool caller_is_clean, bool urgent)
+static uint64_t evict_pages(uint64_t pages, bool caller_is_clean, bool urgent, uint32_t group)
 {
+    const process_swap_scope_t scope = { .group = group, .urgent = urgent };
     const uint64_t started_ns = timer_monotonic_ns();
     g_any_frame_helps = memory_free_user_only_pages() < g_urgent;
     uint64_t out = 0;
@@ -665,7 +678,7 @@ static uint64_t evict_pages(uint64_t pages, bool caller_is_clean, bool urgent)
     const int32_t first = g_cursor;
     for (uint32_t turn = 0; out < pages && scan != 0u && turn < 2u * SWAP_BATCH; ++turn) {
         process_swap_claim_t claim;
-        if (!process_swap_claim(&claim, g_cursor, caller_is_clean, &g_evicted_space)) {
+        if (!process_swap_claim(&claim, g_cursor, caller_is_clean, &scope, &g_evicted_space)) {
             break;
         }
         out += evict_from(&claim, pages - out, &scan);
@@ -673,7 +686,7 @@ static uint64_t evict_pages(uint64_t pages, bool caller_is_clean, bool urgent)
             break;
         }
     }
-    if (out == 0u && caller_is_clean) {
+    if (out == 0u && caller_is_clean && cgroup_holds(group, cgroup_current())) {
         process_swap_claim_t claim;
         if (process_swap_claim_own(&claim, &g_evicted_space)) {
             scan = urgent ? SWAP_SCAN_URGENT : SWAP_SCAN_NORMAL;
@@ -686,7 +699,7 @@ static uint64_t evict_pages(uint64_t pages, bool caller_is_clean, bool urgent)
     if (out == 0u && scan != 0u) {
         free_dropped_pages();
     }
-    if (out < SWAP_POOR_YIELD && (urgent || scan != 0u)) {
+    if (group == CGROUP_ROOT && out < SWAP_POOR_YIELD && (urgent || scan != 0u)) {
         rest_after(started_ns);
     }
     return out;
@@ -745,7 +758,7 @@ void swap_visit_movable(uint64_t (*visit)(void *, uint64_t), void *context)
 {
     process_swap_claim_t claim;
     bool own_seen = false;
-    for (int32_t next = 0; process_swap_claim(&claim, next, true, &g_evicted_space);) {
+    for (int32_t next = 0; process_swap_claim(&claim, next, true, NULL, &g_evicted_space);) {
         const bool wrapped = claim.pid < next;
         if (wrapped) {
             __atomic_store_n(&g_evicted_space, 0u, __ATOMIC_SEQ_CST);
@@ -800,8 +813,27 @@ void swap_exclusive_end(void)
     balance_end();
 }
 
+uint64_t swap_shrink_group(uint32_t group, uint64_t pages)
+{
+    uint64_t out = 0u;
+    if (!swap_exclusive_begin()) {
+        return 0u;
+    }
+    g_evicted_group = group;
+    for (uint32_t idle = 0u; out < pages && idle < SWAP_ROUNDS_TO_EVICT;) {
+        const uint64_t wanted = pages - out < SWAP_BATCH ? pages - out : SWAP_BATCH;
+        const uint64_t got = evict_pages(wanted, true, true, group);
+        idle = got == 0u ? idle + 1u : 0u;
+        out += got;
+    }
+    g_evicted_group = CGROUP_ROOT;
+    balance_end();
+    return out;
+}
+
 void swap_balance(void)
 {
+    cgroup_memory_balance();
     for (uint32_t turn = 0; turn < SWAP_WAIT_TURNS; ++turn) {
         const uint64_t free_pages = pages_for_everyone();
         if (free_pages >= g_low) {
@@ -811,7 +843,7 @@ void swap_balance(void)
             trim_file_cache(g_high - free_pages);
             const uint64_t left = pages_for_everyone();
             if (left < g_low && !eviction_rests()) {
-                (void)evict_pages(SWAP_BATCH, true, left < g_urgent);
+                (void)evict_pages(SWAP_BATCH, true, left < g_urgent, CGROUP_ROOT);
             }
             balance_end();
             return;
@@ -840,7 +872,7 @@ bool swap_last_effort(void)
     const uint64_t turns = SWAP_LAST_TURNS + SWAP_ROUNDS_TO_EVICT * get_total_memory_pages() /
                                                  SWAP_SCAN_URGENT;
     for (uint64_t turn = 0; turn < turns && out < SWAP_BATCH / 2u; ++turn) {
-        out += evict_pages(SWAP_BATCH, true, true);
+        out += evict_pages(SWAP_BATCH, true, true, CGROUP_ROOT);
     }
     free_dropped_pages();
     balance_end();
@@ -849,6 +881,7 @@ bool swap_last_effort(void)
 
 void swap_make_room(uint64_t pages)
 {
+    cgroup_memory_make_room(pages);
     const uint64_t most = get_total_memory_pages() / 2u;
     const uint64_t goal = g_low + (pages < most ? pages : most);
     if (memory_free_pages() >= goal || !swap_exclusive_begin()) {
@@ -856,7 +889,7 @@ void swap_make_room(uint64_t pages)
     }
     trim_file_cache(goal - memory_free_pages());
     while (memory_free_pages() < goal) {
-        if (evict_pages(SWAP_BATCH, true, true) == 0u) {
+        if (evict_pages(SWAP_BATCH, true, true, CGROUP_ROOT) == 0u) {
             break;
         }
     }
@@ -878,6 +911,6 @@ void swap_rescue(void)
         smp_tlb_poll();
         hal_cpu_pause();
     }
-    (void)evict_pages(SWAP_BATCH, false, true);
+    (void)evict_pages(SWAP_BATCH, false, true, CGROUP_ROOT);
     balance_end();
 }

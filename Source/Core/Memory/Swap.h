@@ -17,7 +17,7 @@ typedef struct {
 
 void swap_init(void);
 
-uint64_t swap_store(const void *page);
+uint64_t swap_store(const void *page, uint64_t frame);
 void swap_take_frame(uint64_t frame);
 int swap_load(uint64_t slot, void *page);
 bool swap_may_drop_file_page(uint64_t va);
@@ -27,6 +27,7 @@ void swap_release(uint64_t slot);
 void swap_balance(void);
 void swap_make_room(uint64_t pages);
 void swap_rescue(void);
+uint64_t swap_shrink_group(uint32_t group, uint64_t pages);
 bool swap_memory_is_short(void);
 bool swap_wants_frame(uint64_t phys);
 bool swap_last_effort(void);

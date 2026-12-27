@@ -1,4 +1,5 @@
 #include "Compat/Linux/Linux_CoreDump.h"
+#include "Core/Process/Cgroup.h"
 #include "Core/VFS/MountTable.h"
 #include "Core/VFS/Volume.h"
 #include "ProcFS.h"
@@ -81,6 +82,17 @@ typedef struct {
     bool map_is_gid;
 } procfs_open_t;
 
+static bool procfs_outlives_memory(const char *suffix)
+{
+    static const char *const kept[] = { "", "stat", "status", "comm", "cgroup" };
+    for (uint32_t i = 0u; i < sizeof(kept) / sizeof(kept[0]); ++i) {
+        if (strcmp(suffix, kept[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int32_t procfs_resolve_pid(const char *path, const char **suffix_out)
 {
     const char *prefix = "/proc/";
@@ -122,10 +134,12 @@ static int32_t procfs_resolve_pid(const char *path, const char **suffix_out)
     }
 
     int32_t real = process_pid_from_current_view(pid);
-    if (real != current && !process_is_alive(real)) {
+    const char *suffix = (*cursor == '/') ? cursor + 1 : cursor;
+    if (real != current && !process_is_alive(real) &&
+        !(process_awaits_collection(real) && procfs_outlives_memory(suffix))) {
         return -1;
     }
-    *suffix_out = (*cursor == '/') ? cursor + 1 : cursor;
+    *suffix_out = suffix;
     return real;
 }
 
@@ -182,6 +196,7 @@ static const procfs_namespace_t g_namespaces[] = {
     { "ipc", PROCESS_FORK_NEWIPC, 4026531839u },
     { "net", PROCESS_FORK_NEWNET, 4026531840u },
     { "mnt", PROCESS_FORK_NEWNS, 4026531841u },
+    { "cgroup", PROCESS_FORK_NEWCGROUP, 4026531835u },
 };
 
 static const procfs_namespace_t *procfs_find_namespace(const char *name)
@@ -207,6 +222,7 @@ static int32_t procfs_describe_namespace(int32_t pid, const char *name, char *ou
         case PROCESS_FORK_NEWIPC:  id = set.ipc; break;
         case PROCESS_FORK_NEWNET:  id = set.net; break;
         case PROCESS_FORK_NEWNS:   id = set.mount; break;
+        case PROCESS_FORK_NEWCGROUP: id = set.cgroup; break;
         default: break;
     }
     return snprintf(out, cap, "%s:[%u]", name,
@@ -528,6 +544,7 @@ static const procfs_mount_t g_procfs_mounts[] = {
     { "/", "rootfs", "rw" },
     { "/proc", "proc", "rw,nosuid,nodev,noexec" },
     { "/sys", "sysfs", "rw,nosuid,nodev,noexec" },
+    { CGROUP_MOUNT, "cgroup2", "rw,nosuid,nodev,noexec" },
     { "/dev", "devtmpfs", "rw,nosuid" },
     { "/dev/shm", "tmpfs", "rw,nosuid,nodev" },
     { "/tmp", "tmpfs", "rw,nosuid,nodev" },
@@ -550,6 +567,9 @@ static uint32_t procfs_build_mounts(char *buf, uint32_t cap, bool as_mountinfo)
 {
     const uint32_t fixed = (uint32_t)(sizeof(g_procfs_mounts) / sizeof(g_procfs_mounts[0]));
     uint32_t used = 0u;
+    if (mount_replaces_root()) {
+        return mount_describe(buf, cap, as_mountinfo);
+    }
     for (uint32_t i = 0u; i < fixed; ++i) {
         const procfs_mount_t *m = &g_procfs_mounts[i];
         if (i != 0u && !vfs_has_mount(m->path)) {
@@ -725,6 +745,24 @@ static uint32_t procfs_build_loadavg(char *buf, uint32_t cap)
                               (int)process_get_current_pid());
 }
 
+static uint32_t procfs_build_cgroup(int32_t pid, char *buf, uint32_t cap)
+{
+    char path[CGROUP_PATH_MAX + sizeof(" (deleted)")];
+    const namespace_set_t *here = process_namespaces();
+    cgroup_describe(pid, here != NULL ? here->cgroup_root : CGROUP_ROOT, path, sizeof(path));
+    const int n = snprintf(buf, cap, "0::%s\n", path);
+    return n > 0 && (uint32_t)n < cap ? (uint32_t)n : 0u;
+}
+
+static uint32_t procfs_build_controllers(char *buf, uint32_t cap)
+{
+    const uint32_t groups = cgroup_live_count();
+    const int n = snprintf(buf, cap, "#subsys_name\thierarchy\tnum_cgroups\tenabled\n"
+                           "cpuset\t0\t%u\t1\ncpu\t0\t%u\t1\nmemory\t0\t%u\t1\npids\t0\t%u\t1\n",
+                           groups, groups, groups, groups);
+    return n > 0 && (uint32_t)n < cap ? (uint32_t)n : 0u;
+}
+
 static uint32_t procfs_build_filesystems(char *buf, uint32_t cap)
 {
 
@@ -894,7 +932,7 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             return true;
         }
         if (strcmp(suffix, "cgroup") == 0) {
-            *size_out = (uint32_t)snprintf(buf, cap, "0::/\n");
+            *size_out = procfs_build_cgroup(pid, buf, cap);
             return true;
         }
         if (strcmp(suffix, "mounts") == 0 || strcmp(suffix, "mountinfo") == 0) {
@@ -936,6 +974,10 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
     }
     if (strcmp(path, "/proc/mounts") == 0 || strcmp(path, "/proc/self/mounts") == 0) {
         *size_out = procfs_build_mounts(buf, cap, false);
+        return true;
+    }
+    if (strcmp(path, "/proc/cgroups") == 0) {
+        *size_out = procfs_build_controllers(buf, cap);
         return true;
     }
     if (strcmp(path, "/proc/filesystems") == 0) {
@@ -998,7 +1040,7 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
     return false;
 }
 
-#define PROCFS_DIR_HANDLE_MAX 16u
+#define PROCFS_DIR_HANDLE_MAX 128u
 
 enum {
     PROCFS_DIR_ROOT = 1,
@@ -1014,7 +1056,7 @@ typedef struct {
 } procfs_name_t;
 
 static const procfs_name_t g_procfs_root_names[] = {
-    { "cpuinfo", false }, { "filesystems", false }, { "loadavg", false },
+    { "cgroups", false }, { "cpuinfo", false }, { "filesystems", false }, { "loadavg", false },
     { "meminfo", false }, { "mounts", false },      { "stat", false },
     { "swaps", false },   { "uptime", false },      { "version", false },
     { "vmstat", false },  { NULL, false },
@@ -1032,7 +1074,7 @@ static const procfs_name_t g_procfs_pid_names[] = {
 };
 
 static const procfs_name_t g_procfs_namespace_names[] = {
-    { "ipc", false },  { "mnt", false }, { "net", false }, { "pid", false },
+    { "cgroup", false }, { "ipc", false },  { "mnt", false }, { "net", false }, { "pid", false },
     { "user", false }, { "uts", false }, { NULL, false },
 };
 
@@ -1237,7 +1279,7 @@ static bool procfs_vfs_write_at(vfs_file_t *file, uint64_t offset,
                process_memory_write(entry->memory_owner, offset, buffer, size, true) == size;
     }
     if (entry != NULL && entry->bias_owner >= 0) {
-        return offset == 0u && write_memory_kill_bias(entry->bias_owner, buffer, size);
+        return write_memory_kill_bias(entry->bias_owner, buffer, size);
     }
     if (entry == NULL || entry->map_owner < 0) {
         return true;

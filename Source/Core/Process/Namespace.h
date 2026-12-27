@@ -28,6 +28,8 @@ typedef struct {
     uint32_t user;
     uint32_t pid;
     uint32_t mount;
+    uint32_t cgroup;
+    uint32_t cgroup_root;
     uint32_t children_pid;
     int32_t  children_init;
     bool     children_get_pid;

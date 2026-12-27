@@ -6,6 +6,7 @@ typedef int64_t os_status_t;
 
 enum {
     OS_STATUS_OK            = 0,
+    OS_STATUS_NOT_PERMITTED = -1,
     OS_STATUS_INVALID_ARG   = -22,
     OS_STATUS_NOT_FOUND     = -2,
     OS_STATUS_BAD_HANDLE    = -9,
@@ -18,6 +19,8 @@ enum {
     OS_STATUS_BROKEN_PIPE   = -32,
     OS_STATUS_ALREADY_EXISTS = -17,
     OS_STATUS_BUSY          = -16,
+    OS_STATUS_NO_DEVICE     = -19,
+    OS_STATUS_TEXT_BUSY     = -26,
     OS_STATUS_NO_SPACE      = -28,
     OS_STATUS_FILE_TOO_LARGE = -27,
     OS_STATUS_READ_ONLY     = -30,
@@ -77,6 +80,10 @@ static inline const char *os_status_to_string(os_status_t status)
             return "OS_STATUS_BUSY";
         case OS_STATUS_ALREADY_EXISTS:
             return "OS_STATUS_ALREADY_EXISTS";
+        case OS_STATUS_NOT_PERMITTED:
+            return "OS_STATUS_NOT_PERMITTED";
+        case OS_STATUS_TEXT_BUSY:
+            return "OS_STATUS_TEXT_BUSY";
         case OS_STATUS_NO_SPACE:
             return "OS_STATUS_NO_SPACE";
         case OS_STATUS_FILE_TOO_LARGE:

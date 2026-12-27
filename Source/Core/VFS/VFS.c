@@ -1,4 +1,5 @@
 #include "Core/VFS/MountTable.h"
+#include "Kernel/Config.h"
 #include "Core/Process/ProcessManager.h"
 #include "VFS.h"
 #include <stdlib.h>
@@ -27,7 +28,8 @@ typedef struct {
     char *path;
 } vfs_directory_handle_t;
 
-static vfs_directory_handle_t g_vfs_directory_handles[32];
+#define VFS_DIRECTORIES_MAX (FILE_MAX_DIR_HANDLE_CONFIG + 64)
+static vfs_directory_handle_t g_vfs_directory_handles[VFS_DIRECTORIES_MAX];
 static spinlock_t g_vfs_lock;
 
 bool vfs_mount_overlay(const char *prefix, const vfs_driver_t *driver) {
@@ -745,7 +747,7 @@ int32_t vfs_opendir(const char *path) {
     }
 
     spinlock_lock(&g_vfs_lock);
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < VFS_DIRECTORIES_MAX; i++) {
         vfs_directory_handle_t *h = &g_vfs_directory_handles[i];
         if (h->drv == NULL) {
             h->drv = drv;
@@ -788,6 +790,14 @@ bool vfs_file_get_space(vfs_file_t *file, uint64_t *total_bytes,
     return file != NULL && file->fs_driver != NULL &&
            file->fs_driver->get_space != NULL &&
            file->fs_driver->get_space(NULL, file, total_bytes, free_bytes);
+}
+
+const vfs_driver_t *vfs_driver_of_path(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    const vfs_driver_t *candidates[VFS_MAX_CANDIDATES];
+    path = vfs_locate(path, norm, sizeof(norm));
+    return vfs_resolve_candidates(path, candidates) > 0 ? candidates[0] : NULL;
 }
 
 bool vfs_get_space(const char *path, uint64_t *total_bytes,
@@ -851,7 +861,7 @@ static bool vfs_overlay_name_shadowed(const vfs_directory_handle_t *h,
 }
 
 int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry) {
-    if (handle < 0 || handle >= 32) return -1;
+    if (handle < 0 || handle >= VFS_DIRECTORIES_MAX) return -1;
     for (;;) {
         spinlock_lock(&g_vfs_lock);
         vfs_directory_handle_t *h = &g_vfs_directory_handles[handle];
@@ -912,7 +922,7 @@ int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry) {
 }
 
 int32_t vfs_closedir(int32_t handle) {
-    if (handle < 0 || handle >= 32) return -1;
+    if (handle < 0 || handle >= VFS_DIRECTORIES_MAX) return -1;
     spinlock_lock(&g_vfs_lock);
     vfs_directory_handle_t *h = &g_vfs_directory_handles[handle];
     if (!h->drv) {

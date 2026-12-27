@@ -14,4 +14,5 @@ typedef enum {
     VFS_MEDIA_KIND_OPTICAL,
     VFS_MEDIA_KIND_DISK,
     VFS_MEDIA_KIND_PSEUDO,
+    VFS_MEDIA_KIND_LIVE,
 } vfs_media_kind_t;

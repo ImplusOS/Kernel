@@ -461,7 +461,7 @@ typedef struct {
     uint32_t cursor;
 } devfs_dir_handle_t;
 
-#define DEVFS_DIR_HANDLE_MAX 8
+#define DEVFS_DIR_HANDLE_MAX 128
 static devfs_dir_handle_t g_devfs_dir_handles[DEVFS_DIR_HANDLE_MAX];
 
 static bool devfs_dir_prefix(const char *path, char *out, uint32_t cap)

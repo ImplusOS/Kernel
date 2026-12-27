@@ -11,6 +11,7 @@
 
 #include "Kernel/Status.h"
 #include "Core/VFS/VFS.h"
+#include "Core/VFS/MemfdFS.h"
 #include "Core/VFS/VFS_Access.h"
 #include "Core/VFS/MountTable.h"
 #include "Core/VFS/DevFS.h"
@@ -62,6 +63,7 @@ enum {
 #define FILE_SEAL_FUTURE_WRITE 0x0010u
 #define FILE_SEAL_ALL          0x001Fu
 #define FILE_FD_CLOEXEC      0x0001u
+#define MEMFD_COPY_MAX         (64u << 20)
 
 #define PIPE_MAX_COUNT       2048
 
@@ -83,6 +85,7 @@ typedef struct {
 typedef struct {
     uint8_t used;
     uint8_t writable;
+    bool gone;
     vfs_file_t file;
     uint64_t offset;
     uint32_t refcount;
@@ -97,6 +100,7 @@ typedef struct {
 
     char *path;
     char *real_path;
+    bool behind_read_only_mount;
 } kernel_open_file_t;
 
 #define FILE_DIR_PATH_MAX 256u
@@ -152,16 +156,17 @@ typedef struct {
 } kernel_timerfd_t;
 
 typedef struct {
-    uint8_t used;
     uint8_t *data;
     uint32_t size;
     uint32_t capacity;
-    uint32_t offset;
-
     int32_t shm_handle;
-
     uint32_t seals;
+    uint32_t refs;
+} memfd_content_t;
 
+typedef struct {
+    memfd_content_t *content;
+    uint32_t offset;
     uint32_t refs;
 } kernel_memfd_t;
 
@@ -186,16 +191,44 @@ static kernel_timerfd_t g_timerfds[FILE_MAX_FD];
 static kernel_memfd_t *g_memfds[FILE_MAX_FD];
 static kernel_signalfd_t g_signalfds[FILE_MAX_FD];
 
-static kernel_memfd_t *memfd_new(void)
+static void memfd_content_release(memfd_content_t *content)
+{
+    if (content == NULL || --content->refs != 0u) {
+        return;
+    }
+    if (content->shm_handle >= 0) {
+        (void)shared_memory_release(content->shm_handle);
+    } else {
+        free(content->data);
+    }
+    free(content);
+}
+
+static kernel_memfd_t *memfd_view(memfd_content_t *content)
 {
     kernel_memfd_t *m = (kernel_memfd_t *)malloc(sizeof(*m));
     if (m == NULL) {
         return NULL;
     }
     memset(m, 0, sizeof(*m));
-    m->used = 1u;
-    m->shm_handle = -1;
+    m->content = content;
     m->refs = 1u;
+    ++content->refs;
+    return m;
+}
+
+static kernel_memfd_t *memfd_new(void)
+{
+    memfd_content_t *content = (memfd_content_t *)malloc(sizeof(*content));
+    if (content == NULL) {
+        return NULL;
+    }
+    memset(content, 0, sizeof(*content));
+    content->shm_handle = -1;
+    kernel_memfd_t *m = memfd_view(content);
+    if (m == NULL) {
+        free(content);
+    }
     return m;
 }
 
@@ -209,20 +242,10 @@ static kernel_memfd_t *memfd_alias(kernel_memfd_t *m)
 
 static void memfd_release_obj(kernel_memfd_t *m)
 {
-    if (m == NULL) {
+    if (m == NULL || --m->refs != 0u) {
         return;
     }
-    if (m->refs > 0u) {
-        --m->refs;
-    }
-    if (m->refs != 0u) {
-        return;
-    }
-    if (m->shm_handle >= 0) {
-        (void)shared_memory_release(m->shm_handle);
-    } else if (m->data != NULL) {
-        free(m->data);
-    }
+    memfd_content_release(m->content);
     free(m);
 }
 static spinlock_t g_file_table_lock;
@@ -288,6 +311,13 @@ static void open_file_sync_size(kernel_open_file_t *file)
         return;
     }
     uint64_t now;
+    if (file->file.fs_driver->media_kind == VFS_MEDIA_KIND_LIVE) {
+        now = vfs_get_file_size(&file->file);
+        file->file.size = now == VFS_SIZE_GONE ? 0u : now;
+        file->gone = now == VFS_SIZE_GONE;
+        open_file_cache_invalidate(file);
+        return;
+    }
     if (file->file.fs_driver->media_kind == VFS_MEDIA_KIND_DISK &&
         file->file.fs_driver->get_file_size != NULL) {
         now = vfs_get_file_size(&file->file);
@@ -670,8 +700,12 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
     }
 
     int32_t self_pid = process_get_current_pid();
-    int32_t newfd = allocate_fd_locked(0, self_pid);
+    kernel_memfd_t *view = g_files[oldfd].used == FILE_USED_MEMFD
+                               ? memfd_view(g_memfds[oldfd]->content) : NULL;
+    int32_t newfd = g_files[oldfd].used != FILE_USED_MEMFD || view != NULL
+                        ? allocate_fd_locked(0, self_pid) : -1;
     if (newfd < 0) {
+        memfd_release_obj(view);
         spinlock_unlock(&g_file_table_lock);
         irq_restore(irq_flags);
         return (int32_t)OS_STATUS_LIMIT_REACHED;
@@ -690,8 +724,7 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
     if (g_files[newfd].used == FILE_USED_TIMERFD) {
         g_timerfds[newfd] = g_timerfds[oldfd];
     } else if (g_files[newfd].used == FILE_USED_MEMFD) {
-
-        g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
+        g_memfds[newfd] = view;
     } else if (g_files[newfd].used == FILE_USED_SIGNALFD) {
         g_signalfds[newfd] = g_signalfds[oldfd];
     } else if (g_files[newfd].used == FILE_USED_INOTIFY) {
@@ -730,6 +763,21 @@ static char *real_path_copy(const char *path)
     char moved[FILE_DIR_PATH_MAX];
     bool read_only = false;
     return mount_translate(path, moved, sizeof(moved), &read_only) ? path_copy(moved) : NULL;
+}
+
+static void show_as_opened(int32_t fd, char *out, uint32_t size)
+{
+    if (strncmp(out, MOUNT_TMPFS_ROOT "/", sizeof(MOUNT_TMPFS_ROOT)) != 0) {
+        return;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    const kernel_open_file_t *file = fd_open_file(fd);
+    if (file != NULL && file->path != NULL && strlen(file->path) < size) {
+        strcpy(out, file->path);
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
 }
 
 bool syscall_file_get_path(int32_t fd, char *out, uint32_t size)
@@ -795,6 +843,7 @@ bool syscall_file_get_link(int32_t fd, char *out, uint32_t size)
     if (!syscall_file_get_path(fd, out, size)) {
         return false;
     }
+    show_as_opened(fd, out, size);
     const bool is_device = strncmp(out, "/dev/", 5u) == 0;
     const size_t length = strlen(out);
     if (!is_device && !path_is_file(out) && length + sizeof(DELETED_MARK) <= size) {
@@ -836,6 +885,22 @@ static bool may_open(const char *path, uint64_t flags)
     return vfs_may(path, want);
 }
 
+static int32_t install_memfd_locked(kernel_memfd_t *memfd, uint32_t status_flags)
+{
+    const int32_t current_pid = process_get_current_pid();
+    const int32_t fd = allocate_fd_locked(3, current_pid);
+    if (fd < 0) {
+        return (int32_t)OS_STATUS_LIMIT_REACHED;
+    }
+    g_files[fd].used = FILE_USED_MEMFD;
+    g_files[fd].owner_pid = current_pid;
+    g_files[fd].open_index = -1;
+    g_files[fd].status_flags = status_flags;
+    g_files[fd].descriptor_flags = 0;
+    g_memfds[fd] = memfd;
+    return fd;
+}
+
 int32_t syscall_file_open(const char *path, uint64_t flags)
 {
     vfs_file_t file;
@@ -850,6 +915,10 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
         if (procfs_fd >= 0) {
             return syscall_file_reopen_fd(procfs_fd, flags);
         }
+    }
+
+    if (strncmp(path, MEMFD_FS_PREFIX "/", sizeof(MEMFD_FS_PREFIX)) == 0) {
+        return memfd_fs_open(path, flags);
     }
 
     if (!vfs_may_reach(path)) {
@@ -870,6 +939,7 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
 
     char *path_kept = path_copy(path);
     char *real_kept = real_path_copy(path);
+    const bool read_only = vfs_is_read_only(path);
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
 
@@ -894,6 +964,7 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
             g_open_files[open_index].file = file;
             g_open_files[open_index].path = path_kept;
             g_open_files[open_index].real_path = real_kept;
+            g_open_files[open_index].behind_read_only_mount = read_only;
             g_open_files[open_index].offset = 0;
             g_open_files[open_index].refcount = 1;
             open_file_cache_invalidate(&g_open_files[open_index]);
@@ -1072,6 +1143,9 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
         return (int64_t)done;
     }
     open_file_sync_size(file);
+    if (file->gone) {
+        return (int64_t)OS_STATUS_NO_DEVICE;
+    }
 
     const uint32_t generation = vfs_content_generation(&file->file);
     if (generation == 0u || generation != file->cache_generation) {
@@ -1217,7 +1291,7 @@ int64_t syscall_file_pread(int32_t fd, uint8_t *buffer, uint64_t len,
         return (int64_t)OS_STATUS_NOT_SUPPORTED;
     }
     open_file_sync_size(file);
-    if (len == 0 || position >= (uint64_t)file->file.size) {
+    if (!file->gone && (len == 0 || position >= (uint64_t)file->file.size)) {
         return 0;
     }
     uint64_t end = 0;
@@ -1482,11 +1556,11 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
                 base = (int64_t)memfd->offset;
                 break;
             case FILE_SEEK_END:
-                base = (int64_t)memfd->size;
+                base = (int64_t)memfd->content->size;
                 break;
             case FILE_SEEK_DATA:
             case FILE_SEEK_HOLE:
-                offset = seek_in_solid_file(memfd->size, offset, whence);
+                offset = seek_in_solid_file(memfd->content->size, offset, whence);
                 if (offset < 0) {
                     return offset;
                 }
@@ -1495,7 +1569,7 @@ int64_t syscall_file_seek(int32_t fd, int64_t offset, int32_t whence)
                 return (int64_t)OS_STATUS_INVALID_ARG;
         }
         int64_t next = base + offset;
-        if (next < 0 || (uint64_t)next > (uint64_t)memfd->size) {
+        if (next < 0 || (uint64_t)next > (uint64_t)memfd->content->size) {
             return (int64_t)OS_STATUS_INVALID_ARG;
         }
         memfd->offset = (uint32_t)next;
@@ -1683,6 +1757,12 @@ int32_t syscall_file_next_open_fd(int32_t pid, int32_t after)
     return found;
 }
 
+static bool is_live(const char *path)
+{
+    const vfs_driver_t *driver = vfs_driver_of_path(path);
+    return driver != NULL && driver->media_kind == VFS_MEDIA_KIND_LIVE;
+}
+
 int32_t syscall_file_mkdir(const char *path)
 {
     if (path == NULL || path[0] == '\0' || process_get_current_pid() < 0) {
@@ -1727,7 +1807,7 @@ int32_t syscall_file_mkdir(const char *path)
             (void)vfs_closedir(pdir);
         }
     }
-    return (int32_t)OS_STATUS_IO_ERROR;
+    return (int32_t)(is_live(path) ? OS_STATUS_WOULD_BLOCK : OS_STATUS_IO_ERROR);
 }
 
 int32_t syscall_file_opendir(const char *path)
@@ -1809,6 +1889,9 @@ int32_t syscall_file_unlink(const char *path)
         return (int32_t)vfs_refusal(path);
     }
     if (!vfs_unlink(path)) {
+        if (is_live(path)) {
+            return (int32_t)(path_is_dir(path) ? OS_STATUS_BUSY : OS_STATUS_ACCESS_DENIED);
+        }
         return (int32_t)OS_STATUS_IO_ERROR;
     }
     fsnotify_emit_removed(path, is_dir);
@@ -2760,21 +2843,21 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
             return (int32_t)OS_STATUS_FILE_TOO_LARGE;
         }
         uint32_t new_size = (uint32_t)length;
-        if ((new_size < memfd->size && (memfd->seals & FILE_SEAL_SHRINK) != 0u) ||
-            (new_size > memfd->size && (memfd->seals & FILE_SEAL_GROW) != 0u)) {
-            return (int32_t)OS_STATUS_ACCESS_DENIED;
+        if ((new_size < memfd->content->size && (memfd->content->seals & FILE_SEAL_SHRINK) != 0u) ||
+            (new_size > memfd->content->size && (memfd->content->seals & FILE_SEAL_GROW) != 0u)) {
+            return (int32_t)OS_STATUS_NOT_PERMITTED;
         }
-        if (memfd->shm_handle >= 0) {
+        if (memfd->content->shm_handle >= 0) {
 
-            uint32_t capacity = shared_memory_size(memfd->shm_handle);
+            uint32_t capacity = shared_memory_size(memfd->content->shm_handle);
             if (new_size > capacity) {
                 return (int32_t)OS_STATUS_NOT_SUPPORTED;
             }
-            memfd->size = new_size;
+            memfd->content->size = new_size;
             return 0;
         }
         if (new_size == 0u) {
-            memfd->size = 0u;
+            memfd->content->size = 0u;
             memfd->offset = 0u;
             return 0;
         }
@@ -2788,15 +2871,15 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
         if (handle < 0) {
             return (int32_t)OS_STATUS_LIMIT_REACHED;
         }
-        if (memfd->data != NULL) {
-
-            free(memfd->data);
-            memfd->data = NULL;
-            memfd->capacity = 0u;
+        if (memfd->content->data != NULL) {
+            const uint32_t kept = memfd->content->size < new_size ? memfd->content->size : new_size;
+            (void)shared_memory_copy_in(handle, 0u, memfd->content->data, kept);
+            free(memfd->content->data);
+            memfd->content->data = NULL;
+            memfd->content->capacity = 0u;
         }
-        memfd->shm_handle = handle;
-        memfd->size = new_size;
-        memfd->offset = 0u;
+        memfd->content->shm_handle = handle;
+        memfd->content->size = new_size;
         return 0;
     }
     if (g_files[fd].used != 1) {
@@ -2833,10 +2916,10 @@ int32_t syscall_memfd_add_seals(int32_t fd, uint32_t seals)
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     int32_t rc = 0;
-    if ((g_memfds[fd]->seals & FILE_SEAL_SEAL) != 0u) {
-        rc = (int32_t)OS_STATUS_ACCESS_DENIED;
+    if ((g_memfds[fd]->content->seals & FILE_SEAL_SEAL) != 0u) {
+        rc = (int32_t)OS_STATUS_NOT_PERMITTED;
     } else {
-        g_memfds[fd]->seals |= seals;
+        g_memfds[fd]->content->seals |= seals;
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
@@ -2849,7 +2932,7 @@ int32_t syscall_memfd_get_seals(int32_t fd)
         !fd_is_owned_by_current_process(fd)) {
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    return (int32_t)g_memfds[fd]->seals;
+    return (int32_t)g_memfds[fd]->content->seals;
 }
 
 int syscall_file_std_is_console(int32_t fd)
@@ -2931,7 +3014,7 @@ int64_t syscall_file_available(int32_t fd)
     if (memfd == NULL) {
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
-        return memfd->offset < memfd->size ? (int64_t)(memfd->size - memfd->offset) : 0;
+        return memfd->offset < memfd->content->size ? (int64_t)(memfd->content->size - memfd->offset) : 0;
     }
     if (g_files[fd].used == 7) {
         kernel_signalfd_t *signalfd = &g_signalfds[fd];
@@ -2985,44 +3068,160 @@ int64_t syscall_timerfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
     return (int64_t)sizeof(raw_value);
 }
 
+uint64_t syscall_memfd_size(const void *memory)
+{
+    return ((const memfd_content_t *)memory)->size;
+}
+
+int64_t syscall_memfd_copy_out(const void *memory, uint64_t position, uint8_t *buffer,
+                               uint64_t len)
+{
+    const memfd_content_t *memfd = memory;
+    if (position >= (uint64_t)memfd->size) {
+        return 0;
+    }
+    const uint64_t available = (uint64_t)memfd->size - position;
+    len = len < available ? len : available;
+    if (memfd->shm_handle < 0) {
+        memcpy(buffer, memfd->data + position, (size_t)len);
+        return (int64_t)len;
+    }
+    const int32_t rc = shared_memory_copy_out(memfd->shm_handle, (uint32_t)position, buffer,
+                                              (uint32_t)len);
+    return rc < 0 ? (int64_t)rc : (int64_t)len;
+}
+
+bool syscall_file_left_its_path(int32_t fd)
+{
+    char path[FILE_DIR_PATH_MAX];
+    if (!syscall_file_get_path(fd, path, sizeof(path))) {
+        return false;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    const kernel_open_file_t *file = fd_open_file(fd);
+    const bool was_read_only = file != NULL && file->behind_read_only_mount;
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return !path_is_file(path) || (was_read_only && !vfs_is_read_only(path));
+}
+
+void *syscall_memfd_copy_of(int32_t fd)
+{
+    vfs_file_t file;
+    if (syscall_file_get_file_info(fd, &file, NULL) != 0 || file.size == 0u ||
+        file.size > MEMFD_COPY_MAX) {
+        return NULL;
+    }
+    const uint32_t size = (uint32_t)file.size;
+    kernel_memfd_t *view = memfd_new();
+    uint8_t *data = view != NULL ? (uint8_t *)malloc(size) : NULL;
+    uint32_t done = 0u;
+    while (data != NULL && done < size) {
+        const int64_t rc = syscall_file_pread(fd, data + done, size - done, done);
+        if (rc <= 0) {
+            break;
+        }
+        done += (uint32_t)rc;
+    }
+    if (data == NULL || done != size) {
+        free(data);
+        memfd_release_obj(view);
+        return NULL;
+    }
+    memfd_content_t *content = view->content;
+    content->data = data;
+    content->size = size;
+    content->capacity = size;
+    content->seals = FILE_SEAL_SEAL | FILE_SEAL_SHRINK | FILE_SEAL_GROW | FILE_SEAL_WRITE;
+    ++content->refs;
+    memfd_release_obj(view);
+    return content;
+}
+
+void *syscall_memfd_hold(int32_t fd)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    memfd_content_t *held = NULL;
+    if (fd >= 0 && fd < FILE_MAX_FD && g_files[fd].used == FILE_USED_MEMFD &&
+        fd_is_owned_by_current_process(fd)) {
+        held = g_memfds[fd]->content;
+        ++held->refs;
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return held;
+}
+
+void syscall_memfd_drop(void *memory)
+{
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    memfd_content_release(memory);
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+}
+
+int32_t syscall_memfd_open(void *memory, uint64_t flags)
+{
+    if (opens_for_writing(flags)) {
+        return (int32_t)OS_STATUS_TEXT_BUSY;
+    }
+    uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_file_table_lock);
+    kernel_memfd_t *view = memfd_view(memory);
+    const int32_t fd = view != NULL ? install_memfd_locked(view, (uint32_t)flags)
+                                    : (int32_t)OS_STATUS_LIMIT_REACHED;
+    if (fd < 0) {
+        memfd_release_obj(view);
+    }
+    spinlock_unlock(&g_file_table_lock);
+    irq_restore(irq_flags);
+    return fd;
+}
+
 int64_t syscall_memfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
 {
     kernel_memfd_t *memfd = g_memfds[fd];
     if (memfd == NULL) {
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
-    if (memfd->shm_handle >= 0) {
-
-        return (int64_t)OS_STATUS_NOT_SUPPORTED;
+    const int64_t done = syscall_memfd_copy_out(memfd->content, memfd->offset, buffer, len);
+    if (done > 0) {
+        memfd->offset += (uint32_t)done;
     }
-    if (memfd->offset >= memfd->size) {
-        return 0;
-    }
-    uint64_t avail = (uint64_t)(memfd->size - memfd->offset);
-    if (len > avail) len = avail;
-    memcpy(buffer, memfd->data + memfd->offset, (size_t)len);
-    memfd->offset += (uint32_t)len;
-    return (int64_t)len;
+    return done;
 }
 
 int64_t syscall_memfd_write(int32_t fd, const uint8_t *buffer, uint64_t len)
 {
+    if (!opens_for_writing(g_files[fd].status_flags)) {
+        return (int64_t)OS_STATUS_BAD_HANDLE;
+    }
 
     if (fd >= 0 && fd < FILE_MAX_FD && g_memfds[fd] != NULL &&
-        (g_memfds[fd]->seals & (FILE_SEAL_WRITE | FILE_SEAL_FUTURE_WRITE)) != 0u) {
-        return (int64_t)OS_STATUS_ACCESS_DENIED;
+        (g_memfds[fd]->content->seals & (FILE_SEAL_WRITE | FILE_SEAL_FUTURE_WRITE)) != 0u) {
+        return (int64_t)OS_STATUS_NOT_PERMITTED;
     }
 
     kernel_memfd_t *memfd = g_memfds[fd];
     if (memfd == NULL) {
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
-    if (memfd->shm_handle >= 0) {
-        return (int64_t)OS_STATUS_NOT_SUPPORTED;
-    }
     uint64_t end = (uint64_t)memfd->offset + len;
-    if (end > (uint64_t)memfd->capacity) {
-        uint32_t new_capacity = memfd->capacity == 0u ? 4096u : memfd->capacity;
+    if (memfd->content->shm_handle >= 0) {
+        if (end > UINT32_MAX ||
+            shared_memory_copy_in(memfd->content->shm_handle, memfd->offset, buffer,
+                                  (uint32_t)len) < 0) {
+            return (int64_t)OS_STATUS_NO_SPACE;
+        }
+        memfd->offset = (uint32_t)end;
+        memfd->content->size = memfd->content->size > memfd->offset ? memfd->content->size : memfd->offset;
+        return (int64_t)len;
+    }
+    if (end > (uint64_t)memfd->content->capacity) {
+        uint32_t new_capacity = memfd->content->capacity == 0u ? 4096u : memfd->content->capacity;
         while ((uint64_t)new_capacity < end) {
             new_capacity *= 2u;
         }
@@ -3030,17 +3229,17 @@ int64_t syscall_memfd_write(int32_t fd, const uint8_t *buffer, uint64_t len)
         if (resized == NULL) {
             return (int64_t)OS_STATUS_LIMIT_REACHED;
         }
-        if (memfd->data != NULL) {
-            memcpy(resized, memfd->data, memfd->size);
-            free(memfd->data);
+        if (memfd->content->data != NULL) {
+            memcpy(resized, memfd->content->data, memfd->content->size);
+            free(memfd->content->data);
         }
-        memfd->data = resized;
-        memfd->capacity = new_capacity;
+        memfd->content->data = resized;
+        memfd->content->capacity = new_capacity;
     }
-    memcpy(memfd->data + memfd->offset, buffer, (size_t)len);
+    memcpy(memfd->content->data + memfd->offset, buffer, (size_t)len);
     memfd->offset += (uint32_t)len;
-    if (memfd->offset > memfd->size) {
-        memfd->size = memfd->offset;
+    if (memfd->offset > memfd->content->size) {
+        memfd->content->size = memfd->offset;
     }
     return (int64_t)len;
 }
@@ -3052,16 +3251,7 @@ int64_t syscall_memfd_pread(int32_t fd, uint8_t *buffer, uint64_t len,
     if (memfd == NULL) {
         return (int64_t)OS_STATUS_INVALID_ARG;
     }
-    if (memfd->shm_handle >= 0) {
-        return (int64_t)OS_STATUS_NOT_SUPPORTED;
-    }
-    if (position >= (uint64_t)memfd->size) {
-        return 0;
-    }
-    uint64_t avail = (uint64_t)memfd->size - position;
-    if (len > avail) len = avail;
-    memcpy(buffer, memfd->data + position, (size_t)len);
-    return (int64_t)len;
+    return syscall_memfd_copy_out(memfd->content, position, buffer, len);
 }
 
 int64_t syscall_memfd_pwrite(int32_t fd, const uint8_t *buffer, uint64_t len,
@@ -3254,7 +3444,7 @@ int32_t syscall_file_get_file_info(int32_t fd, vfs_file_t *file_out,
     }
         if (file_out != NULL) {
             memset(file_out, 0, sizeof(*file_out));
-            file_out->size = memfd->size;
+            file_out->size = memfd->content->size;
         }
         if (writable_out != NULL) *writable_out = 1u;
         return 0;
@@ -3387,20 +3577,9 @@ int32_t syscall_file_create_memfd(const char *name)
     if (obj == NULL) {
         return (int32_t)OS_STATUS_LIMIT_REACHED;
     }
-    int32_t current_pid = process_get_current_pid();
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
-    int32_t result = (int32_t)OS_STATUS_LIMIT_REACHED;
-    const int32_t fd = allocate_fd_locked(3, current_pid);
-    if (fd >= 0) {
-        g_files[fd].used = FILE_USED_MEMFD;
-        g_files[fd].owner_pid = current_pid;
-        g_files[fd].open_index = -1;
-        g_files[fd].status_flags = FILE_O_RDWR;
-        g_files[fd].descriptor_flags = 0;
-        g_memfds[fd] = obj;
-        result = fd;
-    }
+    const int32_t result = install_memfd_locked(obj, FILE_O_RDWR);
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
     if (result < 0) {
@@ -3459,7 +3638,7 @@ int32_t syscall_memfd_shm_handle(int32_t fd)
 
     if (g_files[fd].used == FILE_USED_MEMFD &&
         fd_is_owned_by_current_process(fd)) {
-        handle = g_memfds[fd]->shm_handle;
+        handle = g_memfds[fd]->content->shm_handle;
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
@@ -3473,8 +3652,8 @@ int32_t syscall_memfd_install_shm(int32_t handle, uint32_t status_flags)
         return (int32_t)OS_STATUS_LIMIT_REACHED;
     }
 
-    obj->shm_handle = handle;
-    obj->size = shared_memory_size(handle);
+    obj->content->shm_handle = handle;
+    obj->content->size = shared_memory_size(handle);
     int32_t current_pid = process_get_current_pid();
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
@@ -3494,7 +3673,7 @@ int32_t syscall_memfd_install_shm(int32_t handle, uint32_t status_flags)
     irq_restore(irq_flags);
     if (result < 0) {
 
-        obj->shm_handle = -1;
+        obj->content->shm_handle = -1;
         memfd_release_obj(obj);
     }
     return result;

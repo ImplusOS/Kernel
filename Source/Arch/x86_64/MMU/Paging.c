@@ -2308,7 +2308,7 @@ uint64_t paging_swap_out(uint64_t cr3, uint64_t *hand, uint64_t pages, uint64_t 
             } else if ((entry & PAGE_INCOMPRESSIBLE) == 0u &&
                        swap_wants_frame(entry & PAGE_FRAME_MASK)) {
                 const uint64_t phys = entry & PAGE_FRAME_MASK;
-                const uint64_t slot = swap_store(user_page_ptr(phys));
+                const uint64_t slot = swap_store(user_page_ptr(phys), phys);
                 if (slot == SWAP_NO_ROOM) {
                     break;
                 }

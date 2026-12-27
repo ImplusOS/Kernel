@@ -1,4 +1,5 @@
 #include "Memory.h"
+#include "Core/Process/Cgroup.h"
 #include "KernelImage.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
@@ -547,6 +548,7 @@ static void release_page_locked(uint64_t page)
         ++g_double_frees;
         return;
     }
+    cgroup_uncharge_frame(page * PAGE_SIZE);
     if (pooled) {
         bitmap_set(g_user_pool_bitmap, page, 0u);
         ++g_user_pool_free;
@@ -1059,7 +1061,7 @@ void *alloc_movable_pages(uint32_t want, uint32_t *got)
     return pages;
 }
 
-void *alloc_user_page(void)
+void *alloc_user_frame(void)
 {
     if (g_user_pool_free != 0u) {
         const uint64_t irq_flags = irq_save_disable();
@@ -1079,6 +1081,15 @@ void *alloc_user_page(void)
     }
     uint32_t got = 0;
     return alloc_movable_pages(1u, &got);
+}
+
+void *alloc_user_page(void)
+{
+    void *frame = alloc_user_frame();
+    if (frame != NULL) {
+        cgroup_charge_frame((uint64_t)(uintptr_t)frame, false);
+    }
+    return frame;
 }
 
 static void *alloc_contiguous_once(uint32_t page_count, uint32_t align_pages) {

@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "Core/Process/Cgroup.h"
 #include "Core/Timer/Timer.h"
 #include "Network/Network.h"
 #include "SMP/SMP.h"
@@ -21,7 +22,7 @@ static volatile uint8_t g_cpu_idle[OS_CONFIG_SMP_MAX_CPUS];
 #define IDLE_POLL_MAX_NS 200000u
 static uint32_t g_idle_poll_ns[OS_CONFIG_SMP_MAX_CPUS];
 
-static const process_t *g_scheduler_processes;
+static process_t *g_scheduler_processes;
 static uint32_t g_timeslice_ticks = 6;
 static uint64_t g_cpu_idle_ns[OS_CONFIG_SMP_MAX_CPUS];
 
@@ -106,7 +107,8 @@ static uint32_t scheduler_timeslice_for_process(const process_t *proc)
 
 int process_scheduler_cpu_allowed(const process_t *proc, uint32_t cpu)
 {
-    return proc->cpu_mask == 0u || (proc->cpu_mask & (1ULL << cpu)) != 0u;
+    return (proc->cpu_mask == 0u || (proc->cpu_mask & (1ULL << cpu)) != 0u) &&
+           !cgroup_refuses_cpu(proc, cpu);
 }
 
 void process_scheduler_init(uint32_t timeslice_ticks)
@@ -190,6 +192,69 @@ void process_scheduler_set_current_pid(int32_t pid)
 
 int32_t g_process_slot_limit;
 
+static bool may_stay(const process_t *processes, int32_t capacity, int32_t pid, uint32_t cpu)
+{
+    const process_t *proc = &processes[pid];
+    return proc->stopped == 0u && (cpu == 0u || pid > 1) &&
+           (proc->state == PROCESS_STATE_RUNNING || proc->state == PROCESS_STATE_READY) &&
+           process_scheduler_cpu_allowed(proc, cpu) &&
+           !scheduler_pid_held_for_fork(processes, capacity, pid) &&
+           !scheduler_pid_running_on_other_cpu(processes, capacity, pid, cpu);
+}
+
+static int32_t g_last_of_group[CGROUP_MAX];
+
+static bool comes_first(const process_t *processes, int32_t scan, int32_t last, int32_t idx,
+                        int32_t other)
+{
+    if (other < 0) {
+        return true;
+    }
+    if (processes[idx].wake_boost != processes[other].wake_boost) {
+        return processes[idx].wake_boost > processes[other].wake_boost;
+    }
+    return (idx + scan - last - 1) % scan < (other + scan - last - 1) % scan;
+}
+
+static int32_t pick_by_weight(const process_t *processes, int32_t scan, int32_t start,
+                              uint32_t cpu, int32_t current_pid)
+{
+    int16_t candidates[CGROUP_MAX];
+    uint16_t runnable[CGROUP_MAX] = { 0 };
+    memset(candidates, 0xFF, sizeof(candidates));
+    for (int32_t step = 1; step <= scan; ++step) {
+        const int32_t idx = (start + step) % scan;
+        const process_t *c = &processes[idx];
+        const uint32_t home = cgroup_weight_home(c->cgroup);
+        if (c->stopped != 0u ||
+            (c->state != PROCESS_STATE_READY && c->state != PROCESS_STATE_RUNNING)) {
+            continue;
+        }
+        ++runnable[home];
+        if (c->state != PROCESS_STATE_READY || idx == current_pid ||
+            !may_stay(processes, scan, idx, cpu)) {
+            continue;
+        }
+        if (c->rt_policy != 0u) {
+            return idx;
+        }
+        if (comes_first(processes, scan, g_last_of_group[home] % scan, idx, candidates[home])) {
+            candidates[home] = (int16_t)idx;
+        }
+    }
+    if (current_pid >= 0 && current_pid < scan && may_stay(processes, scan, current_pid, cpu)) {
+        const uint32_t home = cgroup_weight_home(processes[current_pid].cgroup);
+        if (candidates[home] < 0) {
+            candidates[home] = (int16_t)current_pid;
+        }
+    }
+    const int32_t chosen = cgroup_choose_by_weight(candidates, runnable);
+    if (chosen >= 0) {
+        g_last_of_group[cgroup_weight_home(processes[chosen].cgroup)] = chosen;
+    }
+    return chosen;
+}
+
 int32_t process_scheduler_pick_next(process_t *processes,
                                     int32_t capacity,
                                     int32_t current_pid)
@@ -218,6 +283,10 @@ int32_t process_scheduler_pick_next(process_t *processes,
         if (start >= scan) {
             start = scan - 1;
         }
+    }
+
+    if (cgroup_weights_matter()) {
+        return pick_by_weight(processes, scan, start, cpu, current_pid);
     }
 
     int32_t first_woken = -1;
@@ -271,6 +340,17 @@ int32_t process_scheduler_pick_next(process_t *processes,
     return -1;
 }
 
+static void charge_tick(process_t *proc)
+{
+    if (proc->state == PROCESS_STATE_RUNNING &&
+        (proc->cgroup != CGROUP_ROOT || cgroup_weights_matter())) {
+        cgroup_charge_run(proc, timer_monotonic_ns());
+        if (cgroup_run_is_over(proc)) {
+            process_scheduler_request_reschedule();
+        }
+    }
+}
+
 void process_scheduler_on_tick(process_t *processes, int32_t capacity)
 {
     int32_t pid = process_scheduler_current_pid();
@@ -283,6 +363,7 @@ void process_scheduler_on_tick(process_t *processes, int32_t capacity)
         return;
     }
 
+    charge_tick(proc);
     proc->total_ticks++;
     if (proc->timeslice == 0u) {
         proc->timeslice = scheduler_timeslice_for_process(proc);
@@ -326,6 +407,9 @@ void process_scheduler_tick_cpu(void)
     uint32_t cpu = scheduler_cpu_id();
     if (g_current_pid_per_cpu[cpu] < 0) {
         return;
+    }
+    if (g_scheduler_processes != NULL) {
+        charge_tick(&g_scheduler_processes[g_current_pid_per_cpu[cpu]]);
     }
     uint32_t left = g_slice_left_per_cpu[cpu];
     if (left > 1u) {
@@ -422,6 +506,7 @@ void process_scheduler_idle_wait(void)
     if (network_stack_check_poll()) {
         network_stack_poll();
     }
+    cgroup_refresh();
 
 #if defined(__aarch64__)
     const uint64_t start = timer_monotonic_ns();
@@ -496,7 +581,8 @@ void process_scheduler_kick_for_task(int32_t pid)
         }
     }
     const process_t *processes = g_scheduler_processes;
-    if (processes != NULL && pid >= 0 && processes[pid].cpu_mask != 0u) {
+    if (processes != NULL && pid >= 0 &&
+        (processes[pid].cpu_mask != 0u || processes[pid].cgroup_cpus != 0u)) {
         for (uint32_t c = 0; c < n; ++c) {
             if (process_scheduler_cpu_allowed(&processes[pid], c) &&
                 scheduler_claim_idle_cpu(c, 1)) {

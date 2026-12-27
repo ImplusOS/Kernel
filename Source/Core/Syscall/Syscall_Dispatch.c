@@ -1,4 +1,5 @@
 #include "Core/Hardening/Audit.h"
+#include "Core/Process/Cgroup.h"
 #include "Core/VFS/VFS_Access.h"
 #include "IPC/UnixSocket.h"
 #include "Syscall.h"
@@ -740,6 +741,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
 
     process_run_pending_teardowns();
     swap_balance();
+    cgroup_refresh();
 
     int32_t current_pid = current_pid_get();
     process_perf_note_syscall(current_pid);

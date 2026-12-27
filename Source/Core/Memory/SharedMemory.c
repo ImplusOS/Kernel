@@ -1,5 +1,6 @@
 #include "SharedMemory.h"
 
+#include "Core/Process/Cgroup.h"
 #include "Core/Memory/Vma.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
@@ -168,6 +169,7 @@ int32_t shared_memory_create(uint32_t size)
             free(pages);
             return (int32_t)OS_STATUS_LIMIT_REACHED;
         }
+        cgroup_charge_frame((uint64_t)(uintptr_t)pages[i], true);
         memset(pages[i], 0, PAGE_SIZE);
     }
 
@@ -1030,6 +1032,7 @@ int shared_memory_fault(int32_t pid, uint64_t space, uint64_t address)
         if (!wants_page) break;
         fresh = (uint64_t *)alloc_page();
         if (fresh == NULL) return -1;
+        cgroup_charge_frame((uint64_t)(uintptr_t)fresh, true);
         memset(fresh, 0, PAGE_SIZE);
     }
     if (fresh != NULL) free_page(fresh);

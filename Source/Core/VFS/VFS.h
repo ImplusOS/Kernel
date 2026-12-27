@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include "Kernel/Interfaces/VFS_Types.h"
 
+#define VFS_SIZE_GONE UINT64_MAX
+
 bool vfs_init(void);
 
 bool vfs_mount(const char *prefix, const vfs_driver_t *driver);
@@ -57,6 +59,7 @@ int32_t vfs_opendir(const char *path);
 
 bool vfs_dir_is_writable(const char *path);
 bool vfs_has_mount(const char *prefix);
+const vfs_driver_t *vfs_driver_of_path(const char *path);
 
 bool vfs_dir_takes_symlinks(const char *path);
 int32_t vfs_readdir(int32_t handle, vfs_dirent_t *out_entry);

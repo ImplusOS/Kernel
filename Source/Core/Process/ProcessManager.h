@@ -200,8 +200,10 @@ int32_t process_fork_with_stack(uint64_t child_user_rsp);
 #define PROCESS_FORK_NEWUTS   0x10u
 #define PROCESS_FORK_NEWIPC   0x20u
 #define PROCESS_FORK_NEWNET   0x40u
+#define PROCESS_FORK_NEWCGROUP 0x80u
 #define PROCESS_NEW_NAMESPACES (PROCESS_FORK_NEWPID | PROCESS_FORK_NEWUSER | PROCESS_FORK_NEWNS | \
-                                PROCESS_FORK_NEWUTS | PROCESS_FORK_NEWIPC | PROCESS_FORK_NEWNET)
+                                PROCESS_FORK_NEWUTS | PROCESS_FORK_NEWIPC | PROCESS_FORK_NEWNET | \
+                                PROCESS_FORK_NEWCGROUP)
 int32_t process_fork_ex(uint64_t child_user_rsp, uint32_t opts);
 
 int32_t process_fork_ex_tid(uint64_t child_user_rsp, uint32_t opts,
@@ -219,13 +221,28 @@ typedef struct {
     bool keep_hold;
 } process_swap_claim_t;
 
+typedef struct {
+    uint32_t group;
+    bool urgent;
+} process_swap_scope_t;
+
+typedef struct {
+    uint32_t group;
+    int32_t *victim;
+    uint64_t *space;
+    uint64_t *since_ns;
+} process_group_kill_t;
+
+int32_t process_kill_in_cgroup(const process_group_kill_t *kill);
 bool process_swap_claim(process_swap_claim_t *claim, int32_t from, bool caller_is_clean,
-                        uint64_t *space_out);
+                        const process_swap_scope_t *scope, uint64_t *space_out);
 bool process_swap_claim_own(process_swap_claim_t *claim, uint64_t *space_out);
 void process_swap_unclaim(const process_swap_claim_t *claim);
 uint64_t process_swapped_pages(int32_t pid);
 int32_t process_execve(const char *path, const char *const *argv,
                        const char *const *envp);
+int32_t process_execve_located(const char *located_path, const char *const *argv,
+                               const char *const *envp);
 int32_t process_copy_launch_argument(char *out, uint32_t capacity);
 int32_t process_copy_exe_path(char *out, uint32_t capacity);
 int32_t process_copy_launch_argument_of(int32_t pid, char *out, uint32_t capacity);
@@ -514,6 +531,7 @@ void process_debug_dump_current(void);
 void process_debug_dump_pid(int32_t pid);
 int32_t current_pid_get(void);
 int process_is_alive(int32_t pid);
+bool process_awaits_collection(int32_t pid);
 
 int process_sleep_current_ms(uint64_t ms);
 int process_park_current(void);

@@ -1,4 +1,6 @@
 #include "Network/Ethernet/Ethernet.h"
+#include "Core/VFS/CgroupFS.h"
+#include "Core/Process/Cgroup.h"
 #include "Network/IPv6/NetAddress.h"
 #include "Network/Interface.h"
 #include "Core/Sound/ALSA.h"
@@ -41,6 +43,7 @@
 #include "Core/VFS/MountTable.h"
 #include "Core/VFS/BlockFS.h"
 #include "Core/VFS/VFS.h"
+#include "Core/VFS/MemfdFS.h"
 #include "Core/VFS/VFS_Access.h"
 #include "Core/VFS/FsNotify.h"
 #include "Core/VFS/DevFS.h"
@@ -859,7 +862,7 @@ int64_t syscall_fcntl_ex(int32_t fd, int32_t cmd, uint64_t arg)
         case LINUX_F_ADD_SEALS: {
 
             int32_t rc = syscall_memfd_add_seals(fd, (uint32_t)arg);
-            if (rc == (int32_t)OS_STATUS_ACCESS_DENIED) return -1LL;
+            if (rc == (int32_t)OS_STATUS_NOT_PERMITTED) return rc;
             return (rc < 0) ? LINUX_EINVAL : 0;
         }
         case LINUX_F_GET_SEALS: {
@@ -1182,6 +1185,8 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_GETCPU       309u
 #define LINUX_SYS_GETRANDOM    318u
 #define LINUX_SYS_MEMFD_CREATE 319u
+#define LINUX_SYS_EXECVEAT     322u
+#define LINUX_NO_DIRECTORY     (-1)
 #define LINUX_SYS_STATX        332u
 
 #define LINUX_SYS_PTRACE       101u
@@ -2286,6 +2291,7 @@ static int64_t linux_poll_common(uint64_t fds_ptr, uint64_t nfds,
             const uint16_t asked = (uint16_t)pfds[i].events;
             if ((asked & (LINUX_POLLIN | LINUX_POLLRDNORM)) != 0) want |= 0x1u;
             if ((asked & (LINUX_POLLOUT | LINUX_POLLWRNORM)) != 0) want |= 0x4u;
+            if ((asked & LINUX_POLLPRI) != 0) want |= LINUX_POLLPRI;
             if ((asked & LINUX_POLLRDHUP) != 0) want |= LINUX_POLLRDHUP;
 
             int32_t global = lxfd_get(pfds[i].fd);
@@ -2295,6 +2301,7 @@ static int64_t linux_poll_common(uint64_t fds_ptr, uint64_t nfds,
             uint16_t rev = 0;
             if ((r & 0x1u) != 0u)  rev |= LINUX_POLLIN | LINUX_POLLRDNORM;
             if ((r & 0x4u) != 0u)  rev |= LINUX_POLLOUT | LINUX_POLLWRNORM;
+            if ((r & LINUX_POLLPRI) != 0u) rev |= LINUX_POLLPRI;
             if ((r & LINUX_POLLRDHUP) != 0u) rev |= LINUX_POLLRDHUP;
             if ((r & 0x8u) != 0u)  rev |= LINUX_POLLERR;
             if ((r & 0x10u) != 0u) rev |= LINUX_POLLHUP;
@@ -2497,11 +2504,9 @@ static int64_t linux_namespace_options(uint64_t flags, uint32_t *options_out)
         { LINUX_CLONE_NEWNS, PROCESS_FORK_NEWNS },   { LINUX_CLONE_NEWUSER, PROCESS_FORK_NEWUSER },
         { LINUX_CLONE_NEWUTS, PROCESS_FORK_NEWUTS }, { LINUX_CLONE_NEWIPC, PROCESS_FORK_NEWIPC },
         { LINUX_CLONE_NEWPID, PROCESS_FORK_NEWPID }, { LINUX_CLONE_NEWNET, PROCESS_FORK_NEWNET },
+        { LINUX_CLONE_NEWCGROUP, PROCESS_FORK_NEWCGROUP },
     };
     uint32_t options = 0u;
-    if ((flags & LINUX_CLONE_NEWCGROUP) != 0u) {
-        return LINUX_EINVAL;
-    }
     for (uint32_t i = 0u; i < sizeof(known) / sizeof(known[0]); ++i) {
         if ((flags & known[i].flag) != 0u) options |= known[i].option;
     }
@@ -2547,6 +2552,29 @@ static int64_t linux_clone(uint64_t saved_rsp, uint64_t flags, uint64_t stack,
     return linux_x64_clone_thread(saved_rsp, flags, stack, parent_tid, child_tid, tls);
 }
 
+#define LINUX_CLONE_INTO_CGROUP 0x200000000ull
+
+static int64_t linux_choose_child_cgroup(uint64_t flags, uint64_t fd)
+{
+    char path[256];
+    char members[sizeof(path) + sizeof("/cgroup.procs")];
+    if ((flags & LINUX_CLONE_THREAD) != 0u) {
+        return LINUX_ENOTSUP;
+    }
+    if (fd > INT32_MAX) {
+        return LINUX_EINVAL;
+    }
+    if (syscall_file_get_dir_path(lxfd_get((int32_t)fd), path, sizeof(path)) != 0) {
+        return LINUX_EBADF;
+    }
+    const uint32_t group = cgroupfs_group_of(path);
+    if (group >= CGROUP_MAX) {
+        return LINUX_EBADF;
+    }
+    (void)snprintf(members, sizeof(members), "%s/cgroup.procs", path);
+    return vfs_may(members, VFS_MAY_WRITE) ? cgroup_set_for_child(group) : LINUX_EACCES;
+}
+
 static int64_t linux_clone3(uint64_t saved_rsp, uint64_t args_ptr,
                             uint64_t args_size, int *should_switch)
 {
@@ -2570,7 +2598,14 @@ static int64_t linux_clone3(uint64_t saved_rsp, uint64_t args_ptr,
         return LINUX_EFAULT;
     }
 
-    uint64_t flags = args.flags | (args.exit_signal & 0x7fu);
+    if ((args.flags & LINUX_CLONE_INTO_CGROUP) != 0u) {
+        const int64_t rc = linux_choose_child_cgroup(args.flags, args.cgroup);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+
+    uint64_t flags = (args.flags & UINT32_MAX) | (args.exit_signal & 0x7fu);
     uint64_t child_stack = args.stack;
     if (child_stack != 0u) {
 
@@ -2746,6 +2781,27 @@ static int64_t linux_apply_root(char *path, uint64_t capacity)
     return 0;
 }
 
+static int64_t linux_absolute_path(char *path, uint64_t capacity)
+{
+    char root[256];
+    char over[256];
+    const bool above = strncmp(path, "/..", 3u) == 0 && (path[3] == '\0' || path[3] == '/');
+    vfs_canonicalize_path(path);
+    if (above && process_get_current_root(root, sizeof(root)) > 0 &&
+        mount_find_over(root, over, sizeof(over))) {
+        const size_t length = strlen(over);
+        const size_t rest = path[1] != '\0' ? strlen(path) : 0u;
+        if (length + rest >= capacity) {
+            return LINUX_ENAMETOOLONG;
+        }
+        memmove(path + length, path, rest);
+        memcpy(path, over, length);
+        path[length + rest] = '\0';
+        return 0;
+    }
+    return linux_apply_root(path, capacity);
+}
+
 #define LINUX_ELOOP_RC (-40LL)
 #define LINUX_O_NOFOLLOW 0x20000u
 #define LINUX_O_EXCL     0x80u
@@ -2773,10 +2829,82 @@ static int linux_path_may_hold_links(const char *p)
     return 1;
 }
 
+static void linux_follow_program_link(char *path, uint64_t cap)
+{
+    char target[256];
+    const char *const last = strrchr(path, '/');
+    if (last == NULL || strcmp(last, "/exe") != 0 || !path_is_below(path, "/proc") ||
+        procfs_readlink(path, target, sizeof(target)) != 0 || target[0] != '/') {
+        return;
+    }
+    const uint64_t length = strlen(target);
+    if (length < cap) {
+        memcpy(path, target, length + 1u);
+    }
+}
+
+static const char *linux_after_descriptor(const char *path)
+{
+    if (!path_is_below(path, "/proc")) {
+        return NULL;
+    }
+    const char *const owner = path + sizeof("/proc/") - 1u;
+    const char *at = path[sizeof("/proc") - 1u] == '/' ? strchr(owner, '/') : NULL;
+    if (at != NULL && strncmp(at, "/task/", 6u) == 0) {
+        at = strchr(at + 6, '/');
+    }
+    if (at == NULL || strncmp(at, "/fd/", 4u) != 0 || at[4] < '0' || at[4] > '9') {
+        return NULL;
+    }
+    at += 4;
+    while (*at >= '0' && *at <= '9') {
+        ++at;
+    }
+    return *at == '\0' || *at == '/' ? at : NULL;
+}
+
+static int64_t linux_follow_descriptor_link(char *path, uint64_t cap)
+{
+    const char *const rest = linux_after_descriptor(path);
+    if (rest == NULL) {
+        return 0;
+    }
+    char link[256];
+    char target[256];
+    const size_t head = (size_t)(rest - path);
+    if (head >= sizeof(link)) {
+        return LINUX_ENAMETOOLONG;
+    }
+    memcpy(link, path, head);
+    link[head] = '\0';
+    if (procfs_readlink(link, target, sizeof(target)) != 0 || target[0] != '/') {
+        return *rest == '\0' ? 0 : LINUX_ENOENT;
+    }
+    const size_t length = strlen(target);
+    const size_t tail = strlen(rest);
+    if (length + tail >= cap) {
+        return LINUX_ENAMETOOLONG;
+    }
+    memmove(path + length, rest, tail + 1u);
+    memcpy(path, target, length);
+    vfs_canonicalize_path(path);
+    return 0;
+}
+
 static int64_t linux_follow_links(char *path, uint64_t cap, int follow_last)
 {
     if (path[0] != '/') {
         return 0;
+    }
+    if (follow_last) {
+        linux_follow_program_link(path, cap);
+    }
+    const char *const beyond = linux_after_descriptor(path);
+    if (beyond != NULL && *beyond == '/') {
+        const int64_t rc = linux_follow_descriptor_link(path, cap);
+        if (rc < 0) {
+            return rc;
+        }
     }
     for (uint32_t hops = 0u; hops < 40u; ++hops) {
         if (!linux_path_may_hold_links(path)) {
@@ -2874,6 +3002,15 @@ static int linux_path_under_root(const char *dir)
     return strncmp(dir, root, rl) == 0 && (dir[rl] == '\0' || dir[rl] == '/');
 }
 
+static int64_t linux_finish_from(const char *start, char *path, uint64_t capacity)
+{
+    if (linux_path_under_root(start)) {
+        return linux_finish_joined_path(path, capacity);
+    }
+    vfs_canonicalize_path(path);
+    return 0;
+}
+
 static int64_t linux_resolve_at_raw(uint64_t dirfd, char *path,
                                     uint64_t capacity);
 
@@ -2890,8 +3027,7 @@ static int64_t linux_resolve_at_raw(uint64_t dirfd, char *path,
                                     uint64_t capacity)
 {
     if (path[0] == '/') {
-        vfs_canonicalize_path(path);
-        return linux_apply_root(path, capacity);
+        return linux_absolute_path(path, capacity);
     }
     if ((int32_t)dirfd == LINUX_AT_FDCWD) {
         return linux_resolve_path(path, capacity);
@@ -2920,11 +3056,7 @@ static int64_t linux_resolve_at_raw(uint64_t dirfd, char *path,
     memcpy(path, dir, dir_len);
     path[dir_len] = '/';
 
-    if (!linux_path_under_root(dir)) {
-        vfs_canonicalize_path(path);
-        return 0;
-    }
-    return linux_finish_joined_path(path, capacity);
+    return linux_finish_from(dir, path, capacity);
 }
 
 static int64_t linux_resolve_path_raw(char *path, uint64_t capacity);
@@ -2941,8 +3073,7 @@ static int64_t linux_resolve_path(char *path, uint64_t capacity)
 static int64_t linux_resolve_path_raw(char *path, uint64_t capacity)
 {
     if (path[0] == '/') {
-        vfs_canonicalize_path(path);
-        return linux_apply_root(path, capacity);
+        return linux_absolute_path(path, capacity);
     }
     char cwd[256];
     if (process_get_current_cwd(cwd, sizeof(cwd)) != 0) {
@@ -2961,7 +3092,7 @@ static int64_t linux_resolve_path_raw(char *path, uint64_t capacity)
         }
         memmove(path + 1u, path, path_len + 1u);
         path[0] = '/';
-        return linux_finish_joined_path(path, capacity);
+        return linux_finish_from(cwd, path, capacity);
     }
     if (cwd_len + path_len + 2u > capacity) {
         return LINUX_ENAMETOOLONG;
@@ -2969,7 +3100,7 @@ static int64_t linux_resolve_path_raw(char *path, uint64_t capacity)
     memmove(path + cwd_len + 1u, path, path_len + 1u);
     memcpy(path, cwd, cwd_len);
     path[cwd_len] = '/';
-    return linux_finish_joined_path(path, capacity);
+    return linux_finish_from(cwd, path, capacity);
 }
 
 static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode);
@@ -3037,6 +3168,10 @@ static int64_t linux_open_resolved(char *path, uint64_t flags, uint64_t mode)
         }
     }
     if ((flags & LINUX_O_DIRECTORY) != 0u) {
+        const int64_t rc = linux_follow_descriptor_link(path, 256u);
+        if (rc < 0) {
+            return rc;
+        }
         result = (int64_t)syscall_file_register_dir(path);
     } else if (exclusive) {
         result = linux_parent_error(path);
@@ -3626,10 +3761,19 @@ static int64_t linux_set_host_name(uts_name_t which, uint64_t name_ptr, uint64_t
     return 0;
 }
 
+static int64_t linux_find_place(char *path, uint64_t capacity)
+{
+    int64_t rc = linux_resolve_path(path, capacity);
+    if (rc >= 0) {
+        rc = linux_follow_descriptor_link(path, capacity);
+    }
+    return rc < 0 ? rc : linux_follow_links(path, capacity, 1);
+}
+
 static int64_t linux_copy_place(char *out, uint64_t capacity, uint64_t path_ptr)
 {
     const int64_t rc = linux_copy_cstring(out, capacity, (const char *)(uintptr_t)path_ptr);
-    return rc < 0 ? rc : linux_resolve_path(out, capacity);
+    return rc < 0 ? rc : linux_find_place(out, capacity);
 }
 
 static int64_t linux_mount_fuse_user(const char *source, const char *target,
@@ -3669,7 +3813,7 @@ static int64_t linux_mount_user(uint64_t source_ptr, uint64_t target_ptr, uint64
         rc = linux_copy_cstring(source, sizeof(source), (const char *)(uintptr_t)source_ptr);
         const bool is_path = source[0] == '/' || (flags & (LINUX_MS_BIND | LINUX_MS_MOVE)) != 0u;
         if (rc >= 0 && is_path) {
-            rc = linux_resolve_path(source, sizeof(source));
+            rc = linux_find_place(source, sizeof(source));
         }
     }
     if (rc >= 0 && type_ptr != 0u) {
@@ -3799,11 +3943,17 @@ static int64_t linux_getcwd(uint64_t buf, uint64_t size)
     if (process_get_current_cwd(cwd, sizeof(cwd)) < 0) {
         return -1;
     }
-    uint64_t len = strlen(cwd) + 1u;
-    if (len > size) {
-        return LINUX_ENAMETOOLONG;
+    char root[256];
+    const int root_length = process_get_current_root(root, sizeof(root));
+    const char *shown = cwd;
+    if (root_length > 1 && path_is_below(cwd, root)) {
+        shown = cwd[root_length] != '\0' ? cwd + root_length : "/";
     }
-    return copy_to_user_trusted((void *)(uintptr_t)buf, cwd, len) != 0u ?
+    uint64_t len = strlen(shown) + 1u;
+    if (len > size) {
+        return LINUX_ERANGE;
+    }
+    return copy_to_user_trusted((void *)(uintptr_t)buf, shown, len) != 0u ?
         LINUX_EFAULT : (int64_t)len;
 }
 
@@ -5555,7 +5705,7 @@ static bool linux_dir_has_entries(const char *path)
 static int64_t linux_remove_path(const char *path)
 {
     int64_t rc = (int64_t)syscall_file_unlink(path);
-    if (rc < 0 && linux_dir_has_entries(path)) {
+    if (rc < 0 && rc != LINUX_EBUSY && linux_dir_has_entries(path)) {
         return LINUX_ENOTEMPTY;
     }
     return rc;
@@ -5713,6 +5863,46 @@ static int64_t linux_change_owner(const char *path, vfs_file_t *file,
         }
     }
     return 0;
+}
+
+static int64_t linux_execveat(uint64_t dirfd, uint64_t path_ptr, uint64_t argv_ptr,
+                              uint64_t envp_ptr, uint64_t flags)
+{
+    if ((flags & ~(uint64_t)(LINUX_AT_SYMLINK_NOFOLLOW | LINUX_AT_EMPTY_PATH)) != 0u) {
+        return LINUX_EINVAL;
+    }
+    const char *const *argv = (const char *const *)(uintptr_t)argv_ptr;
+    const char *const *envp = (const char *const *)(uintptr_t)envp_ptr;
+    char path[256];
+    int64_t rc = linux_copy_cstring(path, sizeof(path),
+                                    (const char *)(uintptr_t)path_ptr);
+    if (rc < 0) return rc;
+    if (path[0] == '\0') {
+        const int32_t fd = (int32_t)dirfd;
+        if ((flags & LINUX_AT_EMPTY_PATH) == 0u) return LINUX_ENOENT;
+        if (fd == LINUX_AT_FDCWD) return LINUX_EACCES;
+        if (fd == LINUX_NO_DIRECTORY) return LINUX_EBADF;
+        if (syscall_file_is_memfd(fd) || syscall_file_left_its_path(fd)) {
+            const int32_t self = process_get_current_pid();
+            if (memfd_fs_publish(fd, path, sizeof(path)) != 0) return LINUX_ENOMEM;
+            rc = (int64_t)process_execve_located(path, argv, envp);
+            memfd_fs_settle(self);
+            return rc;
+        }
+        return syscall_file_get_path(fd, path, sizeof(path))
+                   ? (int64_t)process_execve_located(path, argv, envp)
+                   : LINUX_EACCES;
+    }
+    rc = linux_resolve_at(dirfd, path, sizeof(path));
+    if (rc < 0) return rc;
+    char target[256];
+    if ((flags & LINUX_AT_SYMLINK_NOFOLLOW) != 0u) {
+        if (vfs_readlink(path, target, (uint32_t)sizeof(target)) >= 0) return LINUX_ELOOP_RC;
+    } else {
+        rc = linux_follow_links(path, sizeof(path), 1);
+        if (rc < 0) return rc;
+    }
+    return (int64_t)process_execve_located(path, argv, envp);
 }
 
 static int64_t linux_chown_at(uint64_t dirfd, uint64_t path_ptr, uint32_t uid,
@@ -6091,12 +6281,30 @@ typedef struct {
 
 #define LINUX_TMPFS_MAGIC 0x01021994L
 #define LINUX_ISO9660_MAGIC 0x9660L
+#define LINUX_ST_RDONLY     0x1L
+#define LINUX_ST_VALID      0x20L
 
-static void linux_statfs_fill(linux_statfs64_t *out, int have_space,
-                              uint64_t total_bytes, uint64_t free_bytes)
+static int64_t linux_statfs_magic(const vfs_driver_t *driver)
+{
+    static const struct {
+        const char *type;
+        int64_t magic;
+    } known[] = {
+        { "cgroup2", 0x63677270L }, { "procfs", 0x9fa0L }, { "sysfs", 0x62656572L },
+    };
+    for (uint32_t i = 0u; driver != NULL && i < sizeof(known) / sizeof(known[0]); ++i) {
+        if (strcmp(driver->fs_type, known[i].type) == 0) {
+            return known[i].magic;
+        }
+    }
+    return LINUX_TMPFS_MAGIC;
+}
+
+static void linux_statfs_fill(linux_statfs64_t *out, const vfs_driver_t *driver, bool read_only,
+                              int have_space, uint64_t total_bytes, uint64_t free_bytes)
 {
     memset(out, 0, sizeof(*out));
-    out->f_type = LINUX_TMPFS_MAGIC;
+    out->f_type = linux_statfs_magic(driver);
     out->f_bsize = 4096;
     if (!have_space) {
         total_bytes = get_total_memory_pages() * PAGE_SIZE;
@@ -6111,10 +6319,11 @@ static void linux_statfs_fill(linux_statfs64_t *out, int have_space,
     out->f_ffree = 65536u;
     out->f_namelen = 255;
     out->f_frsize = 4096;
+    out->f_flags = LINUX_ST_VALID | (read_only ? LINUX_ST_RDONLY : 0L);
 }
 
-static int64_t linux_statfs_put(uint64_t buf_ptr, int have_space,
-                                uint64_t total_bytes, uint64_t free_bytes)
+static int64_t linux_statfs_put(uint64_t buf_ptr, const vfs_driver_t *driver, bool read_only,
+                                int have_space, uint64_t total_bytes, uint64_t free_bytes)
 {
     if (buf_ptr == 0u ||
         !process_user_buffer_is_valid((void *)(uintptr_t)buf_ptr,
@@ -6122,7 +6331,7 @@ static int64_t linux_statfs_put(uint64_t buf_ptr, int have_space,
         return LINUX_EFAULT;
     }
     linux_statfs64_t out;
-    linux_statfs_fill(&out, have_space, total_bytes, free_bytes);
+    linux_statfs_fill(&out, driver, read_only, have_space, total_bytes, free_bytes);
     if (copy_to_user_trusted((void *)(uintptr_t)buf_ptr, &out, sizeof(out)) != 0u) {
         return LINUX_EFAULT;
     }
@@ -6140,7 +6349,8 @@ static int64_t linux_statfs(uint64_t path_ptr, uint64_t buf_ptr)
     uint64_t total = 0, available = 0;
     int have = vfs_get_space(path, &total, &available);
     if (!have && !linux_path_exists(path)) return LINUX_ENOENT;
-    return linux_statfs_put(buf_ptr, have, total, available);
+    return linux_statfs_put(buf_ptr, vfs_driver_of_path(path), vfs_is_read_only(path), have, total,
+                            available);
 }
 
 static int64_t linux_fstatfs(uint64_t fd, uint64_t buf_ptr)
@@ -6149,12 +6359,17 @@ static int64_t linux_fstatfs(uint64_t fd, uint64_t buf_ptr)
     int have = 0;
     char path[256];
     vfs_file_t file;
+    const vfs_driver_t *driver = NULL;
     if (syscall_file_get_dir_path((int32_t)fd, path, sizeof(path)) == 0) {
+        driver = vfs_driver_of_path(path);
         have = vfs_get_space(path, &total, &available);
     } else if (syscall_file_get_file_info((int32_t)fd, &file, NULL) >= 0) {
+        driver = file.fs_driver;
         have = vfs_file_get_space(&file, &total, &available);
     }
-    return linux_statfs_put(buf_ptr, have, total, available);
+    const bool named = syscall_file_get_link((int32_t)fd, path, sizeof(path)) && path[0] == '/';
+    return linux_statfs_put(buf_ptr, driver, named && vfs_is_read_only(path), have, total,
+                            available);
 }
 
 static int linux_sched_pid_is_self(uint64_t pid)
@@ -7635,6 +7850,154 @@ typedef struct {
     uint64_t resolve;
 } linux_open_how_t;
 
+#define RESOLVE_NO_XDEV       0x01u
+#define RESOLVE_NO_MAGICLINKS 0x02u
+#define RESOLVE_NO_SYMLINKS   0x04u
+#define RESOLVE_BENEATH       0x08u
+#define RESOLVE_IN_ROOT       0x10u
+#define RESOLVE_CACHED        0x20u
+#define RESOLVE_KNOWN         0x3Fu
+#define RESOLVE_HOPS_MAX      40u
+#define RESOLVE_REST_BYTES    512u
+#define RESOLVE_EXDEV         (-18LL)
+#define RESOLVE_EAGAIN        (-11LL)
+
+typedef struct {
+    char at[256];
+    char rest[RESOLVE_REST_BYTES];
+    size_t floor;
+    uint32_t hops;
+    uint64_t resolve;
+} linux_walk_t;
+
+static int64_t linux_walk_to_top(linux_walk_t *walk)
+{
+    if ((walk->resolve & RESOLVE_BENEATH) != 0u) {
+        return RESOLVE_EXDEV;
+    }
+    walk->at[walk->floor] = '\0';
+    return 0;
+}
+
+static int64_t linux_walk_up(linux_walk_t *walk)
+{
+    if (strlen(walk->at) <= walk->floor) {
+        char over[sizeof(walk->at)];
+        if ((walk->resolve & RESOLVE_BENEATH) != 0u) {
+            return RESOLVE_EXDEV;
+        }
+        if (walk->floor != 0u && mount_find_over(walk->at, over, sizeof(over))) {
+            memcpy(walk->at, over, sizeof(over));
+            walk->floor = strlen(over);
+        }
+        return 0;
+    }
+    char *const last = strrchr(walk->at, '/');
+    if (last != NULL) {
+        *last = '\0';
+    }
+    return 0;
+}
+
+static int64_t linux_walk_link(linux_walk_t *walk, const char *after)
+{
+    char target[256];
+    char rest[RESOLVE_REST_BYTES];
+    const int32_t length = vfs_readlink(walk->at, target, (uint32_t)sizeof(target) - 1u);
+    if (length <= 0) {
+        memmove(walk->rest, after, strlen(after) + 1u);
+        return 0;
+    }
+    target[length] = '\0';
+    if ((walk->resolve & RESOLVE_NO_SYMLINKS) != 0u || ++walk->hops > RESOLVE_HOPS_MAX) {
+        return LINUX_ELOOP_RC;
+    }
+    const int written = snprintf(rest, sizeof(rest), "%s%s", target, after);
+    if (written < 0 || (size_t)written >= sizeof(rest)) {
+        return LINUX_ENAMETOOLONG;
+    }
+    memcpy(walk->rest, rest, (size_t)written + 1u);
+    return target[0] == '/' ? linux_walk_to_top(walk) : linux_walk_up(walk);
+}
+
+static int64_t linux_walk_step(linux_walk_t *walk, bool follow_last)
+{
+    const size_t skipped = strspn(walk->rest, "/");
+    const char *const name = walk->rest + skipped;
+    const size_t length = strcspn(name, "/");
+    const char *const after = name + length;
+    int64_t rc = 0;
+    if (length == 0u || (length == 1u && name[0] == '.')) {
+        memmove(walk->rest, after, strlen(after) + 1u);
+        return 0;
+    }
+    if (length == 2u && name[0] == '.' && name[1] == '.') {
+        rc = linux_walk_up(walk);
+        memmove(walk->rest, after, strlen(after) + 1u);
+        return rc;
+    }
+    const size_t base = strlen(walk->at);
+    if (base + length + 2u > sizeof(walk->at)) {
+        return LINUX_ENAMETOOLONG;
+    }
+    walk->at[base] = '/';
+    memcpy(walk->at + base + 1u, name, length);
+    walk->at[base + 1u + length] = '\0';
+    bool read_only = false;
+    if ((walk->resolve & RESOLVE_NO_XDEV) != 0u && mount_is_target(walk->at, &read_only)) {
+        return RESOLVE_EXDEV;
+    }
+    if (*after == '\0' && !follow_last) {
+        walk->rest[0] = '\0';
+        return 0;
+    }
+    return linux_walk_link(walk, after);
+}
+
+static int64_t linux_resolve_scoped(uint64_t dirfd, char *path, uint64_t capacity,
+                                    uint64_t resolve, bool follow_last)
+{
+    linux_walk_t walk = { .resolve = resolve };
+    const bool scoped = (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT)) != 0u;
+    char start[2] = ".";
+    int64_t rc = 0;
+    memcpy(walk.at, start, sizeof(start));
+    rc = linux_resolve_at(dirfd, walk.at, sizeof(walk.at));
+    if (rc < 0) {
+        return rc;
+    }
+    if (strcmp(walk.at, "/") == 0) {
+        walk.at[0] = '\0';
+    }
+    char root[256];
+    const int root_length = process_get_current_root(root, sizeof(root));
+    walk.floor = scoped ? strlen(walk.at)
+                        : root_length > 0 && path_is_below(walk.at, root) ? (size_t)root_length : 0u;
+    const size_t length = strlen(path);
+    if (length >= sizeof(walk.rest)) {
+        return LINUX_ENAMETOOLONG;
+    }
+    memcpy(walk.rest, path, length + 1u);
+    if (path[0] == '/') {
+        rc = linux_walk_to_top(&walk);
+    }
+    while (rc == 0 && walk.rest[0] != '\0') {
+        rc = linux_walk_step(&walk, follow_last);
+    }
+    if (rc != 0) {
+        return rc;
+    }
+    const size_t found = strlen(walk.at);
+    if (found + 2u > capacity) {
+        return LINUX_ENAMETOOLONG;
+    }
+    memcpy(path, found != 0u ? walk.at : "/", (found != 0u ? found : 1u) + 1u);
+    const char *const last = strrchr(path, '/');
+    const bool magic = linux_after_descriptor(path) != NULL ||
+                       (path_is_below(path, "/proc") && strcmp(last, "/exe") == 0);
+    return magic && follow_last ? LINUX_ELOOP_RC : 0;
+}
+
 static int64_t linux_openat2(uint64_t dirfd, uint64_t path_ptr,
                              uint64_t how_ptr, uint64_t size)
 {
@@ -7646,8 +8009,14 @@ static int64_t linux_openat2(uint64_t dirfd, uint64_t path_ptr,
                        sizeof(how)) != 0u) {
         return LINUX_EFAULT;
     }
-    (void)how.mode;
-    (void)how.resolve;
+    if ((how.resolve & ~(uint64_t)RESOLVE_KNOWN) != 0u ||
+        (how.resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT)) ==
+            (RESOLVE_BENEATH | RESOLVE_IN_ROOT)) {
+        return LINUX_EINVAL;
+    }
+    if ((how.resolve & RESOLVE_CACHED) != 0u) {
+        return RESOLVE_EAGAIN;
+    }
 
     char path[256];
     int64_t rc = linux_copy_cstring(path, sizeof(path),
@@ -7655,7 +8024,15 @@ static int64_t linux_openat2(uint64_t dirfd, uint64_t path_ptr,
     if (rc < 0) {
         return rc;
     }
-    rc = linux_resolve_at(dirfd, path, sizeof(path));
+    if (path[0] == '\0') {
+        return LINUX_ENOENT;
+    }
+    const bool exclusive =
+        (how.flags & (LINUX_O_CREAT | LINUX_O_EXCL)) == (LINUX_O_CREAT | LINUX_O_EXCL);
+    rc = how.resolve != 0u
+             ? linux_resolve_scoped(dirfd, path, sizeof(path), how.resolve,
+                                    !exclusive && (how.flags & LINUX_O_NOFOLLOW) == 0u)
+             : linux_resolve_at(dirfd, path, sizeof(path));
     if (rc < 0) {
         return rc;
     }
@@ -7684,7 +8061,6 @@ static int lx_xlate(uint64_t *arg)
     return 0;
 }
 
-#define LINUX_NO_DIRECTORY (-1)
 
 static int lx_xlate_dirfd(uint64_t *arg)
 {
@@ -7832,7 +8208,7 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
         case LINUX_SYS_UTIMENSAT: case LINUX_SYS_FCHMODAT:
         case LINUX_SYS_FCHOWNAT: case LINUX_SYS_MKDIRAT:
         case LINUX_SYS_UNLINKAT: case LINUX_SYS_STATX:
-        case LINUX_SYS_NAME_TO_HANDLE_AT:
+        case LINUX_SYS_NAME_TO_HANDLE_AT: case LINUX_SYS_EXECVEAT:
             if (lx_xlate_dirfd(&a[0]) < 0) { *res = LINUX_EBADF; return 1; }
             return 0;
         case LINUX_SYS_OPENAT:
@@ -7985,7 +8361,7 @@ static int64_t lx_fd_post(uint64_t num, const uint64_t *orig, int64_t result,
             return result < 0 ? result : lx_install_pair(orig[0], cloexec);
         case LINUX_SYS_SOCKETPAIR:
             return result < 0 ? result : lx_install_pair(orig[3], cloexec);
-        case LINUX_SYS_EXECVE:
+        case LINUX_SYS_EXECVE: case LINUX_SYS_EXECVEAT:
             if (result >= 0) {
                 linux_uring_process_gone(process_get_current_pid());
                 lxfd_exec_close_cloexec(linux_close_global_void);
@@ -8758,8 +9134,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
         }
 
-        case LINUX_SYS_EXECVE:
-            result = linux_execve(arg1, arg2, arg3);
+        case LINUX_SYS_EXECVE: case LINUX_SYS_EXECVEAT:
+            result = num == LINUX_SYS_EXECVE
+                         ? linux_execve(arg1, arg2, arg3)
+                         : linux_execveat(arg1, arg2, arg3, arg4, arg5);
             if (result == 0) {
                 process_trace_exec_done();
             }

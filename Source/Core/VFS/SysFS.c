@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Process/Cgroup.h"
 #include "DevFS.h"
 #include "SysBlock.h"
 #include "Drivers/Module/PCI.h"
@@ -26,7 +27,9 @@ typedef struct {
     char text[SYSFS_TEXT_MAX];
 } sysfs_node_t;
 
-#define SYSFS_NODE_MAX 48u
+#define SYSFS_NODE_MAX 64u
+#define CGROUP_DELEGATED_FILES \
+    "cgroup.procs\ncgroup.threads\ncgroup.subtree_control\nmemory.oom.group\nmemory.reclaim\n"
 static sysfs_node_t g_sysfs_nodes[SYSFS_NODE_MAX];
 static uint32_t g_sysfs_count;
 
@@ -268,6 +271,12 @@ void sysfs_init(void)
     sysfs_add_dir("/sys/class");
     sysfs_add_dir("/sys/bus");
     sysfs_add_dir("/sys/bus/pci");
+    sysfs_add_dir("/sys/fs");
+    sysfs_add_dir(CGROUP_MOUNT);
+    sysfs_add_dir("/sys/kernel");
+    sysfs_add_dir("/sys/kernel/cgroup");
+    sysfs_add_file("/sys/kernel/cgroup/delegate", CGROUP_DELEGATED_FILES);
+    sysfs_add_file("/sys/kernel/cgroup/features", "nsdelegate\npids_localevents\n");
 
     sysfs_publish_input_event_node(DEVFS_INPUT_MAJOR, DEVFS_INPUT_EVENT0_MINOR, "input/event0");
     sysfs_publish_input_event_node(DEVFS_INPUT_MAJOR, DEVFS_INPUT_EVENT1_MINOR, "input/event1");
@@ -437,7 +446,7 @@ static bool sysfs_vfs_close_file(vfs_file_t *file)
     return true;
 }
 
-#define SYSFS_DIR_HANDLE_MAX 16u
+#define SYSFS_DIR_HANDLE_MAX 128u
 
 typedef struct {
     uint8_t in_use;

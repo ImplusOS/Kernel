@@ -263,6 +263,46 @@ void mount_express(const char *real, char *path, size_t cap)
     irq_restore(flags);
 }
 
+static bool is_mounted_over(const mount_table_t *table, const char *target, const char *real)
+{
+    char parent[MOUNT_PATH_MAX];
+    char below[MOUNT_PATH_MAX];
+    char folder[MOUNT_PATH_MAX];
+    bool read_only = false;
+    const char *const name = strrchr(target, '/');
+    if (name == NULL || is_root(target)) {
+        return false;
+    }
+    const size_t length = (size_t)(name - target);
+    memcpy(parent, target, length);
+    parent[length] = '\0';
+    if (length == 0u) {
+        copy_text(parent, sizeof(parent), "/");
+    }
+    return join(below, sizeof(below),
+                translate_locked(table, parent, folder, sizeof(folder), &read_only) ? folder
+                                                                                    : parent,
+                name) &&
+           strcmp(below, real) == 0;
+}
+
+bool mount_find_over(const char *real, char *out, size_t cap)
+{
+    const mount_table_t *table = current_table();
+    bool found = false;
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_mounts_lock);
+    for (uint32_t i = table->count; i > 0u && !found; --i) {
+        found = is_mounted_over(table, table->entries[i - 1u].target, real);
+        if (found) {
+            copy_text(out, cap, table->entries[i - 1u].target);
+        }
+    }
+    spinlock_unlock(&g_mounts_lock);
+    irq_restore(flags);
+    return found;
+}
+
 bool mount_covers(const char *path)
 {
     const mount_table_t *table = current_table();
@@ -355,6 +395,17 @@ void mount_remove_source(const char *source)
     }
     spinlock_unlock(&g_mounts_lock);
     irq_restore(flags);
+}
+
+bool mount_replaces_root(void)
+{
+    const mount_table_t *table = current_table();
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_mounts_lock);
+    const bool replaced = index_of(table, "/") >= 0;
+    spinlock_unlock(&g_mounts_lock);
+    irq_restore(flags);
+    return replaced;
 }
 
 int32_t mount_remove(const char *target, mount_removed_t *removed)

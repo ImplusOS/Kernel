@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Process/Cgroup.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Memory/SharedMemory.h"
 #include "Core/VFS/VFS.h"
@@ -366,6 +367,9 @@ static bool tmpfs_ensure_capacity_locked(tmpfs_slot_t *slot, uint32_t required)
         uint8_t *chunk = (uint8_t *)alloc_contiguous_pages(TMPFS_CHUNK / 4096u, 1u);
         if (chunk == NULL) {
             return false;
+        }
+        for (uint32_t at = 0u; at < TMPFS_CHUNK; at += 4096u) {
+            cgroup_charge_frame((uint64_t)(uintptr_t)chunk + at, true);
         }
         memset(chunk, 0, TMPFS_CHUNK);
         if (have == 0u && slot->data != NULL) {

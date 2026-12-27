@@ -112,6 +112,15 @@ int syscall_file_is_memfd(int32_t fd);
 
 int32_t syscall_memfd_shm_handle(int32_t fd);
 
+bool syscall_file_left_its_path(int32_t fd);
+void *syscall_memfd_copy_of(int32_t fd);
+void *syscall_memfd_hold(int32_t fd);
+void syscall_memfd_drop(void *memory);
+int32_t syscall_memfd_open(void *memory, uint64_t flags);
+uint64_t syscall_memfd_size(const void *memory);
+int64_t syscall_memfd_copy_out(const void *memory, uint64_t position, uint8_t *buffer,
+                               uint64_t len);
+
 int32_t syscall_memfd_install_shm(int32_t handle, uint32_t status_flags);
 
 int32_t syscall_memfd_from_shm(int32_t handle);

@@ -397,6 +397,11 @@ static int32_t may_configure(void)
     return process_has_capability(CAPABILITY_NET_ADMIN) && !has_own_network() ? 0 : LX_EPERM;
 }
 
+static int32_t may_change_flags(void)
+{
+    return process_has_capability(CAPABILITY_NET_ADMIN) ? 0 : LX_EPERM;
+}
+
 static int32_t set_address(uint32_t index, uint32_t address, uint32_t mask, uint32_t peer)
 {
     return index == ethernet_main() || ethernet_master(index) != INTERFACE_NONE
@@ -511,7 +516,7 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
         break;
     case SIOCSIFFLAGS: case SIOCSIFADDR: case SIOCSIFDSTADDR: case SIOCSIFNETMASK:
     case SIOCSIFMTU: case SIOCSIFHWADDR: case SIOCADDRT: case SIOCDELRT:
-        *result = may_configure();
+        *result = request == SIOCSIFFLAGS ? may_change_flags() : may_configure();
         if (*result == 0 && (request == SIOCADDRT || request == SIOCDELRT)) {
             *result = route_ioctl(request, arg);
             return true;
@@ -1169,6 +1174,16 @@ static int32_t nl_change_route(const uint8_t *m, uint32_t mlen, bool add, uint16
     return change_route(&route, add, (flags & NLM_F_REPLACE) != 0u);
 }
 
+static bool nl_only_switches_loopback(const uint8_t *m, uint32_t mlen, uint16_t type)
+{
+    uint32_t index = 0u;
+    if ((type != RTM_NEWLINK && type != RTM_SETLINK) || mlen != NLMSG_HDRLEN + 16u) {
+        return false;
+    }
+    memcpy(&index, m + NLMSG_HDRLEN + 4, sizeof(index));
+    return index == INTERFACE_LOOPBACK;
+}
+
 static bool nl_change(const uint8_t *m, uint32_t mlen, uint16_t type, uint16_t flags,
                       int32_t *error)
 {
@@ -1178,7 +1193,7 @@ static bool nl_change(const uint8_t *m, uint32_t mlen, uint16_t type, uint16_t f
     if (!known) {
         return false;
     }
-    *error = may_configure();
+    *error = nl_only_switches_loopback(m, mlen, type) ? may_change_flags() : may_configure();
     if (*error == 0) {
         *error = type == RTM_NEWLINK || type == RTM_SETLINK ? nl_change_link(m, mlen, type, flags)
                  : type == RTM_DELLINK ? nl_delete_link(m, mlen)
