@@ -78,3 +78,9 @@ uint32_t vfs_device_number(const char *path)
     return vfs_device_of_source(mount_translate(path, moved, sizeof(moved), &read_only) ? moved
                                                                                          : path);
 }
+
+uint32_t vfs_mount_id(const char *path)
+{
+    const uint32_t id = mount_id_of(path);
+    return id != 0u ? id : vfs_device_of_source(path);
+}

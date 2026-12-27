@@ -39,7 +39,7 @@ enum {
     I386_statfs64 = 268, I386_fstatfs64 = 269, I386_utimes = 271,
     I386_fadvise64_64 = 272, I386_waitid = 284, I386_futimesat = 299,
     I386_fstatat64 = 300, I386_pselect6 = 308, I386_ppoll = 309,
-    I386_utimensat = 320, I386_signalfd = 321, I386_fallocate = 324,
+    I386_utimensat = 320, I386_signalfd = 321, I386_fallocate = 324, I386_fanotify_mark = 339,
     I386_timer_create = 259, I386_timer_settime = 260, I386_timer_gettime = 261,
     I386_timerfd_settime = 325, I386_timerfd_gettime = 326,
     I386_preadv = 333, I386_pwritev = 334, I386_socket = 359,
@@ -135,6 +135,7 @@ static const i386_direct_t g_i386_direct[] = {
     {331, X64_pipe2, 0},          {332, X64_inotify_init1, 0},
     {335, X64_rt_tgsigqueueinfo, 0x03},
     {340, X64_prlimit64, 0x01},   {341, X64_name_to_handle_at, 0x11},
+    {338, X64_fanotify_init, 0},  {342, X64_open_by_handle_at, 0x01},
     {344, X64_syncfs, 0x01},      {346, X64_setns, 0x01},
     {351, X64_sched_setattr, 0x01}, {352, X64_sched_getattr, 0x01},
     {353, X64_renameat2, 0x05},   {354, X64_seccomp, 0},
@@ -1355,6 +1356,8 @@ static int64_t i386_call(i386_ctx_t *c, uint32_t num, const uint32_t a[6])
         return x64(c, X64_truncate, a[0], LOHI(a[1], a[2]), 0, 0, 0, 0);
     case I386_ftruncate64:
         return x64(c, X64_ftruncate, SX(a[0]), LOHI(a[1], a[2]), 0, 0, 0, 0);
+    case I386_fanotify_mark:
+        return x64(c, X64_fanotify_mark, SX(a[0]), a[1], LOHI(a[2], a[3]), SX(a[4]), a[5], 0);
     case I386_fallocate:
         return x64(c, X64_fallocate, SX(a[0]), a[1], LOHI(a[2], a[3]),
                    LOHI(a[4], a[5]), 0, 0);

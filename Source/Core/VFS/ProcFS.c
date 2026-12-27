@@ -32,6 +32,7 @@
 #define PROCFS_MEMORY_BYTES (1ull << 47)
 #define PROCFS_NAMESPACE_BASE 4026532000u
 #define PROCFS_BUFFER_CAP 4096u
+#define PROCFS_NUMBER_MAX 1000000
 #define PROCFS_MAPS_LINE 64u
 
 #define PROCFS_NET_BUFFER_CAP (160u * 1024u)
@@ -205,6 +206,19 @@ static const procfs_namespace_t *procfs_find_namespace(const char *name)
         if (strcmp(name, g_namespaces[i].name) == 0) return &g_namespaces[i];
     }
     return NULL;
+}
+
+static uint32_t procfs_mount_of_descriptor(int32_t pid, const char *number)
+{
+    char path[256];
+    int32_t fd = 0;
+    for (; *number >= '0' && *number <= '9' && fd < PROCFS_NUMBER_MAX; ++number) {
+        fd = fd * 10 + (*number - '0');
+    }
+    fd = pid == process_get_current_pid() ? procfs_global_fd(pid, fd) : -1;
+    const bool named = fd >= 0 && (syscall_file_get_dir_path(fd, path, sizeof(path)) == 0 ||
+                                   syscall_file_get_path(fd, path, sizeof(path)));
+    return vfs_mount_id(named ? path : "/");
 }
 
 static int32_t procfs_describe_namespace(int32_t pid, const char *name, char *out, uint32_t cap)
@@ -552,13 +566,14 @@ static const procfs_mount_t g_procfs_mounts[] = {
     { "/var", "tmpfs", "rw,nosuid,nodev" },
 };
 
-static uint32_t procfs_add_mount(char *buf, uint32_t cap, uint32_t used, uint32_t id,
-                                 const char *device, const char *path, const char *type,
+static uint32_t procfs_add_mount(char *buf, uint32_t cap, uint32_t used, const char *device,
+                                 const char *path, const char *type,
                                  const char *options, bool as_mountinfo)
 {
+    const uint32_t id = vfs_device_of_source(path);
     const int n = as_mountinfo
         ? snprintf(buf + used, cap - used, "%u %u 0:%u / %s %s - %s %s rw\n", id,
-                   id == 1u ? 0u : 1u, vfs_device_number(path), path, options, type, device)
+                   id == 1u ? 0u : 1u, id, path, options, type, device)
         : snprintf(buf + used, cap - used, "%s %s %s %s 0 0\n", device, path, type, options);
     return n > 0 && (uint32_t)n < cap - used ? used + (uint32_t)n : used;
 }
@@ -575,7 +590,7 @@ static uint32_t procfs_build_mounts(char *buf, uint32_t cap, bool as_mountinfo)
         if (i != 0u && !vfs_has_mount(m->path)) {
             continue;
         }
-        used = procfs_add_mount(buf, cap, used, i + 1u, m->type, m->path, m->type, m->options,
+        used = procfs_add_mount(buf, cap, used, m->type, m->path, m->type, m->options,
                                 as_mountinfo);
     }
     volume_info_t volume;
@@ -587,7 +602,7 @@ static uint32_t procfs_build_mounts(char *buf, uint32_t cap, bool as_mountinfo)
         char device[VOLUME_NAME_MAX];
         (void)snprintf(path, sizeof(path), VOLUME_MOUNT_ROOT "/%s", volume.name);
         volume_device_path(&volume, device, sizeof(device));
-        used = procfs_add_mount(buf, cap, used, 20u + i, device, path, volume.fs_type,
+        used = procfs_add_mount(buf, cap, used, device, path, volume.fs_type,
                                 (volume.flags & VOLUME_FLAG_READ_ONLY) != 0u ? "ro" : "rw",
                                 as_mountinfo);
     }
@@ -859,6 +874,9 @@ static const procfs_static_scalar_t g_procfs_static_scalars[] = {
     { "/proc/sys/net/ipv6/conf/default/disable_ipv6", "0\n" },
     { "/proc/sys/net/ipv6/conf/eth0/disable_ipv6",    "0\n" },
     { "/proc/sys/fs/pipe-max-size",          "1048576\n" },
+    { "/proc/sys/fs/fanotify/max_queued_events", "16384\n" },
+    { "/proc/sys/fs/fanotify/max_user_groups",   "128\n" },
+    { "/proc/sys/fs/fanotify/max_user_marks",    "65536\n" },
     { "/proc/sys/fs/file-max",               "65536\n" },
     { "/proc/sys/fs/nr_open",                "1048576\n" },
 };
@@ -948,8 +966,8 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             suffix[7] <= '9' &&
             strspn(suffix + 7, "0123456789") == strlen(suffix + 7)) {
 
-            *size_out = (uint32_t)snprintf(buf, cap,
-                                           "pos:\t0\nflags:\t02\nmnt_id:\t1\n");
+            *size_out = (uint32_t)snprintf(buf, cap, "pos:\t0\nflags:\t02\nmnt_id:\t%u\n",
+                                           procfs_mount_of_descriptor(pid, suffix + 7));
             return true;
         }
         return false;

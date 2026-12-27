@@ -1308,7 +1308,7 @@ static bool elf_load_image_biased(uint64_t target_cr3,
                              (uint64_t)file.size >= ELF_DEMAND_PAGE_MIN_BYTES;
     if (demand_page_image) {
 
-        demand_fd = syscall_file_open(path, 0u);
+        demand_fd = syscall_file_open_quietly(path, 0u);
         if (demand_fd < 0) {
             demand_page_image = false;
         }
@@ -1657,7 +1657,8 @@ static bool elf_load_image_biased(uint64_t target_cr3,
         }
         elf_loaded_image_info_t interp_info;
         memset(&interp_info, 0, sizeof(interp_info));
-        if (!elf_load_image_biased(target_cr3, target_pid, interp_path, policy,
+        if (syscall_file_ask_to_run(interp_path) != 0 ||
+            !elf_load_image_biased(target_cr3, target_pid, interp_path, policy,
                                    interp_bias, 1, &interp_info)) {
             ELF_SET_ERROR("interpreter load failed");
             goto fail;

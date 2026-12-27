@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "Core/VFS/Fanotify.h"
 #include "Core/VFS/VFS.h"
 
 void syscall_file_init(void);
@@ -129,6 +130,12 @@ int32_t syscall_file_signalfd_set_mask(int32_t fd, uint64_t mask);
 
 int32_t syscall_file_create_inotify(uint32_t status_flags);
 int32_t syscall_file_inotify_instance(int32_t fd);
+int32_t syscall_file_create_fanotify(const fanotify_options_t *options, uint32_t status_flags);
+int32_t syscall_file_fanotify_instance(int32_t fd);
+int32_t syscall_file_open_quietly(const char *path, uint64_t flags);
+int32_t syscall_file_ask_to_run(const char *path);
+bool syscall_file_may_list(int32_t fd);
+void syscall_file_notify_listing(int32_t fd);
 
 bool syscall_file_is_event_source(int32_t fd);
 bool syscall_file_takes_messages(int32_t fd);

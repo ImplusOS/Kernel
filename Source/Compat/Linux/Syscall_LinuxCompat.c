@@ -51,6 +51,7 @@
 #include "IPC/UnixSocket.h"
 #include "Compat/Linux/Linux_FdTable.h"
 #include "Crypto/Crypto.h"
+#include "Compat/Linux/Linux_Fanotify.h"
 #include "Core/Random/Random.h"
 #include "Compat/Linux/Linux_Limits.h"
 #include "Compat/Linux/Linux_Uring.h"
@@ -1202,6 +1203,9 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_SETNS        308u
 #define LINUX_SYS_SECCOMP      317u
 #define LINUX_SYS_NAME_TO_HANDLE_AT 303u
+#define LINUX_SYS_OPEN_BY_HANDLE_AT 304u
+#define LINUX_SYS_FANOTIFY_INIT 300u
+#define LINUX_SYS_FANOTIFY_MARK 301u
 #define LINUX_SYS_RSEQ         334u
 
 #define LINUX_SYS_PREAD64       17u
@@ -2670,7 +2674,8 @@ static void linux_make_room_for_read(uint64_t buf, uint64_t count)
 
 static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
 {
-    if (count == 0u && syscall_file_inotify_instance((int32_t)fd) < 0) {
+    if (count == 0u && syscall_file_inotify_instance((int32_t)fd) < 0 &&
+        syscall_file_fanotify_instance((int32_t)fd) < 0) {
         return 0;
     }
     if (count > LINUX_MAX_RW_COUNT) {
@@ -2707,6 +2712,9 @@ static int64_t linux_read(uint64_t fd, uint64_t buf, uint64_t count)
     }
 
     const int32_t kfd = (int32_t)fd;
+    if (syscall_file_fanotify_instance(kfd) >= 0) {
+        return linux_fanotify_read(kfd, buf, count);
+    }
     if (syscall_file_inotify_instance(kfd) >= 0) {
         const uint64_t staged_bytes = count < LINUX_INOTIFY_READ_MAX ? count
                                                                     : LINUX_INOTIFY_READ_MAX;
@@ -3625,6 +3633,9 @@ static int64_t linux_getdents64(int32_t fd, uint64_t buf_ptr, uint64_t count)
                                       count)) {
         return LINUX_EFAULT;
     }
+    if (!syscall_file_may_list(fd)) {
+        return LINUX_EPERM;
+    }
     uint64_t written = 0;
     for (;;) {
         vfs_dirent_t entry;
@@ -3661,6 +3672,7 @@ static int64_t linux_getdents64(int32_t fd, uint64_t buf_ptr, uint64_t count)
         }
         written += reclen;
     }
+    syscall_file_notify_listing(fd);
     return (int64_t)written;
 }
 
@@ -3768,6 +3780,51 @@ static int64_t linux_find_place(char *path, uint64_t capacity)
         rc = linux_follow_descriptor_link(path, capacity);
     }
     return rc < 0 ? rc : linux_follow_links(path, capacity, 1);
+}
+
+static int64_t linux_describe_place(linux_place_t *place)
+{
+    linux_stat64_t st;
+    vfs_times_t times;
+    const int64_t rc = linux_fill_stat_for_path(place->path, &st, &times);
+    place->is_folder = rc == 0 && (st.st_mode & 0xF000u) == LINUX_S_IFDIR;
+    return rc;
+}
+
+int64_t linux_locate(uint64_t dirfd, uint64_t path_ptr, bool follow, linux_place_t *out)
+{
+    const uint64_t cap = sizeof(out->path);
+    int64_t rc = linux_copy_cstring(out->path, cap, (const char *)(uintptr_t)path_ptr);
+    if (rc >= 0) {
+        rc = out->path[0] != '\0' ? linux_resolve_at(dirfd, out->path, cap) : LINUX_ENOENT;
+    }
+    if (rc >= 0 && follow) {
+        rc = linux_follow_descriptor_link(out->path, cap);
+    }
+    if (rc >= 0 && follow) {
+        rc = linux_follow_links(out->path, cap, 1);
+    }
+    return rc < 0 ? rc : linux_describe_place(out);
+}
+
+int64_t linux_locate_descriptor(int32_t fd, linux_place_t *out)
+{
+    if (fd == LINUX_AT_FDCWD) {
+        out->path[0] = '.';
+        out->path[1] = '\0';
+        const int64_t rc = linux_resolve_path(out->path, sizeof(out->path));
+        return rc < 0 ? rc : linux_describe_place(out);
+    }
+    if (syscall_file_get_dir_path(fd, out->path, sizeof(out->path)) != 0 &&
+        !syscall_file_get_path(fd, out->path, sizeof(out->path))) {
+        return LINUX_EBADF;
+    }
+    return linux_describe_place(out);
+}
+
+int64_t linux_open_place(linux_place_t *place, uint64_t flags)
+{
+    return linux_open_resolved(place->path, flags & ~(uint64_t)LINUX_O_CREAT, 0u);
 }
 
 static int64_t linux_copy_place(char *out, uint64_t capacity, uint64_t path_ptr)
@@ -6011,6 +6068,8 @@ typedef struct {
 #define LINUX_STATX_BASIC_STATS 0x000007ffu
 #define LINUX_STATX_BTIME       0x00000800u
 
+#define LINUX_STATX_MNT_ID 0x1000u
+
 static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
                            uint64_t mask, uint64_t statxbuf_ptr)
 {
@@ -6023,6 +6082,8 @@ static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
 
     linux_stat64_t st;
     vfs_times_t times;
+    linux_place_t place;
+    uint32_t mount = 0u;
     memset(&st, 0, sizeof(st));
 
     if ((flags & LINUX_AT_EMPTY_PATH) != 0u) {
@@ -6033,6 +6094,8 @@ static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
             if (rc != 0) {
                 return rc;
             }
+            mount = linux_locate_descriptor((int32_t)dirfd, &place) == 0 ? vfs_mount_id(place.path)
+                                                                         : 0u;
         } else {
             return LINUX_ENOTSUP;
         }
@@ -6052,11 +6115,13 @@ static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
         if (rc != 0) {
             return rc;
         }
+        mount = vfs_mount_id(path);
     }
 
     linux_statx_t sx;
     memset(&sx, 0, sizeof(sx));
-    sx.stx_mask = LINUX_STATX_BASIC_STATS;
+    sx.stx_mask = LINUX_STATX_BASIC_STATS | (mount != 0u ? LINUX_STATX_MNT_ID : 0u);
+    sx.stx_mnt_id = mount;
     sx.stx_blksize = (uint32_t)st.st_blksize;
     sx.stx_nlink = (uint32_t)st.st_nlink;
     sx.stx_uid = st.st_uid;
@@ -6300,7 +6365,7 @@ static int64_t linux_statfs_magic(const vfs_driver_t *driver)
     return LINUX_TMPFS_MAGIC;
 }
 
-static void linux_statfs_fill(linux_statfs64_t *out, const vfs_driver_t *driver, bool read_only,
+static void linux_statfs_fill(linux_statfs64_t *out, const vfs_driver_t *driver, const char *path,
                               int have_space, uint64_t total_bytes, uint64_t free_bytes)
 {
     memset(out, 0, sizeof(*out));
@@ -6319,10 +6384,12 @@ static void linux_statfs_fill(linux_statfs64_t *out, const vfs_driver_t *driver,
     out->f_ffree = 65536u;
     out->f_namelen = 255;
     out->f_frsize = 4096;
+    const bool read_only = path != NULL && vfs_is_read_only(path);
+    out->f_fsid.val[0] = path != NULL ? (int32_t)vfs_device_number(path) : 0;
     out->f_flags = LINUX_ST_VALID | (read_only ? LINUX_ST_RDONLY : 0L);
 }
 
-static int64_t linux_statfs_put(uint64_t buf_ptr, const vfs_driver_t *driver, bool read_only,
+static int64_t linux_statfs_put(uint64_t buf_ptr, const vfs_driver_t *driver, const char *path,
                                 int have_space, uint64_t total_bytes, uint64_t free_bytes)
 {
     if (buf_ptr == 0u ||
@@ -6331,7 +6398,7 @@ static int64_t linux_statfs_put(uint64_t buf_ptr, const vfs_driver_t *driver, bo
         return LINUX_EFAULT;
     }
     linux_statfs64_t out;
-    linux_statfs_fill(&out, driver, read_only, have_space, total_bytes, free_bytes);
+    linux_statfs_fill(&out, driver, path, have_space, total_bytes, free_bytes);
     if (copy_to_user_trusted((void *)(uintptr_t)buf_ptr, &out, sizeof(out)) != 0u) {
         return LINUX_EFAULT;
     }
@@ -6349,8 +6416,7 @@ static int64_t linux_statfs(uint64_t path_ptr, uint64_t buf_ptr)
     uint64_t total = 0, available = 0;
     int have = vfs_get_space(path, &total, &available);
     if (!have && !linux_path_exists(path)) return LINUX_ENOENT;
-    return linux_statfs_put(buf_ptr, vfs_driver_of_path(path), vfs_is_read_only(path), have, total,
-                            available);
+    return linux_statfs_put(buf_ptr, vfs_driver_of_path(path), path, have, total, available);
 }
 
 static int64_t linux_fstatfs(uint64_t fd, uint64_t buf_ptr)
@@ -6368,8 +6434,7 @@ static int64_t linux_fstatfs(uint64_t fd, uint64_t buf_ptr)
         have = vfs_file_get_space(&file, &total, &available);
     }
     const bool named = syscall_file_get_link((int32_t)fd, path, sizeof(path)) && path[0] == '/';
-    return linux_statfs_put(buf_ptr, driver, named && vfs_is_read_only(path), have, total,
-                            available);
+    return linux_statfs_put(buf_ptr, driver, named ? path : NULL, have, total, available);
 }
 
 static int linux_sched_pid_is_self(uint64_t pid)
@@ -7630,7 +7695,7 @@ static int64_t linux_select_common(uint64_t nfds, uint64_t rd_ptr,
             *should_switch_out = 1;
         }
 
-        if (finite && restart_out != NULL) {
+        if (restart_out != NULL) {
             *restart_out = 1;
         }
         return 0;
@@ -8261,6 +8326,20 @@ static int lx_fd_pre(uint64_t num, uint64_t *a, int64_t *res, int32_t *cloexec)
                 a[1] &= ~(uint64_t)LX_CLOEXEC_FLAG;
             }
             return 0;
+        case LINUX_SYS_FANOTIFY_INIT:
+            *cloexec = (a[0] & 1u) != 0u;
+            return 0;
+        case LINUX_SYS_FANOTIFY_MARK:
+            if (lx_xlate(&a[0]) < 0) { *res = LINUX_EBADF; return 1; }
+            if (lx_xlate_dirfd(&a[3]) < 0) {
+                a[3] = UINT64_MAX;
+            }
+            return 0;
+        case LINUX_SYS_OPEN_BY_HANDLE_AT:
+            *cloexec = (a[2] & LX_CLOEXEC_FLAG) != 0u;
+            a[2] &= ~(uint64_t)LX_CLOEXEC_FLAG;
+            if (lx_xlate_dirfd(&a[0]) < 0) { *res = LINUX_EBADF; return 1; }
+            return 0;
         case LINUX_SYS_EPOLL_CREATE1: case LINUX_SYS_INOTIFY_INIT1:
             *cloexec = (a[0] & LX_CLOEXEC_FLAG) != 0u;
             a[0] &= ~(uint64_t)LX_CLOEXEC_FLAG;
@@ -8349,7 +8428,8 @@ static int64_t lx_fd_post(uint64_t num, const uint64_t *orig, int64_t result,
         case LINUX_SYS_TIMERFD_CREATE: case LINUX_SYS_MEMFD_CREATE:
         case LINUX_SYS_EVENTFD: case LINUX_SYS_EVENTFD2:
         case LINUX_SYS_EPOLL_CREATE1: case LINUX_SYS_INOTIFY_INIT:
-        case LINUX_SYS_INOTIFY_INIT1:
+        case LINUX_SYS_INOTIFY_INIT1: case LINUX_SYS_FANOTIFY_INIT:
+        case LINUX_SYS_OPEN_BY_HANDLE_AT:
             return lx_install_or_close(result, cloexec);
         case LINUX_SYS_SIGNALFD4:
 
@@ -8679,6 +8759,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 if (should_switch) {
                     request_switch = 1;
                 }
+                break;
+            }
+            if (syscall_file_fanotify_instance((int32_t)arg1) >= 0) {
+                result = linux_fanotify_write((int32_t)arg1, arg2, arg3);
                 break;
             }
             if (arg3 == 0u && syscall_file_takes_messages((int32_t)arg1)) {
@@ -10534,8 +10618,19 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             break;
 
         case LINUX_SYS_NAME_TO_HANDLE_AT:
+            result = linux_name_to_handle(arg1, arg2, arg3, arg4, arg5);
+            break;
 
-            result = LINUX_ENOTSUP;
+        case LINUX_SYS_OPEN_BY_HANDLE_AT:
+            result = linux_open_by_handle(arg1, arg2, arg3);
+            break;
+
+        case LINUX_SYS_FANOTIFY_INIT:
+            result = linux_fanotify_init(arg1, arg2);
+            break;
+
+        case LINUX_SYS_FANOTIFY_MARK:
+            result = linux_fanotify_mark((int32_t)arg1, arg2, arg3, arg4, arg5);
             break;
 
         case LINUX_SYS_PAUSE:

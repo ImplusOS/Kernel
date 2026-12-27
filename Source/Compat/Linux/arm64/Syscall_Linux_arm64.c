@@ -37,7 +37,7 @@ enum {
     A64_openat = 56, A64_newfstatat = 79, A64_fstat = 80,
     A64_rt_sigreturn = 139, A64_clone = 220, A64_mmap = 222,
     A64_mprotect = 226, A64_rseq = 293, A64_clone3 = 435,
-    A64_openat2 = 437,
+    A64_openat2 = 437, A64_fanotify_init = 262, A64_open_by_handle_at = 265,
     A64_NR_MAX = 448,
 };
 
@@ -109,6 +109,7 @@ static const uint16_t g_a64_direct[][2] = {
     {233, X64_madvise}, {240, X64_rt_tgsigqueueinfo},
     {242, X64_accept4}, {243, X64_recvmmsg},
     {260, X64_wait4}, {261, X64_prlimit64}, {264, X64_name_to_handle_at},
+    {263, X64_fanotify_mark},
     {267, X64_syncfs}, {268, X64_setns}, {269, X64_sendmmsg},
     {270, X64_process_vm_readv}, {271, X64_process_vm_writev},
     {274, X64_sched_setattr}, {275, X64_sched_getattr},
@@ -278,6 +279,14 @@ static uint64_t linux_arm64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
 
     case A64_openat:
         result = a64_core(&c, X64_openat, a1, a2, a64_oflags_in(a3), a4, 0, 0);
+        break;
+
+    case A64_fanotify_init:
+        result = a64_core(&c, X64_fanotify_init, a1, a64_oflags_in(a2), 0, 0, 0, 0);
+        break;
+
+    case A64_open_by_handle_at:
+        result = a64_core(&c, X64_open_by_handle_at, a1, a2, a64_oflags_in(a3), 0, 0, 0);
         break;
 
     case A64_openat2: {

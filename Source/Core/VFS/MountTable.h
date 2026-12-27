@@ -35,7 +35,9 @@ typedef struct {
 
 bool mount_translate(const char *path, char *out, size_t cap, bool *read_only);
 void mount_express(const char *real, char *path, size_t cap);
+void mount_express_near(const char *real, const char *near, char *path, size_t cap);
 bool mount_covers(const char *path);
+uint32_t mount_id_of(const char *path);
 bool mount_replaces_root(void);
 bool mount_find_over(const char *real, char *out, size_t cap);
 bool mount_is_target(const char *path, bool *read_only);

@@ -5879,6 +5879,10 @@ int32_t process_spawn_user_elf_with_stdio(const char *path,
     if (!path || path[0] == '\0') {
         return -1;
     }
+    if (syscall_file_ask_to_run(path) != 0) {
+        spawn_fail_log(path, "refused by a file monitor");
+        return -1;
+    }
     int32_t pid = process_create_user_internal(USER_CODE_BASE, 0, 0, 0, 0, 0);
     if (pid < 0) {
         spawn_fail_log(path, "no process slot");
@@ -6932,6 +6936,9 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
         if (!vfs_may(path_buf, VFS_MAY_EXECUTE)) {
             return -13;
         }
+        if (syscall_file_ask_to_run(path_buf) != 0) {
+            return (int32_t)OS_STATUS_NOT_PERMITTED;
+        }
         if (vfs_find_file(path_buf, &sb_file)) {
             uint32_t want = sb_file.size < sizeof(shebang_line)
                                 ? (uint32_t)sb_file.size
@@ -7024,6 +7031,9 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
                         const int64_t found = linux_executable_path(path_buf, sizeof(path_buf));
                         if (found < 0) {
                             return (int32_t)found;
+                        }
+                        if (syscall_file_ask_to_run(path_buf) != 0) {
+                            return (int32_t)OS_STATUS_NOT_PERMITTED;
                         }
                         path_len = strlen(path_buf);
                     }

@@ -39,7 +39,10 @@ uint32_t fsnotify_pending_bytes(int32_t instance);
 
 bool fsnotify_active(void);
 void fsnotify_emit(const char *path, uint32_t mask, bool is_dir);
+void fsnotify_emit_device(const char *path, uint32_t mask);
 void fsnotify_emit_removed(const char *path, bool is_dir);
-void fsnotify_emit_renamed(const char *old_path, const char *new_path, bool is_dir);
+void fsnotify_emit_renamed(const char *old_path, const char *new_path, bool is_dir,
+                           bool replaced);
 
+void fsnotify_wake_later(void);
 void fsnotify_wake_readers(void);

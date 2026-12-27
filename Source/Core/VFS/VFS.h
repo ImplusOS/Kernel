@@ -126,4 +126,5 @@ bool vfs_set_default_fs(const char *fs_type);
 int vfs_driver_count_get(void);
 uint32_t vfs_device_number(const char *path);
 uint32_t vfs_device_of_source(const char *path);
+uint32_t vfs_mount_id(const char *path);
 const vfs_driver_t *vfs_driver_get_by_index(int index);

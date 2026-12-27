@@ -17,6 +17,7 @@
 #include "Core/VFS/DevFS.h"
 #include "Core/VFS/ProcFS.h"
 #include "Core/VFS/TmpFS.h"
+#include "Core/VFS/Fanotify.h"
 #include "Core/VFS/FsNotify.h"
 #include "Kernel/Config.h"
 #include "Core/Usercopy/Usercopy.h"
@@ -101,6 +102,7 @@ typedef struct {
     char *path;
     char *real_path;
     bool behind_read_only_mount;
+    bool quiet;
 } kernel_open_file_t;
 
 #define FILE_DIR_PATH_MAX 256u
@@ -112,6 +114,7 @@ typedef struct {
 
     char path[FILE_DIR_PATH_MAX];
     char real_path[FILE_DIR_PATH_MAX];
+    bool quiet;
 
     uint8_t has_pending;
     vfs_dirent_t pending;
@@ -142,6 +145,7 @@ enum {
     FILE_USED_MEMFD    = 6,
     FILE_USED_SIGNALFD = 7,
     FILE_USED_INOTIFY  = 8,
+    FILE_USED_FANOTIFY = 9,
 };
 
 typedef struct {
@@ -495,6 +499,27 @@ static int32_t allocate_open_file_locked(void)
     return -1;
 }
 
+static bool is_device(const vfs_file_t *file)
+{
+    const vfs_driver_t *driver = file->fs_driver;
+    return driver != NULL &&
+           (driver->dev_read != NULL || driver->dev_write != NULL || driver->block_device);
+}
+
+static void emit_for(const kernel_open_file_t *open_file, const char *path, uint32_t mask)
+{
+    if (open_file->quiet) {
+        return;
+    }
+    if (is_device(&open_file->file)) {
+        fsnotify_emit_device(path, mask);
+    } else {
+        fsnotify_emit(path, mask, false);
+    }
+}
+
+static int32_t register_dir_as(const char *path, bool quiet);
+
 static void put_open_file_locked(int32_t open_index)
 {
     kernel_open_file_t *open_file = &g_open_files[open_index];
@@ -506,10 +531,8 @@ static void put_open_file_locked(int32_t open_index)
     }
     file_lock_forget_description(open_index);
     if (open_file->path != NULL) {
-        fsnotify_emit(open_file->path,
-                      open_file->writable != 0u ? FSNOTIFY_CLOSE_WRITE
-                                                : FSNOTIFY_CLOSE_NOWRITE,
-                      false);
+        emit_for(open_file, open_file->path,
+                 open_file->writable != 0u ? FSNOTIFY_CLOSE_WRITE : FSNOTIFY_CLOSE_NOWRITE);
         free(open_file->path);
         free(open_file->real_path);
     }
@@ -593,7 +616,9 @@ static void release_fd_locked(int32_t fd)
         if (dir_index >= 0 && dir_index < FILE_MAX_DIR_HANDLE &&
             g_dirs[dir_index].used != 0u) {
             (void)vfs_closedir(g_dirs[dir_index].vfs_handle);
-            fsnotify_emit(g_dirs[dir_index].path, FSNOTIFY_CLOSE_NOWRITE, true);
+            if (!g_dirs[dir_index].quiet) {
+                fsnotify_emit(g_dirs[dir_index].path, FSNOTIFY_CLOSE_NOWRITE, true);
+            }
             memset(&g_dirs[dir_index], 0, sizeof(g_dirs[dir_index]));
         }
     } else if (g_files[fd].used == 5) {
@@ -605,6 +630,8 @@ static void release_fd_locked(int32_t fd)
         memset(&g_signalfds[fd], 0, sizeof(g_signalfds[fd]));
     } else if (g_files[fd].used == FILE_USED_INOTIFY) {
         fsnotify_release(g_files[fd].open_index);
+    } else if (g_files[fd].used == FILE_USED_FANOTIFY) {
+        fanotify_release(g_files[fd].open_index);
     }
 
     memset(&g_files[fd], 0, sizeof(g_files[fd]));
@@ -729,6 +756,8 @@ int32_t syscall_file_reopen_fd(int32_t oldfd, uint64_t flags)
         g_signalfds[newfd] = g_signalfds[oldfd];
     } else if (g_files[newfd].used == FILE_USED_INOTIFY) {
         fsnotify_retain(g_files[newfd].open_index);
+    } else if (g_files[newfd].used == FILE_USED_FANOTIFY) {
+        fanotify_retain(g_files[newfd].open_index);
     }
 
     if (open_file != NULL) {
@@ -809,10 +838,21 @@ static void notify_open_file(int32_t fd, uint32_t mask)
         return;
     }
     char path[FILE_DIR_PATH_MAX];
-    if (syscall_file_get_path(fd, path, sizeof(path))) {
-        fsnotify_emit(path, mask, false);
+    const kernel_open_file_t *open_file = fd_open_file(fd);
+    if (open_file != NULL && !open_file->quiet &&
+        syscall_file_get_path(fd, path, sizeof(path))) {
+        emit_for(open_file, path, mask);
         fsnotify_wake_readers();
     }
+}
+
+static bool may_read_now(int32_t fd)
+{
+    char path[FILE_DIR_PATH_MAX];
+    const kernel_open_file_t *open_file = fanotify_active() ? fd_open_file(fd) : NULL;
+    return open_file == NULL || open_file->quiet || is_device(&open_file->file) ||
+           !syscall_file_get_path(fd, path, sizeof(path)) ||
+           fanotify_ask(path, FANOTIFY_ACCESS_PERMISSION, false);
 }
 
 static bool path_is_dir(const char *path)
@@ -901,7 +941,7 @@ static int32_t install_memfd_locked(kernel_memfd_t *memfd, uint32_t status_flags
     return fd;
 }
 
-int32_t syscall_file_open(const char *path, uint64_t flags)
+static int32_t open_file_as(const char *path, uint64_t flags, bool quiet)
 {
     vfs_file_t file;
     int32_t current_pid = process_get_current_pid();
@@ -936,6 +976,10 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
     if (!vfs_open_file(&file, flags)) {
         return (int32_t)(block_device ? OS_STATUS_BUSY : OS_STATUS_IO_ERROR);
     }
+    if (!quiet && !is_device(&file) && !fanotify_ask(path, FANOTIFY_OPEN_PERMISSION, false)) {
+        (void)vfs_close_file(&file);
+        return (int32_t)OS_STATUS_NOT_PERMITTED;
+    }
 
     char *path_kept = path_copy(path);
     char *real_kept = real_path_copy(path);
@@ -965,6 +1009,7 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
             g_open_files[open_index].path = path_kept;
             g_open_files[open_index].real_path = real_kept;
             g_open_files[open_index].behind_read_only_mount = read_only;
+            g_open_files[open_index].quiet = quiet;
             g_open_files[open_index].offset = 0;
             g_open_files[open_index].refcount = 1;
             open_file_cache_invalidate(&g_open_files[open_index]);
@@ -993,6 +1038,35 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
     free(path_kept);
     free(real_kept);
     return (int32_t)OS_STATUS_LIMIT_REACHED;
+}
+
+int32_t syscall_file_open(const char *path, uint64_t flags)
+{
+    return open_file_as(path, flags, false);
+}
+
+int32_t syscall_file_open_quietly(const char *path, uint64_t flags)
+{
+    const int32_t fd = open_file_as(path, flags, true);
+    const bool may_be_folder = fd == (int32_t)OS_STATUS_NOT_FOUND &&
+                               (flags & (FILE_O_ACCMODE | FILE_O_TRUNC)) == 0u;
+    return may_be_folder ? register_dir_as(path, true) : fd;
+}
+
+int32_t syscall_file_ask_to_run(const char *path)
+{
+    if (!fsnotify_active() || !path_is_file(path)) {
+        return 0;
+    }
+    if (!fanotify_ask(path, FANOTIFY_OPEN_EXEC_PERMISSION, false) ||
+        !fanotify_ask(path, FANOTIFY_OPEN_PERMISSION, false)) {
+        return (int32_t)OS_STATUS_NOT_PERMITTED;
+    }
+    fsnotify_emit(path, FSNOTIFY_OPEN | FANOTIFY_OPEN_EXEC, false);
+    fsnotify_emit(path, FSNOTIFY_ACCESS, false);
+    fsnotify_emit(path, FSNOTIFY_CLOSE_NOWRITE, false);
+    fsnotify_wake_readers();
+    return 0;
 }
 
 int32_t syscall_file_creat_ex(const char *path, uint64_t flags)
@@ -1254,6 +1328,9 @@ int64_t syscall_file_read(int32_t fd, uint8_t *buffer, uint64_t len)
         const uint32_t nonblock = fd_never_waits(fd) ? 1u : 0u;
         return vfs_dev_read(&file->file, buffer, len, nonblock);
     }
+    if (!may_read_now(fd)) {
+        return (int64_t)OS_STATUS_NOT_PERMITTED;
+    }
 
     sleep_lock_take(&file->io_lock);
     uint64_t end = file->offset;
@@ -1289,6 +1366,9 @@ int64_t syscall_file_pread(int32_t fd, uint8_t *buffer, uint64_t len,
     }
     if (file->file.fs_driver != NULL && file->file.fs_driver->dev_read != NULL) {
         return (int64_t)OS_STATUS_NOT_SUPPORTED;
+    }
+    if (!may_read_now(fd)) {
+        return (int64_t)OS_STATUS_NOT_PERMITTED;
     }
     open_file_sync_size(file);
     if (!file->gone && (len == 0 || position >= (uint64_t)file->file.size)) {
@@ -1827,6 +1907,10 @@ int32_t syscall_file_opendir(const char *path)
         (void)vfs_closedir(vfs_handle);
         return (int32_t)OS_STATUS_ACCESS_DENIED;
     }
+    if (!fanotify_ask(path, FANOTIFY_OPEN_PERMISSION, true)) {
+        (void)vfs_closedir(vfs_handle);
+        return (int32_t)OS_STATUS_NOT_PERMITTED;
+    }
 
     int32_t current_pid = process_get_current_pid();
     uint64_t irq_flags = irq_save_disable();
@@ -1942,10 +2026,11 @@ int32_t syscall_file_rename(const char *old_path, const char *new_path)
         return (int32_t)(vfs_is_read_only(old_path) ? OS_STATUS_READ_ONLY
                                                     : vfs_refusal(new_path));
     }
+    const bool replaced = fsnotify_active() && path_exists(new_path);
     const int32_t rc = vfs_rename(old_path, new_path);
     if (rc == 0) {
         open_files_renamed(old_path, new_path);
-        fsnotify_emit_renamed(old_path, new_path, is_dir);
+        fsnotify_emit_renamed(old_path, new_path, is_dir, replaced);
         fsnotify_wake_readers();
     }
     return rc;
@@ -2602,6 +2687,10 @@ uint32_t syscall_file_poll(int32_t fd, uint32_t events)
         return (events & POLL_IN) != 0u &&
                fsnotify_pending_bytes(g_files[fd].open_index) != 0u ? POLL_IN : 0u;
     }
+    if (g_files[fd].used == FILE_USED_FANOTIFY) {
+        return (events & POLL_IN) != 0u &&
+               fanotify_pending_bytes(g_files[fd].open_index) != 0u ? POLL_IN : 0u;
+    }
 
     int is_read_end = 0;
     kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read_end);
@@ -2669,6 +2758,7 @@ int32_t syscall_file_dup(int32_t oldfd)
     else if (g_files[newfd].used == 6) g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     else if (g_files[newfd].used == 7) g_signalfds[newfd] = g_signalfds[oldfd];
     else if (g_files[newfd].used == FILE_USED_INOTIFY) fsnotify_retain(g_files[newfd].open_index);
+    else if (g_files[newfd].used == FILE_USED_FANOTIFY) fanotify_retain(g_files[newfd].open_index);
     if (open_file != NULL) {
         open_file->refcount++;
     } else {
@@ -2750,6 +2840,7 @@ int32_t syscall_file_dup2(int32_t oldfd, int32_t newfd)
     else if (g_files[newfd].used == 6) g_memfds[newfd] = memfd_alias(g_memfds[oldfd]);
     else if (g_files[newfd].used == 7) g_signalfds[newfd] = g_signalfds[oldfd];
     else if (g_files[newfd].used == FILE_USED_INOTIFY) fsnotify_retain(g_files[newfd].open_index);
+    else if (g_files[newfd].used == FILE_USED_FANOTIFY) fanotify_retain(g_files[newfd].open_index);
     if (open_file != NULL) {
         open_file->refcount++;
     } else {
@@ -2816,6 +2907,8 @@ int32_t syscall_file_dup_at_least(int32_t oldfd, int32_t minimum_fd)
         g_signalfds[newfd] = g_signalfds[oldfd];
     } else if (g_files[newfd].used == FILE_USED_INOTIFY) {
         fsnotify_retain(g_files[newfd].open_index);
+    } else if (g_files[newfd].used == FILE_USED_FANOTIFY) {
+        fanotify_retain(g_files[newfd].open_index);
     } else {
         kernel_pipe_t *pipe = find_pipe_for_fd(newfd, NULL);
         if (pipe != NULL) {
@@ -3026,6 +3119,9 @@ int64_t syscall_file_available(int32_t fd)
     }
     if (g_files[fd].used == FILE_USED_INOTIFY) {
         return (int64_t)fsnotify_pending_bytes(g_files[fd].open_index);
+    }
+    if (g_files[fd].used == FILE_USED_FANOTIFY) {
+        return (int64_t)fanotify_pending_bytes(g_files[fd].open_index);
     }
     int is_read_end = 0;
     kernel_pipe_t *pipe = find_pipe_for_fd(fd, &is_read_end);
@@ -3298,7 +3394,7 @@ int64_t syscall_signalfd_read(int32_t fd, uint8_t *buffer, uint64_t len)
     return done != 0u ? (int64_t)done : (int64_t)OS_STATUS_WOULD_BLOCK;
 }
 
-int32_t syscall_file_register_dir(const char *path)
+static int32_t register_dir_as(const char *path, bool quiet)
 {
     if (path == NULL || path[0] == '\0' || process_get_current_pid() < 0) {
         return (int32_t)OS_STATUS_INVALID_ARG;
@@ -3313,6 +3409,10 @@ int32_t syscall_file_register_dir(const char *path)
     if (!vfs_may(path, VFS_MAY_READ)) {
         (void)vfs_closedir(vfs_handle);
         return (int32_t)OS_STATUS_ACCESS_DENIED;
+    }
+    if (!quiet && !fanotify_ask(path, FANOTIFY_OPEN_PERMISSION, true)) {
+        (void)vfs_closedir(vfs_handle);
+        return (int32_t)OS_STATUS_NOT_PERMITTED;
     }
 
     char real_path[FILE_DIR_PATH_MAX];
@@ -3348,13 +3448,16 @@ int32_t syscall_file_register_dir(const char *path)
                 strncpy(g_dirs[i].path, path, FILE_DIR_PATH_MAX - 1u);
                 g_dirs[i].path[FILE_DIR_PATH_MAX - 1u] = '\0';
                 strcpy(g_dirs[i].real_path, real_path);
+                g_dirs[i].quiet = quiet;
                 spinlock_lock(&g_file_table_lock);
                 g_files[result].open_index = i;
                 spinlock_unlock(&g_file_table_lock);
                 spinlock_unlock(&g_dir_table_lock);
                 irq_restore(dir_irq);
-                fsnotify_emit(path, FSNOTIFY_OPEN, true);
-                fsnotify_wake_readers();
+                if (!quiet) {
+                    fsnotify_emit(path, FSNOTIFY_OPEN, true);
+                    fsnotify_wake_readers();
+                }
                 return result;
             }
         }
@@ -3368,6 +3471,29 @@ int32_t syscall_file_register_dir(const char *path)
         (void)vfs_closedir(vfs_handle);
     }
     return result;
+}
+
+int32_t syscall_file_register_dir(const char *path)
+{
+    return register_dir_as(path, false);
+}
+
+void syscall_file_notify_listing(int32_t fd)
+{
+    char path[FILE_DIR_PATH_MAX];
+    if (fsnotify_active() && syscall_file_get_dir_path(fd, path, sizeof(path)) == 0 &&
+        !g_dirs[g_files[fd].open_index].quiet) {
+        fsnotify_emit(path, FSNOTIFY_ACCESS, true);
+        fsnotify_wake_readers();
+    }
+}
+
+bool syscall_file_may_list(int32_t fd)
+{
+    char path[FILE_DIR_PATH_MAX];
+    return !fanotify_active() || syscall_file_get_dir_path(fd, path, sizeof(path)) != 0 ||
+           g_dirs[g_files[fd].open_index].quiet ||
+           fanotify_ask(path, FANOTIFY_ACCESS_PERMISSION, true);
 }
 
 int32_t syscall_file_get_dir_path(int32_t fd, char *out, uint32_t size)
@@ -3728,18 +3854,14 @@ int32_t syscall_file_signalfd_set_mask(int32_t fd, uint64_t mask)
     return 0;
 }
 
-int32_t syscall_file_create_inotify(uint32_t status_flags)
+static int32_t install_watcher(uint8_t used, int32_t instance, uint32_t status_flags)
 {
-    const int32_t instance = fsnotify_create();
-    if (instance < 0) {
-        return instance;
-    }
     const int32_t current_pid = process_get_current_pid();
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_file_table_lock);
     const int32_t fd = allocate_fd_locked(3, current_pid);
     if (fd >= 0) {
-        g_files[fd].used = FILE_USED_INOTIFY;
+        g_files[fd].used = used;
         g_files[fd].owner_pid = current_pid;
         g_files[fd].open_index = instance;
         g_files[fd].status_flags = status_flags;
@@ -3747,11 +3869,40 @@ int32_t syscall_file_create_inotify(uint32_t status_flags)
     }
     spinlock_unlock(&g_file_table_lock);
     irq_restore(irq_flags);
-    if (fd < 0) {
+    return fd;
+}
+
+int32_t syscall_file_create_inotify(uint32_t status_flags)
+{
+    const int32_t instance = fsnotify_create();
+    const int32_t fd = instance < 0 ? instance
+                                    : install_watcher(FILE_USED_INOTIFY, instance, status_flags);
+    if (instance >= 0 && fd < 0) {
         fsnotify_release(instance);
         return (int32_t)OS_STATUS_LIMIT_REACHED;
     }
     return fd;
+}
+
+int32_t syscall_file_create_fanotify(const fanotify_options_t *options, uint32_t status_flags)
+{
+    const int32_t instance = fanotify_create(options);
+    const int32_t fd = instance < 0 ? instance
+                                    : install_watcher(FILE_USED_FANOTIFY, instance, status_flags);
+    if (instance >= 0 && fd < 0) {
+        fanotify_release(instance);
+        return (int32_t)OS_STATUS_LIMIT_REACHED;
+    }
+    return fd;
+}
+
+int32_t syscall_file_fanotify_instance(int32_t fd)
+{
+    if (fd < 0 || fd >= FILE_MAX_FD || g_files[fd].used != FILE_USED_FANOTIFY ||
+        !fd_is_owned_by_current_process(fd)) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    return g_files[fd].open_index;
 }
 
 int32_t syscall_file_inotify_instance(int32_t fd)
@@ -3785,7 +3936,8 @@ bool syscall_file_is_event_source(int32_t fd)
     return fd >= 0 && fd < FILE_MAX_FD &&
            (g_files[fd].used == FILE_USED_TIMERFD ||
             g_files[fd].used == FILE_USED_SIGNALFD ||
-            g_files[fd].used == FILE_USED_INOTIFY);
+            g_files[fd].used == FILE_USED_INOTIFY ||
+            g_files[fd].used == FILE_USED_FANOTIFY);
 }
 
 int32_t syscall_file_is_pty(int32_t fd)

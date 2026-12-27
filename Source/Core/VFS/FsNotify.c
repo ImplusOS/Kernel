@@ -6,6 +6,7 @@
 
 #include "Core/Sync/Spinlock.h"
 #include "Core/Syscall/Poll_Wait.h"
+#include "Core/VFS/Fanotify.h"
 #include "Core/VFS/VFS.h"
 #include "Kernel/Status.h"
 
@@ -88,6 +89,11 @@ static bool event_repeats(const fsnotify_event_t *last, int32_t wd, uint32_t mas
            memcmp(last->name, name, name_len) == 0;
 }
 
+void fsnotify_wake_later(void)
+{
+    __atomic_store_n(&g_wake_pending, 1u, __ATOMIC_RELEASE);
+}
+
 static void queue_event_locked(fsnotify_instance_t *in, int32_t wd, uint32_t mask,
                                uint32_t cookie, const char *name, uint32_t name_len)
 {
@@ -127,7 +133,7 @@ static void queue_event_locked(fsnotify_instance_t *in, int32_t wd, uint32_t mas
     in->tail = event;
     ++in->queued;
     in->queued_bytes += event_bytes(event);
-    __atomic_store_n(&g_wake_pending, 1u, __ATOMIC_RELEASE);
+    fsnotify_wake_later();
 }
 
 static void drop_watch_locked(fsnotify_instance_t *in, fsnotify_watch_t **link)
@@ -209,9 +215,14 @@ static void deliver_locked(const char *path, uint32_t len, uint32_t child_mask,
     }
 }
 
-bool fsnotify_active(void)
+static bool is_watched(void)
 {
     return __atomic_load_n(&g_watch_count, __ATOMIC_ACQUIRE) != 0u;
+}
+
+bool fsnotify_active(void)
+{
+    return is_watched() || fanotify_active();
 }
 
 void fsnotify_wake_readers(void)
@@ -220,13 +231,14 @@ void fsnotify_wake_readers(void)
         __atomic_exchange_n(&g_wake_pending, 0u, __ATOMIC_ACQ_REL) != 0u) {
         poll_wait_notify();
     }
+    fanotify_wake_askers();
 }
 
-void fsnotify_emit(const char *path, uint32_t mask, bool is_dir)
+static void tell_watchers(const char *path, uint32_t mask, bool is_dir)
 {
     char canonical[FSNOTIFY_PATH_MAX];
     uint32_t len;
-    if (!fsnotify_active() || !canonical_path(path, canonical, &len)) {
+    if (!is_watched() || !canonical_path(path, canonical, &len)) {
         return;
     }
     const uint32_t self_mask =
@@ -236,14 +248,29 @@ void fsnotify_emit(const char *path, uint32_t mask, bool is_dir)
     fsnotify_unlock(flags);
 }
 
+void fsnotify_emit(const char *path, uint32_t mask, bool is_dir)
+{
+    tell_watchers(path, mask, is_dir);
+    fanotify_event(path, mask, is_dir);
+}
+
+void fsnotify_emit_device(const char *path, uint32_t mask)
+{
+    tell_watchers(path, mask, false);
+}
+
 void fsnotify_emit_removed(const char *path, bool is_dir)
 {
     char canonical[FSNOTIFY_PATH_MAX];
     uint32_t len;
-    if (!fsnotify_active() || !canonical_path(path, canonical, &len)) {
+    fanotify_removed(path, is_dir);
+    if (!is_watched() || !canonical_path(path, canonical, &len)) {
         return;
     }
     uint64_t flags = fsnotify_lock();
+    if (!is_dir) {
+        deliver_locked(canonical, len, 0u, FSNOTIFY_ATTRIB, 0u, false);
+    }
     deliver_locked(canonical, len, FSNOTIFY_DELETE, FSNOTIFY_DELETE_SELF, 0u, is_dir);
     fsnotify_unlock(flags);
 }
@@ -280,13 +307,15 @@ static void move_watches_locked(const char *old_path, uint32_t old_len,
     }
 }
 
-void fsnotify_emit_renamed(const char *old_path, const char *new_path, bool is_dir)
+void fsnotify_emit_renamed(const char *old_path, const char *new_path, bool is_dir,
+                           bool replaced)
 {
     char from[FSNOTIFY_PATH_MAX];
     char to[FSNOTIFY_PATH_MAX];
     uint32_t from_len;
     uint32_t to_len;
-    if (!fsnotify_active() || !canonical_path(old_path, from, &from_len) ||
+    fanotify_renamed(old_path, new_path, is_dir, replaced);
+    if (!is_watched() || !canonical_path(old_path, from, &from_len) ||
         !canonical_path(new_path, to, &to_len)) {
         return;
     }

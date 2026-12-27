@@ -17,11 +17,14 @@
 #define ERROR_NO_SPACE  (-28)
 #define ERROR_TOO_LONG  (-36)
 
+#define FIRST_ID        1000u
+
 typedef struct {
     char     target[MOUNT_PATH_MAX];
     char     source[MOUNT_PATH_MAX];
     char     type[MOUNT_TYPE_MAX];
     char     device[MOUNT_DEVICE_MAX];
+    uint32_t id;
     uint32_t volume;
     uint32_t owner;
     bool     read_only;
@@ -136,6 +139,21 @@ bool mount_translate(const char *path, char *out, size_t cap, bool *read_only)
     return changed;
 }
 
+uint32_t mount_id_of(const char *path)
+{
+    const mount_table_t *table = current_table();
+    if (__atomic_load_n(&table->count, __ATOMIC_ACQUIRE) == 0u) {
+        return 0u;
+    }
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_mounts_lock);
+    const mount_entry_t *entry = find_covering(table, path);
+    const uint32_t id = entry != NULL ? entry->id : 0u;
+    spinlock_unlock(&g_mounts_lock);
+    irq_restore(flags);
+    return id;
+}
+
 static void copy_text(char *out, size_t cap, const char *text)
 {
     size_t length = 0u;
@@ -145,11 +163,18 @@ static void copy_text(char *out, size_t cap, const char *text)
     out[length] = '\0';
 }
 
+static uint32_t next_id(void)
+{
+    static uint32_t last = FIRST_ID;
+    return __atomic_add_fetch(&last, 1u, __ATOMIC_RELAXED);
+}
+
 static mount_entry_t *append(mount_table_t *table)
 {
     mount_entry_t *entry = table->count < MOUNT_MAX ? &table->entries[table->count] : NULL;
     if (entry != NULL) {
         memset(entry, 0, sizeof(*entry));
+        entry->id = next_id();
         __atomic_store_n(&table->count, table->count + 1u, __ATOMIC_RELEASE);
     }
     return entry;
@@ -247,6 +272,22 @@ static void express_locked(const mount_table_t *table, const char *real, char *p
             best = length;
         }
     }
+}
+
+void mount_express_near(const char *real, const char *near, char *path, size_t cap)
+{
+    const mount_table_t *table = current_table();
+    const uint64_t flags = irq_save_disable();
+    spinlock_lock(&g_mounts_lock);
+    const mount_entry_t *entry = find_covering(table, near);
+    const size_t length = entry != NULL ? match(real, entry->source) : 0u;
+    if (length == 0u || !join(path, cap, entry->target,
+                              is_root(entry->source) ? real : real + length)) {
+        copy_text(path, cap, real);
+    }
+    spinlock_unlock(&g_mounts_lock);
+    irq_restore(flags);
+    mount_express(real, path, cap);
 }
 
 void mount_express(const char *real, char *path, size_t cap)
@@ -583,6 +624,7 @@ mount_table_t *mount_table_copy(mount_table_t *table, uint32_t user_namespace)
     *copy = *table;
     copy->references = 1u;
     for (uint32_t i = 0u; i < copy->count; ++i) {
+        copy->entries[i].id = next_id();
         copy->entries[i].volume = MOUNT_NO_VOLUME;
         copy->entries[i].locked |= copy->user_namespace != user_namespace;
     }
@@ -718,7 +760,7 @@ uint32_t mount_describe(char *buf, uint32_t cap, bool as_mountinfo)
         const mount_entry_t *entry = &table->entries[i];
         const char *mode = entry->read_only ? "ro" : "rw";
         const int n = as_mountinfo
-            ? snprintf(buf + used, cap - used, "%u 1 0:%u / %s %s - %s %s %s\n", 100u + i,
+            ? snprintf(buf + used, cap - used, "%u 1 0:%u / %s %s - %s %s %s\n", entry->id,
                        vfs_device_of_source(entry->source), entry->target, mode, entry->type, entry->device, mode)
             : snprintf(buf + used, cap - used, "%s %s %s %s 0 0\n", entry->device,
                        entry->target, entry->type, mode);
