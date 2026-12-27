@@ -47,6 +47,16 @@ typedef struct {
 } syscall_file_info_t;
 _Static_assert(sizeof(syscall_file_info_t) == 312u,
                "syscall_file_info_t is shared with userland's file_info_t");
+
+typedef struct {
+    char name[256];
+    uint8_t is_directory;
+    uint8_t reserved[7];
+    uint64_t size;
+} syscall_dirent_t;
+_Static_assert(sizeof(syscall_dirent_t) == 272u,
+               "syscall_dirent_t must match file_dirent_t of the applications");
+
 #include "MMU/Paging.h"
 #include "Drivers/Module/DriverBinary.h"
 #include "Debug/Serial/Serial.h"
@@ -1153,14 +1163,17 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_FILE_READDIR: {
-            vfs_dirent_t *entry_out = (vfs_dirent_t *)(uintptr_t)arg2;
-            if (!user_buffer_ok(entry_out, sizeof(vfs_dirent_t))) {
+            syscall_dirent_t *entry_out = (syscall_dirent_t *)(uintptr_t)arg2;
+            if (!user_buffer_ok(entry_out, sizeof(*entry_out))) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_dirent_buffer");
                 break;
             }
 
-            vfs_dirent_t entry = {0};
-            int32_t rc = syscall_file_readdir((int32_t)arg1, &entry);
+            vfs_dirent_t found = {0};
+            const int32_t rc = syscall_file_readdir((int32_t)arg1, &found);
+            syscall_dirent_t entry = { .is_directory = found.is_directory ? 1u : 0u,
+                                       .size = found.size };
+            memcpy(entry.name, found.name, sizeof(entry.name));
             if (rc > 0 && copy_to_user_trusted(entry_out, &entry, sizeof(entry)) != 0u) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_dirent_buffer");
                 break;
