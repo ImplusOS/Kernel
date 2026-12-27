@@ -3,6 +3,8 @@
 #include <stdint.h>
 
 int32_t shared_memory_create(uint32_t size);
+int32_t shared_memory_grow(int32_t handle, uint64_t size);
+int32_t shared_memory_at(uint64_t address, uint64_t length, uint64_t *offset_out);
 int32_t shared_memory_grant(int32_t handle, int32_t pid);
 void *shared_memory_map(int32_t handle);
 
@@ -30,6 +32,8 @@ void shared_memory_cleanup_process(int32_t pid);
 int32_t shared_memory_addref(int32_t handle);
 
 int32_t shared_memory_release(int32_t handle);
+
+int32_t shared_memory_clear(int32_t handle, uint32_t from, uint32_t to);
 
 uint32_t shared_memory_size(int32_t handle);
 

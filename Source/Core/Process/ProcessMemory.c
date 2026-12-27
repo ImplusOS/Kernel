@@ -140,6 +140,7 @@ bool process_may_inspect(int32_t pid)
     if (owner != NULL && mine != NULL) {
         allowed = owner == mine || privileged ||
                   (owner->undumpable == 0u && mine->uid == owner->uid && mine->uid == owner->suid &&
+                   mine->uid == owner->ruid && mine->gid == owner->rgid &&
                    mine->gid == owner->gid && mine->gid == owner->sgid);
     }
     process_table_leave(irq);

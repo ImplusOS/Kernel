@@ -41,6 +41,7 @@ typedef struct {
     int32_t granted_pid;
     uint32_t size;
     uint32_t page_count;
+    uint32_t page_capacity;
     uint64_t **pages;
     uint32_t references;
     uint32_t mapping_count;
@@ -194,6 +195,7 @@ int32_t shared_memory_create(uint32_t size)
         object->granted_pid = -1;
         object->size = size;
         object->page_count = page_count;
+        object->page_capacity = page_count;
         object->pages = pages;
         object->references = 1u;
         int32_t handle = shared_memory_make_handle(index, generation);
@@ -214,6 +216,86 @@ int32_t shared_memory_create(uint32_t size)
         serial_write_string(line);
     }
     return (int32_t)OS_STATUS_LIMIT_REACHED;
+}
+
+static uint64_t *shared_memory_frame(int32_t handle, uint64_t page)
+{
+    spinlock_lock(&g_shared_memory_lock);
+    const shared_object_t *object = shared_memory_find_locked(handle, NULL);
+    uint64_t *frame = object != NULL && page < object->page_count ? object->pages[page] : NULL;
+    spinlock_unlock(&g_shared_memory_lock);
+    return frame;
+}
+
+static uint32_t take_blank_frames(uint64_t **frames, uint32_t count)
+{
+    uint32_t have = 0u;
+    while (have < count && (frames[have] = (uint64_t *)alloc_page()) != NULL) {
+        cgroup_charge_frame((uint64_t)(uintptr_t)frames[have], true);
+        memset(frames[have], 0, PAGE_SIZE);
+        ++have;
+    }
+    return have;
+}
+
+static int32_t shared_memory_add_frames(int32_t handle, uint32_t have, uint32_t capacity,
+                                        uint32_t need)
+{
+    const uint32_t missing = need - have;
+    uint32_t wanted = capacity;
+    if (need > capacity) wanted = need > capacity * 2u ? need : capacity * 2u;
+    uint64_t **table = need > capacity ? malloc((size_t)wanted * sizeof(*table)) : NULL;
+    uint64_t **frames = malloc((size_t)missing * sizeof(*frames));
+    const uint32_t taken = frames != NULL && (table != NULL || need <= capacity)
+                               ? take_blank_frames(frames, missing) : 0u;
+    int32_t rc = taken == missing ? 0 : (int32_t)OS_STATUS_NO_SPACE;
+    bool used = false;
+    if (rc == 0) {
+        spinlock_lock(&g_shared_memory_lock);
+        shared_object_t *object = shared_memory_find_locked(handle, NULL);
+        if (object == NULL) {
+            rc = (int32_t)OS_STATUS_NOT_FOUND;
+        } else if (object->page_count == have && object->page_capacity == capacity) {
+            if (table != NULL) {
+                memcpy(table, object->pages, (size_t)have * sizeof(*table));
+                memset(table + have, 0, (size_t)(wanted - have) * sizeof(*table));
+                uint64_t **old = object->pages;
+                object->pages = table;
+                object->page_capacity = wanted;
+                table = old;
+            }
+            memcpy(object->pages + have, frames, (size_t)missing * sizeof(*frames));
+            object->page_count = need;
+            object->size = need * (uint32_t)PAGE_SIZE;
+            used = true;
+        }
+        spinlock_unlock(&g_shared_memory_lock);
+    }
+    for (uint32_t i = 0u; !used && i < taken; ++i) free_page(frames[i]);
+    free(frames);
+    free(table);
+    return rc;
+}
+
+int32_t shared_memory_grow(int32_t handle, uint64_t size)
+{
+    const uint64_t need = (size + PAGE_SIZE - 1u) / PAGE_SIZE;
+    if (size == 0u || size > SHARED_MEMORY_ANONYMOUS_MAX) {
+        return (int32_t)OS_STATUS_INVALID_ARG;
+    }
+    for (;;) {
+        spinlock_lock(&g_shared_memory_lock);
+        shared_object_t *object = shared_memory_find_locked(handle, NULL);
+        const bool allowed = object != NULL && !object->is_sparse;
+        const uint32_t have = allowed ? object->page_count : 0u;
+        const uint32_t capacity = allowed ? object->page_capacity : 0u;
+        if (allowed && need <= have && size > object->size) object->size = (uint32_t)size;
+        spinlock_unlock(&g_shared_memory_lock);
+        if (!allowed) return (int32_t)OS_STATUS_INVALID_ARG;
+        if (need <= have) return 0;
+        const int32_t rc = shared_memory_add_frames(handle, have, capacity, (uint32_t)need);
+        if (rc < 0) return rc;
+    }
 }
 
 int32_t shared_memory_grant(int32_t handle, int32_t pid)
@@ -259,7 +341,6 @@ static void *shared_memory_map_ex(int32_t handle, int allow_alias)
     }
     ++object->references;
     uint32_t page_count = object->page_count;
-    uint64_t **pages = object->pages;
     uint32_t generation = object->generation;
     spinlock_unlock(&g_shared_memory_lock);
 
@@ -283,7 +364,7 @@ static void *shared_memory_map_ex(int32_t handle, int allow_alias)
         if (paging_map_user_page(
                 cr3,
                 address + (uint64_t)mapped_pages * PAGE_SIZE,
-                (uint64_t)(uintptr_t)pages[mapped_pages],
+                (uint64_t)(uintptr_t)shared_memory_frame(handle, mapped_pages),
                 PAGE_RW | PAGE_USER | PAGE_EXTERNAL) < 0) {
             break;
         }
@@ -349,7 +430,6 @@ void *shared_memory_map_fixed(int32_t handle, uint64_t address,
         return NULL;
     }
     ++object->references;
-    uint64_t **pages = object->pages;
     uint32_t generation = object->generation;
     const bool fills_on_touch = object->fills_on_touch != 0u;
     spinlock_unlock(&g_shared_memory_lock);
@@ -357,10 +437,11 @@ void *shared_memory_map_fixed(int32_t handle, uint64_t address,
     uint64_t cr3 = process_get_current_cr3();
     uint64_t mapped = 0u;
     for (; mapped < count; ++mapped) {
-        if (pages[first + mapped] == NULL && fills_on_touch) continue;
-        if (pages[first + mapped] == NULL ||
+        uint64_t *const frame = shared_memory_frame(handle, first + mapped);
+        if (frame == NULL && fills_on_touch) continue;
+        if (frame == NULL ||
             paging_map_user_page(cr3, address + mapped * PAGE_SIZE,
-                                 (uint64_t)(uintptr_t)pages[first + mapped],
+                                 (uint64_t)(uintptr_t)frame,
                                  PAGE_RW | PAGE_USER | PAGE_EXTERNAL) < 0) {
             break;
         }
@@ -754,9 +835,6 @@ static int32_t shared_memory_copy(int32_t handle, uint32_t offset,
         spinlock_unlock(&g_shared_memory_lock);
         return (int32_t)OS_STATUS_INVALID_ARG;
     }
-    uint64_t **pages = object->pages;
-    spinlock_unlock(&g_shared_memory_lock);
-
     uint32_t done = 0u;
     while (done < len) {
         uint32_t pos = offset + done;
@@ -764,7 +842,7 @@ static int32_t shared_memory_copy(int32_t handle, uint32_t offset,
         uint32_t in_page = pos % (uint32_t)PAGE_SIZE;
         uint32_t n = (uint32_t)PAGE_SIZE - in_page;
         if (n > len - done) n = len - done;
-        uint8_t *frame = (uint8_t *)(uintptr_t)pages[page];
+        uint8_t *frame = (uint8_t *)(uintptr_t)object->pages[page];
         if (to_object) {
             memcpy(frame + in_page, buffer + done, n);
         } else {
@@ -772,6 +850,7 @@ static int32_t shared_memory_copy(int32_t handle, uint32_t offset,
         }
         done += n;
     }
+    spinlock_unlock(&g_shared_memory_lock);
     return 0;
 }
 
@@ -785,6 +864,19 @@ int32_t shared_memory_copy_out(int32_t handle, uint32_t offset,
                                uint8_t *out, uint32_t len)
 {
     return shared_memory_copy(handle, offset, out, len, 0);
+}
+
+int32_t shared_memory_clear(int32_t handle, uint32_t from, uint32_t to)
+{
+    static const uint8_t zeros[PAGE_SIZE];
+    int32_t rc = 0;
+    while (from < to && rc == 0) {
+        const uint32_t left = to - from;
+        const uint32_t n = left < (uint32_t)PAGE_SIZE ? left : (uint32_t)PAGE_SIZE;
+        rc = shared_memory_copy_in(handle, from, zeros, n);
+        from += n;
+    }
+    return rc;
 }
 
 uint32_t shared_memory_size(int32_t handle)
@@ -913,6 +1005,7 @@ int shared_memory_sparse_extend(int32_t handle, uint32_t page_count)
     free(object->pages);
     object->pages = grown;
     object->page_count = page_count;
+    object->page_capacity = page_count;
     object->size = page_count * (uint32_t)PAGE_SIZE;
     spinlock_unlock(&g_shared_memory_lock);
     return 0;
@@ -967,6 +1060,27 @@ int shared_memory_find_mapping(int32_t handle, uint64_t start, uint64_t length,
     }
     spinlock_unlock(&g_shared_memory_lock);
     return found;
+}
+
+int32_t shared_memory_at(uint64_t address, uint64_t length, uint64_t *offset_out)
+{
+    const int32_t caller = shm_current_asid();
+    int32_t handle = 0;
+    spinlock_lock(&g_shared_memory_lock);
+    for (uint32_t o = 0u; handle == 0 && o < SHARED_MEMORY_OBJECT_MAX; ++o) {
+        const shared_object_t *object = &g_shared_objects[o];
+        for (uint32_t i = 0u; object->used && !object->is_sparse && i < object->mapping_count; ++i) {
+            const shared_mapping_t *m = &object->mappings[i];
+            if (m->pid == caller && address >= m->address && address - m->address < m->size &&
+                length <= m->size - (address - m->address)) {
+                handle = shared_memory_make_handle(o, object->generation);
+                *offset_out = m->offset + (address - m->address);
+                break;
+            }
+        }
+    }
+    spinlock_unlock(&g_shared_memory_lock);
+    return handle;
 }
 
 int32_t shared_memory_create_anonymous(uint64_t length)

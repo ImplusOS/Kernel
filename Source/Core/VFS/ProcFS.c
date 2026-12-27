@@ -456,8 +456,8 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
     uint64_t text_kb = (USER_CODE_LIMIT - USER_CODE_BASE) / 1024u;
     uint64_t vm_kb = rss_kb + text_kb;
     int32_t ppid = process_get_parent_pid(pid);
-    uint32_t uid = 0, gid = 0;
-    (void)process_get_credentials(pid, &uid, &gid);
+    process_ids_t ids = {0};
+    (void)process_get_ids(pid, &ids);
     int32_t seen = process_pid_as_seen_by_current(pid);
     int32_t seen_ppid = ppid > 0 ? process_pid_as_seen_by_current(ppid) : 0;
 
@@ -546,7 +546,9 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         "voluntary_ctxt_switches:\t0\n"
         "nonvoluntary_ctxt_switches:\t0\n",
         name, process_get_umask(pid), procfs_state_text(procfs_state(pid)),
-        seen, seen, seen_ppid, procfs_tracer(pid), uid, uid, uid, uid, gid, gid, gid, gid, groups,
+        seen, seen, seen_ppid, procfs_tracer(pid), 
+        ids.uid[0], ids.uid[1], ids.uid[2], ids.file_uid,
+        ids.gid[0], ids.gid[1], ids.gid[2], ids.file_gid, groups,
         nspid, nspid, nspid, nspid,
         (unsigned long long)vm_kb, (unsigned long long)vm_kb,
         (unsigned long long)rss_kb, (unsigned long long)rss_kb,

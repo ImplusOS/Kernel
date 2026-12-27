@@ -10,10 +10,11 @@ void capability_set_fill(capability_set_t *set)
     set->keep_on_setuid = false;
 }
 
-void capability_set_exec(capability_set_t *set, uint32_t uid)
+void capability_set_exec(capability_set_t *set, uint32_t real_uid, uint32_t uid)
 {
-    set->permitted = uid == 0u ? set->bounding | set->inheritable : set->ambient;
-    set->effective = set->permitted;
+    const bool holds_root = real_uid == 0u || uid == 0u;
+    set->permitted = holds_root ? set->bounding | set->inheritable : set->ambient;
+    set->effective = !holds_root || uid == 0u ? set->permitted : set->ambient;
     set->keep_on_setuid = false;
 }
 

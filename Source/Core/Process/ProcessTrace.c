@@ -84,7 +84,7 @@ static void tell_tracer(const process_t *proc, int32_t code, int32_t status)
     const process_siginfo_t info = {
         .code = code,
         .pid = process_table_pid_of(proc),
-        .uid = proc->uid,
+        .uid = proc->ruid,
         .value = (uint64_t)(uint32_t)status,
     };
     (void)process_table_signal(tracer, SIGNAL_CHILD, &info, true);
@@ -116,7 +116,7 @@ static void stop_for_trap(process_t *proc, int32_t event, int32_t code, trace_vi
     memset(&proc->trace.info, 0, sizeof(proc->trace.info));
     proc->trace.info.code = code;
     proc->trace.info.pid = process_table_pid_of(proc);
-    proc->trace.info.uid = proc->uid;
+    proc->trace.info.uid = proc->ruid;
     stop_now(proc, event, view);
 }
 

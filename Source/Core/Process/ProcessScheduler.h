@@ -173,6 +173,12 @@ typedef struct __attribute__((aligned(16))) process {
     uint32_t uid;
     uint32_t gid;
 
+    uint32_t ruid;
+    uint32_t rgid;
+
+    uint32_t fsuid;
+    uint32_t fsgid;
+
     uint32_t suid;
     uint32_t sgid;
 

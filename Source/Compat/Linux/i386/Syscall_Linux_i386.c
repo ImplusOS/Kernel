@@ -112,6 +112,7 @@ static const i386_direct_t g_i386_direct[] = {
     {206, X64_setgroups, 0x01},   {207, X64_fchown, 0x01},
     {208, X64_setresuid, 0},      {209, X64_getresuid, 0},
     {210, X64_setresgid, 0},      {211, X64_getresgid, 0},
+    {215, X64_setfsuid, 0},       {216, X64_setfsgid, 0},
     {212, X64_chown, 0},          {213, X64_setuid, 0},
     {214, X64_setgid, 0},         {217, X64_pivot_root, 0},
     {218, X64_mincore, 0},        {219, X64_madvise, 0},

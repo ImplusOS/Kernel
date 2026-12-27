@@ -831,6 +831,10 @@ static void process_inherit_identity(process_t *proc, const process_t *from)
     proc->nice = from->nice;
     proc->cpu_mask = from->cpu_mask;
     proc->numa_policy = from->numa_policy;
+    proc->ruid = from->ruid;
+    proc->rgid = from->rgid;
+    proc->fsuid = from->fsuid;
+    proc->fsgid = from->fsgid;
     proc->outer_uid = from->userns != 0u ? from->outer_uid : from->uid;
     proc->outer_gid = from->userns != 0u ? from->outer_gid : from->gid;
 }
@@ -926,6 +930,10 @@ static void reset_process_slot(process_t *proc)
     proc->swap_hand = 0;
     proc->uid = 0u;
     proc->gid = 0u;
+    proc->ruid = 0u;
+    proc->rgid = 0u;
+    proc->fsuid = 0u;
+    proc->fsgid = 0u;
     proc->suid = 0u;
     proc->sgid = 0u;
     proc->userns = 0u;
@@ -2212,7 +2220,7 @@ static void signal_report_child_locked(process_t *child, int32_t code,
     const process_siginfo_t info = {
         .code = code,
         .pid = (int32_t)(child - g_processes),
-        .uid = child->uid,
+        .uid = child->ruid,
         .value = (uint64_t)(uint32_t)status,
     };
     int32_t kick_pid = -1;
@@ -2387,7 +2395,7 @@ int process_signal_send(int32_t pid, int32_t signum,
             const process_t *self = signal_table(&g_processes[current_pid_get()]);
             own.code = whole_group ? PROCESS_SI_USER : PROCESS_SI_TKILL;
             own.pid = (int32_t)(self - g_processes);
-            own.uid = self->uid;
+            own.uid = self->ruid;
         }
         rc = signal_send_locked(target, signum, info != NULL ? info : &own,
                                 whole_group, &kick_pid, &kick);
@@ -3535,9 +3543,9 @@ static int initialize_elf_user_stack32(
         PROCESS_AT_HWCAP,    cpuid_edx,
         PROCESS_AT_HWCAP2,   0u,
         PROCESS_AT_CLKTCK,   at_clktck,
-        PROCESS_AT_UID,      proc->uid,
+        PROCESS_AT_UID,      proc->ruid,
         PROCESS_AT_EUID,     proc->uid,
-        PROCESS_AT_GID,      proc->gid,
+        PROCESS_AT_GID,      proc->rgid,
         PROCESS_AT_EGID,     proc->gid,
         PROCESS_AT_SECURE,   0u,
         PROCESS_AT_RANDOM,   random_addr,
@@ -3660,9 +3668,9 @@ static int initialize_elf_user_stack_ex(
         { PROCESS_AT_ENTRY,  image_info->main_entry },
         { PROCESS_AT_HWCAP,  at_hwcap },
         { PROCESS_AT_CLKTCK, at_clktck },
-        { PROCESS_AT_UID,     proc->uid },
+        { PROCESS_AT_UID,     proc->ruid },
         { PROCESS_AT_EUID,    proc->uid },
-        { PROCESS_AT_GID,     proc->gid },
+        { PROCESS_AT_GID,     proc->rgid },
         { PROCESS_AT_EGID,    proc->gid },
         { PROCESS_AT_SECURE, 0 },
         { PROCESS_AT_RANDOM, random_addr },
@@ -4685,9 +4693,11 @@ int process_get_credentials(int32_t pid, uint32_t *uid, uint32_t *gid)
     return rc;
 }
 
+#define ID_UNCHANGED 0xFFFFFFFFu
+
 static uint32_t access_uid_of(const process_t *owner)
 {
-    return owner->userns != 0u ? owner->outer_uid : owner->uid;
+    return owner->userns != 0u ? owner->outer_uid : owner->fsuid;
 }
 
 uint32_t process_access_uid(int32_t pid)
@@ -4711,45 +4721,65 @@ uint32_t process_access_gid(int32_t pid)
     spinlock_lock(&g_process_table_lock);
     if (is_valid_pid(pid)) {
         const process_t *owner = process_memory_owner_locked(&g_processes[pid]);
-        if (owner != NULL) gid = owner->userns != 0u ? owner->outer_gid : owner->gid;
+        if (owner != NULL) gid = owner->userns != 0u ? owner->outer_gid : owner->fsgid;
     }
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
     return gid;
 }
 
+static uint32_t acting_uid_of(const process_t *owner)
+{
+    return owner->userns != 0u ? owner->outer_uid : owner->uid;
+}
+
+static uint32_t real_uid_of(const process_t *owner)
+{
+    return owner->userns != 0u ? owner->outer_uid : owner->ruid;
+}
+
 bool process_may_signal(int32_t pid)
 {
-    const uint32_t uid = process_access_uid(current_pid_get());
-    if (uid == 0u) return true;
     bool allowed = true;
-    uint64_t irq_flags = irq_save_disable();
+    const uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_process_table_lock);
-    if (is_valid_pid(pid)) {
-        const process_t *owner = process_memory_owner_locked(&g_processes[pid]);
-        if (owner != NULL) allowed = access_uid_of(owner) == uid || owner->suid == uid;
+    const process_t *self = is_valid_pid(current_pid_get())
+        ? process_memory_owner_locked(&g_processes[current_pid_get()]) : NULL;
+    const process_t *owner = is_valid_pid(pid)
+        ? process_memory_owner_locked(&g_processes[pid]) : NULL;
+    if (self != NULL && owner != NULL && self != owner && acting_uid_of(self) != 0u) {
+        const uint32_t mine[2] = { acting_uid_of(self), real_uid_of(self) };
+        const uint32_t real = real_uid_of(owner);
+        allowed = mine[0] == real || mine[0] == owner->suid ||
+                  mine[1] == real || mine[1] == owner->suid;
     }
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
     return allowed;
 }
 
-int process_get_saved_credentials(int32_t pid, uint32_t *suid, uint32_t *sgid)
+bool process_get_ids(int32_t pid, process_ids_t *out)
 {
-    uint64_t irq_flags = irq_save_disable();
+    const uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_process_table_lock);
-    int rc = -1;
-    if (is_valid_pid(pid)) {
-        process_t *owner = process_memory_owner_locked(&g_processes[pid]);
-        if (owner != NULL) {
-            if (suid) *suid = owner->suid;
-            if (sgid) *sgid = owner->sgid;
-            rc = 0;
-        }
+    const process_t *owner = is_valid_pid(pid)
+                                 ? process_memory_owner_locked(&g_processes[pid]) : NULL;
+    if (owner != NULL) {
+        *out = (process_ids_t){
+            .uid = { owner->ruid, owner->uid, owner->suid },
+            .gid = { owner->rgid, owner->gid, owner->sgid },
+            .file_uid = owner->fsuid,
+            .file_gid = owner->fsgid,
+        };
     }
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
-    return rc;
+    return owner != NULL;
+}
+
+static bool holds_root_locked(const process_t *owner)
+{
+    return owner->ruid == 0u || owner->uid == 0u || owner->suid == 0u;
 }
 
 int process_set_current_credentials(uint32_t uid, uint32_t gid)
@@ -4767,13 +4797,20 @@ int process_set_current_credentials(uint32_t uid, uint32_t gid)
             if (uid_ok && gid_ok) {
                 if (uid != 0xFFFFFFFFu) {
                     const uint32_t old_uid = owner->uid;
-                    const bool had_root = old_uid == 0u || owner->suid == 0u;
+                    const bool had_root = holds_root_locked(owner);
                     owner->uid = uid;
+                    owner->ruid = uid;
+                    owner->fsuid = uid;
                     owner->suid = uid;
                     capability_set_ids_changed(&owner->linux_capabilities, had_root, old_uid,
                                                uid == 0u, uid);
                 }
-                if (gid != 0xFFFFFFFFu) { owner->gid = gid; owner->sgid = gid; }
+                if (gid != 0xFFFFFFFFu) {
+                    owner->gid = gid;
+                    owner->rgid = gid;
+                    owner->fsgid = gid;
+                    owner->sgid = gid;
+                }
                 rc = 0;
             }
         }
@@ -4866,6 +4903,7 @@ int32_t process_set_id_map(int32_t pid, bool is_gid, const id_map_t *wanted)
         id_map_t *map = is_gid ? &owner->gid_map : &owner->uid_map;
         uint32_t *id = is_gid ? &owner->gid : &owner->uid;
         uint32_t *saved = is_gid ? &owner->sgid : &owner->suid;
+        uint32_t *first = is_gid ? &owner->rgid : &owner->ruid;
         const uint32_t real = is_gid ? owner->outer_gid : owner->outer_uid;
         const uint32_t base = id_map_real(map, wanted->outside);
         const uint32_t shown = wanted->inside + (real - base);
@@ -4874,6 +4912,8 @@ int32_t process_set_id_map(int32_t pid, bool is_gid, const id_map_t *wanted)
             *map = (id_map_t){wanted->inside, base, wanted->count, false};
             *id = real - base < wanted->count ? shown : NAMESPACE_ID_UNKNOWN;
             *saved = *id;
+            *first = *id;
+            *(is_gid ? &owner->fsgid : &owner->fsuid) = *id;
             rc = 0;
         }
     }
@@ -4968,7 +5008,9 @@ bool process_in_userns(void)
 
 bool process_may_administer(void)
 {
-    return process_access_uid(process_get_current_pid()) == 0u && !process_in_userns();
+    process_ids_t ids;
+    return process_get_ids(process_get_current_pid(), &ids) && ids.uid[1] == 0u &&
+           !process_in_userns();
 }
 
 bool process_read_capability_set(int32_t pid, capability_set_t *out)
@@ -5024,42 +5066,52 @@ void process_enter_userns(void)
     irq_restore(irq_flags);
 }
 
-int process_linux_set_ids(bool is_uid, uint32_t r, uint32_t e, uint32_t s, bool is_setuid)
+static bool is_one_of(uint32_t id, const uint32_t *held, uint32_t count)
 {
-    const uint32_t keep = 0xFFFFFFFFu;
-    uint64_t irq_flags = irq_save_disable();
+    bool found = id == ID_UNCHANGED;
+    for (uint32_t i = 0; !found && i < count; ++i) found = held[i] == id;
+    return found;
+}
+
+int process_linux_set_ids(process_id_call_t call, bool is_uid, uint32_t real, uint32_t effective,
+                          uint32_t saved)
+{
+    const uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_process_table_lock);
     int rc = -1;
-    int32_t pid = current_pid_get();
+    const int32_t pid = current_pid_get();
     process_t *owner = is_valid_pid(pid) ? process_memory_owner_locked(&g_processes[pid]) : NULL;
     if (owner != NULL) {
-        uint32_t *cur = is_uid ? &owner->uid : &owner->gid;
-        uint32_t *saved = is_uid ? &owner->suid : &owner->sgid;
+        uint32_t *const ids[3] = { is_uid ? &owner->ruid : &owner->rgid,
+                                   is_uid ? &owner->uid : &owner->gid,
+                                   is_uid ? &owner->suid : &owner->sgid };
+        const uint32_t held[3] = { *ids[0], *ids[1], *ids[2] };
+        const uint32_t kept[2] = { held[0], held[2] };
         const uint32_t old_uid = owner->uid;
-        const bool had_root = old_uid == 0u || owner->suid == 0u;
-        const bool root = capability_set_has(&owner->linux_capabilities,
-                                             is_uid ? CAPABILITY_SETUID : CAPABILITY_SETGID);
-        bool ok = true;
-        if (!root) {
-            const uint32_t want[3] = { r, e, s };
-            for (int i = 0; i < 3; ++i)
-                if (want[i] != keep && want[i] != *cur && want[i] != *saved) ok = false;
+        const bool had_root = holds_root_locked(owner);
+        const bool privileged = capability_set_has(&owner->linux_capabilities,
+                                                   is_uid ? CAPABILITY_SETUID : CAPABILITY_SETGID);
+        bool ok = privileged;
+        if (call == PROCESS_IDS_ONE) {
+            ok = ok || is_one_of(effective, kept, 2u);
+            real = saved = privileged ? effective : ID_UNCHANGED;
+        } else if (call == PROCESS_IDS_TWO) {
+            ok = ok || (is_one_of(real, held, 2u) && is_one_of(effective, held, 3u));
+            if (real != ID_UNCHANGED || (effective != ID_UNCHANGED && effective != held[0])) {
+                saved = effective != ID_UNCHANGED ? effective : held[1];
+            }
+        } else {
+            ok = ok || (is_one_of(real, held, 3u) && is_one_of(effective, held, 3u) &&
+                        is_one_of(saved, held, 3u));
         }
         if (ok) {
-            uint32_t eff = e != keep ? e : (r != keep ? r : *cur);
-            if (is_setuid) {
-
-                if (root) *saved = eff;
-            } else if (s != keep) {
-                *saved = s;
-            } else if (r != keep) {
-
-                *saved = eff;
-            }
-            *cur = eff;
+            if (real != ID_UNCHANGED) *ids[0] = real;
+            if (effective != ID_UNCHANGED) *ids[1] = effective;
+            *(is_uid ? &owner->fsuid : &owner->fsgid) = *ids[1];
+            if (saved != ID_UNCHANGED) *ids[2] = saved;
             if (is_uid) {
                 capability_set_ids_changed(&owner->linux_capabilities, had_root, old_uid,
-                                           owner->uid == 0u || owner->suid == 0u, owner->uid);
+                                           holds_root_locked(owner), owner->uid);
             }
             rc = 0;
         }
@@ -5067,6 +5119,31 @@ int process_linux_set_ids(bool is_uid, uint32_t r, uint32_t e, uint32_t s, bool 
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
     return rc;
+}
+
+uint32_t process_set_file_id(bool is_uid, uint32_t id)
+{
+    uint32_t before = 0u;
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const int32_t pid = current_pid_get();
+    process_t *owner = is_valid_pid(pid) ? process_memory_owner_locked(&g_processes[pid]) : NULL;
+    if (owner != NULL) {
+        uint32_t *current = is_uid ? &owner->fsuid : &owner->fsgid;
+        const uint32_t held[4] = { is_uid ? owner->ruid : owner->rgid,
+                                   is_uid ? owner->uid : owner->gid,
+                                   is_uid ? owner->suid : owner->sgid, *current };
+        before = *current;
+        if (id != ID_UNCHANGED &&
+            (is_one_of(id, held, 4u) ||
+             capability_set_has(&owner->linux_capabilities,
+                                is_uid ? CAPABILITY_SETUID : CAPABILITY_SETGID))) {
+            *current = id;
+        }
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+    return before;
 }
 
 void process_mark_pidns_init(int32_t pid)
@@ -5693,6 +5770,10 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
     thread->sid = owner->sid;
     thread->uid = owner->uid;
     thread->gid = owner->gid;
+    thread->ruid = owner->ruid;
+    thread->rgid = owner->rgid;
+    thread->fsuid = owner->fsuid;
+    thread->fsgid = owner->fsgid;
     thread->suid = owner->suid;
     thread->sgid = owner->sgid;
     thread->userns = owner->userns;
@@ -7228,7 +7309,11 @@ int32_t process_execve_located(const char *located_path, const char *const *argv
         proc->pending_signals |= caller->pending_signals & SIGNALS_WITHOUT_QUEUE;
     }
     proc->signal_mask_swapped = 0u;
-    capability_set_exec(&proc->linux_capabilities, proc->uid);
+    proc->suid = proc->uid;
+    proc->sgid = proc->gid;
+    proc->fsuid = proc->uid;
+    proc->fsgid = proc->gid;
+    capability_set_exec(&proc->linux_capabilities, proc->ruid, proc->uid);
     proc->altstack_sp = 0;
     proc->altstack_size = 0;
     proc->altstack_flags = 0;
@@ -10367,7 +10452,7 @@ static int nice_matches_locked(const process_t *proc, int kind, uint32_t id)
     switch (kind) {
     case PROCESS_NICE_OF_THREAD: return (uint32_t)(proc - g_processes) == id;
     case PROCESS_NICE_OF_GROUP:  return proc->pgid >= 0 && (uint32_t)proc->pgid == id;
-    default:                     return proc->uid == id;
+    default:                     return proc->ruid == id;
     }
 }
 
@@ -10401,7 +10486,8 @@ int process_set_nice(int kind, uint32_t id, int nice)
             continue;
         }
         const process_t *owner = process_memory_owner_locked(proc);
-        if (self->uid != 0u && (owner == NULL || owner->uid != self->uid)) {
+        if (self->uid != 0u && (owner == NULL ||
+                                 (owner->uid != self->uid && owner->ruid != self->uid))) {
             rc = -1;
         } else if (self->uid != 0u && nice < proc->nice) {
             rc = -13;
@@ -10503,7 +10589,8 @@ int process_set_affinity(int32_t tid, uint64_t mask)
     if (proc != NULL && self != NULL && proc->state != PROCESS_STATE_UNUSED &&
         !process_is_dead(proc)) {
         const process_t *owner = process_memory_owner_locked(proc);
-        if (self->uid != 0u && (owner == NULL || owner->uid != self->uid)) {
+        if (self->uid != 0u && (owner == NULL ||
+                                 (owner->uid != self->uid && owner->ruid != self->uid))) {
             rc = -1;
         } else if ((mask & cpus_offered_to(proc)) == 0u) {
             rc = -22;

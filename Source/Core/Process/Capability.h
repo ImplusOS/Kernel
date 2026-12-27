@@ -23,7 +23,7 @@ typedef struct {
 } capability_set_t;
 
 void capability_set_fill(capability_set_t *set);
-void capability_set_exec(capability_set_t *set, uint32_t uid);
+void capability_set_exec(capability_set_t *set, uint32_t real_uid, uint32_t uid);
 void capability_set_ids_changed(capability_set_t *set, bool had_root, uint32_t old_uid,
                                 bool has_root, uint32_t uid);
 

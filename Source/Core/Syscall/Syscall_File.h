@@ -85,6 +85,7 @@ int32_t syscall_file_unget_dir_dirent(int32_t fd, const vfs_dirent_t *entry);
 
 int32_t syscall_file_get_dir_path(int32_t fd, char *out, uint32_t size);
 bool syscall_file_get_path(int32_t fd, char *out, uint32_t size);
+bool syscall_file_current_path(int32_t fd, char *out, uint32_t size);
 bool syscall_file_get_link(int32_t fd, char *out, uint32_t size);
 int32_t syscall_file_get_file_info(int32_t fd, vfs_file_t *file_out,
                                    uint32_t *writable_out);

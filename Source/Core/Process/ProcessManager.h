@@ -438,8 +438,23 @@ void process_mark_pidns_init(int32_t pid);
 
 int process_get_credentials(int32_t pid, uint32_t *uid, uint32_t *gid);
 int process_set_current_credentials(uint32_t uid, uint32_t gid);
-int process_get_saved_credentials(int32_t pid, uint32_t *suid, uint32_t *sgid);
-int process_linux_set_ids(bool is_uid, uint32_t r, uint32_t e, uint32_t s, bool is_setuid);
+typedef struct {
+    uint32_t uid[3];
+    uint32_t gid[3];
+    uint32_t file_uid;
+    uint32_t file_gid;
+} process_ids_t;
+
+typedef enum {
+    PROCESS_IDS_ONE,
+    PROCESS_IDS_TWO,
+    PROCESS_IDS_THREE,
+} process_id_call_t;
+
+bool process_get_ids(int32_t pid, process_ids_t *out);
+int process_linux_set_ids(process_id_call_t call, bool is_uid, uint32_t real, uint32_t effective,
+                          uint32_t saved);
+uint32_t process_set_file_id(bool is_uid, uint32_t id);
 
 void process_enter_userns(void);
 bool process_read_capability_set(int32_t pid, capability_set_t *out);

@@ -312,12 +312,16 @@ static void describe_owner(int32_t pid, info_t *out)
     out->pid = (uint32_t)process_pid_as_seen_by_current(pid);
     out->process = (uint32_t)process_pid_as_seen_by_current(process_memory_owner_pid_of(pid));
     out->parent = (uint32_t)(seen > 0 ? seen : 0);
-    (void)process_get_credentials(pid, &out->real_uid, &out->real_gid);
-    (void)process_get_saved_credentials(pid, &out->saved_uid, &out->saved_gid);
-    out->effective_uid = out->real_uid;
-    out->effective_gid = out->real_gid;
-    out->file_uid = out->real_uid;
-    out->file_gid = out->real_gid;
+    process_ids_t ids = {0};
+    (void)process_get_ids(pid, &ids);
+    out->real_uid = ids.uid[0];
+    out->real_gid = ids.gid[0];
+    out->effective_uid = ids.uid[1];
+    out->effective_gid = ids.gid[1];
+    out->saved_uid = ids.uid[2];
+    out->saved_gid = ids.gid[2];
+    out->file_uid = ids.file_uid;
+    out->file_gid = ids.file_gid;
     out->mask |= INFO_PID | INFO_CREDENTIALS;
 }
 

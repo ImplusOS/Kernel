@@ -294,6 +294,7 @@ static void tmpfs_free_slot_locked(tmpfs_slot_t *slot);
 #define TMPFS_PAGE_BACKED_MIN (64u * 1024u)
 #define TMPFS_CHUNK           (64u * 1024u)
 #define TMPFS_FILE_MAX        0xFFFF0000u
+#define TMPFS_MAP_AHEAD_MAX   (64ull * 1024ull * 1024ull)
 
 static void tmpfs_storage_free_locked(tmpfs_slot_t *slot)
 {
@@ -478,36 +479,15 @@ static bool tmpfs_vfs_read_at(vfs_file_t *file, uint64_t position,
     return ok;
 }
 
-static void tmpfs_shm_zero_locked(tmpfs_slot_t *slot, uint32_t from, uint32_t to)
+static bool tmpfs_grow_shared_locked(tmpfs_slot_t *slot, uint64_t size)
 {
-    static const uint8_t zeros[256];
-    while (from < to) {
-        uint32_t n = to - from < sizeof(zeros) ? to - from : (uint32_t)sizeof(zeros);
-        (void)shared_memory_copy_in(slot->shm_handle, from, zeros, n);
-        from += n;
-    }
-}
-
-static bool tmpfs_unshare_locked(tmpfs_slot_t *slot)
-{
-    if (slot->shm_handle <= 0) {
+    if (size <= slot->shm_size) {
         return true;
     }
-    uint32_t keep = slot->size < slot->shm_size ? slot->size : slot->shm_size;
-    if (!tmpfs_ensure_capacity_locked(slot, keep != 0u ? keep : 1u)) {
+    if (shared_memory_grow(slot->shm_handle, size) < 0) {
         return false;
     }
-    for (uint32_t off = 0; off < keep;) {
-        const uint32_t n = keep - off < TMPFS_CHUNK - off % TMPFS_CHUNK ?
-                           keep - off : TMPFS_CHUNK - off % TMPFS_CHUNK;
-        uint8_t *dst = slot->data != NULL ? slot->data + off
-                                          : slot->chunks[off / TMPFS_CHUNK] + off % TMPFS_CHUNK;
-        (void)shared_memory_copy_out(slot->shm_handle, off, dst, n);
-        off += n;
-    }
-    (void)shared_memory_release(slot->shm_handle);
-    slot->shm_handle = 0;
-    slot->shm_size = 0u;
+    slot->shm_size = (uint32_t)size;
     return true;
 }
 
@@ -524,14 +504,13 @@ static bool tmpfs_vfs_write_at(vfs_file_t *file, uint64_t position,
     vfs_timespec_t now;
     vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
-    if (slot->shm_handle > 0 && end > slot->shm_size &&
-        !tmpfs_unshare_locked(slot)) {
+    if (slot->shm_handle > 0 && !tmpfs_grow_shared_locked(slot, end)) {
         spinlock_unlock(&g_tmpfs_lock);
         return false;
     }
     if (slot->shm_handle > 0) {
         if (offset > slot->size) {
-            tmpfs_shm_zero_locked(slot, slot->size, offset);
+            (void)shared_memory_clear(slot->shm_handle, slot->size, offset);
         }
         if (buffer != NULL && size != 0u) {
             (void)shared_memory_copy_in(slot->shm_handle, offset, buffer, size);
@@ -580,14 +559,13 @@ static bool tmpfs_vfs_truncate(vfs_file_t *file, uint64_t length)
     vfs_timespec_t now;
     vfs_time_now(&now);
     spinlock_lock(&g_tmpfs_lock);
-    if (slot->shm_handle > 0 && new_size > slot->shm_size &&
-        !tmpfs_unshare_locked(slot)) {
+    if (slot->shm_handle > 0 && !tmpfs_grow_shared_locked(slot, new_size)) {
         spinlock_unlock(&g_tmpfs_lock);
         return false;
     }
     if (slot->shm_handle > 0) {
         if (new_size > slot->size) {
-            tmpfs_shm_zero_locked(slot, slot->size, new_size);
+            (void)shared_memory_clear(slot->shm_handle, slot->size, new_size);
         }
     } else {
         if (new_size > slot->capacity &&
@@ -1053,18 +1031,23 @@ int32_t tmpfs_share_mapping(vfs_file_t *file, uint64_t length)
         return -1;
     }
     if (slot->shm_handle > 0) {
-        int32_t existing = length <= (uint64_t)slot->shm_size ? slot->shm_handle : -1;
+        int32_t existing = length <= TMPFS_FILE_MAX && tmpfs_grow_shared_locked(slot, length)
+                               ? slot->shm_handle : -1;
         spinlock_unlock(&g_tmpfs_lock);
         return existing;
     }
     uint64_t want = slot->size > length ? (uint64_t)slot->size : length;
     spinlock_unlock(&g_tmpfs_lock);
-    if (want == 0u || want > 64ull * 1024ull * 1024ull) {
+    if (want == 0u || want > TMPFS_FILE_MAX || length > slot->size + TMPFS_MAP_AHEAD_MAX) {
         return -1;
     }
 
-    int32_t handle = shared_memory_create((uint32_t)want);
+    int32_t handle = shared_memory_create(4096u);
     if (handle <= 0) {
+        return -1;
+    }
+    if (shared_memory_grow(handle, want) < 0) {
+        (void)shared_memory_release(handle);
         return -1;
     }
     (void)shared_memory_set_public(handle);

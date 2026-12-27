@@ -587,7 +587,7 @@ static uint64_t current_ids(void)
 static uint64_t current_user(void)
 {
     const process_t *task = process_table_at(process_get_current_tid());
-    return task == NULL ? 0u : (uint64_t)task->gid << 32 | task->uid;
+    return task == NULL ? 0u : (uint64_t)task->rgid << 32 | task->ruid;
 }
 
 static uint64_t current_name(ebpf_run_t *run, const uint64_t a[5])

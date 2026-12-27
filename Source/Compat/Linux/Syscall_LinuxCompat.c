@@ -1327,6 +1327,9 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_GETRESUID   118u
 #define LINUX_SYS_GETRESGID   120u
 #define LINUX_SYS_SETGROUPS   116u
+#define LINUX_SYS_SETFSUID    122u
+#define LINUX_SYS_SETFSGID    123u
+#define LINUX_ID_KEEP         0xFFFFFFFFu
 #define LINUX_SYS_GETGROUPS   115u
 #define LINUX_SYS_CAPGET      125u
 #define LINUX_SYS_CAPSET      126u
@@ -1808,6 +1811,41 @@ static int linux_map_populated(uint64_t cr3, uint64_t addr, uint64_t length)
     return paging_map_user_range_alloc(cr3, addr, length, PAGE_RW | PAGE_USER);
 }
 
+static void *linux_map_shared_memory(int32_t handle, uint64_t offset, uint64_t length)
+{
+    if (offset + length < offset || offset + length > UINT32_MAX ||
+        (offset + length > shared_memory_size(handle) &&
+         shared_memory_grow(handle, offset + length) < 0)) {
+        return NULL;
+    }
+    void *base = process_user_reserve(length);
+    if (base == NULL) {
+        return NULL;
+    }
+    if (shared_memory_map_fixed(handle, (uint64_t)(uintptr_t)base, offset, length) == NULL) {
+        (void)process_user_munmap(base, length);
+        return NULL;
+    }
+    return base;
+}
+
+static void *linux_move_shared_memory(uint64_t address, uint64_t length, uint64_t wanted)
+{
+    uint64_t offset = 0u;
+    const int32_t handle = shared_memory_at(address, length, &offset);
+    void *moved = handle > 0 ? linux_map_shared_memory(handle, offset, wanted) : NULL;
+    vma_t area;
+    if (moved != NULL && vma_next(process_get_current_pid(), address, &area)) {
+        (void)vma_set(process_get_current_pid(), (uint64_t)(uintptr_t)moved, wanted, area.flags);
+        (void)paging_protect_user_range(process_get_current_cr3(), (uint64_t)(uintptr_t)moved,
+                                        wanted, vma_page_flags(area.flags));
+        vma_clear(process_get_current_pid(), address, length);
+        (void)shared_memory_unmap_range((void *)(uintptr_t)address, length);
+        (void)process_user_munmap((void *)(uintptr_t)address, length);
+    }
+    return moved;
+}
+
 static int64_t linux_place_mapping(uint64_t addr, uint64_t length, uint64_t prot,
                                    uint64_t flags, uint64_t fd, uint64_t offset)
 {
@@ -1941,6 +1979,10 @@ static int64_t linux_place_mapping(uint64_t addr, uint64_t length, uint64_t prot
             syscall_file_is_shareable((int32_t)fd)) {
             fixed_handle = syscall_file_share_pages((int32_t)fd, offset + length);
         }
+        if (fixed_handle > 0 && offset + length > shared_memory_size(fixed_handle) &&
+            (offset + length < offset || shared_memory_grow(fixed_handle, offset + length) < 0)) {
+            return LINUX_ENOMEM;
+        }
         if (fixed_handle > 0) {
             (void)shared_memory_set_public(fixed_handle);
             int32_t self = process_get_current_pid();
@@ -1954,37 +1996,22 @@ static int64_t linux_place_mapping(uint64_t addr, uint64_t length, uint64_t prot
         }
     }
 
-    {
-        int32_t shm_handle = syscall_memfd_shm_handle((int32_t)fd);
-        if (shm_handle >= 0) {
-            if (offset != 0u) {
-                return LINUX_EINVAL;
-            }
-
-            (void)shared_memory_set_public(shm_handle);
-
-            void *p = shared_memory_map_new(shm_handle);
-            if (p == NULL) {
-                return LINUX_ENOMEM;
-            }
-            return (int64_t)(uintptr_t)p;
+    const int32_t memfd_handle = syscall_memfd_shm_handle((int32_t)fd);
+    if (memfd_handle >= 0) {
+        if ((offset & (PAGE_SIZE - 1u)) != 0u) {
+            return LINUX_EINVAL;
         }
-
+        (void)shared_memory_set_public(memfd_handle);
+        void *p = linux_map_shared_memory(memfd_handle, offset, length);
+        return p != NULL ? (int64_t)(uintptr_t)p : LINUX_ENOMEM;
     }
 
-#ifndef LINUX_TMPFS_SHARED_MMAP
-
-#define LINUX_TMPFS_SHARED_MMAP 1
-#endif
-    if (LINUX_TMPFS_SHARED_MMAP &&
-        (flags & LINUX_MAP_SHARED) != 0u && offset == 0u &&
-        (flags & LINUX_MAP_FIXED) == 0u) {
-        int32_t share_handle = syscall_file_share_pages((int32_t)fd, length);
-        if (share_handle > 0) {
-            void *p = shared_memory_map_new(share_handle);
-            if (p != NULL) {
-                return (int64_t)(uintptr_t)p;
-            }
+    if ((flags & LINUX_MAP_SHARED) != 0u && (flags & LINUX_MAP_FIXED) == 0u &&
+        (offset & (PAGE_SIZE - 1u)) == 0u) {
+        const int32_t share_handle = syscall_file_share_pages((int32_t)fd, offset + length);
+        void *p = share_handle > 0 ? linux_map_shared_memory(share_handle, offset, length) : NULL;
+        if (p != NULL) {
+            return (int64_t)(uintptr_t)p;
         }
     }
 
@@ -3090,6 +3117,30 @@ static int64_t linux_follow_links(char *path, uint64_t cap, int follow_last)
     return LINUX_ELOOP_RC;
 }
 
+static int64_t linux_follow_to_node(char *path, uint64_t cap)
+{
+    const int64_t rc = linux_follow_links(path, cap, 1);
+    const char *const rest = rc >= 0 ? linux_after_descriptor(path) : NULL;
+    char named[256];
+    if (rest == NULL || *rest != '\0') {
+        return rc;
+    }
+    const int32_t own = procfs_parse_fd_path(path);
+    const bool known = own >= 0
+        ? syscall_file_current_path(own, named, sizeof(named))
+        : procfs_readlink(path, named, sizeof(named)) == 0 && named[0] == '/' &&
+              linux_path_exists(named);
+    if (!known) {
+        return 0;
+    }
+    const size_t length = strlen(named);
+    if (length >= cap) {
+        return LINUX_ENAMETOOLONG;
+    }
+    memcpy(path, named, length + 1u);
+    return 0;
+}
+
 static int64_t linux_finish_joined_path(char *path, uint64_t capacity)
 {
     vfs_canonicalize_path(path);
@@ -3637,7 +3688,27 @@ static int64_t linux_fill_stat_for_path(const char *path, linux_stat64_t *st,
     return rc;
 }
 
-static int64_t linux_stat_path(const char *path, uint64_t statbuf_ptr)
+#define LINUX_LINK_MODE      0xA1FFu
+#define LINUX_PROC_LINK_SIZE 64u
+
+static int64_t linux_fill_stat_for_link(const char *path, linux_stat64_t *st,
+                                        vfs_times_t *times)
+{
+    char target[256];
+    if (!path_is_below(path, "/proc") || procfs_readlink(path, target, sizeof(target)) != 0) {
+        return linux_fill_stat_for_path(path, st, times);
+    }
+    memset(st, 0, sizeof(*st));
+    vfs_boot_times(times);
+    linux_stat_fill_common_ino(st, LINUX_PROC_LINK_SIZE, vfs_directory_identity(path));
+    st->st_mode = LINUX_LINK_MODE;
+    st->st_dev = vfs_device_number(path);
+    linux_stat_set_owner(st, path, NULL);
+    linux_stat_set_times(st, times);
+    return 0;
+}
+
+static int64_t linux_stat_path(const char *path, bool follows, uint64_t statbuf_ptr)
 {
     if (statbuf_ptr == 0u ||
         !process_user_buffer_is_valid((const void *)(uintptr_t)statbuf_ptr,
@@ -3646,7 +3717,8 @@ static int64_t linux_stat_path(const char *path, uint64_t statbuf_ptr)
     }
     linux_stat64_t st;
     vfs_times_t times;
-    int64_t rc = linux_fill_stat_for_path(path, &st, &times);
+    int64_t rc = follows ? linux_fill_stat_for_path(path, &st, &times)
+                         : linux_fill_stat_for_link(path, &st, &times);
     if (rc != 0) {
         return rc;
     }
@@ -6306,6 +6378,8 @@ static int64_t linux_readlinkat(uint64_t dirfd, uint64_t path_ptr,
 
 #define LINUX_AT_FDCWD_U64 ((uint64_t)(int64_t)LINUX_AT_FDCWD)
 
+static int64_t linux_fchmod(int32_t fd, uint64_t mode);
+
 static int64_t linux_chmod_at(uint64_t dirfd, uint64_t path_ptr, uint64_t mode)
 {
     char path[256];
@@ -6314,9 +6388,11 @@ static int64_t linux_chmod_at(uint64_t dirfd, uint64_t path_ptr, uint64_t mode)
     if (rc < 0) return rc;
     rc = linux_resolve_at(dirfd, path, sizeof(path));
     if (rc == 0) {
-        rc = linux_follow_links(path, sizeof(path), 1);
+        rc = linux_follow_to_node(path, sizeof(path));
     }
     if (rc < 0) return rc;
+    const int32_t lost = procfs_parse_fd_path(path);
+    if (lost >= 0) return linux_fchmod(lost, mode);
     if (!vfs_may_change_node(path, NULL)) return LINUX_EPERM;
     if (vfs_set_mode(path, (uint32_t)(mode & 07777u))) {
         syscall_file_notify_path(path, FSNOTIFY_ATTRIB);
@@ -6438,9 +6514,11 @@ static int64_t linux_chown_at(uint64_t dirfd, uint64_t path_ptr, uint32_t uid,
     }
     rc = linux_resolve_at(dirfd, path, sizeof(path));
     if (rc == 0 && (flags & LINUX_AT_SYMLINK_NOFOLLOW) == 0u) {
-        rc = linux_follow_links(path, sizeof(path), 1);
+        rc = linux_follow_to_node(path, sizeof(path));
     }
     if (rc < 0) return rc;
+    const int32_t lost = (flags & LINUX_AT_SYMLINK_NOFOLLOW) == 0u ? procfs_parse_fd_path(path) : -1;
+    if (lost >= 0) return linux_fchown(lost, uid, gid);
     if (!linux_path_exists(path)) return LINUX_ENOENT;
     rc = linux_change_owner(path, NULL, uid, gid);
     if (rc == 0) {
@@ -6569,7 +6647,9 @@ static int64_t linux_statx(uint64_t dirfd, uint64_t path_ptr, uint64_t flags,
         }
         if (rc < 0) return rc;
 
-        rc = linux_fill_stat_for_path(path, &st, &times);
+        rc = (flags & LINUX_AT_SYMLINK_NOFOLLOW) == 0u
+                 ? linux_fill_stat_for_path(path, &st, &times)
+                 : linux_fill_stat_for_link(path, &st, &times);
         if (rc != 0) {
             return rc;
         }
@@ -6629,6 +6709,7 @@ static int64_t linux_utimensat(uint64_t dirfd, uint64_t path_ptr,
     vfs_time_now(&when[0]);
     when[1] = when[0];
     bool set[2] = { true, true };
+    bool chosen = false;
     if (times_ptr != 0u) {
         linux_utimespec_t ts[2];
         if (copy_from_user(ts, (const void *)(uintptr_t)times_ptr, sizeof(ts)) != 0u) {
@@ -6643,7 +6724,9 @@ static int64_t linux_utimensat(uint64_t dirfd, uint64_t path_ptr,
                 }
                 when[i].sec = ts[i].tv_sec;
                 when[i].nsec = (uint32_t)ts[i].tv_nsec;
+                chosen = true;
             }
+            chosen = chosen || !set[i];
         }
     }
     const vfs_timespec_t *atime = set[0] ? &when[0] : NULL;
@@ -6671,12 +6754,27 @@ static int64_t linux_utimensat(uint64_t dirfd, uint64_t path_ptr,
         return LINUX_EFAULT;
     }
 
-    if (by_fd) {
-        int32_t fd = (int32_t)dirfd;
+    int32_t fd = by_fd ? (int32_t)dirfd : -1;
+    if (!by_fd) {
+        int64_t rc = linux_resolve_at(dirfd, path, sizeof(path));
+        if (rc == 0 && (flags & LINUX_AT_SYMLINK_NOFOLLOW) == 0u) {
+            rc = linux_follow_to_node(path, sizeof(path));
+            fd = rc >= 0 ? procfs_parse_fd_path(path) : -1;
+        }
+        if (rc < 0) {
+            return rc;
+        }
+    }
+
+    if (fd >= 0) {
         vfs_file_t vf;
-        if (syscall_file_get_file_info(fd, &vf, NULL) == 0) {
+        uint32_t writable = 0u;
+        if (syscall_file_get_file_info(fd, &vf, &writable) == 0) {
             if ((atime == NULL && mtime == NULL) || vf.fs_driver == NULL) {
                 return 0;
+            }
+            if (!vfs_may_change_node(NULL, &vf) && (chosen || writable == 0u)) {
+                return chosen ? LINUX_EPERM : LINUX_EACCES;
             }
             if (!vfs_set_times(NULL, &vf, atime, mtime)) {
                 return LINUX_EROFS;
@@ -6691,19 +6789,11 @@ static int64_t linux_utimensat(uint64_t dirfd, uint64_t path_ptr,
             vfs_times_t t;
             return linux_fill_stat_for_fd(fd, &st, &t);
         }
-    } else {
-        int64_t rc = linux_resolve_at(dirfd, path, sizeof(path));
-        if (rc == 0 && (flags & LINUX_AT_SYMLINK_NOFOLLOW) == 0u) {
-            rc = linux_follow_links(path, sizeof(path), 1);
-        }
-        if (rc < 0) {
-            return rc;
-        }
     }
 
     if ((atime != NULL || mtime != NULL) && !vfs_may_change_node(path, NULL) &&
-        !vfs_may(path, VFS_MAY_WRITE)) {
-        return LINUX_EACCES;
+        (chosen || !vfs_may(path, VFS_MAY_WRITE))) {
+        return chosen ? LINUX_EPERM : LINUX_EACCES;
     }
     if ((atime != NULL || mtime != NULL) &&
         vfs_set_times(path, NULL, atime, mtime)) {
@@ -6870,7 +6960,7 @@ static int64_t linux_statfs(uint64_t path_ptr, uint64_t buf_ptr)
     int64_t rc = linux_copy_cstring(path, sizeof(path),
                                     (const char *)(uintptr_t)path_ptr);
     if (rc >= 0) rc = linux_resolve_path(path, sizeof(path));
-    if (rc >= 0) rc = linux_follow_links(path, sizeof(path), 1);
+    if (rc >= 0) rc = linux_follow_to_node(path, sizeof(path));
     if (rc < 0) return rc;
     uint64_t total = 0, available = 0;
     int have = vfs_get_space(path, &total, &available);
@@ -7304,7 +7394,7 @@ static int64_t linux_truncate(uint64_t path_ptr, int64_t length)
     char path[256];
     int64_t rc = linux_copy_cstring(path, sizeof(path), (const char *)(uintptr_t)path_ptr);
     if (rc >= 0) rc = linux_resolve_path(path, sizeof(path));
-    if (rc >= 0) rc = linux_follow_links(path, sizeof(path), 1);
+    if (rc >= 0) rc = linux_follow_to_node(path, sizeof(path));
     if (rc < 0) {
         return rc;
     }
@@ -7546,7 +7636,7 @@ static int64_t linux_faccessat(uint64_t dirfd, uint64_t path_ptr, uint64_t mode,
     if (rc < 0) return rc;
     rc = linux_resolve_at(dirfd, path, sizeof(path));
     if (rc == 0 && (flags & LINUX_AT_SYMLINK_NOFOLLOW) == 0u) {
-        rc = linux_follow_links(path, sizeof(path), 1);
+        rc = linux_follow_to_node(path, sizeof(path));
     }
     if (rc < 0) return rc;
     return syscall_access(path, (int32_t)mode);
@@ -8107,7 +8197,7 @@ static int64_t linux_inotify_add_watch(uint64_t fd, uint64_t path_ptr, uint64_t 
         rc = linux_resolve_path(path, sizeof(path));
     }
     if (rc == 0 && (mask & LINUX_IN_DONT_FOLLOW) == 0u) {
-        rc = linux_follow_links(path, sizeof(path), 1);
+        rc = linux_follow_to_node(path, sizeof(path));
     }
     if (rc < 0) {
         return rc;
@@ -9590,7 +9680,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 result = rc;
                 break;
             }
-            result = linux_stat_path(path, arg2);
+            result = linux_stat_path(path, num == LINUX_SYS_STAT, arg2);
             break;
         }
 
@@ -9623,7 +9713,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 result = rc;
                 break;
             }
-            result = linux_stat_path(path, arg3);
+            result = linux_stat_path(path, (arg4 & LINUX_AT_SYMLINK_NOFOLLOW) == 0u, arg3);
             break;
         }
 
@@ -9824,7 +9914,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
             }
             rc = linux_resolve_path(path, sizeof(path));
             if (rc == 0) {
-                rc = linux_follow_links(path, sizeof(path), 1);
+                rc = linux_follow_to_node(path, sizeof(path));
             }
             if (rc < 0) {
                 result = rc;
@@ -9865,6 +9955,11 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 void *moved = shared_file_mremap(arg1, arg2, arg3);
                 if (moved != NULL) {
                     shared_file_unmapped();
+                    result = (int64_t)(uintptr_t)moved;
+                    break;
+                }
+                moved = arg3 > arg2 ? linux_move_shared_memory(arg1, arg2, arg3) : NULL;
+                if (moved != NULL) {
                     result = (int64_t)(uintptr_t)moved;
                     break;
                 }
@@ -10236,7 +10331,7 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
                 rc = linux_resolve_at(at ? arg3 : here, new_path, sizeof(new_path));
             }
             if (rc >= 0 && at && (arg5 & LINUX_AT_SYMLINK_FOLLOW) != 0u) {
-                rc = linux_follow_links(old_path, sizeof(old_path), 1);
+                rc = linux_follow_to_node(old_path, sizeof(old_path));
             }
             if (rc < 0) { result = rc; break; }
             result = linux_parent_error(new_path);
@@ -10313,10 +10408,11 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
         case LINUX_SYS_GETGID:
         case LINUX_SYS_GETEUID:
         case LINUX_SYS_GETEGID: {
-            uint32_t uid = 0, gid = 0;
-            (void)process_get_credentials(process_get_current_pid(), &uid, &gid);
-            result = (num == LINUX_SYS_GETUID || num == LINUX_SYS_GETEUID)
-                         ? (int64_t)uid : (int64_t)gid;
+            process_ids_t ids = {0};
+            (void)process_get_ids(process_get_current_pid(), &ids);
+            const uint32_t *const group = num == LINUX_SYS_GETUID || num == LINUX_SYS_GETEUID
+                                              ? ids.uid : ids.gid;
+            result = (int64_t)group[num == LINUX_SYS_GETEUID || num == LINUX_SYS_GETEGID];
             break;
         }
 
@@ -11209,23 +11305,29 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
             bool is_uid = num == LINUX_SYS_SETUID || num == LINUX_SYS_SETREUID ||
                           num == LINUX_SYS_SETRESUID;
-            uint32_t r = (uint32_t)arg1, e = 0xFFFFFFFFu, sv = 0xFFFFFFFFu;
-            bool is_set = num == LINUX_SYS_SETUID || num == LINUX_SYS_SETGID;
-            if (is_set) e = r;
-            else e = (uint32_t)arg2;
-            if (num == LINUX_SYS_SETRESUID || num == LINUX_SYS_SETRESGID) sv = (uint32_t)arg3;
-            result = process_linux_set_ids(is_uid, r, e, sv, is_set) == 0 ? 0 : LINUX_EPERM;
+            const bool is_one = num == LINUX_SYS_SETUID || num == LINUX_SYS_SETGID;
+            const bool is_three = num == LINUX_SYS_SETRESUID || num == LINUX_SYS_SETRESGID;
+            const process_id_call_t kind = is_one ? PROCESS_IDS_ONE
+                                                  : is_three ? PROCESS_IDS_THREE : PROCESS_IDS_TWO;
+            result = is_one && (uint32_t)arg1 == LINUX_ID_KEEP
+                ? LINUX_EINVAL
+                : process_linux_set_ids(kind, is_uid, (uint32_t)arg1,
+                                        (uint32_t)(is_one ? arg1 : arg2),
+                                        is_three ? (uint32_t)arg3 : LINUX_ID_KEEP) == 0
+                    ? 0 : LINUX_EPERM;
             break;
         }
 
+        case LINUX_SYS_SETFSUID:
+        case LINUX_SYS_SETFSGID:
+            result = (int64_t)process_set_file_id(num == LINUX_SYS_SETFSUID, (uint32_t)arg1);
+            break;
+
         case LINUX_SYS_GETRESUID:
         case LINUX_SYS_GETRESGID: {
-            uint32_t cu = 0, cg = 0, su = 0, sg = 0;
-            int32_t self = process_get_current_pid();
-            (void)process_get_credentials(self, &cu, &cg);
-            (void)process_get_saved_credentials(self, &su, &sg);
-            bool is_uid = num == LINUX_SYS_GETRESUID;
-            uint32_t ids[3] = { is_uid ? cu : cg, is_uid ? cu : cg, is_uid ? su : sg };
+            process_ids_t held = {0};
+            (void)process_get_ids(process_get_current_pid(), &held);
+            const uint32_t *const ids = num == LINUX_SYS_GETRESUID ? held.uid : held.gid;
             if ((arg1 != 0u &&
                  copy_to_user((void *)(uintptr_t)arg1, &ids[0], 4u) != 0u) ||
                 (arg2 != 0u &&

@@ -933,6 +933,23 @@ static bool path_is_file(const char *path)
     return true;
 }
 
+bool syscall_file_current_path(int32_t fd, char *out, uint32_t size)
+{
+    if (syscall_file_get_dir_path(fd, out, size) == 0) {
+        return path_is_dir(out);
+    }
+    vfs_file_t opened;
+    vfs_file_t named;
+    if (syscall_file_is_chardev(fd) || syscall_file_get_file_info(fd, &opened, NULL) != 0 ||
+        !syscall_file_get_path(fd, out, size) || !vfs_find_file(out, &named)) {
+        return false;
+    }
+    const bool same = named.fs_driver == opened.fs_driver &&
+                      named.internal_id == opened.internal_id;
+    vfs_release_lookup(&named);
+    return same;
+}
+
 bool syscall_file_get_link(int32_t fd, char *out, uint32_t size)
 {
     if (syscall_file_get_dir_path(fd, out, size) == 0) {
@@ -1002,6 +1019,7 @@ static int32_t install_memfd_locked(kernel_memfd_t *memfd, uint32_t status_flags
 static int32_t open_file_as(const char *path, uint64_t flags, bool quiet)
 {
     vfs_file_t file;
+    char named[FILE_DIR_PATH_MAX];
     int32_t current_pid = process_get_current_pid();
 
     if (path == NULL || path[0] == '\0' || current_pid < 0) {
@@ -1014,7 +1032,11 @@ static int32_t open_file_as(const char *path, uint64_t flags, bool quiet)
             return open_file_as("/dev/console", flags, quiet);
         }
         if (procfs_fd >= 0) {
-            return syscall_file_reopen_fd(procfs_fd, flags);
+            if (!syscall_file_current_path(procfs_fd, named, sizeof(named)) ||
+                !vfs_may_reach(named)) {
+                return syscall_file_reopen_fd(procfs_fd, flags);
+            }
+            path = named;
         }
     }
 
@@ -3339,9 +3361,11 @@ int32_t syscall_file_truncate(int32_t fd, uint64_t length)
         if (memfd->content->shm_handle >= 0) {
 
             uint32_t capacity = shared_memory_size(memfd->content->shm_handle);
-            if (new_size > capacity) {
-                return (int32_t)OS_STATUS_NOT_SUPPORTED;
+            if (new_size > capacity && shared_memory_grow(memfd->content->shm_handle, new_size) < 0) {
+                return (int32_t)OS_STATUS_NO_SPACE;
             }
+            (void)shared_memory_clear(memfd->content->shm_handle, memfd->content->size,
+                                      new_size < capacity ? new_size : capacity);
             memfd->content->size = new_size;
             return 0;
         }
@@ -3703,6 +3727,10 @@ int64_t syscall_memfd_write(int32_t fd, const uint8_t *buffer, uint64_t len)
     uint64_t end = (uint64_t)memfd->offset + len;
     if (memfd->content->shm_handle >= 0) {
         if (end > UINT32_MAX ||
+            (end > shared_memory_size(memfd->content->shm_handle) &&
+             shared_memory_grow(memfd->content->shm_handle, end) < 0) ||
+            shared_memory_clear(memfd->content->shm_handle, memfd->content->size,
+                                memfd->offset) < 0 ||
             shared_memory_copy_in(memfd->content->shm_handle, memfd->offset, buffer,
                                   (uint32_t)len) < 0) {
             return (int64_t)OS_STATUS_NO_SPACE;
