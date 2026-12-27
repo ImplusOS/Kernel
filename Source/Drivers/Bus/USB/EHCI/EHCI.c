@@ -1,7 +1,10 @@
 #include "EHCI.h"
 #include "Drivers/Module/DriverBinary.h"
 #include "Drivers/Module/PCI.h"
+#include "../Bounce.h"
 #include "../USB.h"
+
+#define EHCI_PART_BYTES 16384u
 
 extern const driver_binary_t *g_api;
 
@@ -281,7 +284,7 @@ bool ehci_submit_control(uint8_t addr, uint8_t endpoint, uint16_t max_packet_siz
                                        0u);
 }
 
-bool ehci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
+static bool ehci_control_xfer(uint8_t addr, uint8_t endpoint,
                                  uint16_t max_packet_size,
                                  struct usb_device_request *req, void *data,
                                  uint32_t timeout_ms) {
@@ -361,82 +364,61 @@ bool ehci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
     return true;
 }
 
-bool ehci_submit_bulk(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
-                      uint8_t pid, void *data, uint32_t length) {
-    if (!g_qh_control) return false;
+bool ehci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
+                                 uint16_t max_packet_size,
+                                 struct usb_device_request *req, void *data,
+                                 uint32_t timeout_ms) {
+    return usb_bounce_control(ehci_control_xfer, addr, endpoint, max_packet_size, req, data,
+                              timeout_ms);
+}
 
-    ehci_qh_t  *qh       = (pid == 1) ? g_qh_bulk_in : g_qh_bulk_out;
+static bool ehci_bulk_part(usb_bulk_part_t *part) {
+    ehci_qh_t  *qh       = part->in ? g_qh_bulk_in : g_qh_bulk_out;
     ehci_qtd_t *data_qtd = (ehci_qtd_t *)(g_qh_bulk_out + 1);
 
-    if ((qh->ep_chars & 0xFFu) != addr ||
-        ((qh->ep_chars >> 8) & 0xFu) != endpoint) {
-        qh->ep_chars = ((uint32_t)max_packet_size << 16) |
+    if ((qh->ep_chars & 0xFFu) != part->address ||
+        ((qh->ep_chars >> 8) & 0xFu) != part->endpoint) {
+        qh->ep_chars = ((uint32_t)part->packet << 16) |
                        (1u << 14) |
                        EHCI_EPS_HIGH_SPEED |
-                       ((uint32_t)endpoint << 8) | addr;
+                       ((uint32_t)part->endpoint << 8) | part->address;
         qh->token    = 0;
     }
     qh->ep_caps = (1u << 30);
 
-    uint64_t dma_phys = 0;
-    void *dma_buf = NULL;
-    if (length > 0) {
-        dma_buf = g_api->dma_alloc(length, &dma_phys);
-        if (!dma_buf) return false;
-        if (pid == 0 && data) {
-            g_api->memcpy(dma_buf, data, length);
-        }
+    const uint64_t data_phys = g_api->virt_to_phys(part->data);
+    data_qtd->next_qtd     = 1;
+    data_qtd->alt_next_qtd = 1;
+    data_qtd->buffer[0]    = (uint32_t)data_phys;
+    for (uint32_t i = 1u; i < 5u; i++) {
+        data_qtd->buffer[i] = (uint32_t)((data_phys & ~0xFFFULL) + 0x1000ULL * i);
     }
-
-    uint64_t data_qtd_phys = g_api->virt_to_phys(data_qtd);
-
-    data_qtd->next_qtd    = 1;
-    data_qtd->alt_next_qtd= 1;
-    data_qtd->token       = (length << 16) |
-                             EHCI_QTD_CERR_3 |
-                             (pid ? EHCI_QTD_PID_IN : EHCI_QTD_PID_OUT) |
-                             EHCI_QTD_TOGGLE_1 | 0x80u;
-
-    if (length > 0) {
-        data_qtd->buffer[0]   = (uint32_t)dma_phys;
-        data_qtd->buffer[1]   = (uint32_t)((dma_phys & ~0xFFFULL) + 0x1000ULL);
-        data_qtd->buffer[2]   = (uint32_t)((dma_phys & ~0xFFFULL) + 0x2000ULL);
-        data_qtd->buffer[3]   = (uint32_t)((dma_phys & ~0xFFFULL) + 0x3000ULL);
-        data_qtd->buffer[4]   = (uint32_t)((dma_phys & ~0xFFFULL) + 0x4000ULL);
-    } else {
-        for (int i = 0; i < 5; i++) data_qtd->buffer[i] = 0;
-    }
+    data_qtd->token = (part->length << 16) |
+                      EHCI_QTD_CERR_3 |
+                      (part->in ? EHCI_QTD_PID_IN : EHCI_QTD_PID_OUT) |
+                      (part->toggle ? EHCI_QTD_TOGGLE_1 : 0u) | 0x80u;
 
     qh->token &= ~0xFFu;
-
-    qh->next_qtd = (uint32_t)data_qtd_phys;
+    qh->next_qtd = (uint32_t)g_api->virt_to_phys(data_qtd);
     __asm__ volatile("" ::: "memory");
 
     ehci_ring_async_doorbell();
 
-    uint32_t timeout_ms = 5000;
-    bool success = true;
-    while (data_qtd->token & 0x80u) {
-        ehci_delay_ms(1);
-        if (timeout_ms-- == 0) {
-            success = false;
-            break;
+    for (uint32_t waited = 0u; (data_qtd->token & 0x80u) != 0u; waited++) {
+        if (waited == 5000u) {
+            return false;
         }
+        ehci_delay_ms(1);
     }
+    part->moved = part->length - ((data_qtd->token >> 16) & 0x7FFFu);
+    return (data_qtd->token & 0x7Cu) == 0u;
+}
 
-    if (success && (data_qtd->token & 0x7Cu)) {
-        success = false;
-    }
-
-    if (success && length > 0 && pid == 1 && data) {
-        g_api->memcpy(data, dma_buf, length);
-    }
-
-    if (dma_buf && g_api->dma_free) {
-        g_api->dma_free(dma_buf, length);
-    }
-
-    return success;
+bool ehci_submit_bulk(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
+                      uint8_t pid, void *data, uint32_t length) {
+    if (!g_qh_control) return false;
+    return usb_bounce_bulk(ehci_bulk_part, EHCI_PART_BYTES, addr, endpoint, max_packet_size, pid,
+                           data, length);
 }
 
 bool ehci_submit_interrupt_in(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,

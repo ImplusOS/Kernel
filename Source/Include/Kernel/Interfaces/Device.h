@@ -24,6 +24,8 @@ typedef enum device_type {
     DEVICE_TYPE_POWER = 13,
 
     DEVICE_TYPE_TPM = 14,
+
+    DEVICE_TYPE_IOMMU = 15,
 } device_type_t;
 
 typedef struct device {

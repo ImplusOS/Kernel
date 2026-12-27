@@ -65,6 +65,7 @@ static inline bool dma_init(void) { return true; }
 #define VIRTIO_STATUS_FAILED          0x80u
 
 #define VIRTIO_F_VERSION_1            (1ULL << 32)
+#define VIRTIO_F_ACCESS_PLATFORM      (1ULL << 33)
 
 #define VIRTIO_NET_F_MTU              (1ULL << 3)
 #define VIRTIO_NET_F_MAC              (1ULL << 5)
@@ -352,7 +353,7 @@ static int find_virtio_net(uint32_t skip, virtio_net_pci_t *out_dev)
                     out_dev->func = func;
 
                     uint32_t cmd = pci_read_config((uint8_t)bus, device, func, 0x04u);
-                    cmd |= (1u << 1) | (1u << 2);
+                    cmd |= 1u << 1;
                     pci_write_config((uint8_t)bus, device, func, 0x04u, cmd);
 
                     virtio_read_bar_addrs((uint8_t)bus,
@@ -520,11 +521,10 @@ static int virtio_net_device_init(const virtio_net_pci_t *dev,
     }
 
     uint16_t cmd = pci_cfg_read16(dev->bus, dev->device, dev->func, 0x04u);
-    cmd |= (uint16_t)(1u << 1);
-    cmd |= (uint16_t)(1u << 2);
+    common_write8(transport->common_cfg, COMMON_OFF_DEVICE_STATUS, 0u);
+    cmd |= (uint16_t)(1u << 1 | 1u << 2);
     pci_cfg_write16(dev->bus, dev->device, dev->func, 0x04u, cmd);
 
-    common_write8(transport->common_cfg, COMMON_OFF_DEVICE_STATUS, 0u);
     common_write8(transport->common_cfg,
                   COMMON_OFF_DEVICE_STATUS,
                   (uint8_t)(VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER));
@@ -542,7 +542,8 @@ static int virtio_net_device_init(const virtio_net_pci_t *dev,
         return 0;
     }
 
-    uint64_t wanted_features = VIRTIO_F_VERSION_1;
+    uint64_t wanted_features =
+        VIRTIO_F_VERSION_1 | (host_features & VIRTIO_F_ACCESS_PLATFORM);
     if ((host_features & VIRTIO_NET_F_MAC) != 0u) {
         wanted_features |= VIRTIO_NET_F_MAC;
     }

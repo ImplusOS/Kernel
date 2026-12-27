@@ -140,7 +140,6 @@ typedef struct {
     volatile uint8_t *cpu;
 
     uint32_t *back;
-    void *back_raw;
     uint64_t back_bytes;
     uint32_t back_ggtt;
     bool back_mapped;
@@ -469,10 +468,9 @@ static void ig9_back_buffer_release(void)
         can_free = ig9_ggtt_unmap(g_fb.back_ggtt);
     }
     if (can_free) {
-        g_ig9_api->free(g_fb.back_raw);
+        g_ig9_api->platform.device_pages_free(g_fb.back, (size_t)g_fb.back_bytes);
     }
     g_fb.back = NULL;
-    g_fb.back_raw = NULL;
     g_fb.back_bytes = 0u;
     g_fb.back_mapped = false;
     g_fb.back_ggtt = 0u;
@@ -514,13 +512,10 @@ static bool ig9_fb_set(const driver_boot_framebuffer_t *fb)
 
     uint64_t map_bytes = (bytes + IG9_PAGE_BYTES - 1u) &
                          ~(uint64_t)(IG9_PAGE_BYTES - 1u);
-    void *raw = g_ig9_api->malloc(map_bytes + IG9_PAGE_BYTES);
-    if (raw == NULL) {
+    uint32_t *back = (uint32_t *)g_ig9_api->platform.device_pages((size_t)map_bytes);
+    if (back == NULL) {
         goto out;
     }
-    uint32_t *back = (uint32_t *)(void *)
-        (((uintptr_t)raw + IG9_PAGE_BYTES - 1u) &
-         ~(uintptr_t)(IG9_PAGE_BYTES - 1u));
     ig9_memset(back, 0, (size_t)map_bytes);
 
     g_fb.width = fb->width;
@@ -530,7 +525,6 @@ static bool ig9_fb_set(const driver_boot_framebuffer_t *fb)
     g_fb.phys = phys;
     g_fb.cpu = (volatile uint8_t *)cpu;
     g_fb.back = back;
-    g_fb.back_raw = raw;
     g_fb.back_bytes = map_bytes;
 
     if (g_hw_attempted && ig9_uncore_ready()) {
@@ -873,7 +867,8 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
     if (api == NULL || api->malloc == NULL || api->free == NULL ||
         api->dma_alloc == NULL || api->dma_free == NULL ||
         api->virt_to_phys == NULL || api->hw.map_mmio_range == NULL ||
-        api->pci.get_device == NULL) {
+        api->pci.get_device == NULL || api->version_major != DRIVER_API_VERSION_MAJOR ||
+        api->version_minor < 4u) {
         return NULL;
     }
 

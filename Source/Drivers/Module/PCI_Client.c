@@ -1,10 +1,14 @@
 #include "PCI.h"
 
+#include "Core/Hardening/Iommu.h"
 #include "Drivers/Module/DriverBinary.h"
 #include "Drivers/Module/DriverManager.h"
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#define PCI_COMMAND        0x04u
+#define PCI_COMMAND_MASTER 0x04u
 
 static const pci_driver_t *get_pci_driver(void)
 {
@@ -26,6 +30,9 @@ void pci_write_config(uint8_t bus, uint8_t device, uint8_t func, uint8_t offset,
     const pci_driver_t *drv = get_pci_driver();
     if (!drv) {
         return;
+    }
+    if (offset == PCI_COMMAND && (value & PCI_COMMAND_MASTER) != 0u) {
+        iommu_admit(bus, device, func);
     }
     drv->write_config(bus, device, func, offset, value);
 }

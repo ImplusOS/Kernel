@@ -2,6 +2,7 @@
 #include "InterruptManager.h"
 #include "Kernel/Config.h"
 #include "Core/Hardening/BootTrust.h"
+#include "Core/Hardening/Iommu.h"
 #include "Core/Sync/Spinlock.h"
 
 #include "Drivers/Module/PCI.h"
@@ -112,6 +113,16 @@ static void *driver_map_mmio_wc_range(uint64_t phys_addr, size_t size)
         }
     }
     return first + (phys_addr - first_base);
+}
+
+static void *driver_private_pages(size_t pages, uint64_t *address)
+{
+    void *memory = pmm_alloc_pages(pages);
+    if (memory != NULL) {
+        memset(memory, 0, pages * PAGE_SIZE);
+        *address = virt_to_phys(memory);
+    }
+    return memory;
 }
 
 static uint32_t driver_pci_get_device_count(void)
@@ -525,6 +536,9 @@ static const driver_binary_t g_driver_api = {
         .power_event = power_event,
         .acpi_table = acpi_table,
         .acpi_memory = power_device_memory,
+        .private_pages = driver_private_pages,
+        .device_pages = device_pages_alloc,
+        .device_pages_free = device_pages_free,
     },
 };
 
@@ -804,7 +818,7 @@ static bool driver_module_kind_is_critical(device_type_t kind)
            kind == DEVICE_TYPE_DISPLAY ||
            kind == DEVICE_TYPE_INPUT ||
            kind == DEVICE_TYPE_SERIAL ||
-
+           kind == DEVICE_TYPE_IOMMU ||
            kind == DEVICE_TYPE_RTC;
 }
 
@@ -844,6 +858,8 @@ bool driver_module_init_critical(void)
         }
         if (!driver_module_activate(&g_modules[i])) {
             all_ok = false;
+        } else if (g_modules[i].kind == DEVICE_TYPE_IOMMU) {
+            iommu_start();
         }
     }
 

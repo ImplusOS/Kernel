@@ -9,7 +9,7 @@
 #include "Kernel/Interfaces/VFS_File.h"
 
 #define DRIVER_API_VERSION_MAJOR 4u
-#define DRIVER_API_VERSION_MINOR 3u
+#define DRIVER_API_VERSION_MINOR 4u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -253,6 +253,9 @@ typedef struct {
     void (*power_event)(driver_power_event_t event);
     const void *(*acpi_table)(const char signature[4], uint32_t *length);
     bool (*acpi_memory)(const char *device_id, uint64_t *base, uint64_t *size);
+    void *(*private_pages)(size_t pages, uint64_t *address);
+    void *(*device_pages)(size_t bytes);
+    void (*device_pages_free)(void *memory, size_t bytes);
 } driver_api_platform_t;
 
 typedef struct {
@@ -403,6 +406,22 @@ typedef struct {
     bool (*start)(void);
     int32_t (*transmit)(uint8_t *buffer, uint32_t command_bytes, uint32_t capacity);
 } driver_tpm_t;
+
+typedef struct {
+    uint64_t address;
+    uint16_t requester;
+    bool     write;
+} driver_iommu_fault_t;
+
+typedef struct {
+    bool (*start)(void);
+    bool (*enable)(void);
+    bool (*allow)(uint64_t address, uint64_t bytes);
+    void (*deny)(uint64_t address, uint64_t bytes);
+    bool (*admit)(uint8_t bus, uint8_t device, uint8_t function);
+    uint32_t (*take_faults)(driver_iommu_fault_t *faults, uint32_t capacity);
+    const char *(*name)(void);
+} driver_iommu_t;
 
 #define DRIVER_BLOCK_FLAG_WRITABLE  (1u << 0)
 #define DRIVER_BLOCK_FLAG_REMOVABLE (1u << 1)

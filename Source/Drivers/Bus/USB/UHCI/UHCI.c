@@ -1,7 +1,13 @@
 #include "UHCI.h"
 #include "Drivers/Module/DriverBinary.h"
+#include "../Bounce.h"
 #include "../USB.h"
 #include <stddef.h>
+
+#define UHCI_LINK_END      1u
+#define UHCI_LINK_DEPTH    4u
+#define UHCI_BULK_FIRST_TD 8u
+#define UHCI_PART_PACKETS  16u
 
 extern const driver_binary_t *g_api;
 
@@ -22,16 +28,12 @@ static uhci_td_t *g_td_pool = NULL;
 #define UHCI_REG_SOFMOD    0x0C
 #define UHCI_REG_PORTSC1   0x10
 
-static inline uint8_t io_inb(uint16_t port) { return g_api->inb(port); }
 static inline void io_outb(uint16_t port, uint8_t v) { g_api->outb(port, v); }
 static uint16_t io_inw(uint16_t port) {
-    uint8_t lo = io_inb(port);
-    uint8_t hi = io_inb(port + 1);
-    return (uint16_t)(lo | ((uint16_t)hi << 8));
+    return g_api->hal.io_in16(port);
 }
 static void io_outw(uint16_t port, uint16_t v) {
-    io_outb(port, (uint8_t)(v & 0xFFu));
-    io_outb(port + 1, (uint8_t)((v >> 8) & 0xFFu));
+    g_api->hal.io_out16(port, v);
 }
 
 static void uhci_delay_ms(uint32_t ms) { if (g_api) g_api->timer_msleep(ms); }
@@ -157,6 +159,8 @@ bool uhci_reset_port(uint32_t port) {
     }
 
     for (int i = 0; i < 100; i++) {
+        io_outw(portsc, (uint16_t)(io_inw(portsc) | (1u << 1) | (1u << 2) | (1u << 3)));
+        uhci_delay_ms(1);
         v = io_inw(portsc);
         if (v & (1u << 2)) return true;
         uhci_delay_ms(1);
@@ -237,24 +241,44 @@ static bool uhci_control_xfer(uint8_t addr, uint8_t endpoint, uint16_t mps,
     return ok;
 }
 
-static bool uhci_bulk_xfer(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
-                           uint8_t pid, void *data, uint32_t length) {
-    (void)max_packet_size;
-    uhci_td_t *td = alloc_td(3);
-    uint32_t token = (pid ? UHCI_PID_IN : UHCI_PID_OUT) |
-                     ((uint32_t)addr << 8) |
-                     ((uint32_t)endpoint << 15) |
-                     (1u << 19) |
-                     ((length ? (length - 1) : 0x7FFu) << 21);
-    uint64_t buf_phys = g_api->virt_to_phys(data);
-    uint32_t ctrl = UHCI_TD_CTRL_ACTIVE | UHCI_TD_CTRL_SPD | (3u << 27);
-    td_fill(td, 0x00000001, ctrl, token, (uint32_t)buf_phys);
+static bool uhci_bulk_part(usb_bulk_part_t *part) {
+    const uint32_t data_phys = phys32(part->data);
+    const uint32_t count = part->length == 0u ? 1u : (part->length - 1u) / part->packet + 1u;
 
-    g_qh_bulk->elem_link = phys32(td);
+    for (uint32_t i = 0u; i < count; i++) {
+        const uint32_t at = i * part->packet;
+        const uint32_t left = part->length - at;
+        const uint32_t bytes = left < part->packet ? left : part->packet;
+        const uint32_t toggle = (part->toggle ? 1u : 0u) ^ (i & 1u);
+        const uint32_t token = (part->in ? UHCI_PID_IN : UHCI_PID_OUT) |
+                               ((uint32_t)part->address << 8) |
+                               ((uint32_t)part->endpoint << 15) |
+                               (toggle << 19) |
+                               (((bytes - 1u) & 0x7FFu) << 21);
+        const uint32_t link = i + 1u == count ? UHCI_LINK_END :
+                              phys32(alloc_td(UHCI_BULK_FIRST_TD + i + 1u)) | UHCI_LINK_DEPTH;
+        td_fill(alloc_td(UHCI_BULK_FIRST_TD + i), link,
+                UHCI_TD_CTRL_ACTIVE | UHCI_TD_CTRL_SPD | (3u << 27), token, data_phys + at);
+    }
+    __asm__ volatile("" ::: "memory");
+    g_qh_bulk->elem_link = phys32(alloc_td(UHCI_BULK_FIRST_TD));
 
-    bool ok = uhci_wait_td(td, 5000);
-    if (ok && (td->ctrl_status & (UHCI_TD_CTRL_STALLED | UHCI_TD_CTRL_BABBLE | UHCI_TD_CTRL_CRCTIMEO))) ok = false;
-    g_qh_bulk->elem_link = 0x00000001;
+    bool ok = true;
+    part->moved = 0u;
+    for (uint32_t i = 0u; ok && i < count; i++) {
+        uhci_td_t *td = alloc_td(UHCI_BULK_FIRST_TD + i);
+        const uint32_t left = part->length - i * part->packet;
+        const uint32_t wanted = left < part->packet ? left : part->packet;
+        ok = uhci_wait_td(td, 5000) &&
+             (td->ctrl_status & (UHCI_TD_CTRL_STALLED | UHCI_TD_CTRL_BABBLE |
+                                 UHCI_TD_CTRL_CRCTIMEO)) == 0u;
+        const uint32_t got = (td->ctrl_status + 1u) & 0x7FFu;
+        part->moved += ok ? got : 0u;
+        if (got < wanted) {
+            break;
+        }
+    }
+    g_qh_bulk->elem_link = UHCI_LINK_END;
     return ok;
 }
 
@@ -270,21 +294,20 @@ bool uhci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
                                  uint32_t timeout_ms) {
     (void)endpoint; (void)max_packet_size;
     if (!g_ready) return false;
-    return uhci_control_xfer(addr, 0, max_packet_size, req, data, timeout_ms);
+    return usb_bounce_control(uhci_control_xfer, addr, 0, max_packet_size, req, data, timeout_ms);
 }
 
 bool uhci_submit_bulk(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                       uint8_t pid, void *data, uint32_t length) {
     (void)max_packet_size;
     if (!g_ready) return false;
-    return uhci_bulk_xfer(addr, endpoint, max_packet_size, pid, data, length);
+    return usb_bounce_bulk(uhci_bulk_part, UHCI_PART_PACKETS * (uint32_t)max_packet_size, addr,
+                           endpoint, max_packet_size, pid, data, length);
 }
 
-bool uhci_submit_interrupt_in(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
+static bool uhci_interrupt_xfer(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                               void *data, uint16_t length) {
     (void)max_packet_size;
-    if (!g_ready || length == 0 || !data) return false;
-
     uhci_td_t *td = alloc_td(5);
     uint32_t token = UHCI_PID_IN |
                      ((uint32_t)addr << 8) |
@@ -305,4 +328,11 @@ bool uhci_submit_interrupt_in(uint8_t addr, uint8_t endpoint, uint16_t max_packe
     }
     g_qh_bulk->elem_link = 0x00000001;
     return ok;
+}
+
+bool uhci_submit_interrupt_in(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
+                              void *data, uint16_t length) {
+    if (!g_ready || length == 0 || !data) return false;
+    return usb_bounce_interrupt(uhci_interrupt_xfer, addr, endpoint, max_packet_size, data,
+                                length);
 }

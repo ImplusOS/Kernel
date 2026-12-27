@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Hardening/Iommu.h"
+#include "Core/Memory/Compact.h"
 #include "Core/Sync/Spinlock.h"
 #include "DMA_Memory.h"
 #include "MemoryManagement/KernelImage.h"
@@ -72,6 +74,10 @@ static bool dma_add_segment_locked(size_t min_bytes)
     if (virt == NULL) {
         return false;
     }
+    if (!iommu_allow((uint64_t)(uintptr_t)virt + VIRT_TO_PHYS_OFFSET, num_pages * PAGE_SIZE)) {
+        pmm_free_pages(virt, num_pages);
+        return false;
+    }
 
     dma_segment_t *segment = &g_pool.segments[g_pool.segment_count++];
     segment->base_virt = (uint8_t *)virt;
@@ -90,6 +96,39 @@ static bool dma_init_locked(void)
     }
     memset(&g_pool, 0, sizeof(g_pool));
     return dma_add_segment_locked(DMA_POOL_SIZE);
+}
+
+void *device_pages_alloc(size_t bytes)
+{
+    const size_t pages = (bytes + PAGE_SIZE - 1u) / PAGE_SIZE;
+    void *memory = pmm_alloc_pages(pages);
+    if (memory == NULL) {
+        memory = memory_compact_alloc((uint32_t)pages);
+    }
+    if (memory != NULL && !iommu_allow(virt_to_phys(memory), pages * PAGE_SIZE)) {
+        pmm_free_pages(memory, pages);
+        memory = NULL;
+    }
+    return memory;
+}
+
+void device_pages_free(void *memory, size_t bytes)
+{
+    const size_t pages = (bytes + PAGE_SIZE - 1u) / PAGE_SIZE;
+    iommu_deny(virt_to_phys(memory), pages * PAGE_SIZE);
+    pmm_free_pages(memory, pages);
+}
+
+bool dma_visit_segments(bool (*visit)(uint64_t address, uint64_t bytes, void *context),
+                        void *context)
+{
+    bool good = true;
+    spinlock_lock(&g_lock);
+    for (uint32_t i = 0u; good && i < g_pool.segment_count; ++i) {
+        good = visit(g_pool.segments[i].base_phys, g_pool.segments[i].total, context);
+    }
+    spinlock_unlock(&g_lock);
+    return good;
 }
 
 bool dma_init(void)

@@ -3,6 +3,7 @@
 #include "Timer.h"
 #include "Core/Sound/ALSA.h"
 #include "Core/Hardening/Watchdog.h"
+#include "Core/Hardening/Iommu.h"
 #include "Core/Ebpf/EbpfMap.h"
 #include "Core/Perf/PerfEvents.h"
 #include "Debug/Panic/Panic.h"
@@ -100,6 +101,7 @@ static void timer_core_handler(void) {
         if (hotplug_interval != 0u &&
             (g_tick_count % hotplug_interval) == 0u) {
             driver_manager_schedule_hotplug_poll();
+            iommu_on_timer_tick();
         }
         network_stack_on_timer_tick();
 #if TIMER_RUN_DRIVER_POLLS_IN_IRQ != 0u

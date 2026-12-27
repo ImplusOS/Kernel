@@ -256,9 +256,7 @@ static bool ig9_pci_prepare(void)
     if (command == 0xFFFFFFFFu) {
         return false;
     }
-    if ((command & 0x6u) != 0x6u) {
-        api->pci.write_config(bus, dev, fn, 0x04u, command | 0x6u);
-    }
+    api->pci.write_config(bus, dev, fn, 0x04u, command | 0x6u);
     return true;
 }
 

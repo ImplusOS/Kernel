@@ -33,6 +33,8 @@
 #define BLK_IO_BYTES            (128u * 1024u)
 #define BLK_TIMEOUT_MS          5000u
 
+#define FEATURE_VERSION_1            1u
+#define FEATURE_PLATFORM_ACCESS      2u
 #define COMMON_DEVICE_FEATURE_SELECT 0u
 #define COMMON_DEVICE_FEATURE        4u
 #define COMMON_DRIVER_FEATURE_SELECT 8u
@@ -374,16 +376,19 @@ static bool blk_init(void)
     if (g_ready) {
         return true;
     }
-    if (!virtio_find_device() || !virtio_find_caps() ||
-        !g_api->pci.enable_bus_master(g_pci.bus, g_pci.device,
-                                      g_pci.function)) {
+    if (!virtio_find_device() || !virtio_find_caps()) {
         return false;
     }
     common_write8(COMMON_DEVICE_STATUS, 0u);
+    if (!g_api->pci.enable_bus_master(g_pci.bus, g_pci.device, g_pci.function)) {
+        return false;
+    }
     common_write8(COMMON_DEVICE_STATUS,
                   VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER);
     common_write32(COMMON_DEVICE_FEATURE_SELECT, 1u);
-    if ((common_read32(COMMON_DEVICE_FEATURE) & 1u) == 0u) {
+    const uint32_t transport = common_read32(COMMON_DEVICE_FEATURE) &
+                               (FEATURE_VERSION_1 | FEATURE_PLATFORM_ACCESS);
+    if ((transport & FEATURE_VERSION_1) == 0u) {
         common_write8(COMMON_DEVICE_STATUS, VIRTIO_STATUS_FAILED);
         return false;
     }
@@ -394,7 +399,7 @@ static bool blk_init(void)
     common_write32(COMMON_DRIVER_FEATURE_SELECT, 0u);
     common_write32(COMMON_DRIVER_FEATURE, g_features);
     common_write32(COMMON_DRIVER_FEATURE_SELECT, 1u);
-    common_write32(COMMON_DRIVER_FEATURE, 1u);
+    common_write32(COMMON_DRIVER_FEATURE, transport);
     common_write8(COMMON_DEVICE_STATUS,
         VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER | VIRTIO_STATUS_FEATURES);
     if ((*(volatile uint8_t *)(g_common + COMMON_DEVICE_STATUS) &

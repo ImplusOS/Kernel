@@ -1,8 +1,8 @@
-#include "Core/Memory/Compact.h"
 #include "DRM_Kms.h"
 
 #include "Drivers/Module/Display.h"
 #include "MemoryManagement/Memory.h"
+#include "MemoryManagement/DMA_Memory.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Core/Usercopy/Usercopy.h"
@@ -459,10 +459,7 @@ static const driver_display_t *render_gpu_backend(void);
 
 static void *drm_pages_alloc(uint32_t npages)
 {
-    void *kva = pmm_alloc_pages(npages);
-    if (kva == NULL) {
-        kva = memory_compact_alloc(npages);
-    }
+    void *kva = device_pages_alloc((size_t)npages * PAGE_SIZE);
     if (kva != NULL) {
         gpu_stats_note_memory((int64_t)npages * 4096);
     }
@@ -471,7 +468,7 @@ static void *drm_pages_alloc(uint32_t npages)
 
 static void drm_pages_free(void *kva, uint32_t npages)
 {
-    pmm_free_pages(kva, npages);
+    device_pages_free(kva, (size_t)npages * PAGE_SIZE);
     gpu_stats_note_memory(-(int64_t)npages * 4096);
 }
 

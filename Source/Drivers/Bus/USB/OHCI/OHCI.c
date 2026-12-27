@@ -1,7 +1,11 @@
 #include "OHCI.h"
 #include "Drivers/Module/DriverBinary.h"
+#include "../Bounce.h"
 #include "../USB.h"
 #include <stddef.h>
+
+#define OHCI_PART_BYTES   2048u
+#define OHCI_POINTER_MASK 0xFFFFFFF0u
 
 extern const driver_binary_t *g_api;
 
@@ -231,28 +235,38 @@ static bool ohci_control_xfer(uint8_t addr, uint8_t ep, uint16_t mps,
     return ok;
 }
 
-static bool ohci_bulk_xfer(uint8_t addr, uint8_t ep, uint16_t mps, uint8_t pid, void *buf, uint32_t len) {
+static bool ohci_bulk_part(usb_bulk_part_t *part) {
     ohci_td_t *td = alloc_td(4);
     ohci_td_t *td_dummy = alloc_td(5);
-    uint32_t phys_td = (uint32_t)g_api->virt_to_phys(td);
-    uint32_t phys_dummy = (uint32_t)g_api->virt_to_phys(td_dummy);
-    uint32_t buf_phys = (uint32_t)g_api->virt_to_phys(buf);
+    const uint32_t phys_td = (uint32_t)g_api->virt_to_phys(td);
+    const uint32_t phys_dummy = (uint32_t)g_api->virt_to_phys(td_dummy);
+    const uint32_t data_phys = (uint32_t)g_api->virt_to_phys(part->data);
 
-    td->control  = OHCI_TD_CC_MASK | (pid ? OHCI_TD_DP_IN : OHCI_TD_DP_OUT) | OHCI_TD_TOGGLE_1 | (7u<<21);
-    td->curr_buf = len ? buf_phys : 0;
+    td->curr_buf = part->length != 0u ? data_phys : 0u;
     td->next_td  = phys_dummy;
-    td->buf_end  = len ? (buf_phys + len - 1) : 0;
+    td->buf_end  = part->length != 0u ? data_phys + part->length - 1u : 0u;
+    td->control  = OHCI_TD_CC_MASK | (part->in ? OHCI_TD_DP_IN | OHCI_TD_ROUND : OHCI_TD_DP_OUT) |
+                   (part->toggle ? OHCI_TD_TOGGLE_1 : OHCI_TD_TOGGLE_0) | (7u<<21);
 
-    td_dummy->control = OHCI_TD_CC_MASK | (pid ? OHCI_TD_DP_OUT : OHCI_TD_DP_IN) | OHCI_TD_TOGGLE_1 | (7u<<21);
+    td_dummy->control  = 0;
     td_dummy->curr_buf = 0;
     td_dummy->next_td  = 0;
     td_dummy->buf_end  = 0;
 
-    ed_fill(g_ed_bulk, addr, ep, mps, phys_td, phys_dummy, false);
+    ed_fill(g_ed_bulk, part->address, part->endpoint, part->packet, phys_td, phys_dummy, false);
     mmio_write(OHCI_REG_BULK_HEAD, (uint32_t)(g_ed_phys + sizeof(ohci_ed_t)));
     mmio_write(OHCI_REG_CMD_STATUS, (1u<<2));
 
-    bool ok = wait_td_done(td, 5000);
+    for (uint32_t waited = 0u; (g_ed_bulk->headp & OHCI_POINTER_MASK) == phys_td; waited++) {
+        if (waited == 5000u) {
+            break;
+        }
+        ohci_delay_ms(1);
+    }
+    const bool ok = (g_ed_bulk->headp & OHCI_POINTER_MASK) != phys_td &&
+                    (td->control & OHCI_TD_CC_MASK) == OHCI_TD_CC_NOERR;
+    const uint32_t stopped_at = td->curr_buf;
+    part->moved = stopped_at == 0u ? part->length : stopped_at - data_phys;
     g_ed_bulk->headp = 0;
     g_ed_bulk->tailp = 0;
     return ok;
@@ -270,19 +284,18 @@ bool ohci_submit_control_timeout(uint8_t addr, uint8_t endpoint,
                                  uint32_t timeout_ms) {
     if (!g_ready) return false;
     uint16_t mps = (addr == 0) ? 8 : max_packet_size;
-    return ohci_control_xfer(addr, endpoint, mps, req, data, timeout_ms);
+    return usb_bounce_control(ohci_control_xfer, addr, endpoint, mps, req, data, timeout_ms);
 }
 
 bool ohci_submit_bulk(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                       uint8_t pid, void *data, uint32_t length) {
     if (!g_ready) return false;
-    return ohci_bulk_xfer(addr, endpoint, max_packet_size, pid, data, length);
+    return usb_bounce_bulk(ohci_bulk_part, OHCI_PART_BYTES, addr, endpoint, max_packet_size, pid,
+                           data, length);
 }
 
-bool ohci_submit_interrupt_in(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
+static bool ohci_interrupt_xfer(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                               void *data, uint16_t length) {
-    if (!g_ready || length == 0 || !data) return false;
-
     ohci_td_t *td       = alloc_td(6);
     ohci_td_t *td_dummy = alloc_td(7);
     uint32_t phys_td    = (uint32_t)g_api->virt_to_phys(td);
@@ -310,4 +323,11 @@ bool ohci_submit_interrupt_in(uint8_t addr, uint8_t endpoint, uint16_t max_packe
     g_ed_bulk->headp = 0;
     g_ed_bulk->tailp = 0;
     return ok;
+}
+
+bool ohci_submit_interrupt_in(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
+                              void *data, uint16_t length) {
+    if (!g_ready || length == 0 || !data) return false;
+    return usb_bounce_interrupt(ohci_interrupt_xfer, addr, endpoint, max_packet_size, data,
+                                length);
 }

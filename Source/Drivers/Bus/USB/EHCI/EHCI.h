@@ -35,7 +35,7 @@ typedef struct {
     volatile uint32_t reserved[9];
     volatile uint32_t configflag;
     volatile uint32_t portsc[];
-} __attribute__((packed)) ehci_op_regs_t;
+} ehci_op_regs_t;
 
 typedef struct {
     volatile uint8_t  caplength;
@@ -43,8 +43,8 @@ typedef struct {
     volatile uint16_t hciversion;
     volatile uint32_t hcsparams;
     volatile uint32_t hccparams;
-    volatile uint64_t hcsp_portroute;
-} __attribute__((packed)) ehci_cap_regs_t;
+    volatile uint32_t hcsp_portroute[2];
+} ehci_cap_regs_t;
 
 void ehci_init(void);
 

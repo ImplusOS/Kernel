@@ -40,6 +40,7 @@
 #define VIRTIO_STATUS_FAILED      0x80
 
 #define VIRTIO_F_VERSION_1 (1u << 0)
+#define VIRTIO_F_ACCESS_PLATFORM (1u << 1)
 
 #define VIRTQ_DESC_F_NEXT  1
 #define VIRTQ_DESC_F_WRITE 2
@@ -799,10 +800,11 @@ static inline void common_write64(volatile uint8_t *common, uint32_t off, uint64
 static int virtio_pci_device_init(const virtio_gpu_pci_t *gpu, virtio_pci_transport_t *t) {
     uint16_t cmd = pci_cfg_read16(gpu->bus, gpu->device, gpu->func, 0x04);
     cmd |= (1u << 1);
+    pci_cfg_write16(gpu->bus, gpu->device, gpu->func, 0x04, cmd);
+    common_write8(t->common_cfg, 20, 0);
     cmd |= (1u << 2);
     pci_cfg_write16(gpu->bus, gpu->device, gpu->func, 0x04, cmd);
 
-    common_write8(t->common_cfg, 20, 0);
     common_write8(t->common_cfg, 20, VIRTIO_STATUS_ACKNOWLEDGE);
     common_write8(t->common_cfg, 20, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER);
 
@@ -831,7 +833,8 @@ static int virtio_pci_device_init(const virtio_gpu_pci_t *gpu, virtio_pci_transp
     common_write32(t->common_cfg, 8, 0);
     common_write32(t->common_cfg, 12, g_gpu_features0);
     common_write32(t->common_cfg, 8, 1);
-    common_write32(t->common_cfg, 12, VIRTIO_F_VERSION_1);
+    common_write32(t->common_cfg, 12,
+                   VIRTIO_F_VERSION_1 | (device_features1 & VIRTIO_F_ACCESS_PLATFORM));
 
     uint8_t status = (uint8_t)(VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER | VIRTIO_STATUS_FEATURES_OK);
     common_write8(t->common_cfg, 20, status);
@@ -1816,6 +1819,16 @@ static void virtio_gpu_fix_mode_metadata(virtio_gpu_monitor_t *monitor,
     }
 }
 
+static uint32_t *gpu_screen_alloc(uint32_t bytes)
+{
+    return (uint32_t *)g_driver_api->platform.device_pages(bytes);
+}
+
+static void gpu_screen_free(uint32_t *memory, uint32_t bytes)
+{
+    g_driver_api->platform.device_pages_free(memory, bytes);
+}
+
 static void virtio_gpu_release_monitor_resource(virtio_gpu_monitor_t *monitor) {
     if (monitor == NULL) {
         return;
@@ -1829,7 +1842,7 @@ static void virtio_gpu_release_monitor_resource(virtio_gpu_monitor_t *monitor) {
         gpu_unlock(irq_state);
     }
     if (monitor->fb != NULL && !monitor->fb_shared) {
-        free(monitor->fb);
+        gpu_screen_free(monitor->fb, monitor->fb_bytes);
     }
     monitor->resource_id = 0u;
     monitor->fb = NULL;
@@ -1855,7 +1868,7 @@ static bool virtio_gpu_create_monitor_resource(virtio_gpu_monitor_t *monitor,
                   monitor->x == 0 && monitor->y == 0 &&
                   monitor->width == shared_width &&
                   shared_bytes >= fb_bytes;
-    uint32_t *fb = shared ? shared_fb : (uint32_t *)malloc(fb_bytes);
+    uint32_t *fb = shared ? shared_fb : gpu_screen_alloc(fb_bytes);
     if (fb == NULL) {
         return false;
     }
@@ -1876,7 +1889,7 @@ static bool virtio_gpu_create_monitor_resource(virtio_gpu_monitor_t *monitor,
         (void)gpu_cmd_resource_unref(&g_gpu_controlq, resource_id);
         gpu_unlock(irq_state);
         if (!shared) {
-            free(fb);
+            gpu_screen_free(fb, fb_bytes);
         }
         return false;
     }
@@ -1890,18 +1903,20 @@ static bool virtio_gpu_create_monitor_resource(virtio_gpu_monitor_t *monitor,
 }
 
 static uint32_t *g_gpu_retired_fb[VIRTIO_GPU_RETIRED_FB_MAX];
+static uint32_t g_gpu_retired_fb_bytes[VIRTIO_GPU_RETIRED_FB_MAX];
 static uint32_t g_gpu_retired_fb_next = 0u;
 
-static void virtio_gpu_retire_framebuffer(uint32_t *fb)
+static void virtio_gpu_retire_framebuffer(uint32_t *fb, uint32_t bytes)
 {
     if (fb == NULL) {
         return;
     }
     uint32_t slot = g_gpu_retired_fb_next % VIRTIO_GPU_RETIRED_FB_MAX;
     if (g_gpu_retired_fb[slot] != NULL) {
-        free(g_gpu_retired_fb[slot]);
+        gpu_screen_free(g_gpu_retired_fb[slot], g_gpu_retired_fb_bytes[slot]);
     }
     g_gpu_retired_fb[slot] = fb;
+    g_gpu_retired_fb_bytes[slot] = bytes;
     ++g_gpu_retired_fb_next;
 }
 
@@ -1911,7 +1926,7 @@ static void virtio_gpu_release_resources(void) {
         virtio_gpu_release_monitor_resource(&g_gpu_monitors[i]);
     }
     g_gpu_monitor_count = 0u;
-    virtio_gpu_retire_framebuffer(g_gpu_fb);
+    virtio_gpu_retire_framebuffer(g_gpu_fb, g_gpu_fb_capacity);
     g_gpu_fb = NULL;
     g_gpu_fb_bytes = 0u;
     g_gpu_fb_capacity = 0u;
@@ -1961,10 +1976,10 @@ static bool virtio_gpu_apply_layout(virtio_gpu_monitor_t *monitors,
         if (capacity < VIRTIO_GPU_FB_MIN_CAPACITY) {
             capacity = VIRTIO_GPU_FB_MIN_CAPACITY;
         }
-        virtual_fb = (uint32_t *)malloc(capacity);
+        virtual_fb = gpu_screen_alloc(capacity);
         if (virtual_fb == NULL) {
             capacity = virtual_bytes;
-            virtual_fb = (uint32_t *)malloc(capacity);
+            virtual_fb = gpu_screen_alloc(capacity);
             if (virtual_fb == NULL) {
                 return false;
             }
@@ -2005,7 +2020,7 @@ static bool virtio_gpu_apply_layout(virtio_gpu_monitor_t *monitors,
                 virtio_gpu_release_monitor_resource(&monitors[j]);
             }
             if (!fb_reused) {
-                free(virtual_fb);
+                gpu_screen_free(virtual_fb, g_gpu_fb_capacity);
                 g_gpu_fb_capacity = prev_capacity;
             }
             return false;
@@ -2025,7 +2040,7 @@ static bool virtio_gpu_apply_layout(virtio_gpu_monitor_t *monitors,
     g_gpu_monitor_count = 0u;
 
     if (!fb_reused) {
-        virtio_gpu_retire_framebuffer(g_gpu_fb);
+        virtio_gpu_retire_framebuffer(g_gpu_fb, prev_capacity);
     }
     g_gpu_fb = virtual_fb;
     g_gpu_fb_bytes = virtual_bytes;
@@ -3178,7 +3193,8 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
         !api->malloc || !api->free ||
         !api->mem.dma_alloc_ex || !api->mem.dma_free ||
         !api->pci_read_config || !api->pci_write_config ||
-        !api->map_mmio_virt) {
+        !api->map_mmio_virt || api->version_major != DRIVER_API_VERSION_MAJOR ||
+        api->version_minor < 4u) {
         return NULL;
     }
 
