@@ -3,7 +3,9 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "Network/Ethernet/Ethernet.h"
 #include "Network/IPv4.h"
+#include "Network/Interface.h"
 #include "Network/NetworkUtils.h"
 
 #define IGMP_MESSAGE_BYTES 8u
@@ -28,7 +30,7 @@ static void igmp_send(uint8_t type, uint32_t group, uint32_t destination)
     message[3] = (uint8_t)checksum;
 
     const ipv4_send_options_t options = {
-        .ttl = 1u, .tos = 0xC0u, .multicast_silent = 1u,
+        .ttl = 1u, .tos = 0xC0u, .multicast_silent = 1u, .interface = (uint8_t)ethernet_main(),
     };
     (void)ipv4_send_packet(IPV4_SRC_LOCAL, destination, IGMP_PROTOCOL_NUMBER,
                            &options, message, sizeof(message));

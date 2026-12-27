@@ -14,6 +14,7 @@ uint32_t volume_count(void);
 void volume_device_path(const volume_info_t *info, char *out, uint32_t cap);
 bool volume_get(uint32_t index, volume_info_t *out);
 bool volume_get_usage(volume_info_t *info);
+bool volume_path_is_read_only(const char *path);
 bool volume_find_name(const char *name, volume_info_t *out);
 
 os_status_t volume_mount(uint32_t id, uint32_t mount_flags);

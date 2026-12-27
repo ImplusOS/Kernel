@@ -50,6 +50,11 @@ static inline void spinlock_lock(spinlock_t *lock)
     }
 }
 
+static inline int spinlock_try_lock(spinlock_t *lock)
+{
+    return __atomic_exchange_n(&lock->value, 1u, __ATOMIC_ACQUIRE) == 0u;
+}
+
 static inline void spinlock_unlock(spinlock_t *lock)
 {
     if (lock == NULL) {

@@ -8,7 +8,6 @@
 
 #define RAW_PROTOCOL_HEADER 255u
 #define RAW_LINK_ALL        3u
-#define RAW_LINK_INTERFACE  2u
 #define RAW_FRAME_MAX       1514u
 #define RAW_ICMP_FILTER_WORDS 8u
 
@@ -21,6 +20,7 @@ typedef enum {
 typedef struct {
     uint16_t type;
     uint8_t  direction;
+    uint32_t interface;
     uint8_t  address[6];
 } raw_link_t;
 
@@ -38,7 +38,8 @@ void raw_close(int32_t key);
 
 int32_t raw_bind_address(int32_t key, uint32_t address);
 int32_t raw_bind_ident(int32_t key, uint16_t *ident);
-int32_t raw_bind_link(int32_t key, uint16_t type);
+int32_t raw_bind_link(int32_t key, uint32_t interface, uint16_t type);
+uint32_t raw_bound_interface(int32_t key);
 void raw_set_peer(int32_t key, uint32_t peer);
 void raw_set_buffer(int32_t key, uint32_t bytes);
 void raw_set_header_included(int32_t key, bool included);
@@ -55,4 +56,4 @@ uint32_t raw_arrivals(int32_t key);
 bool raw_uses_address(uint32_t address);
 
 void raw_deliver(const ipv4_packet_info_t *info, const uint8_t *payload, uint16_t length);
-void raw_deliver_frame(const uint8_t *frame, uint32_t length, bool outgoing);
+void raw_deliver_frame(uint32_t interface, const uint8_t *frame, uint32_t length, bool outgoing);

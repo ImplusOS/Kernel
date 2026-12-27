@@ -13,10 +13,13 @@
 #define PAGE_PCD     (1ULL << 4)
 #define PAGE_PS      (1ULL << 7)
 #define PAGE_PAT     (1ULL << 12)
+#define PAGE_ACCESSED (1ULL << 5)
+#define PAGE_SWAPPED (1ULL << 9)
 #define PAGE_EXTERNAL (1ULL << 10)
 
 #define PAGE_COW     (1ULL << 11)
 #define PAGE_OWNED   (1ULL << 52)
+#define PAGE_INCOMPRESSIBLE (1ULL << 53)
 #define PAGE_NX      (1ULL << 63)
 #define PAGE_SIZE 4096ULL
 #define PAGE_MASK 0xFFFFFFFFFFFFF000ULL
@@ -25,6 +28,9 @@
 #define PAGING_LEGACY_ET_EXEC_BASE  0x00400000ULL
 #define PAGING_LEGACY_ET_EXEC_SIZE  0x00400000ULL
 #define PAGING_LEGACY_ET_EXEC_LIMIT (PAGING_LEGACY_ET_EXEC_BASE + PAGING_LEGACY_ET_EXEC_SIZE)
+#define PAGING_LARGE_ET_EXEC_LIMIT  0x08000000ULL
+extern volatile uint64_t g_paging_et_exec_limit;
+void paging_et_exec_window_set_limit(uint64_t limit);
 
 #define PAGING_LOW_ET_EXEC_BASE  0x00200000ULL
 #define PAGING_LOW_ET_EXEC_SIZE  0x00200000ULL
@@ -50,7 +56,7 @@ int paging_prepare_compat32_window(uint64_t cr3);
 
 static inline int paging_is_user_shadow_window(uint64_t va)
 {
-    return (va >= PAGING_LEGACY_ET_EXEC_BASE && va < PAGING_LEGACY_ET_EXEC_LIMIT) ||
+    return (va >= PAGING_LEGACY_ET_EXEC_BASE && va < g_paging_et_exec_limit) ||
            (g_paging_low_et_exec_ready &&
             va >= PAGING_LOW_ET_EXEC_BASE && va < PAGING_LOW_ET_EXEC_LIMIT) ||
            (va >= PAGING_TOP_2G_WINDOW_BASE && va < PAGING_TOP_2G_WINDOW_LIMIT) ||
@@ -134,6 +140,12 @@ int paging_map_user_range_alloc(uint64_t cr3,
                                 uint64_t size,
                                 uint64_t flags);
 int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr);
+int paging_swap_in(uint64_t space, uint64_t va);
+uint64_t paging_swap_out(uint64_t space, uint64_t *hand, uint64_t pages, uint64_t *scan);
+void paging_visit_private_pages(uint64_t space, uint64_t (*visit)(void *, uint64_t),
+                                void *context);
+uint64_t paging_count_swapped_pages(uint64_t space);
+int paging_page_is_held(uint64_t space, uint64_t va);
 void *pmm_alloc_pages(size_t num_pages);
 void pmm_free_pages(void *virt, size_t num_pages);
 uint64_t get_phys_base(void);

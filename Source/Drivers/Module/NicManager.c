@@ -7,24 +7,34 @@ bool nic_manager_init(void)
     return nic_init();
 }
 
-bool nic_manager_is_ready(void)
+uint32_t nic_manager_count(void)
 {
-    return nic_is_ready();
+    return nic_count();
 }
 
-uint16_t nic_manager_mtu(void)
+bool nic_manager_is_wireless(uint32_t card)
 {
-    return nic_mtu();
+    return nic_is_wireless(card);
 }
 
-void nic_manager_get_mac(uint8_t mac_out[6])
+bool nic_manager_is_ready(uint32_t card)
 {
-    nic_get_mac(mac_out);
+    return nic_is_ready(card);
 }
 
-bool nic_manager_send_frame(const uint8_t *frame, uint16_t frame_len)
+uint16_t nic_manager_mtu(uint32_t card)
 {
-    return nic_send_frame(frame, frame_len);
+    return nic_mtu(card);
+}
+
+void nic_manager_get_mac(uint32_t card, uint8_t mac_out[6])
+{
+    nic_get_mac(card, mac_out);
+}
+
+bool nic_manager_send_frame(uint32_t card, const uint8_t *frame, uint16_t frame_len)
+{
+    return nic_send_frame(card, frame, frame_len);
 }
 
 void nic_manager_poll(void)

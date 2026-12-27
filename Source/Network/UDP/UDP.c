@@ -30,6 +30,7 @@ typedef struct {
     uint8_t  used;
     uint8_t  reuse_address;
     uint8_t  reuse_port;
+    uint8_t  interface;
     int32_t  owner_pid;
     uint32_t local_ip;
     uint32_t peer_ip;
@@ -122,6 +123,7 @@ static int udp_user_accepts(const udp_user_binding_t *b, uint16_t port,
                             const ipv4_packet_info_t *info, uint16_t src_port)
 {
     return b->used != 0u && b->port == port &&
+           (b->interface == 0u || b->interface == info->interface) &&
            net_address_accepts(b->local_ip, info->dst) &&
            (b->peer_ip == 0u || b->peer_ip == info->src) &&
            (b->peer_port == 0u || b->peer_port == src_port);
@@ -345,7 +347,7 @@ int32_t udp_send_packet(uint64_t src_ipv4_addr,
 
     uint32_t src_ip = (uint32_t)src_ipv4_addr;
     if (src_ipv4_addr == IPV4_SRC_LOCAL) {
-        src_ip = ipv4_source_for(dst_ipv4_addr);
+        src_ip = ipv4_source_on(dst_ipv4_addr, options != NULL ? options->interface : 0u);
         if (src_ip == 0u) {
             return -NET_ENETUNREACH;
         }
@@ -372,7 +374,7 @@ int32_t udp_send_packet(uint64_t src_ipv4_addr,
     udp_write_be16(datagram + 6u, checksum == 0u ? 0xFFFFu : checksum);
 
     const ipv4_send_options_t plain = { 0 };
-    const int32_t result = ipv4_send_packet(src_ipv4_addr, dst_ipv4_addr,
+    const int32_t result = ipv4_send_packet(src_ip, dst_ipv4_addr,
                                             UDP_PROTOCOL_NUMBER,
                                             options != NULL ? options : &plain,
                                             datagram, udp_len);
@@ -398,6 +400,17 @@ static udp_user_binding_t *udp_user_enter(int32_t owner_pid, uint16_t port,
     spinlock_unlock(&g_udp_user_lock);
     irq_restore(*irq_flags);
     return NULL;
+}
+
+void udp_user_set_interface(int32_t owner_pid, uint16_t port, uint8_t interface)
+{
+    uint64_t irq_flags = 0u;
+    udp_user_binding_t *b = udp_user_enter(owner_pid, port, &irq_flags);
+    if (b != NULL) {
+        b->interface = interface;
+        spinlock_unlock(&g_udp_user_lock);
+        irq_restore(irq_flags);
+    }
 }
 
 static int udp_user_uses_locked(const udp_user_binding_t *b, uint32_t address)
@@ -476,6 +489,8 @@ int32_t udp_user_bind_with(int32_t owner_pid, uint16_t port,
             continue;
         }
         if (b->port != port ||
+            (b->interface != 0u && options->interface != 0u &&
+             b->interface != options->interface) ||
             !net_address_overlaps(b->local_ip, options->local_ip)) {
             continue;
         }
@@ -497,6 +512,7 @@ int32_t udp_user_bind_with(int32_t owner_pid, uint16_t port,
     slot->local_ip = options->local_ip;
     slot->reuse_address = options->reuse_address;
     slot->reuse_port = options->reuse_port;
+    slot->interface = options->interface;
     slot->limit = UDP_USER_BUFFER_DEFAULT;
     udp_user_leave(irq_flags);
     return 0;

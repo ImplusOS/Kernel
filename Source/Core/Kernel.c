@@ -2,6 +2,8 @@
 #include "Kernel/Platform.h"
 #include "MemoryManagement/Memory.h"
 #include "MemoryManagement/KernelImage.h"
+#include "Core/Memory/Compact.h"
+#include "Core/Memory/Swap.h"
 #include "MMU/Paging.h"
 #include "SMP/SMP.h"
 #include "Platform/IO/IO.h"
@@ -273,6 +275,8 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 #if KERNEL_COW_FORK
 
     memory_init_page_refcounts();
+    swap_init();
+    memory_compact_init();
 #endif
     boot_profile_end("heap", phase_ns);
 

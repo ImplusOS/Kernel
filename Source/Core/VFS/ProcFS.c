@@ -1,3 +1,4 @@
+#include "Compat/Linux/Linux_CoreDump.h"
 #include "Core/VFS/MountTable.h"
 #include "Core/VFS/Volume.h"
 #include "ProcFS.h"
@@ -7,6 +8,8 @@
 #include <string.h>
 
 #include "Core/Process/ProcessLimits.h"
+#include "Core/Process/ProcessMemory.h"
+#include "Core/Process/ProcessTrace.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/Syscall/Syscall_File.h"
@@ -21,7 +24,11 @@
 #include "Core/VFS/VFS.h"
 #include "Core/Memory/FileMap.h"
 #include "Core/Memory/Vma.h"
+#include "Core/Memory/Compact.h"
+#include "Core/Memory/Swap.h"
 
+#define PROCFS_OOM_ADJ_MAX 15
+#define PROCFS_MEMORY_BYTES (1ull << 47)
 #define PROCFS_NAMESPACE_BASE 4026532000u
 #define PROCFS_BUFFER_CAP 4096u
 #define PROCFS_MAPS_LINE 64u
@@ -69,6 +76,8 @@ typedef struct {
     uint8_t *data;
     uint32_t size;
     int32_t map_owner;
+    int32_t bias_owner;
+    int32_t memory_owner;
     bool map_is_gid;
 } procfs_open_t;
 
@@ -227,6 +236,16 @@ bool procfs_parse_namespace_path(const char *path, int32_t *pid_out, uint32_t *o
     return true;
 }
 
+static uint32_t procfs_build_start_vector(int32_t pid, char *buf, uint32_t cap)
+{
+    uint64_t address = 0;
+    const uint32_t size = process_get_start_vector(pid, &address);
+    if (size == 0u || size > cap || !process_may_inspect(pid)) {
+        return 0u;
+    }
+    return (uint32_t)process_memory_read(pid, address, buf, size);
+}
+
 static uint32_t procfs_build_maps(int32_t pid, char *buf, uint32_t cap)
 {
     uint64_t heap_cursor = process_get_heap_cursor();
@@ -265,6 +284,9 @@ static uint32_t procfs_build_maps(int32_t pid, char *buf, uint32_t cap)
 static char procfs_state(int32_t pid)
 {
     process_perf_info_t perf;
+    if (process_trace_is_stopped(pid)) {
+        return 't';
+    }
     if (process_is_stopped(pid)) {
         return 'T';
     }
@@ -285,11 +307,18 @@ static char procfs_state(int32_t pid)
     }
 }
 
+static int procfs_tracer(int32_t pid)
+{
+    const int32_t tracer = process_trace_tracer_of(pid);
+    return tracer > 0 ? (int)process_pid_as_seen_by_current(tracer) : 0;
+}
+
 static const char *procfs_state_text(char state)
 {
     switch (state) {
     case 'R': return "R (running)";
     case 'T': return "T (stopped)";
+    case 't': return "t (tracing stop)";
     case 'Z': return "Z (zombie)";
     case 'X': return "X (dead)";
     default:  return "S (sleeping)";
@@ -345,7 +374,7 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         "Ngid:\t0\n"
         "Pid:\t%d\n"
         "PPid:\t%d\n"
-        "TracerPid:\t0\n"
+        "TracerPid:\t%d\n"
         "Uid:\t%u\t%u\t%u\t%u\n"
         "Gid:\t%u\t%u\t%u\t%u\n"
         "FDSize:\t1024\n"
@@ -368,7 +397,7 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         "VmExe:\t%8llu kB\n"
         "VmLib:\t       0 kB\n"
         "VmPTE:\t       0 kB\n"
-        "VmSwap:\t       0 kB\n"
+        "VmSwap:\t%8llu kB\n"
         "HugetlbPages:\t       0 kB\n"
         "CoreDumping:\t0\n"
         "THP_enabled:\t0\n"
@@ -394,12 +423,14 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         "voluntary_ctxt_switches:\t0\n"
         "nonvoluntary_ctxt_switches:\t0\n",
         name, process_get_umask(pid), procfs_state_text(procfs_state(pid)),
-        seen, seen, seen_ppid, uid, uid, uid, uid, gid, gid, gid, gid, groups,
+        seen, seen, seen_ppid, procfs_tracer(pid), uid, uid, uid, uid, gid, gid, gid, gid, groups,
         nspid, nspid, nspid, nspid,
         (unsigned long long)vm_kb, (unsigned long long)vm_kb,
         (unsigned long long)rss_kb, (unsigned long long)rss_kb,
         (unsigned long long)rss_kb, (unsigned long long)rss_kb,
-        (unsigned long long)text_kb, threads, (unsigned long long)caps.inheritable,
+        (unsigned long long)text_kb,
+        (unsigned long long)(process_swapped_pages(pid) * (PAGE_SIZE / 1024u)),
+        threads, (unsigned long long)caps.inheritable,
         (unsigned long long)caps.permitted, (unsigned long long)caps.effective,
         (unsigned long long)caps.bounding, (unsigned long long)caps.ambient, no_new_privs ? 1 : 0, (int)seccomp_mode,
         (unsigned long long)cpus);
@@ -557,17 +588,57 @@ static uint32_t procfs_build_meminfo(char *buf, uint32_t cap)
         available_kb = total_kb;
     }
 
+    swap_stats_t swap;
+    swap_get_stats(&swap);
     return (uint32_t)snprintf(buf, cap,
         "MemTotal:       %llu kB\n"
         "MemFree:        %llu kB\n"
         "MemAvailable:   %llu kB\n"
         "Cached:         %llu kB\n"
-        "SwapTotal:      0 kB\n"
-        "SwapFree:       0 kB\n",
+        "SwapTotal:      %llu kB\n"
+        "SwapFree:       %llu kB\n"
+        "Zswap:          %llu kB\n"
+        "Zswapped:       %llu kB\n",
         (unsigned long long)total_kb,
         (unsigned long long)free_kb,
         (unsigned long long)available_kb,
-        (unsigned long long)cached_kb);
+        (unsigned long long)cached_kb,
+        (unsigned long long)(swap.total_pages * (PAGE_SIZE / 1024u)),
+        (unsigned long long)((swap.total_pages - swap.used_pages) * (PAGE_SIZE / 1024u)),
+        (unsigned long long)(swap.pool_pages * (PAGE_SIZE / 1024u)),
+        (unsigned long long)(swap.used_pages * (PAGE_SIZE / 1024u)));
+}
+
+static uint32_t procfs_build_swaps(char *buf, uint32_t cap)
+{
+    swap_stats_t swap;
+    swap_get_stats(&swap);
+    return (uint32_t)snprintf(buf, cap,
+        "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+        "compressed-memory                       partition\t%llu\t\t%llu\t\t100\n",
+        (unsigned long long)(swap.total_pages * (PAGE_SIZE / 1024u)),
+        (unsigned long long)(swap.used_pages * (PAGE_SIZE / 1024u)));
+}
+
+static uint32_t procfs_build_vmstat(char *buf, uint32_t cap)
+{
+    swap_stats_t swap;
+    swap_get_stats(&swap);
+    uint64_t compacted, failed;
+    memory_compact_get_stats(&compacted, &failed);
+    return (uint32_t)snprintf(buf, cap,
+        "nr_free_pages %llu\n"
+        "pgpgin 0\n"
+        "pgpgout 0\n"
+        "pswpin %llu\n"
+        "pswpout %llu\n"
+        "compact_stall %llu\n"
+        "compact_fail %llu\n"
+        "compact_success %llu\n",
+        (unsigned long long)memory_free_pages(),
+        (unsigned long long)swap.pages_in, (unsigned long long)swap.pages_out,
+        (unsigned long long)(compacted + failed), (unsigned long long)failed,
+        (unsigned long long)compacted);
 }
 
 static uint32_t procfs_build_cpuinfo(char *buf, uint32_t cap)
@@ -731,6 +802,7 @@ typedef struct {
 
 static const procfs_static_scalar_t g_procfs_static_scalars[] = {
     { "/proc/sys/kernel/threads-max",        "16384\n" },
+    { "/proc/sys/kernel/core_pattern",       LINUX_CORE_PATTERN "\n" },
     { "/proc/sys/kernel/pid_max",            "65536\n" },
     { "/proc/sys/kernel/randomize_va_space", "2\n" },
     { "/proc/sys/kernel/osrelease",          "6.1.0-implus\n" },
@@ -768,6 +840,10 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
         }
     }
     if (pid >= 0) {
+        if (strcmp(suffix, "auxv") == 0) {
+            *size_out = procfs_build_start_vector(pid, buf, cap);
+            return true;
+        }
         if (strcmp(suffix, "maps") == 0) {
             *size_out = procfs_build_maps(pid, buf, cap);
             return true;
@@ -788,10 +864,17 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             *size_out = procfs_build_self_limits(pid, buf, cap);
             return true;
         }
-        if (strcmp(suffix, "oom_score") == 0 ||
-            strcmp(suffix, "oom_score_adj") == 0 ||
-            strcmp(suffix, "oom_adj") == 0) {
-            *size_out = (uint32_t)snprintf(buf, cap, "0\n");
+        if (strcmp(suffix, "oom_score") == 0) {
+            *size_out = (uint32_t)snprintf(buf, cap, "%u\n", process_memory_kill_score(pid));
+            return true;
+        }
+        if (strcmp(suffix, "oom_score_adj") == 0) {
+            *size_out = (uint32_t)snprintf(buf, cap, "%d\n", process_get_memory_kill_bias(pid));
+            return true;
+        }
+        if (strcmp(suffix, "oom_adj") == 0) {
+            *size_out = (uint32_t)snprintf(buf, cap, "%d\n", process_get_memory_kill_bias(pid) *
+                                           PROCFS_OOM_ADJ_MAX / PROCESS_MEMORY_KILL_BIAS_MAX);
             return true;
         }
         if (strcmp(suffix, "comm") == 0) {
@@ -873,6 +956,14 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
         *size_out = procfs_build_meminfo(buf, cap);
         return true;
     }
+    if (strcmp(path, "/proc/swaps") == 0) {
+        *size_out = procfs_build_swaps(buf, cap);
+        return true;
+    }
+    if (strcmp(path, "/proc/vmstat") == 0) {
+        *size_out = procfs_build_vmstat(buf, cap);
+        return true;
+    }
 
     if (strcmp(path, "/proc/memdebug") == 0) {
         process_debug_memory_report("/proc/memdebug", 1);
@@ -925,17 +1016,18 @@ typedef struct {
 static const procfs_name_t g_procfs_root_names[] = {
     { "cpuinfo", false }, { "filesystems", false }, { "loadavg", false },
     { "meminfo", false }, { "mounts", false },      { "stat", false },
-    { "uptime", false },  { "version", false },     { NULL, false },
+    { "swaps", false },   { "uptime", false },      { "version", false },
+    { "vmstat", false },  { NULL, false },
 };
 
 static const procfs_name_t g_procfs_pid_names[] = {
-    { "cgroup", false },  { "cmdline", false },   { "comm", false },
+    { "auxv", false },    { "cgroup", false },  { "cmdline", false },   { "comm", false },
     { "cwd", false },     { "exe", false },       { "fd", true },
     { "fdinfo", true },   { "gid_map", false },   { "limits", false },
     { "maps", false },    { "mountinfo", false }, { "mounts", false },
     { "ns", true },       { "oom_score", false }, { "oom_score_adj", false }, { "root", false },
     { "setgroups", false }, { "stat", false },    { "statm", false },
-    { "status", false },  { "task", true },       { "uid_map", false },
+    { "mem", false },     { "status", false },  { "task", true },       { "uid_map", false },
     { NULL, false },
 };
 
@@ -1034,6 +1126,22 @@ static int32_t procfs_dir_next_fd(procfs_dir_t *dir)
     return -1;
 }
 
+static bool open_memory(int32_t pid, vfs_file_t *out_file)
+{
+    procfs_open_t *entry = process_may_inspect(pid) ? malloc(sizeof(*entry)) : NULL;
+    if (entry == NULL) {
+        return false;
+    }
+    memset(entry, 0, sizeof(*entry));
+    entry->map_owner = -1;
+    entry->bias_owner = -1;
+    entry->memory_owner = pid;
+    out_file->internal_id = (uint64_t)(uintptr_t)entry;
+    out_file->size = PROCFS_MEMORY_BYTES;
+    out_file->driver_data = entry;
+    return true;
+}
+
 static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
 {
     const char *suffix = NULL;
@@ -1041,6 +1149,11 @@ static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     uint32_t cap = strstr(path, "/net/") != NULL ? PROCFS_NET_BUFFER_CAP : PROCFS_BUFFER_CAP;
     if (owner >= 0 && strcmp(suffix, "maps") == 0) {
         cap += (vma_count(owner) + 16u) * PROCFS_MAPS_LINE;
+    }
+    const char *task_suffix = NULL;
+    const int32_t task = procfs_resolve_task(path, &task_suffix);
+    if (task >= 0 && strcmp(task_suffix, "mem") == 0) {
+        return open_memory(task, out_file);
     }
     char *buffer = (char *)malloc(cap);
     if (buffer == NULL) {
@@ -1061,6 +1174,8 @@ static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     const bool is_gid = owner >= 0 && strcmp(suffix, "gid_map") == 0;
     open_entry->map_owner = is_gid || (owner >= 0 && strcmp(suffix, "uid_map") == 0) ? owner : -1;
     open_entry->map_is_gid = is_gid;
+    open_entry->memory_owner = -1;
+    open_entry->bias_owner = owner >= 0 && strcmp(suffix, "oom_score_adj") == 0 ? owner : -1;
     out_file->internal_id = (uint64_t)(uintptr_t)open_entry;
     out_file->size = size;
     out_file->driver_data = open_entry;
@@ -1074,6 +1189,10 @@ static bool procfs_vfs_read_at(vfs_file_t *file, uint64_t offset,
         return false;
     }
     procfs_open_t *entry = (procfs_open_t *)file->driver_data;
+    if (entry->memory_owner >= 0) {
+        return process_may_inspect(entry->memory_owner) &&
+               process_memory_read(entry->memory_owner, offset, buffer, size) == size;
+    }
     if (offset > entry->size || size > entry->size - offset) {
         return false;
     }
@@ -1093,10 +1212,33 @@ static bool procfs_vfs_write_file(vfs_file_t *file, const uint8_t *buffer)
     return false;
 }
 
+static bool write_memory_kill_bias(int32_t pid, const uint8_t *text, uint32_t size)
+{
+    uint32_t at = 0;
+    const bool negative = size != 0u && text[0] == '-';
+    at += negative ? 1u : 0u;
+    const uint32_t first = at;
+    int32_t bias = 0;
+    for (; at < size && text[at] >= '0' && text[at] <= '9'; ++at) {
+        bias = bias * 10 + (text[at] - '0');
+        if (bias > PROCESS_MEMORY_KILL_BIAS_MAX) {
+            return false;
+        }
+    }
+    return at != first && process_set_memory_kill_bias(pid, negative ? -bias : bias);
+}
+
 static bool procfs_vfs_write_at(vfs_file_t *file, uint64_t offset,
                                 const uint8_t *buffer, uint32_t size)
 {
     const procfs_open_t *entry = file != NULL ? (const procfs_open_t *)file->driver_data : NULL;
+    if (entry != NULL && entry->memory_owner >= 0) {
+        return process_may_inspect(entry->memory_owner) &&
+               process_memory_write(entry->memory_owner, offset, buffer, size, true) == size;
+    }
+    if (entry != NULL && entry->bias_owner >= 0) {
+        return offset == 0u && write_memory_kill_bias(entry->bias_owner, buffer, size);
+    }
     if (entry == NULL || entry->map_owner < 0) {
         return true;
     }
@@ -1337,6 +1479,20 @@ static const vfs_driver_t g_procfs_vfs_driver = {
     .set_case_sensitive = procfs_vfs_set_case_sensitive,
     .get_case_sensitive = procfs_vfs_get_case_sensitive,
 };
+
+bool procfs_file_is_memory(const vfs_file_t *file)
+{
+    return file->fs_driver != NULL && file->fs_driver->read_at == procfs_vfs_read_at &&
+           file->driver_data != NULL &&
+           ((const procfs_open_t *)file->driver_data)->memory_owner >= 0;
+}
+
+uint64_t procfs_read_memory(const vfs_file_t *file, uint64_t address, uint8_t *buffer,
+                            uint32_t size)
+{
+    const int32_t owner = ((const procfs_open_t *)file->driver_data)->memory_owner;
+    return process_may_inspect(owner) ? process_memory_read(owner, address, buffer, size) : 0u;
+}
 
 void procfs_init(void)
 {

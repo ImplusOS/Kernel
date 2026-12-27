@@ -1,4 +1,5 @@
 #include "VFS_Access.h"
+#include "Core/VFS/Volume.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -98,7 +99,13 @@ bool vfs_is_read_only(const char *path)
     if (path == NULL || path[0] != '/' || strlen(path) >= ACCESS_PATH_MAX) return false;
     memcpy(clean, path, strlen(path) + 1u);
     vfs_canonicalize_path(clean);
-    return mount_translate(clean, clean, ACCESS_PATH_MAX, &read_only) && read_only;
+    (void)mount_translate(clean, clean, ACCESS_PATH_MAX, &read_only);
+    return read_only || volume_path_is_read_only(clean);
+}
+
+os_status_t vfs_refusal(const char *path)
+{
+    return vfs_is_read_only(path) ? OS_STATUS_READ_ONLY : OS_STATUS_ACCESS_DENIED;
 }
 
 bool vfs_assign_tree(const char *path, uint32_t uid, uint32_t gid, uint32_t mode)

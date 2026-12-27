@@ -33,6 +33,7 @@ static const signature_t g_signatures[] = {
     { "bitlocker", "-FVE-FS-", 8u, 3u, 0u, 0u, false },
     { "luks", "LUKS\xBA\xBE", 6u, 0u, 0u, 0u, false },
     { "lvm2", "LABELONE", 8u, 512u, 0u, 0u, false },
+    { "lvm2", "LABELONE", 8u, 0u, 0u, 0u, false },
 };
 
 static uint32_t load(const uint8_t *p, uint32_t bytes)

@@ -35,6 +35,7 @@ uint64_t hal_cpu_read_gs_base(void);
 void hal_cpu_write_gs_base(uint64_t val);
 void hal_cpu_save_fpu(uint8_t *state);
 void hal_cpu_restore_fpu(uint8_t *state);
+void hal_cpu_step_user(bool enabled);
 uint16_t hal_arch_get_elf_machine(void);
 uint64_t hal_arch_get_mmio_mapping_granule(void);
 void hal_arch_sync_instruction_cache(uintptr_t start, uintptr_t end);

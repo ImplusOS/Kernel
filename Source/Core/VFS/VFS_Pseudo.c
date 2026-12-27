@@ -1,3 +1,4 @@
+#include "Compat/Linux/Linux_CoreDump.h"
 #include "Core/VFS/BlockFS.h"
 #include "VFS_Pseudo.h"
 
@@ -9,6 +10,7 @@
 #include "ProcFS.h"
 #include "SysFS.h"
 #include "Core/DRM/DRM_Kms.h"
+#include "Network/Tun.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -30,6 +32,7 @@ static const vfs_pseudo_fs_t g_vfs_pseudo_table[] = {
     { NULL,         "/dev",     devfs_vfs_get_driver, false, false },
     { NULL,         BLOCKFS_PREFIX, blockfs_get_vfs_driver, false, false },
     { NULL,         FUSE_DEVICE_PREFIX, fuse_device_get_vfs_driver, false, false },
+    { NULL,         TUN_DEVICE_PATH, tun_get_vfs_driver, false, false },
     { NULL,         FUSE_FS_PREFIX, fuse_fs_get_vfs_driver, false, false },
     { tmpfs_init,   "/dev/shm", tmpfs_vfs_get_driver, false, false },
     { NULL,         "/tmp",     tmpfs_vfs_get_driver, false, false },
@@ -75,4 +78,5 @@ void vfs_mount_pseudo_filesystems(void)
     if (disk) {
         keep_state_on_disk();
     }
+    linux_core_init();
 }

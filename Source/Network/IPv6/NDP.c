@@ -163,7 +163,7 @@ static void put_mac_option(uint8_t *option, uint8_t type)
 {
     option[0] = type;
     option[1] = 1u;
-    ethernet_get_local_mac(option + 2);
+    (void)ethernet_get_mac(ethernet_main(), option + 2);
 }
 
 static void solicited_group(const uint8_t *address, uint8_t out[NET_ADDRESS_BYTES])
@@ -353,7 +353,7 @@ static int32_t transmit_unicast(const uint8_t *target, const uint8_t *packet, ui
         }
         if (ready) {
             free(copy);
-            return ethernet_send(IPV6_ETHERNET_TYPE, mac, packet, length) ? 0 : -NET_ENOBUFS;
+            return ethernet_send(ethernet_main(), IPV6_ETHERNET_TYPE, mac, packet, length) ? 0 : -NET_ENOBUFS;
         }
         if (copy != NULL) {
             return 0;
@@ -376,13 +376,13 @@ int32_t ndp_transmit(const uint8_t *target, const uint8_t *packet, uint16_t leng
     const uint8_t mac[ETHERNET_ADDR_LEN] = {
         0x33u, 0x33u, target[12], target[13], target[14], target[15],
     };
-    return ethernet_send(IPV6_ETHERNET_TYPE, mac, packet, length) ? 0 : -NET_ENOBUFS;
+    return ethernet_send(ethernet_main(), IPV6_ETHERNET_TYPE, mac, packet, length) ? 0 : -NET_ENOBUFS;
 }
 
 static void send_waiting(waiting_packet_t *packet, const uint8_t mac[ETHERNET_ADDR_LEN])
 {
     for (waiting_packet_t *p = packet; p != NULL; p = p->next) {
-        (void)ethernet_send(IPV6_ETHERNET_TYPE, mac, p->data, p->length);
+        (void)ethernet_send(ethernet_main(), IPV6_ETHERNET_TYPE, mac, p->data, p->length);
     }
     free_waiting(packet);
 }

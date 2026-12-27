@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 void* malloc(uint64_t size);
+void* malloc_unscattered(uint64_t size);
 void* malloc_sensitive(uint64_t size);
 void  free(void* ptr);
 void  free_sensitive(void* ptr);
@@ -21,8 +22,11 @@ void physical_memory_reclaim_boot(const void *memory_map, size_t map_size, size_
 
 int  physical_memory_region_is_free(uint64_t base, uint64_t size);
 
+uint64_t physical_memory_unused_by_kernel_until(uint64_t base, uint64_t limit);
+
 void* alloc_page(void);
 void* alloc_user_page(void);
+void* alloc_movable_pages(uint32_t want, uint32_t *got);
 void  free_page(void* addr);
 void* alloc_contiguous_pages(uint32_t page_count, uint32_t align_pages);
 void  free_contiguous_pages(void* addr, uint32_t page_count);
@@ -36,10 +40,13 @@ uint64_t get_free_memory(void);
 uint64_t get_used_memory(void);
 
 uint64_t memory_free_pages(void);
+uint64_t memory_free_user_only_pages(void);
+int      memory_heap_add(void *region, uint32_t pages);
 void     memory_set_page_reclaimer(uint64_t (*reclaim)(void));
 uint64_t memory_double_frees(void);
 
 int pmm_page_is_allocated(uint64_t phys);
+int pmm_page_is_user_only(uint64_t phys);
 
 int pmm_reserve_free_page(uint64_t phys);
 

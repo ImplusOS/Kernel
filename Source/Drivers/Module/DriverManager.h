@@ -58,10 +58,12 @@ bool driver_manager_display_set_monitor_mode(uint32_t monitor_index,
                                              uint32_t mode_index);
 
 bool driver_manager_nic_init(void);
-bool driver_manager_nic_is_ready(void);
-uint16_t driver_manager_nic_mtu(void);
-void driver_manager_nic_get_mac(uint8_t mac_out[6]);
-bool driver_manager_nic_send_frame(const uint8_t *frame, uint16_t frame_len);
+uint32_t driver_manager_nic_count(void);
+bool driver_manager_nic_is_wireless(uint32_t card);
+bool driver_manager_nic_is_ready(uint32_t card);
+uint16_t driver_manager_nic_mtu(uint32_t card);
+void driver_manager_nic_get_mac(uint32_t card, uint8_t mac_out[6]);
+bool driver_manager_nic_send_frame(uint32_t card, const uint8_t *frame, uint16_t frame_len);
 void driver_manager_nic_poll(void);
 void driver_manager_nic_set_rx_callback(driver_nic_rx_callback_t cb);
 void driver_manager_nic_schedule_poll(void);

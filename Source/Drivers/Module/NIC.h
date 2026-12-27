@@ -5,17 +5,19 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef void (*nic_rx_callback_t)(const uint8_t *frame, uint16_t frame_len);
+#define NIC_CARDS_MAX 8u
 
 bool nic_init(void);
-bool nic_is_ready(void);
-uint16_t nic_mtu(void);
-void nic_get_mac(uint8_t mac_out[6]);
+uint32_t nic_count(void);
+bool nic_is_wireless(uint32_t card);
+bool nic_is_ready(uint32_t card);
+uint16_t nic_mtu(uint32_t card);
+void nic_get_mac(uint32_t card, uint8_t mac_out[6]);
 
-bool nic_send_frame(const uint8_t *frame, uint16_t frame_len);
+bool nic_send_frame(uint32_t card, const uint8_t *frame, uint16_t frame_len);
 void nic_poll(void);
 
-void nic_set_rx_callback(nic_rx_callback_t cb);
+void nic_set_rx_callback(driver_nic_rx_callback_t cb);
 
 void nic_schedule_poll(void);
 bool nic_check_poll(void);

@@ -1,4 +1,7 @@
+#include "Compat/Linux/Linux_CoreDump.h"
+#include "Core/Process/ProcessTable.h"
 #include "Core/Process/ProcessTimers.h"
+#include "Core/Process/ProcessTrace.h"
 #include "Core/VFS/MountTable.h"
 #include "ProcessManager.h"
 #include "ProcessScheduler.h"
@@ -49,6 +52,8 @@
 #include "Core/DRM/DRM_Kms.h"
 #include "Core/DRM/DRM_Client.h"
 #include "Core/TTY/Pty.h"
+#include "Core/Memory/Compact.h"
+#include "Core/Memory/Swap.h"
 
 #define PROCESS_RFLAGS_DEFAULT 0x202ULL
 #define PROCESS_GUARD_PAGE_SIZE PAGE_SIZE
@@ -787,6 +792,8 @@ static void process_inherit_identity(process_t *proc, const process_t *from)
     memcpy(proc->groups, from->groups, sizeof(proc->groups));
     proc->group_count = from->group_count;
     proc->umask = from->umask;
+    proc->memory_kill_bias = from->memory_kill_bias;
+    proc->personality = from->personality;
     proc->limits = from->limits;
     inherit_mounts(proc, from);
     namespace_set_share(&proc->namespaces, is_valid_pid(from->memory_owner_pid)
@@ -821,6 +828,7 @@ static void reset_process_slot(process_t *proc)
     }
     proc->dead_threads_ns = 0u;
     proc->limits.chosen = 0u;
+    memset(&proc->trace, 0, sizeof(proc->trace));
     proc->state = PROCESS_STATE_UNUSED;
     seccomp_filter_drop(proc->seccomp);
     proc->seccomp = NULL;
@@ -886,6 +894,7 @@ static void reset_process_slot(process_t *proc)
     proc->fs_share_pid = -1;
     proc->pidns_init = -1;
     proc->fork_hold_tid = -1;
+    proc->swap_hand = 0;
     proc->uid = 0u;
     proc->gid = 0u;
     proc->suid = 0u;
@@ -898,6 +907,10 @@ static void reset_process_slot(process_t *proc)
     proc->outer_group_count = 0u;
     proc->group_count = 0u;
     proc->umask = PROCESS_UMASK_DEFAULT;
+    proc->memory_kill_bias = 0;
+    proc->personality = 0;
+    proc->start_vector_at = 0;
+    proc->start_vector_size = 0;
     proc->nice = 0;
     proc->cpu_mask = 0u;
     memset(proc->exe_path, 0, sizeof(proc->exe_path));
@@ -909,6 +922,9 @@ static void reset_process_slot(process_t *proc)
     proc->memory_owner_pid = -1;
     proc->exit_status = 0;
     proc->exit_by_signal = 0;
+    proc->exit_left_core = 0;
+    proc->undumpable = 0;
+    proc->core_thread = 0;
     proc->exit_term_signal = 0;
     proc->pdeath_signal = 0;
     proc->thread_stack_region_base = 0;
@@ -936,6 +952,18 @@ static void reset_process_slot(process_t *proc)
 #define DEFERRED_SPACE_MAX 256
 static uint64_t g_deferred_space[DEFERRED_SPACE_MAX];
 
+static uint64_t g_held_space[OS_CONFIG_SMP_MAX_CPUS];
+
+static bool space_is_held(uint64_t space)
+{
+    for (uint32_t cpu = 0; cpu < (uint32_t)OS_CONFIG_SMP_MAX_CPUS; ++cpu) {
+        if (__atomic_load_n(&g_held_space[cpu], __ATOMIC_ACQUIRE) == space) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void deferred_space_add(uint64_t cr3)
 {
     for (uint32_t i = 0; i < DEFERRED_SPACE_MAX; ++i) {
@@ -952,7 +980,7 @@ static void deferred_space_drain(void)
 {
     for (uint32_t i = 0; i < DEFERRED_SPACE_MAX; ++i) {
         const uint64_t cr3 = g_deferred_space[i];
-        if (cr3 == 0u || paging_space_active_on_any_cpu(cr3)) {
+        if (cr3 == 0u || paging_space_active_on_any_cpu(cr3) || space_is_held(cr3)) {
             continue;
         }
 
@@ -1033,7 +1061,7 @@ static void release_process_resources(process_t *proc)
     }
 
     if (proc->cr3 != 0) {
-        if (!threads_still_running) {
+        if (!threads_still_running && !space_is_held(proc->cr3)) {
             flight_rec(FR_TAG_DESTROY, proc->cr3, (uint64_t)(uint32_t)owner_pid);
             paging_destroy_process_space(proc->cr3);
         } else {
@@ -1348,6 +1376,26 @@ static void process_mark_threads_dead_locked(int32_t leader, int32_t except_tid)
     }
 }
 
+#define CORE_SIGNALS                                                                        \
+    (PROCESS_SIGNAL_BIT(3) | PROCESS_SIGNAL_BIT(4) | PROCESS_SIGNAL_BIT(5) |                \
+     PROCESS_SIGNAL_BIT(6) | PROCESS_SIGNAL_BIT(7) | PROCESS_SIGNAL_BIT(8) |                \
+     PROCESS_SIGNAL_BIT(11) | PROCESS_SIGNAL_BIT(24) | PROCESS_SIGNAL_BIT(25) |             \
+     PROCESS_SIGNAL_BIT(31))
+
+int process_end_code(const process_t *proc)
+{
+    return proc->exit_by_signal == 0u  ? PROCESS_CLD_EXITED
+           : proc->exit_left_core != 0u ? PROCESS_CLD_DUMPED : PROCESS_CLD_KILLED;
+}
+
+static bool leaves_core_locked(const process_t *owner, int32_t signum)
+{
+    return (PROCESS_SIGNAL_BIT(signum) & CORE_SIGNALS) != 0u && owner->undumpable == 0u &&
+           PROCESS_ABI_IS_LINUX(owner->abi_mode) && owner->abi_mode != PROCESS_ABI_LINUX_I386 &&
+           (owner->limits.chosen & (1u << PROCESS_LIMIT_CORE)) != 0u &&
+           owner->limits.value[PROCESS_LIMIT_CORE].soft != 0u;
+}
+
 static void process_signal_kill_locked(process_t *proc, int32_t signum)
 {
     process_t *owner = process_memory_owner_locked(proc);
@@ -1362,6 +1410,7 @@ static void process_signal_kill_locked(process_t *proc, int32_t signum)
     proc->exit_term_signal = owner->exit_term_signal;
     if (owner->state != PROCESS_STATE_ZOMBIE && !owner->teardown_pending) {
         owner->teardown_pending = TEARDOWN_QUEUED;
+        owner->core_thread = leaves_core_locked(owner, signum) ? (int32_t)(proc - g_processes) : 0;
         __atomic_fetch_add(&g_teardown_pending, 1u, __ATOMIC_RELEASE);
 
         process_mark_threads_dead_locked((int32_t)(owner - g_processes),
@@ -2135,7 +2184,7 @@ static void signal_report_child_locked(process_t *child, int32_t code,
 static void process_notify_parent_sigchld_locked(process_t *child)
 {
     signal_report_child_locked(
-        child, child->exit_by_signal ? PROCESS_CLD_KILLED : PROCESS_CLD_EXITED,
+        child, process_end_code(child),
         child->exit_by_signal ? (int32_t)child->exit_term_signal
                               : (child->exit_status & 0xFF));
 }
@@ -2145,7 +2194,7 @@ static void signal_stop_group_locked(process_t *owner, int32_t signum)
     const int32_t leader = (int32_t)(owner - g_processes);
     for (int32_t i = 1; i < g_process_capacity; ++i) {
         if (signal_in_group(&g_processes[i], leader)) {
-            g_processes[i].stopped = 1u;
+            g_processes[i].stopped |= PROCESS_STOPPED_GROUP;
         }
     }
     owner->stop_signal = (uint8_t)signum;
@@ -2157,10 +2206,10 @@ static void signal_stop_group_locked(process_t *owner, int32_t signum)
 static void signal_continue_group_locked(process_t *owner, int report)
 {
     const int32_t leader = (int32_t)(owner - g_processes);
-    const int was_stopped = owner->stopped != 0u;
+    const int was_stopped = (owner->stopped & PROCESS_STOPPED_GROUP) != 0u;
     for (int32_t i = 1; i < g_process_capacity; ++i) {
         if (signal_in_group(&g_processes[i], leader)) {
-            g_processes[i].stopped = 0u;
+            g_processes[i].stopped &= (uint8_t)~PROCESS_STOPPED_GROUP;
         }
     }
     owner->stop_signal = 0u;
@@ -2171,6 +2220,19 @@ static void signal_continue_group_locked(process_t *owner, int report)
     owner->stop_report = report ? STOP_REPORT_CONTINUED : STOP_REPORT_NONE;
     if (report) {
         signal_report_child_locked(owner, PROCESS_CLD_CONTINUED, SIGNAL_CONT);
+    }
+}
+
+static void signal_end_trace_stops_locked(process_t *owner)
+{
+    const int32_t leader = (int32_t)(owner - g_processes);
+    for (int32_t i = 1; i < g_process_capacity; ++i) {
+        process_t *thread = &g_processes[i];
+        if (signal_in_group(thread, leader) && thread->trace.stopped != 0u) {
+            thread->trace.stopped = 0u;
+            thread->trace.due = 0u;
+            thread->stopped = 0u;
+        }
     }
 }
 
@@ -2198,6 +2260,9 @@ static int signal_send_locked(process_t *target, int32_t signum,
         }
         const int was_stopped = owner->stopped != 0u;
         signal_continue_group_locked(owner, signum == SIGNAL_CONT);
+        if (signum == 9) {
+            signal_end_trace_stops_locked(owner);
+        }
         if (was_stopped) {
             *kick_pid = leader;
             *kick = 1;
@@ -2221,7 +2286,7 @@ static int signal_send_locked(process_t *target, int32_t signum,
         }
     }
     const int blocked = process_signal_blocked_locked(runner, signum);
-    if (!blocked && signum != 9 && signum != 19 &&
+    if (!blocked && signum != 9 && signum != 19 && runner->trace.tracer == 0 &&
         (handler == 1u ||
          (handler == 0u && signal_default_action(signum) == SIGNAL_ACTION_IGNORE))) {
         return 0;
@@ -2390,18 +2455,28 @@ static void process_deliver_pending_signals_locked(process_t *proc)
         process_t *owner = signal_table(proc);
         const uint64_t ready = (proc->pending_signals | owner->shared_signals) &
                                (~proc->signal_mask | PROCESS_SIGNAL_UNBLOCKABLE);
-        if (ready == 0u || proc->state == PROCESS_STATE_ZOMBIE ||
-            proc->state == PROCESS_STATE_DEAD) {
+        const bool killed = (ready & PROCESS_SIGNAL_BIT(9)) != 0u;
+        if (proc->state == PROCESS_STATE_ZOMBIE || proc->state == PROCESS_STATE_DEAD ||
+            (!killed && (proc->stopped != 0u || process_trace_stops_locked(proc)))) {
             return;
         }
-        if (proc->stopped != 0u && (ready & PROCESS_SIGNAL_BIT(9)) == 0u) {
-            return;
-        }
-        const int32_t signum = (ready & PROCESS_SIGNAL_BIT(9)) != 0u
-                                   ? 9 : __builtin_ctzll(ready) + 1;
         process_siginfo_t info;
-        if (!signal_take_locked(proc, signum, &info)) {
-            return;
+        int32_t signum = killed ? 0 : process_trace_delivered_signal_locked(proc, &info);
+        if (signum == 0) {
+            if (ready == 0u) {
+                return;
+            }
+            if (!killed) {
+                process_trace_leave_syscall_locked(proc);
+                if (process_trace_stops_locked(proc)) {
+                    return;
+                }
+            }
+            signum = killed ? 9 : __builtin_ctzll(ready) + 1;
+            if (!signal_take_locked(proc, signum, &info) ||
+                process_trace_signal_locked(proc, signum, &info)) {
+                return;
+            }
         }
         uint64_t handler = owner->signal_handlers[signum];
         if ((PROCESS_SIGNAL_BIT(signum) & PROCESS_SIGNAL_UNBLOCKABLE) != 0u) {
@@ -2417,8 +2492,10 @@ static void process_deliver_pending_signals_locked(process_t *proc)
             }
             if (action == SIGNAL_ACTION_STOP) {
                 signal_stop_group_locked(owner, signum);
+                process_trace_group_stop_locked(proc, signum);
                 return;
             }
+            owner->core_info = info;
             process_signal_kill_locked(proc, signum);
         } else {
             (void)process_push_signal_frame_locked(proc, signum, &info);
@@ -2902,6 +2979,12 @@ static void release_process_table(void)
 
 #define PROCESS_PID_REUSE_COOLDOWN_NS (3000ull * 1000ull * 1000ull)
 
+static bool core_needs_thread(const process_t *thread)
+{
+    return thread->is_thread && is_valid_pid(thread->memory_owner_pid) &&
+           g_processes[thread->memory_owner_pid].core_thread != 0;
+}
+
 static int32_t find_free_slot(void)
 {
     if (!process_table_ready()) {
@@ -2910,12 +2993,13 @@ static int32_t find_free_slot(void)
 
     const uint64_t now_ns = process_perf_now_ns();
     for (int32_t i = 1; i < g_process_capacity; ++i) {
-        if (g_processes[i].state == PROCESS_STATE_DEAD &&
+        if (g_processes[i].state == PROCESS_STATE_DEAD && !core_needs_thread(&g_processes[i]) &&
             !process_group_on_cpu_locked(i)) {
             release_process_resources(&g_processes[i]);
             reset_process_slot(&g_processes[i]);
             g_processes[i].slot_freed_ns = now_ns;
         } else if (g_processes[i].state == PROCESS_STATE_ZOMBIE &&
+                   g_processes[i].teardown_pending == 0u &&
                    !process_group_on_cpu_locked(i)) {
             int32_t pp = g_processes[i].parent_pid;
             if (pp < 0 || !is_valid_pid(pp) ||
@@ -3096,6 +3180,7 @@ static void activate_process_context(process_t *proc)
 #endif
     wrmsr_fs_base(proc->fs_base);
     wrmsr_kernel_gs_base(proc->gs_base);
+    hal_cpu_step_user(proc->trace.stepping != 0u);
 #if defined(__x86_64__)
 
     syscall_set_user_segments(compat32);
@@ -3426,6 +3511,8 @@ static int initialize_elf_user_stack32(
     at += envc * 4u;
     ok = user_space_write(at, &zero, 4u) && ok;
     at += 4u;
+    proc->start_vector_at = at;
+    proc->start_vector_size = (uint32_t)sizeof(auxv);
     ok = user_space_write(at, auxv, sizeof(auxv)) && ok;
 
     paging_switch_cr3(old_cr3);
@@ -3564,6 +3651,8 @@ static int initialize_elf_user_stack_ex(
     }
     ok = push_user_word(&at, 0) && ok;
 
+    proc->start_vector_at = at;
+    proc->start_vector_size = (uint32_t)sizeof(auxv);
     for (uint64_t i = 0; i < auxv_count; ++i) {
         ok = push_user_word(&at, auxv[i].a_type) && ok;
         ok = push_user_word(&at, auxv[i].a_val) && ok;
@@ -3578,6 +3667,21 @@ static int initialize_elf_user_stack_ex(
     return 0;
 }
 
+static uint64_t address_slide(const process_t *proc, uint64_t range, uint64_t step)
+{
+    return (proc->personality & PROCESS_PERSONALITY_FIXED_ADDRESSES) != 0u
+               ? 0u : kernel_random_slide(range, step);
+}
+
+static uint8_t *kernel_stack_new(void)
+{
+    uint8_t *stack = malloc_unscattered(PROCESS_KERNEL_STACK_SIZE);
+    if (stack == NULL && memory_compact_for_heap(PROCESS_KERNEL_STACK_SIZE)) {
+        stack = malloc_unscattered(PROCESS_KERNEL_STACK_SIZE);
+    }
+    return stack != NULL ? stack : malloc(PROCESS_KERNEL_STACK_SIZE);
+}
+
 static int initialize_process_memory(process_t *proc,
                                      uint64_t entry,
                                      uint64_t arg1,
@@ -3590,7 +3694,7 @@ static int initialize_process_memory(process_t *proc,
     }
 
     if (proc->kernel_stack_base == NULL) {
-        proc->kernel_stack_base = malloc(PROCESS_KERNEL_STACK_SIZE);
+        proc->kernel_stack_base = kernel_stack_new();
         if (!proc->kernel_stack_base) {
             return -1;
         }
@@ -3611,8 +3715,8 @@ static int initialize_process_memory(process_t *proc,
     proc->user_heap_cursor = USER_HEAP_BASE;
     proc->user_heap_limit = USER_HEAP_LIMIT;
     proc->user_stack_base = USER_STACK_BASE;
-    proc->user_stack_top = USER_STACK_TOP - kernel_random_slide(USER_STACK_SLIDE, PAGE_SIZE);
-    proc->user_mmap_cursor = USER_MMAP_BASE + kernel_random_slide(USER_MMAP_SLIDE, USER_MMAP_SLIDE_STEP);
+    proc->user_stack_top = USER_STACK_TOP - address_slide(proc, USER_STACK_SLIDE, PAGE_SIZE);
+    proc->user_mmap_cursor = USER_MMAP_BASE + address_slide(proc, USER_MMAP_SLIDE, USER_MMAP_SLIDE_STEP);
     user_holes_clear(proc);
     proc->capability_mask = PROCESS_CAP_DEFAULT_MASK;
 
@@ -3645,7 +3749,7 @@ static int initialize_process_memory(process_t *proc,
     proc->user_brk_limit  = proc->user_heap_alloc_limit;
     proc->user_heap_alloc_limit = proc->user_brk_limit - USER_BRK_WINDOW_SIZE;
     proc->user_brk_base   = proc->user_heap_alloc_limit +
-                            kernel_random_slide(USER_BRK_SLIDE, PAGE_SIZE);
+                            address_slide(proc, USER_BRK_SLIDE, PAGE_SIZE);
     proc->user_brk_cursor = proc->user_brk_base;
 
     proc->user_stack_guard_page = proc->user_stack_base;
@@ -3726,6 +3830,7 @@ void *process_user_mmap(uint64_t length, uint64_t flags)
         return NULL;
     }
 
+    swap_make_room(aligned_len / PAGE_SIZE);
     if (PROCESS_ABI_IS_COMPAT32(process_get_current_abi_mode())) {
         void *va = process_user_reserve(aligned_len);
         if (va == NULL) {
@@ -5275,14 +5380,11 @@ int32_t process_create_user_ex(uint64_t entry,
     return process_create_user_internal(entry, arg1, arg2, arg3, arg4, 1);
 }
 
-int32_t process_create_thread_ex(uint64_t entry,
-                                 uint64_t arg1,
-                                 uint64_t arg2,
-                                 uint64_t arg3,
-                                 uint64_t arg4,
-                                 int has_tls,
-                                 uint64_t tls_fs_base,
-                                 uint64_t user_stack)
+int32_t process_create_thread(uint64_t entry,
+                              uint64_t arg1,
+                              uint64_t arg2,
+                              uint64_t arg3,
+                              uint64_t arg4)
 {
     if (!process_table_ready() || !is_valid_user_entry(entry)) {
         return -1;
@@ -5380,7 +5482,7 @@ int32_t process_create_thread_ex(uint64_t entry,
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
 
-    thread->kernel_stack_base = malloc(PROCESS_KERNEL_STACK_SIZE);
+    thread->kernel_stack_base = kernel_stack_new();
     if (thread->kernel_stack_base == NULL) {
         goto fail;
     }
@@ -5425,10 +5527,7 @@ int32_t process_create_thread_ex(uint64_t entry,
     thread->saved_rsp = (uint64_t)(uintptr_t)kstack;
 #endif
 
-    if (user_stack != 0u) {
-
-        thread->saved_user_rsp = user_stack;
-    } else if (initialize_raw_user_stack(thread) < 0) {
+    if (initialize_raw_user_stack(thread) < 0) {
         goto fail;
     }
 #if defined(__aarch64__)
@@ -5445,11 +5544,6 @@ int32_t process_create_thread_ex(uint64_t entry,
     }
     thread->entry = entry;
     thread->timeslice = g_timeslice_ticks;
-    if (has_tls) {
-
-        thread->fs_base = tls_fs_base;
-
-    }
     thread->state = PROCESS_STATE_READY;
     process_perf_mark_ready_locked(thread, process_perf_now_ns());
     spinlock_unlock(&g_process_table_lock);
@@ -5464,15 +5558,6 @@ fail:
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
     return -1;
-}
-
-int32_t process_create_thread(uint64_t entry,
-                              uint64_t arg1,
-                              uint64_t arg2,
-                              uint64_t arg3,
-                              uint64_t arg4)
-{
-    return process_create_thread_ex(entry, arg1, arg2, arg3, arg4, 0, 0u, 0u);
 }
 
 int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
@@ -5577,7 +5662,7 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
     irq_restore(irq_flags);
 
     if (thread->kernel_stack_base == NULL) {
-        thread->kernel_stack_base = malloc(PROCESS_KERNEL_STACK_SIZE);
+        thread->kernel_stack_base = kernel_stack_new();
         if (thread->kernel_stack_base == NULL) {
             goto fail;
         }
@@ -5591,9 +5676,7 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
 #if defined(__aarch64__)
     thread->fs_base = has_tls ? tls_value : rdmsr_fs_base();
 #else
-    (void)has_tls;
-    (void)tls_value;
-    thread->fs_base = current->fs_base;
+    thread->fs_base = has_tls ? tls_value : current->fs_base;
     thread->gs_base = current->gs_base;
 #endif
 
@@ -5612,6 +5695,10 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
 #else
     kstack[SYSCALL_FRAME_RAX] = 0;
     return_pc = kstack[SYSCALL_FRAME_RCX];
+    if (!PROCESS_ABI_IS_COMPAT32(thread->abi_mode)) {
+        thread->full_rcx = return_pc;
+        thread->full_r11 = kstack[SYSCALL_FRAME_R11];
+    }
 #endif
     thread->saved_rsp = (uint64_t)(uintptr_t)kstack;
     thread->saved_user_rsp = user_sp;
@@ -5625,12 +5712,8 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
         goto fail;
     }
     thread->entry = return_pc;
-    thread->timeslice = g_timeslice_ticks;
-    thread->state = PROCESS_STATE_READY;
-    process_perf_mark_ready_locked(thread, process_perf_now_ns());
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
-    process_scheduler_request_reschedule();
     return tid;
 
 fail:
@@ -5641,6 +5724,27 @@ fail:
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
     return -1;
+}
+
+int process_start_thread(int32_t tid)
+{
+    int rc = -1;
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    process_t *thread = is_valid_pid(tid) ? &g_processes[tid] : NULL;
+    if (thread != NULL && thread->is_thread && thread->state == PROCESS_STATE_INIT) {
+        thread->timeslice = g_timeslice_ticks;
+        thread->state = PROCESS_STATE_READY;
+        process_perf_mark_ready_locked(thread, process_perf_now_ns());
+        if (is_valid_pid(current_pid_get())) {
+            process_trace_child_locked(&g_processes[current_pid_get()], thread);
+        }
+        rc = 0;
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+    process_scheduler_request_reschedule();
+    return rc;
 }
 
 void process_compat32_note_syscall_entry(uint64_t ecx)
@@ -6216,6 +6320,195 @@ static int process_poke_user_u32(uint64_t cr3, uint64_t addr, uint32_t value)
     return 0;
 }
 
+#define PROCESS_HOLD_SWAP INT32_MAX
+#define SWAP_STOP_WAIT_NS (30ull * 1000ull * 1000ull)
+#define SWAP_LOCK_TRIES 100000u
+#define SWAP_STOP_POLL_PAUSES 2000u
+
+static uint8_t g_swap_group_busy[OS_CONFIG_PROCESS_MAX_COUNT];
+static uint8_t g_swap_waiting_pid[OS_CONFIG_PROCESS_MAX_COUNT];
+
+static bool swap_lock_table(bool wait)
+{
+    if (wait) {
+        spinlock_lock(&g_process_table_lock);
+        return true;
+    }
+    for (uint32_t i = 0; i < SWAP_LOCK_TRIES; ++i) {
+        if (spinlock_try_lock(&g_process_table_lock)) {
+            return true;
+        }
+        smp_tlb_poll();
+        hal_cpu_pause();
+    }
+    return false;
+}
+
+static void swap_mark_busy_locked(int32_t pid, int32_t caller)
+{
+    if (!is_valid_pid(pid) || pid == caller) {
+        return;
+    }
+    const process_t *owner = process_memory_owner_locked(&g_processes[pid]);
+    if (owner != NULL) {
+        g_swap_group_busy[owner - g_processes] = 1u;
+    }
+}
+
+static int32_t swap_slot_limit(void)
+{
+    return g_process_slot_limit > g_process_capacity ? g_process_capacity : g_process_slot_limit;
+}
+
+static void swap_find_busy_locked(int32_t caller)
+{
+    memset(g_swap_group_busy, 0, sizeof(g_swap_group_busy));
+    memset(g_swap_waiting_pid, 0, sizeof(g_swap_waiting_pid));
+    for (uint32_t cpu = 0; cpu < process_scheduler_max_cpus(); ++cpu) {
+        int32_t leaving;
+        const int32_t running = process_scheduler_busy_pid(cpu, &leaving);
+        swap_mark_busy_locked(leaving, caller);
+        if (swap_cpu_is_waiting(cpu) && is_valid_pid(running)) {
+            g_swap_waiting_pid[running] = 1u;
+        } else {
+            swap_mark_busy_locked(running, caller);
+        }
+    }
+    for (int32_t i = 0; i < swap_slot_limit(); ++i) {
+        const process_t *p = &g_processes[i];
+        if (p->state == PROCESS_STATE_UNUSED || p->state == PROCESS_STATE_DEAD) {
+            continue;
+        }
+        if (p->state == PROCESS_STATE_RUNNING && g_swap_waiting_pid[i] != 0u) {
+            continue;
+        }
+        const bool at_rest = p->state == PROCESS_STATE_READY ||
+                             p->state == PROCESS_STATE_BLOCKED ||
+                             ((p->state == PROCESS_STATE_ZOMBIE ||
+                               p->state == PROCESS_STATE_INIT) && p->is_thread);
+        if (!at_rest || p->parked_stack != 0u) {
+            swap_mark_busy_locked(i, caller);
+        }
+    }
+}
+
+static void swap_claim_locked(process_swap_claim_t *claim, process_t *owner,
+                              uint64_t *space_out)
+{
+    claim->pid = (int32_t)(owner - g_processes);
+    claim->space = owner->cr3;
+    claim->hand = &owner->swap_hand;
+    claim->hold = owner->fork_hold_tid;
+    claim->keep_hold = false;
+    __atomic_store_n(space_out, owner->cr3, __ATOMIC_SEQ_CST);
+}
+
+bool process_swap_claim(process_swap_claim_t *claim, int32_t from, bool caller_is_clean,
+                        uint64_t *space_out)
+{
+    if (!process_table_ready()) {
+        return false;
+    }
+    bool found = false;
+    const uint64_t irq = irq_save_disable();
+    if (swap_lock_table(caller_is_clean)) {
+        const int32_t caller = caller_is_clean ? current_pid_get() : -1;
+        const int32_t limit = swap_slot_limit();
+        swap_find_busy_locked(caller);
+        for (int32_t step = 0; step < limit && !found; ++step) {
+            process_t *p = &g_processes[(uint32_t)(from + step) % (uint32_t)limit];
+            if (p->is_thread || p->cr3 == 0u || p->fork_hold_tid >= 0 ||
+                p->state == PROCESS_STATE_UNUSED || p->state == PROCESS_STATE_DEAD ||
+                g_swap_group_busy[p - g_processes] != 0u) {
+                continue;
+            }
+            p->fork_hold_tid = PROCESS_HOLD_SWAP;
+            swap_claim_locked(claim, p, space_out);
+            found = true;
+        }
+        spinlock_unlock(&g_process_table_lock);
+    }
+    irq_restore(irq);
+    return found;
+}
+
+static void swap_kick_group_locked(int32_t owner_pid, int32_t caller)
+{
+    for (int32_t i = 0; i < swap_slot_limit(); ++i) {
+        const process_t *p = &g_processes[i];
+        if (i != caller && p->state == PROCESS_STATE_RUNNING &&
+            (i == owner_pid || (p->is_thread && p->memory_owner_pid == owner_pid))) {
+            process_scheduler_kick_cpu_of(i);
+        }
+    }
+}
+
+bool process_swap_claim_own(process_swap_claim_t *claim, uint64_t *space_out)
+{
+    const int32_t self = current_pid_get();
+    if (!is_valid_pid(self)) {
+        return false;
+    }
+    const uint64_t deadline = timer_monotonic_ns() + SWAP_STOP_WAIT_NS;
+    bool held = false;
+    bool found = false;
+    bool held_before = false;
+    for (;;) {
+        const uint64_t irq = irq_save_disable();
+        spinlock_lock(&g_process_table_lock);
+        process_t *owner = process_memory_owner_locked(&g_processes[self]);
+        const bool usable = owner != NULL && owner->cr3 != 0u &&
+                            owner->state != PROCESS_STATE_ZOMBIE &&
+                            (held || owner->fork_hold_tid < 0 || owner->fork_hold_tid == self);
+        if (usable) {
+            held_before = held_before || (!held && owner->fork_hold_tid == self);
+            swap_find_busy_locked(self);
+            const int32_t owner_pid = (int32_t)(owner - g_processes);
+            owner->fork_hold_tid = self;
+            if (g_swap_group_busy[owner_pid] == 0u) {
+                swap_claim_locked(claim, owner, space_out);
+                claim->keep_hold = held_before;
+                found = true;
+            } else if (!held) {
+                swap_kick_group_locked(owner_pid, self);
+            }
+            held = true;
+        }
+        const bool late = !found && timer_monotonic_ns() >= deadline;
+        if (late && held && usable && !held_before) {
+            owner->fork_hold_tid = -1;
+        }
+        spinlock_unlock(&g_process_table_lock);
+        irq_restore(irq);
+        if (found || late || !usable) {
+            return found;
+        }
+        for (uint32_t i = 0; i < SWAP_STOP_POLL_PAUSES; ++i) {
+            smp_tlb_poll();
+            hal_cpu_pause();
+        }
+    }
+}
+
+void process_swap_unclaim(const process_swap_claim_t *claim)
+{
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    process_t *owner = &g_processes[claim->pid];
+    if (!claim->keep_hold && owner->fork_hold_tid == claim->hold) {
+        owner->fork_hold_tid = -1;
+    }
+    for (int32_t i = 0; i < swap_slot_limit(); ++i) {
+        const process_t *p = &g_processes[i];
+        if (p->state == PROCESS_STATE_READY &&
+            (i == claim->pid || (p->is_thread && p->memory_owner_pid == claim->pid))) {
+            process_scheduler_kick_for_task(i);
+        }
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq);
+}
+
 static int32_t process_fork_impl(uint64_t child_user_rsp, uint32_t opts,
                                  uint64_t child_settid,
                                  uint64_t child_cleartid)
@@ -6268,7 +6561,7 @@ static int32_t process_fork_impl(uint64_t child_user_rsp, uint32_t opts,
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
 
-    child->kernel_stack_base = malloc(PROCESS_KERNEL_STACK_SIZE);
+    child->kernel_stack_base = kernel_stack_new();
     if (!child->kernel_stack_base) goto fail_free;
     child->kernel_stack_top =
         (((uint64_t)(uintptr_t)(child->kernel_stack_base +
@@ -6290,6 +6583,9 @@ static int32_t process_fork_impl(uint64_t child_user_rsp, uint32_t opts,
     child->user_heap_guard_page = parent->user_heap_guard_page;
     child->user_stack_base = parent->user_stack_base;
     child->user_stack_top = parent->user_stack_top;
+    child->undumpable = parent->undumpable;
+    child->start_vector_at = parent->start_vector_at;
+    child->start_vector_size = parent->start_vector_size;
     child->user_mmap_cursor = parent->user_mmap_cursor;
     memcpy(child->user_mmap_holes, parent->user_mmap_holes, sizeof(child->user_mmap_holes));
     child->user_stack_guard_page = parent->user_stack_guard_page;
@@ -6451,6 +6747,7 @@ static int32_t process_fork_impl(uint64_t child_user_rsp, uint32_t opts,
     child->altstack_flags = parent->altstack_flags;
     child->signal_mask = caller->signal_mask;
     signal_state_clear_locked(child);
+    process_trace_child_locked(caller, child);
 
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
@@ -6827,6 +7124,7 @@ int32_t process_execve(const char *path, const char *const *argv,
                          t->cr3 == old_cr3 && t->state == PROCESS_STATE_DEAD &&
                          process_scheduler_pid_in_use_on_any_cpu(i) != 0;
             }
+            on_cpu = on_cpu || space_is_held(old_cr3);
             if (!on_cpu || timer_monotonic_ns() >= wait_until) {
                 break;
             }
@@ -6873,8 +7171,8 @@ int32_t process_execve(const char *path, const char *const *argv,
     proc->user_heap_cursor = USER_HEAP_BASE;
     proc->user_heap_limit = USER_HEAP_LIMIT;
     proc->user_stack_base = USER_STACK_BASE;
-    proc->user_stack_top = USER_STACK_TOP - kernel_random_slide(USER_STACK_SLIDE, PAGE_SIZE);
-    proc->user_mmap_cursor = USER_MMAP_BASE + kernel_random_slide(USER_MMAP_SLIDE, USER_MMAP_SLIDE_STEP);
+    proc->user_stack_top = USER_STACK_TOP - address_slide(proc, USER_STACK_SLIDE, PAGE_SIZE);
+    proc->user_mmap_cursor = USER_MMAP_BASE + address_slide(proc, USER_MMAP_SLIDE, USER_MMAP_SLIDE_STEP);
     user_holes_clear(proc);
 
     proc->user_heap_guard_page = proc->user_heap_limit - PROCESS_GUARD_PAGE_SIZE;
@@ -6898,7 +7196,7 @@ int32_t process_execve(const char *path, const char *const *argv,
     proc->user_brk_limit  = proc->user_heap_alloc_limit;
     proc->user_heap_alloc_limit = proc->user_brk_limit - USER_BRK_WINDOW_SIZE;
     proc->user_brk_base   = proc->user_heap_alloc_limit +
-                            kernel_random_slide(USER_BRK_SLIDE, PAGE_SIZE);
+                            address_slide(proc, USER_BRK_SLIDE, PAGE_SIZE);
     proc->user_brk_cursor = proc->user_brk_base;
 
     proc->user_stack_guard_page = proc->user_stack_base;
@@ -6942,7 +7240,10 @@ int32_t process_execve(const char *path, const char *const *argv,
         paging_destroy_process_space(new_cr3);
         proc->cr3 = 0;
 
-        serial_write_string("[app] exec failed: elf_load\n");
+        const char *why = elf_loader_last_error();
+        serial_write_string("[app] exec failed: ");
+        serial_write_string(why != NULL ? why : "elf_load");
+        serial_write_string("\n");
         process_exit_current_with_status(127);
         return -1;
     }
@@ -7071,6 +7372,11 @@ int32_t process_execve(const char *path, const char *const *argv,
     signal_state_clear_locked(proc);
     proc->fs_base = 0;
     proc->gs_base = 0;
+    proc->undumpable = 0;
+    if (pid == current_pid_get()) {
+        wrmsr_fs_base(0u);
+        wrmsr_kernel_gs_base(0u);
+    }
 
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
@@ -7370,6 +7676,12 @@ static void process_teardown(int32_t pid_to_exit)
     uint8_t abi_mode_log = PROCESS_ABI_IS_LINUX(owner->abi_mode) ? 1u : 0u;
 
     foreign_launch_log_exit(pid_to_exit, exit_status_log, abi_mode_log);
+    if (owner->core_thread != 0) {
+        owner->exit_left_core =
+            linux_core_write(pid_to_exit, owner->core_thread,
+                             owner->limits.value[PROCESS_LIMIT_CORE].soft) ? 1u : 0u;
+        owner->core_thread = 0;
+    }
 
     uint32_t closed_fds = 0;
     uint32_t closed_dirs = 0;
@@ -7464,7 +7776,9 @@ static void process_teardown(int32_t pid_to_exit)
 
     irq_flags = irq_save_disable();
     spinlock_lock(&g_process_table_lock);
+    process_trace_tracer_ended_locked(pid_to_exit);
     g_processes[pid_to_exit].teardown_pending = 0u;
+    process_trace_tell_end_locked(&g_processes[pid_to_exit]);
     process_notify_parent_sigchld_locked(&g_processes[pid_to_exit]);
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
@@ -7675,6 +7989,7 @@ void process_thread_exit_current(int32_t exit_status)
         thread->exit_status = exit_status;
         thread->state = thread->thread_detached ?
                         PROCESS_STATE_DEAD : PROCESS_STATE_ZOMBIE;
+        process_trace_tell_end_locked(thread);
     }
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
@@ -8281,6 +8596,24 @@ uint64_t process_thread_cpu_ns(int32_t tid)
     return is_valid_pid(tid) ? task_cpu_ns(&g_processes[tid], process_perf_now_ns()) : 0u;
 }
 
+uint64_t process_swapped_pages(int32_t pid)
+{
+    uint64_t count = 0;
+    swap_stats_t swap;
+    swap_get_stats(&swap);
+    if (swap.used_pages == 0u) {
+        return 0u;
+    }
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    if (is_valid_pid(pid) && g_processes[pid].state != PROCESS_STATE_ZOMBIE) {
+        count = paging_count_swapped_pages(g_processes[pid].cr3);
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq);
+    return count;
+}
+
 uint64_t process_group_cpu_ns(int32_t pid)
 {
     if (!is_valid_pid(pid)) {
@@ -8361,7 +8694,9 @@ static int process_signal_waits(const process_t *proc)
 {
     const uint64_t pending = proc->pending_signals | signal_table(proc)->shared_signals;
     return (pending & (~proc->signal_mask | PROCESS_SIGNAL_UNBLOCKABLE)) != 0u ||
-           proc->stopped != 0u ||
+           proc->stopped != 0u || process_trace_waits_locked(proc) ||
+           scheduler_pid_held_for_fork(g_processes, g_process_capacity,
+                                       (int32_t)(proc - g_processes)) ||
            !process_scheduler_cpu_allowed(proc, smp_get_current_cpu_id());
 }
 
@@ -8387,6 +8722,7 @@ static int32_t process_signal_preempted_locked(int32_t cur)
         process_leave_dead_current();
     }
     if (g_processes[cur].stopped == 0u &&
+        !scheduler_pid_held_for_fork(g_processes, g_process_capacity, cur) &&
         process_scheduler_cpu_allowed(&g_processes[cur], smp_get_current_cpu_id())) {
         return cur;
     }
@@ -8478,8 +8814,7 @@ void process_preempt_from_user_irq(uint64_t *isr_regs)
     int32_t cur = current_pid_get();
     if (!is_valid_pid(cur) ||
         g_processes[cur].state != PROCESS_STATE_RUNNING ||
-        g_processes[cur].kernel_stack_top == 0u ||
-        scheduler_pid_held_for_fork(g_processes, g_process_capacity, cur)) {
+        g_processes[cur].kernel_stack_top == 0u) {
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
         return;
@@ -8589,8 +8924,7 @@ void process_preempt_from_user_irq_arm64(arm64_exception_frame_t *frame)
     int32_t cur = current_pid_get();
     if (!is_valid_pid(cur) ||
         g_processes[cur].state != PROCESS_STATE_RUNNING ||
-        g_processes[cur].kernel_stack_top == 0u ||
-        scheduler_pid_held_for_fork(g_processes, g_process_capacity, cur)) {
+        g_processes[cur].kernel_stack_top == 0u) {
         spinlock_unlock(&g_process_table_lock);
         irq_restore(irq_flags);
         return;
@@ -9504,7 +9838,9 @@ int process_signal_maybe_self_terminate(int32_t signum)
         process_t *owner =
             process_memory_owner_locked(&g_processes[current_pid_get()]);
 
-        if ((owner != NULL && owner->signal_handlers[signum] != 0u) ||
+        if ((owner != NULL && (owner->signal_handlers[signum] != 0u ||
+                               leaves_core_locked(owner, signum))) ||
+            g_processes[current_pid_get()].trace.tracer != 0 ||
             process_signal_blocked_locked(&g_processes[current_pid_get()], signum)) {
             is_default = 0;
         }
@@ -10008,6 +10344,331 @@ bool process_in_group(uint32_t gid)
     return found;
 }
 
+#define MEMORY_KILL_FIRST_PID 1
+#define MEMORY_KILL_SIGNAL    9
+#define MEMORY_KILL_WAIT_NS   (3ull * 1000ull * 1000ull * 1000ull)
+#define MEMORY_RETRY_NS       (500ull * 1000ull * 1000ull)
+#define MEMORY_WAIT_GAP_NS    (1000ull * 1000ull * 1000ull)
+
+static int32_t  g_memory_victim = -1;
+static uint64_t g_memory_victim_space;
+static uint64_t g_memory_victim_ns;
+
+static int64_t memory_kill_points_locked(const process_t *proc)
+{
+    uint64_t shared = 0;
+    uint64_t tables = 0;
+    const uint64_t resident = paging_debug_count_user_pages(proc->cr3, &shared, &tables);
+    const int64_t held = (int64_t)(resident - shared + tables + paging_count_swapped_pages(proc->cr3));
+    return held + (int64_t)proc->memory_kill_bias *
+                      (int64_t)(get_total_memory_pages() / PROCESS_MEMORY_KILL_BIAS_MAX);
+}
+
+static bool may_be_killed_for_memory(const process_t *proc)
+{
+    return !proc->is_thread && proc->cr3 != 0u && proc->state != PROCESS_STATE_UNUSED &&
+           proc->state != PROCESS_STATE_DEAD && proc->state != PROCESS_STATE_ZOMBIE &&
+           proc->memory_kill_bias > -PROCESS_MEMORY_KILL_BIAS_MAX;
+}
+
+static int32_t choose_memory_victim_locked(void)
+{
+    int32_t victim = -1;
+    int64_t most = 0;
+    for (int32_t i = MEMORY_KILL_FIRST_PID + 1; i < g_process_capacity; ++i) {
+        const process_t *proc = &g_processes[i];
+        if (!may_be_killed_for_memory(proc)) {
+            continue;
+        }
+        const int64_t points = memory_kill_points_locked(proc);
+        if (points > most) {
+            most = points;
+            victim = i;
+        }
+    }
+    return victim;
+}
+
+static bool memory_wait_is_over(process_t *proc, uint64_t address, uint64_t most_ns)
+{
+    const uint64_t now = timer_monotonic_ns();
+    if (proc->memory_wait_address != address || now - proc->memory_wait_last_ns > MEMORY_WAIT_GAP_NS) {
+        proc->memory_wait_address = address;
+        proc->memory_wait_since_ns = now;
+    }
+    proc->memory_wait_last_ns = now;
+    return now - proc->memory_wait_since_ns >= most_ns;
+}
+
+static bool memory_is_being_given_back_locked(void)
+{
+    for (int32_t i = 1; i < g_process_capacity; ++i) {
+        if (g_processes[i].teardown_pending != 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool memory_victim_is_leaving_locked(uint64_t now)
+{
+    if (!is_valid_pid(g_memory_victim) || now - g_memory_victim_ns >= MEMORY_KILL_WAIT_NS) {
+        return false;
+    }
+    const process_t *proc = &g_processes[g_memory_victim];
+    return proc->state != PROCESS_STATE_UNUSED && proc->cr3 == g_memory_victim_space;
+}
+
+bool process_free_memory_by_kill(int32_t pid, uint64_t address, uint64_t error_code)
+{
+    if (!is_valid_pid(pid) || vma_refuses(pid, address, error_code) ||
+        (!vma_covers(pid, address, 1u) &&
+         paging_page_is_held(process_get_current_cr3(), address) == 0)) {
+        return false;
+    }
+    const int32_t tid = current_pid_get();
+    if (!is_valid_pid(tid)) {
+        return false;
+    }
+    if (!swap_memory_is_short()) {
+        return !memory_wait_is_over(&g_processes[tid], address, MEMORY_RETRY_NS);
+    }
+    if (swap_last_effort()) {
+        return true;
+    }
+    const bool may_wait = !memory_wait_is_over(&g_processes[tid], address, MEMORY_KILL_WAIT_NS);
+    char name[sizeof(g_processes[0].name)] = { 0 };
+    int32_t victim = -1;
+    const uint64_t now = timer_monotonic_ns();
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const bool leaving = memory_victim_is_leaving_locked(now) ||
+                         (may_wait && memory_is_being_given_back_locked());
+    if (!leaving) {
+        victim = choose_memory_victim_locked();
+        g_memory_victim = victim;
+        if (victim >= 0) {
+            g_memory_victim_space = g_processes[victim].cr3;
+            g_memory_victim_ns = now;
+            memcpy(name, g_processes[victim].name, sizeof(name) - 1u);
+        }
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq);
+    if (leaving) {
+        return true;
+    }
+    if (victim < 0) {
+        return false;
+    }
+    serial_write_string("[mem] out of memory: ending pid ");
+    serial_write_uint32((uint32_t)victim);
+    serial_write_string(" ");
+    serial_write_string(name);
+    serial_write_string("\n");
+    const process_siginfo_t info = { .code = PROCESS_SI_KERNEL };
+    return process_signal_send(victim, MEMORY_KILL_SIGNAL, &info, 1) == 0;
+}
+
+uint32_t process_memory_kill_score(int32_t pid)
+{
+    int64_t points = 0;
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const process_t *owner = is_valid_pid(pid)
+        ? process_memory_owner_locked(&g_processes[pid]) : NULL;
+    if (owner != NULL && pid != MEMORY_KILL_FIRST_PID && may_be_killed_for_memory(owner)) {
+        points = memory_kill_points_locked(owner);
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq);
+    return points > 0 ? (uint32_t)((uint64_t)points * PROCESS_MEMORY_KILL_BIAS_MAX /
+                                   get_total_memory_pages()) : 0u;
+}
+
+bool process_get_dumpable(void)
+{
+    const int32_t pid = current_pid_get();
+    const process_t *owner = is_valid_pid(pid) ? process_memory_owner_locked(&g_processes[pid])
+                                               : NULL;
+    return owner == NULL || owner->undumpable == 0u;
+}
+
+void process_set_dumpable(bool dumpable)
+{
+    const int32_t pid = current_pid_get();
+    process_t *owner = is_valid_pid(pid) ? process_memory_owner_locked(&g_processes[pid]) : NULL;
+    if (owner != NULL) {
+        owner->undumpable = (uint8_t)(dumpable ? 0u : 1u);
+    }
+}
+
+bool process_core_takes_fault(int32_t signum, int32_t code, uint64_t address)
+{
+    const process_siginfo_t info = {
+        .code = code,
+        .pid = (int32_t)(uint32_t)address,
+        .uid = (uint32_t)(address >> 32),
+    };
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const int32_t tid = current_pid_get();
+    const process_t *thread = is_valid_pid(tid) ? &g_processes[tid] : NULL;
+    const process_t *owner = thread != NULL ? signal_table(&g_processes[tid]) : NULL;
+    const bool takes = owner != NULL && leaves_core_locked(owner, signum) &&
+                       (owner->signal_handlers[signum] <= 1u ||
+                        process_signal_blocked_locked(thread, signum) != 0);
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+    if (takes) {
+        process_signal_force_current(signum, &info, false);
+    }
+    return takes;
+}
+
+uint32_t process_get_personality(void)
+{
+    const int32_t pid = current_pid_get();
+    return is_valid_pid(pid) ? g_processes[pid].personality : 0u;
+}
+
+void process_set_personality(uint32_t personality)
+{
+    const int32_t pid = current_pid_get();
+    if (is_valid_pid(pid)) {
+        g_processes[pid].personality = personality;
+    }
+}
+
+uint32_t process_get_start_vector(int32_t pid, uint64_t *address_out)
+{
+    uint32_t size = 0;
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const process_t *owner = is_valid_pid(pid)
+        ? process_memory_owner_locked(&g_processes[pid]) : NULL;
+    if (owner != NULL) {
+        *address_out = owner->start_vector_at;
+        size = owner->start_vector_size;
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq);
+    return size;
+}
+
+int32_t process_get_memory_kill_bias(int32_t pid)
+{
+    int32_t bias = 0;
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    const process_t *owner = is_valid_pid(pid)
+        ? process_memory_owner_locked(&g_processes[pid]) : NULL;
+    if (owner != NULL) {
+        bias = owner->memory_kill_bias;
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq);
+    return bias;
+}
+
+bool process_set_memory_kill_bias(int32_t pid, int32_t bias)
+{
+    if (bias < -PROCESS_MEMORY_KILL_BIAS_MAX || bias > PROCESS_MEMORY_KILL_BIAS_MAX) {
+        return false;
+    }
+    const bool privileged = process_has_capability(CAPABILITY_SYS_RESOURCE);
+    bool allowed = false;
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    process_t *owner = is_valid_pid(pid) ? process_memory_owner_locked(&g_processes[pid]) : NULL;
+    const process_t *self = is_valid_pid(current_pid_get())
+        ? process_memory_owner_locked(&g_processes[current_pid_get()]) : NULL;
+    if (owner != NULL && self != NULL) {
+        allowed = privileged || (self->uid == owner->uid && bias >= owner->memory_kill_bias);
+        if (allowed) {
+            owner->memory_kill_bias = bias;
+        }
+    }
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq);
+    return allowed;
+}
+
+uint64_t process_table_enter(void)
+{
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&g_process_table_lock);
+    return irq_flags;
+}
+
+void process_table_leave(uint64_t irq_flags)
+{
+    spinlock_unlock(&g_process_table_lock);
+    irq_restore(irq_flags);
+}
+
+int32_t process_table_size(void)
+{
+    return g_process_capacity;
+}
+
+process_t *process_table_at(int32_t pid)
+{
+    return is_valid_pid(pid) && g_processes[pid].state != PROCESS_STATE_UNUSED
+               ? &g_processes[pid] : NULL;
+}
+
+process_t *process_table_owner_of(process_t *proc)
+{
+    return process_memory_owner_locked(proc);
+}
+
+int32_t process_table_pid_of(const process_t *proc)
+{
+    return (int32_t)(proc - g_processes);
+}
+
+void process_table_wake(process_t *proc)
+{
+    const int kick = process_wake_locked(proc);
+    process_scheduler_request_reschedule();
+    process_wake_kick(process_table_pid_of(proc), kick != 0 ? kick : 1);
+}
+
+int process_table_signal(process_t *target, int32_t signum, const process_siginfo_t *info,
+                         bool whole_group)
+{
+    const process_siginfo_t plain = { .code = PROCESS_SI_KERNEL };
+    int32_t kick_pid = -1;
+    int kick = 0;
+    const int rc = signal_send_locked(target, signum, info != NULL ? info : &plain,
+                                      whole_group ? 1 : 0, &kick_pid, &kick);
+    process_wake_kick(kick_pid, kick);
+    return rc;
+}
+
+bool process_space_hold(int32_t pid, uint64_t *space)
+{
+    const uint32_t cpu = smp_get_current_cpu_id();
+    const uint64_t irq_flags = process_table_enter();
+    process_t *proc = process_table_at(pid);
+    const process_t *owner = proc != NULL ? process_memory_owner_locked(proc) : NULL;
+    const bool usable = owner != NULL && owner->cr3 != 0u && owner->teardown_pending == 0u &&
+                        owner->state != PROCESS_STATE_ZOMBIE &&
+                        owner->state != PROCESS_STATE_DEAD;
+    if (usable) {
+        *space = owner->cr3;
+        __atomic_store_n(&g_held_space[cpu], owner->cr3, __ATOMIC_RELEASE);
+    }
+    process_table_leave(irq_flags);
+    return usable;
+}
+
+void process_space_release(void)
+{
+    __atomic_store_n(&g_held_space[smp_get_current_cpu_id()], 0u, __ATOMIC_RELEASE);
+}
+
 uint32_t process_get_umask(int32_t pid)
 {
     uint32_t mask = PROCESS_UMASK_DEFAULT;
@@ -10368,6 +11029,14 @@ static int wait_child_matches(const process_t *child, int32_t my_pid, int kind,
     return 1;
 }
 
+static bool traced_matches(const process_t *proc, int kind, int32_t id)
+{
+    if (kind == PROCESS_WAIT_PID) {
+        return (int32_t)(proc - g_processes) == id;
+    }
+    return kind != PROCESS_WAIT_GROUP || proc->pgid == id;
+}
+
 int32_t process_wait_child(int kind, int32_t id, uint32_t what,
                            process_wait_result_t *out)
 {
@@ -10381,6 +11050,17 @@ int32_t process_wait_child(int kind, int32_t id, uint32_t what,
     int32_t found = -1;
     for (int32_t i = 1; i < g_process_capacity; ++i) {
         process_t *child = &g_processes[i];
+        if (child->trace.tracer != 0 && child->state != PROCESS_STATE_UNUSED &&
+            child->trace.tracer == my_pid && traced_matches(child, kind, id)) {
+            found = found < 0 ? 0 : found;
+            out->pid = i;
+            out->uid = child->uid;
+            out->runtime_ns = child->runtime_ns;
+            if (process_trace_report_locked(child, my_pid, what, out) != 0) {
+                found = i;
+                break;
+            }
+        }
         if (i == my_pid || !wait_child_matches(child, my_pid, kind, id)) {
             continue;
         }
@@ -10392,11 +11072,11 @@ int32_t process_wait_child(int kind, int32_t id, uint32_t what,
         out->runtime_ns = child->runtime_ns;
         if (child->state == PROCESS_STATE_ZOMBIE) {
             if ((what & PROCESS_WAIT_EXITED) == 0u || child->teardown_pending ||
+                (child->trace.tracer != 0 && child->trace.tracer != my_pid) ||
                 process_group_on_cpu_locked(i)) {
                 continue;
             }
-            out->code = child->exit_by_signal ? PROCESS_CLD_KILLED
-                                              : PROCESS_CLD_EXITED;
+            out->code = process_end_code(child);
             out->status = child->exit_by_signal ? (int32_t)child->exit_term_signal
                                                 : child->exit_status;
             if ((what & PROCESS_WAIT_KEEP) == 0u) {
@@ -10442,7 +11122,7 @@ int32_t process_waitpid_ex(int32_t pid, int32_t *status_out, int32_t options,
     if (child <= 0) {
         return child;
     }
-    const int signaled = result.code == PROCESS_CLD_KILLED;
+    const int signaled = result.code == PROCESS_CLD_KILLED || result.code == PROCESS_CLD_DUMPED;
     if (status_out != NULL) {
         *status_out = signaled ? 128 + result.status : result.status;
     }
@@ -10617,6 +11297,12 @@ void process_debug_memory_report(const char *why, int force)
                    MEMREPORT_MIB(tmpfs_bytes), tmpfs_files, MEMREPORT_MIB(tmpfs_shared),
                    MEMREPORT_MIB(shared_memory_debug_pages() * PAGE_SIZE),
                    shared_memory_object_count());
+    swap_stats_t swap;
+    swap_get_stats(&swap);
+    memreport_line("[mem]   swap %llu MiB held in %llu MiB; pages out %llu, in %llu\n",
+                   MEMREPORT_MIB(swap.used_pages * PAGE_SIZE),
+                   MEMREPORT_MIB(swap.pool_pages * PAGE_SIZE),
+                   (unsigned long long)swap.pages_out, (unsigned long long)swap.pages_in);
     uint32_t cache_unmapped = 0;
     const uint32_t cache_pages = filemap_debug_shared_pages(&cache_unmapped);
     memreport_line("[mem]   filemap %u/%u records; file maps read eagerly for want of "
@@ -10797,7 +11483,8 @@ void process_debug_task_report(void)
                (unsigned long long)p->dbg_sys[2], (unsigned long long)p->dbg_sys[3]);
         if (st == PROCESS_STATE_BLOCKED && (p->dbg_sys[0] == 98u || p->dbg_sys[0] == 202u) && p->cr3 != 0u) {
             uint64_t va = p->dbg_sys[1];
-            uint64_t ph = paging_virt_to_phys(p->cr3, va & ~0xFFFull);
+            const uint64_t leaf = paging_debug_leaf_pte(p->cr3, va & ~0xFFFull);
+            uint64_t ph = (leaf & PAGE_PRESENT) != 0u ? leaf & PAGE_FRAME_MASK : 0u;
             if (ph != 0u && (va & 0xFFFull) <= 0xFF0ull) {
                 const uint32_t *w = (const uint32_t *)user_page_ptr((ph & ~0xFFFull) + (va & 0xFFFull));
                 memreport_line("[task]   futex@%llx: %08x %08x %08x %08x\n", (unsigned long long)va,

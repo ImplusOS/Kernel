@@ -676,8 +676,10 @@ static bool aic_probe(const bus_device_t *dev)
     aic_wpa_stop();
 
     driver_nic_rx_callback_t keep_cb = g_aic.rx_callback;
+    const uint32_t keep_first = g_aic.first_card;
     aic_memset(&g_aic, 0u, sizeof(g_aic));
     g_aic.rx_callback = keep_cb;
+    g_aic.first_card = keep_first;
     g_aic.attached = true;
     g_aic.pid = dev->device_id;
     g_aic.addr = ctx->addr;
@@ -725,8 +727,10 @@ static void aic_remove(const bus_device_t *dev)
     aic_wpa_stop();
     if (g_aic_api != NULL) {
         driver_nic_rx_callback_t keep_cb = g_aic.rx_callback;
+        const uint32_t keep_first = g_aic.first_card;
         aic_memset(&g_aic, 0u, sizeof(g_aic));
         g_aic.rx_callback = keep_cb;
+        g_aic.first_card = keep_first;
     }
     aic_unlock();
 }
@@ -768,19 +772,21 @@ static bool aic_nic_init(void)
     return g_aic.attached;
 }
 
-static bool aic_nic_is_ready(void)
+static bool aic_nic_is_ready(uint32_t card)
 {
-
+    (void)card;
     return g_aic.attached && g_aic.conn == AIC_CONN_ASSOCIATED;
 }
 
-static uint16_t aic_nic_mtu(void)
+static uint16_t aic_nic_mtu(uint32_t card)
 {
+    (void)card;
     return AIC_MAX_MTU;
 }
 
-static void aic_nic_get_mac(uint8_t mac_out[6])
+static void aic_nic_get_mac(uint32_t card, uint8_t mac_out[6])
 {
+    (void)card;
     if (mac_out == NULL) {
         return;
     }
@@ -790,9 +796,10 @@ static void aic_nic_get_mac(uint8_t mac_out[6])
     aic_memcpy(mac_out, g_aic.mac, 6u);
 }
 
-static bool aic_nic_send_frame(const uint8_t *frame, uint16_t frame_len)
+static bool aic_nic_send_frame(uint32_t card, const uint8_t *frame, uint16_t frame_len)
 {
     bool ok;
+    (void)card;
 
     if (frame == NULL || frame_len == 0u) {
         return false;
@@ -831,8 +838,9 @@ static void aic_nic_poll(void)
     aic_unlock();
 }
 
-static void aic_nic_set_rx_callback(driver_nic_rx_callback_t cb)
+static void aic_nic_set_rx_callback(driver_nic_rx_callback_t cb, uint32_t first_card)
 {
+    g_aic.first_card = first_card;
     g_aic.rx_callback = cb;
 }
 

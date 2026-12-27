@@ -1,3 +1,4 @@
+#include "Core/Memory/Compact.h"
 #include "DRM_Kms.h"
 
 #include "Drivers/Module/Display.h"
@@ -457,6 +458,9 @@ static const driver_display_t *render_gpu_backend(void);
 static void *drm_pages_alloc(uint32_t npages)
 {
     void *kva = pmm_alloc_pages(npages);
+    if (kva == NULL) {
+        kva = memory_compact_alloc(npages);
+    }
     if (kva != NULL) {
         gpu_stats_note_memory((int64_t)npages * 4096);
     }
@@ -1171,22 +1175,19 @@ static int64_t svc_bo_create(driver_drm_file_t *file,
     if (allocation_bytes > UINT32_MAX ||
         sess->next_map_off > UINT64_MAX - allocation_bytes) return E_RANGE;
 
-    spinlock_lock(&g_lock);
-    if (!sess->used || sess->context_id == 0u) {
-        spinlock_unlock(&g_lock);
-        return E_NODEV;
-    }
-
-    drm_dumb_t *slot = bo_table_claim_locked(&sess->bos);
-    if (slot == NULL) { spinlock_unlock(&g_lock); return E_NOMEM; }
-
     void *kva = drm_pages_alloc(npages);
-    if (kva == NULL) {
-        bo_table_unclaim(slot);
-        spinlock_unlock(&g_lock);
-        return E_NOMEM;
-    }
+    if (kva == NULL) return E_NOMEM;
     memset(kva, 0, (size_t)allocation_bytes);
+
+    spinlock_lock(&g_lock);
+    const bool usable = sess->used && sess->context_id != 0u;
+    drm_dumb_t *slot = usable ? bo_table_claim_locked(&sess->bos) : NULL;
+    if (slot == NULL) {
+        spinlock_unlock(&g_lock);
+        drm_pages_free(kva, npages);
+        return usable ? E_NOMEM : E_NODEV;
+    }
+
     uint64_t phys = paging_virt_to_phys(paging_get_kernel_cr3(),
                                         (uint64_t)(uintptr_t)kva);
     if (phys == 0u) {
@@ -1537,16 +1538,16 @@ int64_t drm_render_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         uint64_t size = (uint64_t)pitch * d.height;
         if (size == 0u || size > (64u * 1024u * 1024u)) return E_NOMEM;
         uint32_t npages = (uint32_t)((size + 4095u) / 4096u);
+        void *kva = drm_pages_alloc(npages);
+        if (!kva) return E_NOMEM;
+        memset(kva, 0, (size_t)npages * 4096u);
         spinlock_lock(&g_lock);
         drm_dumb_t *slot = bo_table_claim_locked(&sess->bos);
-        if (!slot) { spinlock_unlock(&g_lock); return E_NOMEM; }
-        void *kva = drm_pages_alloc(npages);
-        if (!kva) {
-            bo_table_unclaim(slot);
+        if (!slot) {
             spinlock_unlock(&g_lock);
+            drm_pages_free(kva, npages);
             return E_NOMEM;
         }
-        memset(kva, 0, (size_t)npages * 4096u);
         uint64_t phys = paging_virt_to_phys(paging_get_kernel_cr3(),
                                             (uint64_t)(uintptr_t)kva);
         if (phys == 0u) {
@@ -2474,16 +2475,16 @@ int64_t drm_kms_ioctl(int32_t file_slot, uint64_t request, uint64_t arg)
         uint32_t pitch = d.width * ((d.bpp + 7u) / 8u);
         uint64_t size = (uint64_t)pitch * d.height;
         uint32_t npages = (uint32_t)((size + 4095u) / 4096u);
+        void *kva = drm_pages_alloc(npages);
+        if (!kva) return E_NOMEM;
+        memset(kva, 0, (size_t)npages * 4096u);
         spinlock_lock(&g_lock);
         drm_dumb_t *slot = bo_table_claim_locked(&sess->bos);
-        if (!slot) { spinlock_unlock(&g_lock); return E_NOMEM; }
-        void *kva = drm_pages_alloc(npages);
-        if (!kva) {
-            bo_table_unclaim(slot);
+        if (!slot) {
             spinlock_unlock(&g_lock);
+            drm_pages_free(kva, npages);
             return E_NOMEM;
         }
-        memset(kva, 0, (size_t)npages * 4096u);
         slot->width = d.width; slot->height = d.height;
         slot->bpp = bpp; slot->pitch = pitch;
         slot->size = size; slot->npages = npages;

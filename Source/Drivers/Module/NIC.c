@@ -4,12 +4,26 @@
 #include "Drivers/Module/DeviceRegistry.h"
 
 static volatile uint32_t g_poll_pending = 0;
-static const driver_nic_t *g_active_driver = NULL;
+
+typedef struct {
+    const driver_nic_t *driver;
+    uint32_t card;
+} nic_card_t;
+
+static nic_card_t g_cards[NIC_CARDS_MAX];
+static uint32_t g_card_count = 0;
+
+static const nic_card_t *nic_card(uint32_t card)
+{
+    return card < g_card_count ? &g_cards[card] : NULL;
+}
 
 static const driver_nic_t *nic_wifi_driver(void)
 {
-    if (g_active_driver != NULL && g_active_driver->wifi_get_status != NULL) {
-        return g_active_driver;
+    for (uint32_t i = 0; i < g_card_count; ++i) {
+        if (nic_is_wireless(i)) {
+            return g_cards[i].driver;
+        }
     }
 
     for (uint32_t i = 0;; ++i) {
@@ -24,9 +38,17 @@ static const driver_nic_t *nic_wifi_driver(void)
     }
 }
 
+static void nic_take_cards(const driver_nic_t *driver)
+{
+    const uint32_t count = driver->card_count != NULL ? driver->card_count() : 1u;
+    for (uint32_t i = 0; i < count && g_card_count < NIC_CARDS_MAX; ++i) {
+        g_cards[g_card_count++] = (nic_card_t){ .driver = driver, .card = i };
+    }
+}
+
 bool nic_init(void)
 {
-    if (g_active_driver != NULL) {
+    if (g_card_count != 0u) {
         return true;
     }
 
@@ -40,70 +62,80 @@ bool nic_init(void)
             if (driver == NULL || driver->init == NULL) {
                 continue;
             }
-            bool wireless = (driver->wifi_get_status != NULL);
-            if (pass == 0u && !wireless) {
-                continue;
-            }
-            if (driver->init()) {
-                g_active_driver = driver;
-                return true;
+            const bool wireless = driver->wifi_get_status != NULL;
+            if ((pass == 0u) == wireless && driver->init()) {
+                nic_take_cards(driver);
             }
         }
     }
 
-    return false;
+    return g_card_count != 0u;
 }
 
-bool nic_is_ready(void)
+uint32_t nic_count(void)
 {
-    if (g_active_driver == NULL || g_active_driver->is_ready == NULL) {
-        return false;
-    }
-    return g_active_driver->is_ready();
+    return g_card_count;
 }
 
-uint16_t nic_mtu(void)
+bool nic_is_wireless(uint32_t card)
 {
-    if (g_active_driver == NULL || g_active_driver->mtu == NULL) {
-        return 0;
-    }
-    return g_active_driver->mtu();
+    const nic_card_t *c = nic_card(card);
+    return c != NULL && c->driver->wifi_get_status != NULL;
 }
 
-void nic_get_mac(uint8_t mac_out[6])
+bool nic_is_ready(uint32_t card)
 {
-    if (g_active_driver == NULL || g_active_driver->get_mac == NULL) {
-        return;
-    }
-    g_active_driver->get_mac(mac_out);
+    const nic_card_t *c = nic_card(card);
+    return c != NULL && c->driver->is_ready != NULL && c->driver->is_ready(c->card);
 }
 
-bool nic_send_frame(const uint8_t *frame, uint16_t frame_len)
+uint16_t nic_mtu(uint32_t card)
 {
-    if (g_active_driver == NULL || g_active_driver->send_frame == NULL) {
-        return false;
+    const nic_card_t *c = nic_card(card);
+    return c != NULL && c->driver->mtu != NULL ? c->driver->mtu(c->card) : 0u;
+}
+
+void nic_get_mac(uint32_t card, uint8_t mac_out[6])
+{
+    const nic_card_t *c = nic_card(card);
+    if (c != NULL && c->driver->get_mac != NULL) {
+        c->driver->get_mac(c->card, mac_out);
     }
-    return g_active_driver->send_frame(frame, frame_len);
+}
+
+bool nic_send_frame(uint32_t card, const uint8_t *frame, uint16_t frame_len)
+{
+    const nic_card_t *c = nic_card(card);
+    return c != NULL && c->driver->send_frame != NULL &&
+           c->driver->send_frame(c->card, frame, frame_len);
 }
 
 void nic_poll(void)
 {
-    if (g_active_driver != NULL && g_active_driver->poll != NULL) {
-        g_active_driver->poll();
+    for (uint32_t i = 0; i < g_card_count; ++i) {
+        if (g_cards[i].card == 0u && g_cards[i].driver->poll != NULL) {
+            g_cards[i].driver->poll();
+        }
     }
 
     const driver_nic_t *wifi = nic_wifi_driver();
-    if (wifi != NULL && wifi != g_active_driver && wifi->poll != NULL) {
+    for (uint32_t i = 0; i < g_card_count; ++i) {
+        if (g_cards[i].driver == wifi) {
+            return;
+        }
+    }
+    if (wifi != NULL && wifi->poll != NULL) {
         wifi->poll();
     }
 }
 
-void nic_set_rx_callback(nic_rx_callback_t cb)
+void nic_set_rx_callback(driver_nic_rx_callback_t cb)
 {
-    if (g_active_driver == NULL || g_active_driver->set_rx_callback == NULL) {
-        return;
+    for (uint32_t i = 0; i < g_card_count; ++i) {
+        if (g_cards[i].card == 0u && g_cards[i].driver->set_rx_callback != NULL) {
+            g_cards[i].driver->set_rx_callback(cb, i);
+        }
     }
-    g_active_driver->set_rx_callback(cb);
 }
 
 void nic_schedule_poll(void)

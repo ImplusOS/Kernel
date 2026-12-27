@@ -86,7 +86,7 @@ static void rx_deliver_eth(const uint8_t *dst, const uint8_t *src,
         return;
     }
     if (g_aic.rx_callback != NULL) {
-        g_aic.rx_callback(eth, (uint16_t)(14u + payload_len));
+        g_aic.rx_callback(g_aic.first_card, eth, (uint16_t)(14u + payload_len));
     }
 }
 

@@ -11,6 +11,7 @@
 #define PAGE_PWT      (1ULL << 3)
 #define PAGE_PCD      (1ULL << 4)
 #define PAGE_PS       (1ULL << 7)
+#define PAGE_SWAPPED  (1ULL << 9)
 #define PAGE_EXTERNAL (1ULL << 10)
 #define PAGE_NX       (1ULL << 54)
 #define PAGE_SIZE     4096ULL
@@ -41,6 +42,13 @@ int paging_copy_present_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                                    uint64_t start, uint64_t end);
 int paging_map_kernel_range(uint64_t start, uint64_t size, uint64_t flags);
 int paging_handle_swap_fault(uint64_t address_space, uint64_t fault_addr);
+int paging_swap_in(uint64_t space, uint64_t va);
+uint64_t paging_swap_out(uint64_t space, uint64_t *hand, uint64_t pages, uint64_t *scan);
+void paging_visit_private_pages(uint64_t space, uint64_t (*visit)(void *, uint64_t),
+                                void *context);
+uint64_t paging_count_swapped_pages(uint64_t space);
+int paging_page_is_held(uint64_t space, uint64_t va);
+int paging_handle_access_flag(uint64_t address_space, uint64_t fault_addr);
 void *pmm_alloc_pages(size_t num_pages);
 void pmm_free_pages(void *virt, size_t num_pages);
 uint64_t get_phys_base(void);

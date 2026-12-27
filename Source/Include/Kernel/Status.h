@@ -19,6 +19,7 @@ enum {
     OS_STATUS_BUSY          = -16,
     OS_STATUS_NO_SPACE      = -28,
     OS_STATUS_FILE_TOO_LARGE = -27,
+    OS_STATUS_READ_ONLY     = -30,
     OS_STATUS_INTERNAL      = -255,
     OS_STATUS_INIT_FAILED   = -256
 };
@@ -69,6 +70,8 @@ static inline const char *os_status_to_string(os_status_t status)
             return "OS_STATUS_WOULD_BLOCK";
         case OS_STATUS_BROKEN_PIPE:
             return "OS_STATUS_BROKEN_PIPE";
+        case OS_STATUS_READ_ONLY:
+            return "OS_STATUS_READ_ONLY";
         case OS_STATUS_BUSY:
             return "OS_STATUS_BUSY";
         case OS_STATUS_ALREADY_EXISTS:

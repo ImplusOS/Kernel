@@ -5,6 +5,10 @@
 void procfs_init(void);
 const vfs_driver_t *procfs_vfs_get_driver(void);
 
+bool procfs_file_is_memory(const vfs_file_t *file);
+uint64_t procfs_read_memory(const vfs_file_t *file, uint64_t address, uint8_t *buffer,
+                            uint32_t size);
+
 int procfs_readlink(const char *path, char *out, uint32_t capacity);
 
 int32_t procfs_parse_fd_path(const char *path);

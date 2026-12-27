@@ -14,7 +14,7 @@ typedef struct {
 #endif
 
 int32_t syscall_epoll_create(uint64_t flags);
-int32_t syscall_epoll_ctl(int32_t epfd, int32_t op, int32_t fd,
+int32_t syscall_epoll_ctl(int32_t epfd, int32_t op, int32_t fd, int32_t name,
                           const epoll_event_t *event);
 int32_t syscall_epoll_wait(int32_t epfd, epoll_event_t *events,
                            int32_t maxevents, int32_t timeout_ms);

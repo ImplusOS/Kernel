@@ -816,6 +816,11 @@ void syscall_file_notify_fd(int32_t fd, uint32_t mask)
     notify_open_file(fd, mask);
 }
 
+static bool opens_for_writing(uint64_t flags)
+{
+    return (flags & (FILE_O_ACCMODE | FILE_O_TRUNC)) != 0u;
+}
+
 static bool may_open(const char *path, uint64_t flags)
 {
     if ((flags & FILE_O_PATH) != 0u) return true;
@@ -849,11 +854,12 @@ int32_t syscall_file_open(const char *path, uint64_t flags)
     }
     if (!may_open(path, flags)) {
         vfs_release_lookup(&file);
-        return (int32_t)OS_STATUS_ACCESS_DENIED;
+        return (int32_t)(opens_for_writing(flags) ? vfs_refusal(path) : OS_STATUS_ACCESS_DENIED);
     }
 
+    const bool block_device = file.fs_driver->block_device;
     if (!vfs_open_file(&file, flags)) {
-        return (int32_t)OS_STATUS_IO_ERROR;
+        return (int32_t)(block_device ? OS_STATUS_BUSY : OS_STATUS_IO_ERROR);
     }
 
     char *path_kept = path_copy(path);
@@ -919,7 +925,7 @@ int32_t syscall_file_creat_ex(const char *path, uint64_t flags)
     }
     const bool existed = path_is_file(path);
     if (existed ? !vfs_may(path, VFS_MAY_WRITE) : !vfs_may_change_entry(path)) {
-        return (int32_t)OS_STATUS_ACCESS_DENIED;
+        return (int32_t)vfs_refusal(path);
     }
     if (!vfs_creat(path)) {
         return (int32_t)OS_STATUS_IO_ERROR;
@@ -939,7 +945,7 @@ int32_t syscall_file_creat_excl(const char *path, uint64_t flags)
         return (int32_t)(vfs_may_reach(path) ? OS_STATUS_ALREADY_EXISTS : OS_STATUS_ACCESS_DENIED);
     }
     if (!vfs_may_change_entry(path)) {
-        return (int32_t)OS_STATUS_ACCESS_DENIED;
+        return (int32_t)vfs_refusal(path);
     }
     int32_t rc = vfs_creat_excl(path, NULL, 0u);
     if (rc == -17) {
@@ -1007,6 +1013,12 @@ static int64_t open_file_read_at_locked(kernel_open_file_t *file,
                                         uint64_t len, uint64_t *end_out)
 {
     *end_out = position;
+    if (procfs_file_is_memory(&file->file)) {
+        const uint32_t part = len < FILE_IO_CHUNK_SIZE ? (uint32_t)len : FILE_IO_CHUNK_SIZE;
+        const uint64_t got = procfs_read_memory(&file->file, position, buffer, part);
+        *end_out = position + got;
+        return got != 0u ? (int64_t)got : (int64_t)OS_STATUS_IO_ERROR;
+    }
     uint64_t live_size;
     if (tmpfs_file_size_now(&file->file, &live_size)) {
 
@@ -1364,7 +1376,7 @@ int64_t syscall_file_write(int32_t fd, const uint8_t *buffer, uint64_t len)
     if (file->writable == 0) {
         return (int64_t)OS_STATUS_ACCESS_DENIED;
     }
-    if (len == 0) {
+    if (len == 0 && !vfs_file_takes_messages(&file->file)) {
         return 0;
     }
 
@@ -1677,7 +1689,7 @@ int32_t syscall_file_mkdir(const char *path)
         return (int32_t)(vfs_may_reach(path) ? OS_STATUS_ALREADY_EXISTS : OS_STATUS_ACCESS_DENIED);
     }
     if (!vfs_may_change_entry(path)) {
-        return (int32_t)OS_STATUS_ACCESS_DENIED;
+        return (int32_t)vfs_refusal(path);
     }
     if (vfs_mkdir(path)) {
         fsnotify_emit(path, FSNOTIFY_CREATE, true);
@@ -1790,7 +1802,7 @@ int32_t syscall_file_unlink(const char *path)
     }
     const bool is_dir = fsnotify_active() && !path_is_file(path) && path_is_dir(path);
     if (!vfs_may_change_entry(path)) {
-        return (int32_t)OS_STATUS_ACCESS_DENIED;
+        return (int32_t)vfs_refusal(path);
     }
     if (!vfs_unlink(path)) {
         return (int32_t)OS_STATUS_IO_ERROR;
@@ -1840,7 +1852,8 @@ int32_t syscall_file_rename(const char *old_path, const char *new_path)
     const bool is_dir =
         fsnotify_active() && !path_is_file(old_path) && path_is_dir(old_path);
     if (!vfs_may_change_entry(old_path) || !vfs_may_change_entry(new_path)) {
-        return (int32_t)OS_STATUS_ACCESS_DENIED;
+        return (int32_t)(vfs_is_read_only(old_path) ? OS_STATUS_READ_ONLY
+                                                    : vfs_refusal(new_path));
     }
     const int32_t rc = vfs_rename(old_path, new_path);
     if (rc == 0) {
@@ -1862,7 +1875,7 @@ int32_t syscall_file_link(const char *old_path, const char *new_path)
     }
 
     if (!vfs_may(old_path, VFS_MAY_READ) || !vfs_may_change_entry(new_path)) {
-        return (int32_t)OS_STATUS_ACCESS_DENIED;
+        return (int32_t)vfs_refusal(new_path);
     }
     const int32_t linked = vfs_link(old_path, new_path);
     if (linked != VFS_LINK_NOT_SUPPORTED) {

@@ -7,6 +7,8 @@
 #include "Paging.h"
 #include "MemoryManagement/Memory.h"
 #include "MemoryManagement/KernelImage.h"
+#include "Core/Memory/FileMap.h"
+#include "Core/Memory/Swap.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "CPU/EntryData.h"
@@ -340,6 +342,29 @@ int paging_fault_sync(uint64_t cr3, uint64_t virt_addr)
     return virt_addr < USER_LOW_LIMIT ? kpti_sync_page(cr3, virt_addr) : 0;
 }
 
+static inline int pte_is_swapped(uint64_t pte)
+{
+    return (pte & (PAGE_PRESENT | PAGE_SWAPPED)) == PAGE_SWAPPED;
+}
+
+static inline uint64_t swapped_slot(uint64_t pte)
+{
+    return (~pte & PAGE_FRAME_MASK) >> 12;
+}
+
+static inline uint64_t swapped_pte(uint64_t pte, uint64_t slot)
+{
+    return (pte & ~(PAGE_FRAME_MASK | PAGE_PRESENT | PAGE_ACCESSED)) | PAGE_SWAPPED |
+           (~(slot << 12) & PAGE_FRAME_MASK);
+}
+
+static void forget_swapped(uint64_t pte)
+{
+    if (pte_is_swapped(pte)) {
+        swap_release(swapped_slot(pte));
+    }
+}
+
 static int is_user_virtual_address(uint64_t virt_addr)
 {
     return ((virt_addr >= USER_CODE_BASE && virt_addr < USER_CODE_LIMIT) ||
@@ -427,6 +452,10 @@ int paging_copy_present_user_range(uint64_t child_cr3, uint64_t parent_cr3,
                                     k == pd_last) ? PT_INDEX(last) : 511;
 
                 for (uint64_t l = pt_first; l <= pt_last; ++l) {
+                    if (pte_is_swapped(pt[l]) &&
+                        paging_swap_in(parent_cr3, region_base + (l << 12)) < 0) {
+                        return -1;
+                    }
                     uint64_t pte = pt[l];
                     if ((pte & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER)) continue;
                     uint64_t v = region_base + (l << 12);
@@ -493,6 +522,16 @@ static int cow_share_one_page(uint64_t child_cr3, uint64_t parent_cr3,
     return 0;
 }
 
+static int share_swapped_page(uint64_t child_cr3, uint64_t va, uint64_t pte)
+{
+    if (paging_map_user_page(child_cr3, va, 0u, PAGE_USER | PAGE_EXTERNAL) < 0) {
+        return -1;
+    }
+    swap_retain(swapped_slot(pte));
+    *leaf_pte(child_cr3, va) = pte;
+    return 0;
+}
+
 int paging_cow_clone_user_range(uint64_t child_cr3, uint64_t parent_cr3,
                                 uint64_t start, uint64_t end)
 {
@@ -548,7 +587,14 @@ int paging_cow_clone_user_range(uint64_t child_cr3, uint64_t parent_cr3,
                                     k == pd_last) ? PT_INDEX(last) : 511;
 
                 for (uint64_t l = pt_first; l <= pt_last; ++l) {
-
+                    if (pte_is_swapped(pt[l])) {
+                        const uint64_t swapped_va = region_base + (l << 12);
+                        if (swapped_va >= first && swapped_va <= last &&
+                            share_swapped_page(child_cr3, swapped_va, pt[l]) < 0) {
+                            return -1;
+                        }
+                        continue;
+                    }
                     if ((pt[l] & (PAGE_PRESENT | PAGE_OWNED)) !=
                         (PAGE_PRESENT | PAGE_OWNED)) continue;
                     uint64_t v = region_base + (l << 12);
@@ -602,6 +648,8 @@ static uint64_t space_walk(uint64_t cr3, void (*visit)(void *ctx, uint64_t pte),
                     if ((pt[i1] & (PAGE_PRESENT | PAGE_OWNED)) ==
                         (PAGE_PRESENT | PAGE_OWNED)) {
                         visit(ctx, pt[i1]);
+                    } else if (free_tables) {
+                        forget_swapped(pt[i1]);
                     }
                 }
                 if (free_tables) free_page(pt);
@@ -1182,7 +1230,11 @@ int paging_user_range_break_cow(uint64_t cr3, uint64_t start, uint64_t len)
                 if ((e & PAGE_PRESENT) != 0 && (e & PAGE_PS) == 0) {
                     uint64_t *pt = (uint64_t *)(uintptr_t)(e & PAGE_FRAME_MASK);
                     uint64_t pte = pt[PT_INDEX(page)];
-                    if ((pte & PAGE_PRESENT) != 0 && (pte & PAGE_RW) == 0 &&
+                    if (pte_is_swapped(pte)) {
+                        if (paging_swap_in(cr3, page) < 0) {
+                            return -1;
+                        }
+                    } else if ((pte & PAGE_PRESENT) != 0 && (pte & PAGE_RW) == 0 &&
                         (pte & PAGE_COW) != 0) {
                         if (paging_handle_cow_fault(cr3, page) <= 0) {
                             return -1;
@@ -1219,7 +1271,7 @@ int paging_user_range_is_writable(uint64_t cr3, uint64_t start, uint64_t len)
                     uint64_t *pt = (uint64_t *)(uintptr_t)(e & PAGE_FRAME_MASK);
                     uint64_t pte = pt[PT_INDEX(page)];
 
-                    if ((pte & PAGE_PRESENT) != 0 && (pte & PAGE_RW) == 0 &&
+                    if ((pte & (PAGE_PRESENT | PAGE_SWAPPED)) != 0 && (pte & PAGE_RW) == 0 &&
                         (pte & PAGE_COW) == 0) {
                         return 0;
                     }
@@ -1314,6 +1366,12 @@ uint64_t paging_virt_to_phys(uint64_t cr3, uint64_t virt_addr)
 
     uint64_t *pt = (uint64_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
     uint64_t pte = pt[PT_INDEX(virt_addr)];
+    if (pte_is_swapped(pte)) {
+        if (paging_swap_in(cr3, virt_addr) < 0) {
+            return 0;
+        }
+        pte = pt[PT_INDEX(virt_addr)];
+    }
     if ((pte & PAGE_PRESENT) == 0) {
         return 0;
     }
@@ -1378,6 +1436,7 @@ void paging_destroy_process_space(uint64_t cr3)
     if (cr3 == 0 || cr3 == kernel_image_to_phys(g_kernel_pml4)) {
         return;
     }
+    swap_wait_for_space(cr3);
 
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_paging_space_lock);
@@ -1478,6 +1537,15 @@ static int paging_protect_user_range_locked(uint64_t cr3, uint64_t start,
         }
         uint64_t *pt = (uint64_t *)(uintptr_t)(pd[i2] & PAGE_FRAME_MASK);
         uint64_t entry = pt[i1];
+        if (pte_is_swapped(entry)) {
+            pt[i1] = (entry & ~(PAGE_RW | PAGE_USER | PAGE_NX | PAGE_COW)) |
+                     (flags & (PAGE_RW | PAGE_USER | PAGE_NX));
+            pml4[i4] |= flags & (PAGE_RW | PAGE_USER);
+            pdpt[i3] |= flags & (PAGE_RW | PAGE_USER);
+            pd[i2] |= flags & (PAGE_RW | PAGE_USER);
+            (void)kpti_sync_page(cr3, address);
+            continue;
+        }
         if ((entry & (PAGE_PRESENT | PAGE_OWNED)) != (PAGE_PRESENT | PAGE_OWNED)) continue;
         uint64_t old_entry = entry;
         uint64_t new_flags = flags & (PAGE_RW | PAGE_USER | PAGE_NX);
@@ -1598,6 +1666,9 @@ static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size
             if (addr < USER_LOW_LIMIT) {
                 (void)kpti_sync_page(cr3, addr);
             }
+        } else if (pte_is_swapped(old_pte)) {
+            pt[PT_INDEX(addr)] = 0u;
+            forget_swapped(old_pte);
         }
 
         if (PT_INDEX(addr) != 511u && addr + PAGE_SIZE_BYTES < aligned_end &&
@@ -1607,7 +1678,7 @@ static int paging_unmap_range_locked(uint64_t cr3, uint64_t start, uint64_t size
 
         int any_present = 0;
         for (uint64_t i = 0; i < 512; ++i) {
-            if ((pt[i] & PAGE_PRESENT) != 0) {
+            if ((pt[i] & (PAGE_PRESENT | PAGE_SWAPPED)) != 0) {
                 any_present = 1;
                 break;
             }
@@ -1633,6 +1704,7 @@ int paging_unmap_range(uint64_t cr3, uint64_t start, uint64_t size)
     uint64_t end = start + size;
     uint64_t pos = start;
     int rc = 0;
+    swap_wait_for_space(cr3);
     for (;;) {
         paging_deferred_frees_t deferred;
         deferred.count = 0u;
@@ -1723,8 +1795,8 @@ int paging_is_user_range_mapped(uint64_t cr3, uint64_t start, uint64_t size)
 
         uint64_t *pt = (uint64_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
         uint64_t pte = pt[PT_INDEX(addr)];
-        if ((pte & (PAGE_PRESENT | PAGE_USER | PAGE_OWNED)) !=
-            (PAGE_PRESENT | PAGE_USER | PAGE_OWNED)) {
+        if ((pte & (PAGE_PRESENT | PAGE_SWAPPED)) == 0u ||
+            (pte & (PAGE_USER | PAGE_OWNED)) != (PAGE_USER | PAGE_OWNED)) {
             return 0;
         }
     }
@@ -1860,6 +1932,7 @@ static int paging_map_user_page_locked(uint64_t cr3,
         *old_frame_out = NULL;
         return -1;
     }
+    forget_swapped(old_pte);
 
     if (cr3 == read_cr3()) {
         invlpg_addr(virt_addr & PAGE_MASK);
@@ -1929,6 +2002,7 @@ int paging_map_user_page(uint64_t cr3,
             uint64_t old = pt[i1];
             if ((old & PAGE_PRESENT) == 0) {
                 pt[i1] = user_pte(phys_addr, flags);
+                forget_swapped(old);
                 (void)paging_fault_sync(cr3, virt_addr);
                 if (cr3 == read_cr3()) {
                     invlpg_addr(virt_addr & PAGE_MASK);
@@ -2030,6 +2104,12 @@ int paging_map_user_range_alloc(uint64_t cr3,
 static spinlock_t g_demand_fault_lock;
 
 volatile int g_paging_low_et_exec_ready = 0;
+volatile uint64_t g_paging_et_exec_limit = PAGING_LEGACY_ET_EXEC_LIMIT;
+
+void paging_et_exec_window_set_limit(uint64_t limit)
+{
+    g_paging_et_exec_limit = limit;
+}
 
 void paging_low_et_exec_window_set_available(int available)
 {
@@ -2145,11 +2225,186 @@ static int compat32_window_fault(uint64_t cr3, uint64_t virt_addr)
     return 1;
 }
 
+int paging_swap_in(uint64_t cr3, uint64_t va)
+{
+    va &= PAGE_MASK;
+    if (cr3 == 0u || !is_user_virtual_address(va)) {
+        return 0;
+    }
+    const uint64_t *seen = leaf_pte(cr3, va);
+    const uint64_t entry = seen != NULL ? *seen : 0u;
+    if (!pte_is_swapped(entry)) {
+        return 0;
+    }
+    void *page = alloc_user_page();
+    if (page == NULL) {
+        return -1;
+    }
+    const uint64_t phys = (uint64_t)(uintptr_t)page;
+    const int loaded = swap_load(swapped_slot(entry), user_page_ptr(phys));
+    const uint64_t writable = (entry & (PAGE_RW | PAGE_COW)) != 0u ? PAGE_RW : 0u;
+
+    const uint64_t irq = irq_save_disable();
+    spinlock_lock(&g_page_table_lock);
+    uint64_t *pte = leaf_pte(cr3, va);
+    const int same = pte != NULL && *pte == entry;
+    if (same && loaded == 0) {
+        *pte = (entry & ~(PAGE_FRAME_MASK | PAGE_SWAPPED | PAGE_COW)) | phys | writable |
+               PAGE_PRESENT | PAGE_ACCESSED;
+    }
+    spinlock_unlock(&g_page_table_lock);
+    irq_restore(irq);
+    if (same && loaded == 0) {
+        swap_release(swapped_slot(entry));
+        return 1;
+    }
+    free_page(page);
+    return same ? -1 : 1;
+}
+
+static int pte_may_be_swapped_out(uint64_t pte)
+{
+    return (pte & (PAGE_PRESENT | PAGE_OWNED | PAGE_EXTERNAL)) == (PAGE_PRESENT | PAGE_OWNED) &&
+           pmm_page_ref_get(pte & PAGE_FRAME_MASK) <= 1u;
+}
+
+static int pte_maps_cached_file(uint64_t pte)
+{
+    return (pte & (PAGE_PRESENT | PAGE_OWNED | PAGE_EXTERNAL)) == (PAGE_PRESENT | PAGE_OWNED) &&
+           filemap_frame_is_cached(pte & PAGE_FRAME_MASK);
+}
+
+static int pte_may_be_moved(uint64_t pte)
+{
+    return pte_may_be_swapped_out(pte) || pte_maps_cached_file(pte) ||
+           ((pte & (PAGE_PRESENT | PAGE_OWNED | PAGE_EXTERNAL)) == (PAGE_PRESENT | PAGE_OWNED) && (pte & PAGE_COW) != 0u);
+}
+
+#define SWAP_OUT_FRAMES 64u
+
+uint64_t paging_swap_out(uint64_t cr3, uint64_t *hand, uint64_t pages, uint64_t *scan)
+{
+    void *frames[SWAP_OUT_FRAMES];
+    uint64_t out = 0;
+    int changed = 0;
+    uint64_t va = *hand < USER_CODE_BASE ? USER_CODE_BASE : *hand;
+    if (cr3 == kernel_image_to_phys(g_kernel_pml4)) {
+        va = USER_MMAP_FIXED_LIMIT;
+    }
+    if (pages > SWAP_OUT_FRAMES) {
+        pages = SWAP_OUT_FRAMES;
+    }
+    while (va < USER_MMAP_FIXED_LIMIT && out < pages && *scan != 0u) {
+        --*scan;
+        uint64_t *pte = leaf_pte(cr3, va);
+        if (pte == NULL) {
+            va = paging_unmapped_span_end(cr3, va);
+            continue;
+        }
+        const uint64_t entry = *pte;
+        if (is_user_virtual_address(va) && pte_may_be_swapped_out(entry)) {
+            if ((entry & PAGE_ACCESSED) != 0u) {
+                *pte = entry & ~(PAGE_ACCESSED | PAGE_INCOMPRESSIBLE);
+            } else if ((entry & PAGE_INCOMPRESSIBLE) == 0u &&
+                       swap_wants_frame(entry & PAGE_FRAME_MASK)) {
+                const uint64_t phys = entry & PAGE_FRAME_MASK;
+                const uint64_t slot = swap_store(user_page_ptr(phys));
+                if (slot == SWAP_NO_ROOM) {
+                    break;
+                }
+                if (slot != SWAP_NONE) {
+                    *pte = swapped_pte(entry, slot);
+                    frames[out++] = (void *)(uintptr_t)phys;
+                } else {
+                    *pte = entry | PAGE_INCOMPRESSIBLE;
+                }
+            }
+            changed = 1;
+        } else if (is_user_virtual_address(va) && pte_maps_cached_file(entry)) {
+            if ((entry & PAGE_ACCESSED) != 0u) {
+                *pte = entry & ~PAGE_ACCESSED;
+                changed = 1;
+            } else if (swap_may_drop_file_page(va)) {
+                *pte = 0u;
+                frames[out++] = (void *)(uintptr_t)(entry & PAGE_FRAME_MASK);
+                changed = 1;
+            }
+        }
+        va += PAGE_SIZE_BYTES;
+    }
+    *hand = va < USER_MMAP_FIXED_LIMIT ? va : 0u;
+    if (changed != 0) {
+        smp_tlb_shootdown_cr3(cr3, 0u, 0u);
+    }
+    for (uint64_t i = 0; i < out; ++i) {
+        swap_take_frame((uint64_t)(uintptr_t)frames[i]);
+    }
+    return out;
+}
+
+void paging_visit_private_pages(uint64_t space, uint64_t (*visit)(void *, uint64_t),
+                                void *context)
+{
+    int changed = 0;
+    if (space == 0u || space == kernel_image_to_phys(g_kernel_pml4)) {
+        return;
+    }
+    for (uint64_t va = USER_CODE_BASE; va < USER_MMAP_FIXED_LIMIT;) {
+        uint64_t *pte = leaf_pte(space, va);
+        if (pte == NULL) {
+            va = paging_unmapped_span_end(space, va);
+            continue;
+        }
+        const uint64_t entry = *pte;
+        if (is_user_virtual_address(va) && pte_may_be_moved(entry)) {
+            const uint64_t phys = entry & PAGE_FRAME_MASK;
+            const uint64_t target = visit(context, phys);
+            if (target != 0u) {
+                *pte = (entry & ~PAGE_FRAME_MASK) | target;
+                changed = 1;
+            }
+        }
+        va += PAGE_SIZE_BYTES;
+    }
+    if (changed != 0) {
+        smp_tlb_shootdown_cr3(space, 0u, 0u);
+    }
+}
+
+uint64_t paging_count_swapped_pages(uint64_t cr3)
+{
+    uint64_t count = 0;
+    if (cr3 == 0u || cr3 == kernel_image_to_phys(g_kernel_pml4)) {
+        return 0u;
+    }
+    for (uint64_t va = USER_CODE_BASE; va < USER_MMAP_FIXED_LIMIT;) {
+        const uint64_t *pte = leaf_pte(cr3, va);
+        if (pte == NULL) {
+            va = paging_unmapped_span_end(cr3, va);
+            continue;
+        }
+        count += pte_is_swapped(*pte) ? 1u : 0u;
+        va += PAGE_SIZE_BYTES;
+    }
+    return count;
+}
+
+int paging_page_is_held(uint64_t cr3, uint64_t va)
+{
+    const uint64_t *pte = cr3 != 0u ? leaf_pte(cr3, va) : NULL;
+    return pte != NULL ? (*pte & (PAGE_PRESENT | PAGE_SWAPPED)) != 0u
+                       : paging_virt_to_phys(cr3, va) != 0u;
+}
+
 int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr)
 {
     if (cr3 == 0) return 0;
 
     const uint64_t virt_addr = fault_addr & PAGE_MASK;
+    const int swapped = paging_swap_in(cr3, virt_addr);
+    if (swapped != 0) {
+        return swapped > 0 ? 1 : 0;
+    }
 
     if (!is_user_virtual_address(virt_addr)) {
         return compat32_window_contains(virt_addr) ?

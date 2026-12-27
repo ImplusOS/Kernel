@@ -5,6 +5,7 @@
 #include "Syscall_File.h"
 #include "Syscall_Socket.h"
 #include "Compat/CompatRegistry.h"
+#include "Compat/Linux/Linux_Ptrace.h"
 #include "Compat/Linux/Linux_Seccomp.h"
 #include "Kernel/BootInfo.h"
 #include "Kernel/Status.h"
@@ -54,6 +55,7 @@ _Static_assert(sizeof(syscall_file_info_t) == 312u,
 #include "Network/NetworkErrors.h"
 #include "Network/UDP/UDP.h"
 #include "Network/IPv4.h"
+#include "Network/Interface.h"
 #include "Network/TCP/TCP.h"
 #include "Core/Timer/Timer.h"
 #include "Core/Syscall/Syscall_Clock.h"
@@ -73,6 +75,7 @@ _Static_assert(sizeof(syscall_file_info_t) == 312u,
 #include <stdlib.h>
 #include <string.h>
 #include "Core/DRM/DRM_Kms.h"
+#include "Core/Memory/Swap.h"
 
 #define SYSCALL_MAX_PATH_LEN    512U
 #define SYSCALL_MAX_PUTS_LEN    1024U
@@ -736,6 +739,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
     syscall_arch_enable_interrupts();
 
     process_run_pending_teardowns();
+    swap_balance();
 
     int32_t current_pid = current_pid_get();
     process_perf_note_syscall(current_pid);
@@ -771,11 +775,17 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
     const compat_layer_t *compat = compat_registry_find(process_get_current_abi_mode());
     if (compat != NULL) {
         const uint64_t args[6] = {arg1, arg2, arg3, arg4, arg5, arg6};
+        if (linux_trace_begins(saved_rsp, num, args)) {
+            request_switch = PROCESS_SCHEDULE_REQUEST_SWITCH;
+            goto pre_schedule;
+        }
+        const uint64_t called_from = linux_trace_place(saved_rsp);
         if (linux_seccomp_allows(saved_rsp, (uint8_t)compat->abi, num, args)) {
             request_switch |= (int)compat->dispatch(saved_rsp, num,
                                                     arg1, arg2, arg3, arg4,
                                                     arg5, arg6);
         }
+        linux_trace_ended(saved_rsp, called_from);
         goto pre_schedule;
     }
 
@@ -1229,7 +1239,7 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             const void *payload = (const void *)(uintptr_t)arg4;
             uint16_t payload_len = (uint16_t)arg5;
 
-            if (src_ip != 0u && src_ip != network_stack_local_ipv4()) {
+            if (src_ip != 0u && !interface_owns(src_ip)) {
                 set_syscall_result(saved_rsp, 0ULL);
                 break;
             }
@@ -1250,9 +1260,11 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                     break;
                 }
             }
-            bool success = udp_send_from(src_ip != 0u ? IPV4_SRC_LOCAL : 0u,
-                                         dst_ip, src_port, dst_port,
-                                         payload_copy, payload_len);
+            const uint64_t interface = arg3 >> 32;
+            const ipv4_send_options_t options = { .interface = (uint8_t)interface };
+            const bool success = interface < INTERFACE_MAX &&
+                                 udp_send_packet(src_ip, dst_ip, src_port, dst_port, &options,
+                                                 payload_copy, payload_len) == 0;
             if (payload_copy != NULL) {
                 free(payload_copy);
             }
@@ -2338,9 +2350,10 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
         case SYSCALL_EPOLL_CTL: {
-            extern int32_t syscall_epoll_ctl(int32_t, int32_t, int32_t, const void *);
+            extern int32_t syscall_epoll_ctl(int32_t, int32_t, int32_t, int32_t, const void *);
             set_syscall_i32(saved_rsp, syscall_epoll_ctl((int32_t)arg1, (int32_t)arg2,
-                            (int32_t)arg3, (const void *)(uintptr_t)arg4));
+                            (int32_t)arg3, (int32_t)arg3,
+                            (const void *)(uintptr_t)arg4));
             break;
         }
         case SYSCALL_EPOLL_WAIT: {
@@ -2791,8 +2804,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
             break;
         }
         case SYSCALL_UNIX_RECVMSG: {
-            extern int64_t unix_socket_recvmsg(int32_t, uint64_t);
-            set_syscall_result(saved_rsp, (uint64_t)unix_socket_recvmsg((int32_t)arg1, arg2));
+            extern int64_t unix_socket_recvmsg(int32_t, uint64_t, uint64_t);
+            set_syscall_result(saved_rsp, (uint64_t)unix_socket_recvmsg((int32_t)arg1, arg2, 0u));
             break;
         }
         case SYSCALL_UNIX_CLOSE: {
@@ -3286,7 +3299,10 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                 break;
             }
             network_link_info_t link;
-            network_stack_get_link(&link);
+            if (!network_stack_get_link((uint32_t)arg2, &link)) {
+                set_syscall_result(saved_rsp, (uint64_t)(int64_t)OS_STATUS_NOT_FOUND);
+                break;
+            }
             if (copy_to_user(out, &link, sizeof(link)) != 0u) {
                 syscall_fail(saved_rsp, num, OS_STATUS_FAULT, "invalid_net_link_buffer");
                 break;
@@ -3314,8 +3330,8 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
         }
 
         case SYSCALL_NET_SET_IPV4: {
-            bool ok = network_stack_set_ipv4((uint32_t)arg1, (uint32_t)arg2,
-                                             (uint32_t)arg3);
+            bool ok = network_stack_set_ipv4((uint32_t)arg4, (uint32_t)arg1,
+                                             (uint32_t)arg2, (uint32_t)arg3);
             set_syscall_result(saved_rsp, ok ? 0ULL
                                              : (uint64_t)(int64_t)OS_STATUS_WOULD_BLOCK);
             break;

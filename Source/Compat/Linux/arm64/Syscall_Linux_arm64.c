@@ -106,6 +106,7 @@ static const uint16_t g_a64_direct[][2] = {
     {242, X64_accept4}, {243, X64_recvmmsg},
     {260, X64_wait4}, {261, X64_prlimit64}, {264, X64_name_to_handle_at},
     {267, X64_syncfs}, {268, X64_setns}, {269, X64_sendmmsg},
+    {270, X64_process_vm_readv}, {271, X64_process_vm_writev},
     {274, X64_sched_setattr}, {275, X64_sched_getattr},
     {276, X64_renameat2}, {277, X64_seccomp}, {278, X64_getrandom},
     {279, X64_memfd_create}, {281, X64_execveat}, {283, X64_membarrier},

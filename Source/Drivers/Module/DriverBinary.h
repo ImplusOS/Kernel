@@ -8,7 +8,7 @@
 #include "Kernel/PnP.h"
 #include "Kernel/Interfaces/VFS_File.h"
 
-#define DRIVER_API_VERSION_MAJOR 3u
+#define DRIVER_API_VERSION_MAJOR 4u
 #define DRIVER_API_VERSION_MINOR 0u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
@@ -719,7 +719,8 @@ typedef struct {
 #define DRIVER_KBD_MOD_ALT   (1u << 2)
 #define DRIVER_KBD_MOD_CAPS  (1u << 3)
 
-typedef void (*driver_nic_rx_callback_t)(const uint8_t *frame, uint16_t frame_len);
+typedef void (*driver_nic_rx_callback_t)(uint32_t card, const uint8_t *frame,
+                                         uint16_t frame_len);
 
 typedef enum {
     DRIVER_WIFI_SECURITY_UNKNOWN = 0,
@@ -760,12 +761,13 @@ typedef struct __attribute__((packed)) {
 
 typedef struct {
     bool (*init)(void);
-    bool (*is_ready)(void);
-    uint16_t (*mtu)(void);
-    void (*get_mac)(uint8_t mac_out[6]);
-    bool (*send_frame)(const uint8_t *frame, uint16_t frame_len);
+    uint32_t (*card_count)(void);
+    bool (*is_ready)(uint32_t card);
+    uint16_t (*mtu)(uint32_t card);
+    void (*get_mac)(uint32_t card, uint8_t mac_out[6]);
+    bool (*send_frame)(uint32_t card, const uint8_t *frame, uint16_t frame_len);
     void (*poll)(void);
-    void (*set_rx_callback)(driver_nic_rx_callback_t cb);
+    void (*set_rx_callback)(driver_nic_rx_callback_t cb, uint32_t first_card);
 
     bool (*wifi_scan_start)(void);
     uint32_t (*wifi_get_scan_results)(driver_wifi_scan_result_t *out, uint32_t max_count);

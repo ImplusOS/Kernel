@@ -241,6 +241,7 @@ typedef struct {
     wifi_scan_result_t scan_results[WIFI_MAX_SCAN_RESULTS];
 
     wifi_rx_callback_t rx_callback;
+    uint32_t first_card;
 } wifi_state_t;
 
 static wifi_state_t g_wifi = {0};
@@ -544,18 +545,21 @@ bool wifi_init(void)
     return true;
 }
 
-bool wifi_is_ready(void)
+bool wifi_is_ready(uint32_t card)
 {
+    (void)card;
     return g_wifi.link_state == WIFI_LINK_ASSOCIATED;
 }
 
-uint16_t wifi_mtu(void)
+uint16_t wifi_mtu(uint32_t card)
 {
+    (void)card;
     return g_wifi.mtu;
 }
 
-void wifi_get_mac(uint8_t mac_out[6])
+void wifi_get_mac(uint32_t card, uint8_t mac_out[6])
 {
+    (void)card;
     if (mac_out == NULL) {
         return;
     }
@@ -567,8 +571,9 @@ void wifi_get_mac(uint8_t mac_out[6])
     irq_restore(irq_flags);
 }
 
-bool wifi_send(const uint8_t *frame, uint16_t frame_len)
+bool wifi_send(uint32_t card, const uint8_t *frame, uint16_t frame_len)
 {
+    (void)card;
     if (frame == NULL || frame_len < 14u || frame_len > (uint16_t)(g_wifi.mtu + 14u)) {
         return false;
     }
@@ -637,18 +642,19 @@ void wifi_poll(void)
         irq_restore(irq_flags);
 
         if (got_data && eth_len > 0u && cb != NULL) {
-            cb(eth_frame, eth_len);
+            cb(g_wifi.first_card, eth_frame, eth_len);
         }
 
         processed++;
     }
 }
 
-void wifi_set_rx_callback(wifi_rx_callback_t cb)
+void wifi_set_rx_callback(wifi_rx_callback_t cb, uint32_t first_card)
 {
     uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&g_wifi.lock);
     g_wifi.rx_callback = cb;
+    g_wifi.first_card = first_card;
     spinlock_unlock(&g_wifi.lock);
     irq_restore(irq_flags);
 }

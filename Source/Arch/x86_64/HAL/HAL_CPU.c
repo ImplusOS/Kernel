@@ -248,6 +248,11 @@ void hal_cpu_save_fpu(uint8_t *state)
     __asm__ volatile("fxsave64 %0" : "=m"(*(uint8_t (*)[512])state) :: "memory");
 }
 
+void hal_cpu_step_user(bool enabled)
+{
+    (void)enabled;
+}
+
 void hal_cpu_restore_fpu(uint8_t *state)
 {
     __asm__ volatile("fxrstor64 %0" :: "m"(*(uint8_t (*)[512])state) : "memory");

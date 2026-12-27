@@ -7,10 +7,12 @@
 #include "Core/VFS/MountTable.h"
 #include "Core/VFS/VFS.h"
 #include "Core/VFS/VolumeForeign.h"
+#include "Core/VFS/VolumeMembers.h"
 #include "Debug/Serial/Serial.h"
 #include "Drivers/Module/FS_VFS_Bridge.h"
 #include "Interfaces/HAL_CPU.h"
 #include "Platform/IO/IO.h"
+#include "Platform/IO/MappedDisk.h"
 
 #define VOLUME_MAX          64u
 #define VOLUME_SECTOR       512u
@@ -18,6 +20,7 @@
 #define VOLUME_GPT_ENTRIES  1024u
 #define VOLUME_GPT_ENTRY_MAX 4096u
 #define VOLUME_NAME_TRIES   100u
+#define VOLUME_LAYERS_MAX   3u
 
 typedef struct {
     volume_info_t          info;
@@ -123,16 +126,22 @@ static void volume_device_name(const volume_info_t *info, char out[VOLUME_NAME_M
 static void volume_choose_name(volume_entry_t *v)
 {
     char base[VOLUME_NAME_MAX - 4u];
+    char mapped[MAPPED_NAME_BYTES] = "";
     size_t pos = 0;
     bool useful = false;
-    for (const char *s = v->info.label; *s != '\0' && pos + 1u < sizeof(base); ++s) {
+    const uint32_t first_mapped = disk_first_mapped();
+    if (v->info.label[0] == '\0' && v->info.partition == 0u && v->info.disk >= first_mapped) {
+        (void)mapped_disk_get_name(v->info.disk - first_mapped, mapped);
+    }
+    const char *wanted = v->info.label[0] != '\0' ? v->info.label : mapped;
+    for (const char *s = wanted; *s != '\0' && pos + 1u < sizeof(base); ++s) {
         const uint8_t c = (uint8_t)*s;
         const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                            (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 0x80u;
         useful = useful || plain;
         base[pos++] = plain || c == '.' ? (char)c : '_';
     }
-    while (pos != 0u && ((uint8_t)v->info.label[pos] & 0xC0u) == 0x80u) {
+    while (pos != 0u && ((uint8_t)wanted[pos] & 0xC0u) == 0x80u) {
         --pos;
     }
     base[pos] = '\0';
@@ -181,6 +190,12 @@ static void volume_identify(volume_entry_t *v)
     v->info.label[0] = '\0';
     v->info.flags &= ~(VOLUME_FLAG_CAN_MOUNT | VOLUME_FLAG_FOREIGN);
     const fs_volume_source_t source = volume_source(v);
+    bool whole = false;
+    if (raid_probe(&source, v->info.label, &whole)) {
+        append_text(v->info.fs_type, VOLUME_TYPE_MAX, VOLUME_TYPE_RAID);
+        v->info.flags |= VOLUME_FLAG_FOREIGN;
+        return;
+    }
     const fs_volume_ops_t *ops;
     for (uint32_t i = 0; (ops = fs_bridge_volume_ops(i)) != NULL; ++i) {
         if (ops->probe(&source, v->info.fs_type, v->info.label)) {
@@ -197,6 +212,54 @@ static void volume_identify(volume_entry_t *v)
     }
 }
 
+static bool mapped_slot_has_writer(uint32_t slot)
+{
+    return blockfs_has_writer(disk_first_mapped() + slot, 0u, UINT64_MAX);
+}
+
+static bool volume_slot_in_use(uint32_t slot)
+{
+    const uint32_t disk = disk_first_mapped() + slot;
+    bool used = mapped_slot_has_writer(slot);
+    for (uint32_t i = 0; i < g_volume_count && !used; ++i) {
+        used = g_volumes[i].info.disk == disk &&
+               (g_volumes[i].info.flags & VOLUME_FLAG_MOUNTED) != 0u;
+    }
+    for (uint32_t upper = 0; upper < mapped_disk_slots() && !used; ++upper) {
+        used = upper != slot && mapped_disk_touches(upper, disk, 0u, INT64_MAX) &&
+               volume_slot_in_use(upper);
+    }
+    return used;
+}
+
+static bool volume_range_is_mapped(uint32_t disk, uint64_t first_sector, uint64_t sector_count)
+{
+    bool used = false;
+    for (uint32_t slot = 0; slot < mapped_disk_slots() && !used; ++slot) {
+        used = mapped_disk_touches(slot, disk, first_sector, sector_count) &&
+               volume_slot_in_use(slot);
+    }
+    return used;
+}
+
+static bool volume_base_has_writer(uint32_t disk)
+{
+    const uint32_t first_mapped = disk_first_mapped();
+    if (disk < first_mapped) {
+        return false;
+    }
+    bool used = false;
+    for (uint32_t i = 0; i < g_volume_count && !used; ++i) {
+        const volume_info_t *info = &g_volumes[i].info;
+        used = info->disk != disk &&
+               mapped_disk_touches(disk - first_mapped, info->disk, info->first_sector,
+                                   info->sector_count) &&
+               (blockfs_has_writer(info->disk, info->first_sector, info->sector_count) ||
+                volume_base_has_writer(info->disk));
+    }
+    return used;
+}
+
 static os_status_t volume_mount_locked(volume_entry_t *v, uint32_t mount_flags)
 {
     if ((v->info.flags & VOLUME_FLAG_MOUNTED) != 0u) {
@@ -205,7 +268,8 @@ static os_status_t volume_mount_locked(volume_entry_t *v, uint32_t mount_flags)
     if ((v->info.flags & VOLUME_FLAG_SYSTEM) != 0u) {
         return OS_STATUS_BUSY;
     }
-    if (blockfs_has_writer(v->info.disk, v->info.first_sector, v->info.sector_count)) {
+    if (blockfs_has_writer(v->info.disk, v->info.first_sector, v->info.sector_count) ||
+        volume_base_has_writer(v->info.disk)) {
         return OS_STATUS_BUSY;
     }
     if (v->rewritten || v->ops == NULL) {
@@ -254,6 +318,8 @@ static void volume_found(const volume_disk_t *disk, uint32_t partition, uint64_t
             v->seen = true;
             v->info.partition = partition;
             if ((v->info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) == 0u) {
+                v->info.flags &= ~VOLUME_FLAG_DISK_WRITABLE;
+                v->info.flags |= disk->writable ? VOLUME_FLAG_DISK_WRITABLE : 0u;
                 volume_identify(v);
                 volume_choose_name(v);
             }
@@ -379,6 +445,16 @@ static bool scan_mbr(const volume_disk_t *disk, uint8_t *sector)
     return found;
 }
 
+static bool whole_disk_is_member(const volume_disk_t *disk)
+{
+    const fs_volume_source_t source = {
+        .disk = disk->disk, .sector_count = disk->sectors, .name = "",
+    };
+    char label[VOLUME_LABEL_MAX];
+    bool whole = false;
+    return raid_probe(&source, label, &whole) && whole;
+}
+
 static bool whole_disk_has_filesystem(const volume_disk_t *disk)
 {
     const fs_volume_source_t source = {
@@ -417,6 +493,10 @@ static void scan_disk(uint32_t index, uint8_t *sector)
     if (!disk_read_on(index, 0u, sector, 1u)) {
         return;
     }
+    if (whole_disk_is_member(&disk)) {
+        volume_found(&disk, 0u, 0u, disk.sectors, false);
+        return;
+    }
     const bool marked = sector[510] == 0x55u && sector[511] == 0xAAu;
     bool protective = false;
     for (uint32_t i = 0; i < 4u; ++i) {
@@ -449,6 +529,50 @@ static void volume_forget_missing(void)
     g_volume_count = kept;
 }
 
+static uint32_t collect_members(const char *type, volume_member_t *out)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < g_volume_count; ++i) {
+        const volume_info_t *info = &g_volumes[i].info;
+        if (g_volumes[i].seen && strcmp(info->fs_type, type) == 0) {
+            out[count++] = (volume_member_t){
+                .disk = info->disk,
+                .first_sector = info->first_sector,
+                .sector_count = info->sector_count,
+                .writable = (info->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u,
+            };
+        }
+    }
+    return count;
+}
+
+static void scan_mapped(uint8_t *sector)
+{
+    volume_member_t *members = (volume_member_t *)malloc(VOLUME_MAX * sizeof(*members));
+    uint32_t scanned = 0;
+    for (uint32_t layer = 0; members != NULL && layer < VOLUME_LAYERS_MAX; ++layer) {
+        uint32_t slots = raid_assemble(members, collect_members(VOLUME_TYPE_RAID, members),
+                                       volume_slot_in_use);
+        slots |= lvm_assemble(members, collect_members(VOLUME_TYPE_LVM, members),
+                              volume_slot_in_use);
+        for (uint32_t slot = 0; slot < MAPPED_DISKS_MAX; ++slot) {
+            if ((slots & ~scanned & 1u << slot) != 0u) {
+                scan_disk(disk_first_mapped() + slot, sector);
+            }
+        }
+        if ((slots & ~scanned) == 0u) {
+            break;
+        }
+        scanned |= slots;
+    }
+    free(members);
+    for (uint32_t slot = 0; slot < mapped_disk_slots(); ++slot) {
+        if ((scanned & 1u << slot) == 0u && !volume_slot_in_use(slot)) {
+            mapped_disk_drop(slot);
+        }
+    }
+}
+
 static void volume_scan_locked(bool mount_new)
 {
     uint8_t *sector = (uint8_t *)malloc(VOLUME_SECTOR);
@@ -458,10 +582,11 @@ static void volume_scan_locked(bool mount_new)
     for (uint32_t i = 0; i < g_volume_count; ++i) {
         g_volumes[i].seen = false;
     }
-    const uint32_t disks = disk_get_count();
+    const uint32_t disks = disk_first_mapped();
     for (uint32_t d = 0; d < disks; ++d) {
         scan_disk(d, sector);
     }
+    scan_mapped(sector);
     free(sector);
     volume_forget_missing();
     for (uint32_t i = 0; mount_new && i < g_volume_count; ++i) {
@@ -571,6 +696,27 @@ bool volume_get_usage(volume_info_t *info)
     return true;
 }
 
+bool volume_path_is_read_only(const char *path)
+{
+    const size_t root = sizeof(VOLUME_MOUNT_ROOT) - 1u;
+    if (strncmp(path, VOLUME_MOUNT_ROOT "/", root + 1u) != 0) {
+        return false;
+    }
+    const char *name = path + root + 1u;
+    bool read_only = false;
+    volume_lock();
+    for (uint32_t i = 0; i < g_volume_count && !read_only; ++i) {
+        const volume_info_t *info = &g_volumes[i].info;
+        const size_t length = strlen(info->name);
+        read_only = (info->flags & VOLUME_FLAG_MOUNTED) != 0u &&
+                    (info->flags & VOLUME_FLAG_READ_ONLY) != 0u &&
+                    strncmp(name, info->name, length) == 0 &&
+                    (name[length] == '\0' || name[length] == '/');
+    }
+    volume_unlock();
+    return read_only;
+}
+
 bool volume_find_name(const char *name, volume_info_t *out)
 {
     volume_ensure_scanned();
@@ -640,8 +786,10 @@ os_status_t volume_format(uint32_t id, const char *fs_type, const char *label)
     os_status_t status = OS_STATUS_NOT_FOUND;
     if (v != NULL && (v->info.flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_SYSTEM)) != 0u) {
         status = OS_STATUS_BUSY;
-    } else if (v != NULL && blockfs_has_writer(v->info.disk, v->info.first_sector,
-                                               v->info.sector_count)) {
+    } else if (v != NULL && (blockfs_has_writer(v->info.disk, v->info.first_sector,
+                                                v->info.sector_count) ||
+                             volume_range_is_mapped(v->info.disk, v->info.first_sector,
+                                                    v->info.sector_count))) {
         status = OS_STATUS_BUSY;
     } else if (v != NULL && (v->info.flags & VOLUME_FLAG_DISK_WRITABLE) == 0u) {
         status = OS_STATUS_ACCESS_DENIED;
@@ -681,7 +829,7 @@ void volume_note_written(uint32_t disk, uint64_t first_sector, uint64_t sector_c
 static bool volume_range_in_use_locked(uint32_t disk, uint64_t first_sector,
                                        uint64_t sector_count)
 {
-    bool used = false;
+    bool used = volume_range_is_mapped(disk, first_sector, sector_count);
     for (uint32_t i = 0; i < g_volume_count && !used; ++i) {
         const volume_info_t *info = &g_volumes[i].info;
         used = info->disk == disk &&

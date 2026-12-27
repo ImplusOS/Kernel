@@ -1,4 +1,5 @@
 #include "IO.h"
+#include "MappedDisk.h"
 #include "IO_Stats.h"
 #include "Block_Cache.h"
 #include "Drivers/Module/BlockManager.h"
@@ -695,13 +696,21 @@ static void disk_scan_devices(void) {
 
 uint32_t disk_get_count(void) {
     disk_scan_devices();
+    return g_detected_disk_count + mapped_disk_slots();
+}
+
+uint32_t disk_first_mapped(void)
+{
+    disk_scan_devices();
     return g_detected_disk_count;
 }
 
 bool disk_get_info(uint32_t index, io_disk_info_t *out_info) {
     if (!out_info) return false;
     disk_scan_devices();
-    if (index >= g_detected_disk_count) return false;
+    if (index >= g_detected_disk_count) {
+        return mapped_disk_get_info(index - g_detected_disk_count, out_info);
+    }
 
     const block_device_t *device  = g_detected_disks[index];
     uint32_t              dev_idx = g_detected_disks_indices[index];
@@ -763,7 +772,10 @@ bool disk_get_stats(uint32_t index, system_disk_stats_t *out_stats) {
         return true;
     }
     disk_scan_devices();
-    if (index >= g_detected_disk_count) return false;
+    if (index >= g_detected_disk_count) {
+        memset(out_stats, 0, sizeof(*out_stats));
+        return index - g_detected_disk_count < mapped_disk_slots();
+    }
     io_stats_get(g_detected_disks[index], g_detected_disks_indices[index],
                  out_stats);
     return true;
@@ -786,7 +798,10 @@ static bool disk_on_io(uint32_t index, uint64_t lba, uint8_t *read_buffer,
 {
     if (sectors == 0u) return true;
     disk_scan_devices();
-    if (index >= g_detected_disk_count) return false;
+    if (index >= g_detected_disk_count) {
+        return mapped_disk_io(index - g_detected_disk_count, lba, read_buffer, write_buffer,
+                              sectors, disk_on_io);
+    }
     const block_device_t *device  = g_detected_disks[index];
     uint32_t              dev_idx = g_detected_disks_indices[index];
     if ((read_buffer != NULL && device->read == NULL) ||

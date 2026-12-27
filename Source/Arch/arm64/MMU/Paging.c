@@ -16,6 +16,7 @@
 #include "Core/Usercopy/Usercopy.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Memory/FileMap.h"
+#include "Core/Memory/Swap.h"
 
 #define ARM64_DESC_VALID            (1ULL << 0)
 #define ARM64_DESC_TABLE_OR_PAGE    (1ULL << 1)
@@ -41,6 +42,37 @@
 #define ARM64_PTE_SHADOW_RESERVED   (1ULL << 58)
 
 #define ARM64_PTE_SHADOW_NOACCESS   (ARM64_PTE_SHADOW_RESERVED | (1ULL << 57))
+
+#define ARM64_PTE_SWAPPED           (1ULL << 59)
+#define ARM64_PTE_INCOMPRESSIBLE    (1ULL << 60)
+
+static inline int pte_is_swapped(uint64_t d)
+{
+    return (d & (ARM64_DESC_VALID | ARM64_PTE_SWAPPED)) == ARM64_PTE_SWAPPED;
+}
+
+static inline uint64_t swapped_slot(uint64_t d)
+{
+    return (d & ARM64_DESC_ADDR_MASK) >> 12;
+}
+
+static inline uint64_t swapped_pte(uint64_t d, uint64_t slot)
+{
+    return (d & ~(ARM64_DESC_ADDR_MASK | ARM64_DESC_VALID)) | ARM64_PTE_SWAPPED |
+           ((slot << 12) & ARM64_DESC_ADDR_MASK);
+}
+
+static inline int pte_replace(uint64_t *pte, uint64_t from, uint64_t to)
+{
+    return __atomic_compare_exchange_n(pte, &from, to, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static void forget_swapped(uint64_t d)
+{
+    if (pte_is_swapped(d)) {
+        swap_release(swapped_slot(d));
+    }
+}
 
 static inline int pte_is_shadow_reserved(uint64_t d)
 {
@@ -491,6 +523,7 @@ static void free_l1_subtree(uint64_t *l1, uint32_t first, uint32_t limit)
                     free_page((void *)(uintptr_t)
                               (l3[k] & ARM64_DESC_ADDR_MASK));
                 }
+                forget_swapped(l3[k]);
             }
             free_page(l3);
         }
@@ -878,6 +911,7 @@ void paging_destroy_process_space(uint64_t address_space)
     if (address_space == 0 || address_space == g_kernel_ttbr) {
         return;
     }
+    swap_wait_for_space(address_space);
 
     uint64_t irq_flags = hal_cpu_save_interrupts();
 
@@ -991,7 +1025,13 @@ int paging_protect_user_range(uint64_t address_space, uint64_t start, uint64_t s
             va = next > va ? next - PAGE_SIZE : va;
             continue;
         }
-        if (!desc_is_valid(*pte)) continue;
+        int still_swapped = 0;
+        for (uint64_t old = *pte; pte_is_swapped(old) && !still_swapped; old = *pte) {
+            const uint64_t with_rights = block_or_page_desc(0u, flags, (flags & PAGE_USER) != 0u) |
+                                         ARM64_DESC_OWNED;
+            still_swapped = pte_replace(pte, old, swapped_pte(with_rights, swapped_slot(old)));
+        }
+        if (still_swapped || !desc_is_valid(*pte)) continue;
         uint64_t physical = *pte & ARM64_DESC_ADDR_MASK;
         int user = (flags & PAGE_USER) != 0u;
         uint64_t page_flags = flags;
@@ -1038,6 +1078,7 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
 
     int changed = 0;
     uint64_t next = 0;
+    swap_wait_for_space(address_space);
     for (uint64_t va = start & ~(PAGE_SIZE - 1ULL); va < end; va = next) {
         next = va + PAGE_SIZE;
         uint64_t *pte = walk_l3(address_space, va, 0);
@@ -1048,6 +1089,11 @@ int paging_unmap_range(uint64_t address_space, uint64_t start, uint64_t size)
         if (pte_is_shadow_reserved(*pte)) {
 
             *pte = block_or_page_desc(va, PAGE_RW | PAGE_NX, 0);
+            changed = 1;
+            continue;
+        }
+        if (pte_is_swapped(*pte)) {
+            forget_swapped(__atomic_exchange_n(pte, 0u, __ATOMIC_ACQ_REL));
             changed = 1;
             continue;
         }
@@ -1093,10 +1139,11 @@ int paging_is_user_range_mapped(uint64_t address_space, uint64_t start, uint64_t
 
     for (uint64_t va = start & ~(PAGE_SIZE - 1ULL); va < end; va += PAGE_SIZE) {
         uint64_t *pte = walk_l3(address_space, va, 0);
-        if (pte == NULL || !desc_is_valid(*pte)) {
+        const uint64_t desc = pte != NULL ? *pte : 0u;
+        if (!desc_is_valid(desc) && !pte_is_swapped(desc)) {
             return 0;
         }
-        uint64_t ap = *pte & (3ULL << 6);
+        uint64_t ap = desc & (3ULL << 6);
         if (ap != ARM64_DESC_AP_EL0_RW && ap != ARM64_DESC_AP_EL0_RO) {
             return 0;
         }
@@ -1249,7 +1296,8 @@ int paging_map_user_page(uint64_t address_space, uint64_t virt_addr, uint64_t ph
         free_page((void *)(uintptr_t)(*pte & ARM64_DESC_ADDR_MASK));
     }
 
-    *pte = block_or_page_desc(phys_addr, flags, 1) | ARM64_DESC_OWNED;
+    forget_swapped(__atomic_exchange_n(pte, block_or_page_desc(phys_addr, flags, 1) |
+                                                ARM64_DESC_OWNED, __ATOMIC_ACQ_REL));
     (void)kpti_sync_page(address_space, virt_addr);
     hal_mmu_invalidate_tlb(virt_addr & PAGE_MASK);
     return 0;
@@ -1284,7 +1332,7 @@ int paging_map_user_page_cow(uint64_t address_space, uint64_t virt_addr,
     if ((flags & PAGE_RW) != 0u) {
         desc |= ARM64_DESC_COW;
     }
-    *pte = desc;
+    forget_swapped(__atomic_exchange_n(pte, desc, __ATOMIC_ACQ_REL));
     (void)kpti_sync_page(address_space, virt_addr);
     hal_mmu_invalidate_tlb(virt_addr & PAGE_MASK);
     return 0;
@@ -1412,6 +1460,10 @@ int paging_copy_present_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
 
                 uint64_t *l3 = desc_to_table(l2_desc);
                 for (uint64_t l = l_first; l <= l_last; ++l) {
+                    if (pte_is_swapped(l3[l]) &&
+                        paging_swap_in(parent_ttbr0, region_base + (l << ARM64_L3_SHIFT)) < 0) {
+                        return -1;
+                    }
                     uint64_t l3_desc = l3[l];
                     if (!desc_is_valid(l3_desc) ||
                         (l3_desc & ARM64_DESC_AP_EL0_RW) == 0u) {
@@ -1512,6 +1564,200 @@ int paging_map_kernel_range(uint64_t start, uint64_t size, uint64_t flags)
     return 0;
 }
 
+int paging_swap_in(uint64_t address_space, uint64_t va)
+{
+    va &= PAGE_MASK;
+    if (address_space == 0u || !va_in_user_window(va)) {
+        return 0;
+    }
+    uint64_t *pte = walk_l3(address_space, va, 0);
+    const uint64_t entry = pte != NULL ? __atomic_load_n(pte, __ATOMIC_ACQUIRE) : 0u;
+    if (!pte_is_swapped(entry)) {
+        return 0;
+    }
+    void *page = alloc_user_page();
+    if (page == NULL) {
+        return -1;
+    }
+    const uint64_t phys = (uint64_t)(uintptr_t)page;
+    char *bytes = user_page_ptr(phys);
+    const int loaded = swap_load(swapped_slot(entry), bytes);
+    if ((entry & ARM64_DESC_UXN) == 0u) {
+        __builtin___clear_cache(bytes, bytes + PAGE_SIZE);
+    }
+    uint64_t desc = (entry & ~(ARM64_DESC_ADDR_MASK | ARM64_PTE_SWAPPED | ARM64_DESC_COW)) |
+                    phys | ARM64_DESC_VALID | ARM64_DESC_AF;
+    if ((entry & ARM64_DESC_COW) != 0u) {
+        desc = (desc & ~(3ULL << 6)) | ARM64_DESC_AP_EL0_RW;
+    }
+    __asm__ volatile("dsb ishst" ::: "memory");
+    if (loaded == 0 && pte_replace(pte, entry, desc)) {
+        __asm__ volatile("dsb ishst; isb" ::: "memory");
+        swap_release(swapped_slot(entry));
+        return 1;
+    }
+    free_page(page);
+    return __atomic_load_n(pte, __ATOMIC_ACQUIRE) == entry ? -1 : 1;
+}
+
+static int pte_may_be_swapped_out(uint64_t desc)
+{
+    return (desc & (ARM64_DESC_VALID | ARM64_DESC_OWNED | ARM64_DESC_EXTERNAL)) ==
+               (ARM64_DESC_VALID | ARM64_DESC_OWNED) &&
+           pmm_page_ref_get(desc & ARM64_DESC_ADDR_MASK) <= 1u;
+}
+
+static int pte_maps_cached_file(uint64_t desc)
+{
+    return (desc & (ARM64_DESC_VALID | ARM64_DESC_OWNED | ARM64_DESC_EXTERNAL)) == (ARM64_DESC_VALID | ARM64_DESC_OWNED) &&
+           filemap_frame_is_cached(desc & ARM64_DESC_ADDR_MASK);
+}
+
+static int pte_may_be_moved(uint64_t desc)
+{
+    return pte_may_be_swapped_out(desc) || pte_maps_cached_file(desc) ||
+           ((desc & (ARM64_DESC_VALID | ARM64_DESC_OWNED | ARM64_DESC_EXTERNAL)) == (ARM64_DESC_VALID | ARM64_DESC_OWNED) && (desc & ARM64_DESC_COW) != 0u);
+}
+
+#define SWAP_OUT_FRAMES 64u
+
+uint64_t paging_swap_out(uint64_t address_space, uint64_t *hand, uint64_t pages, uint64_t *scan)
+{
+    void *frames[SWAP_OUT_FRAMES];
+    uint64_t out = 0;
+    int changed = 0;
+    uint64_t va = *hand < USER_CODE_BASE ? USER_CODE_BASE : *hand;
+    if (address_space == g_kernel_ttbr) {
+        va = USER_MMAP_FIXED_LIMIT;
+    }
+    if (pages > SWAP_OUT_FRAMES) {
+        pages = SWAP_OUT_FRAMES;
+    }
+    while (va < USER_MMAP_FIXED_LIMIT && out < pages && *scan != 0u) {
+        --*scan;
+        uint64_t *pte = walk_l3(address_space, va, 0);
+        if (pte == NULL) {
+            va = paging_unmapped_span_end(address_space, va);
+            continue;
+        }
+        const uint64_t desc = *pte;
+        if (va_in_user_window(va) && pte_may_be_swapped_out(desc)) {
+            if ((desc & ARM64_DESC_AF) != 0u) {
+                *pte = desc & ~(ARM64_DESC_AF | ARM64_PTE_INCOMPRESSIBLE);
+            } else if ((desc & ARM64_PTE_INCOMPRESSIBLE) == 0u &&
+                       swap_wants_frame(desc & ARM64_DESC_ADDR_MASK)) {
+                const uint64_t phys = desc & ARM64_DESC_ADDR_MASK;
+                const uint64_t slot = swap_store(user_page_ptr(phys));
+                if (slot == SWAP_NO_ROOM) {
+                    break;
+                }
+                if (slot != SWAP_NONE) {
+                    *pte = swapped_pte(desc, slot);
+                    frames[out++] = (void *)(uintptr_t)phys;
+                } else {
+                    *pte = desc | ARM64_PTE_INCOMPRESSIBLE;
+                }
+            }
+            changed = 1;
+        } else if (va_in_user_window(va) && pte_maps_cached_file(desc)) {
+            if ((desc & ARM64_DESC_AF) != 0u) {
+                *pte = desc & ~ARM64_DESC_AF;
+                changed = 1;
+            } else if (swap_may_drop_file_page(va)) {
+                *pte = 0u;
+                frames[out++] = (void *)(uintptr_t)(desc & ARM64_DESC_ADDR_MASK);
+                changed = 1;
+            }
+        }
+        va += PAGE_SIZE;
+    }
+    *hand = va < USER_MMAP_FIXED_LIMIT ? va : 0u;
+    if (changed != 0) {
+        __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+    }
+    for (uint64_t i = 0; i < out; ++i) {
+        swap_take_frame((uint64_t)(uintptr_t)frames[i]);
+    }
+    return out;
+}
+
+void paging_visit_private_pages(uint64_t space, uint64_t (*visit)(void *, uint64_t),
+                                void *context)
+{
+    int changed = 0;
+    if (space == 0u || space == g_kernel_ttbr) {
+        return;
+    }
+    for (uint64_t va = USER_CODE_BASE; va < USER_MMAP_FIXED_LIMIT;) {
+        uint64_t *pte = walk_l3(space, va, 0);
+        if (pte == NULL) {
+            va = paging_unmapped_span_end(space, va);
+            continue;
+        }
+        const uint64_t entry = *pte;
+        if (va_in_user_window(va) && pte_may_be_moved(entry)) {
+            const uint64_t phys = entry & ARM64_DESC_ADDR_MASK;
+            const uint64_t target = visit(context, phys);
+            if (target != 0u) {
+                if ((entry & ARM64_DESC_UXN) == 0u) {
+                    char *bytes = user_page_ptr(target);
+                    __builtin___clear_cache(bytes, bytes + PAGE_SIZE);
+                }
+                *pte = (entry & ~ARM64_DESC_ADDR_MASK) | target;
+                changed = 1;
+            }
+        }
+        va += PAGE_SIZE;
+    }
+    if (changed != 0) {
+        __asm__ volatile("dsb ish; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+    }
+}
+
+uint64_t paging_count_swapped_pages(uint64_t address_space)
+{
+    uint64_t count = 0;
+    if (address_space == 0u || address_space == g_kernel_ttbr) {
+        return 0u;
+    }
+    for (uint64_t va = USER_CODE_BASE; va < USER_MMAP_FIXED_LIMIT;) {
+        const uint64_t *pte = walk_l3(address_space, va, 0);
+        if (pte == NULL) {
+            va = paging_unmapped_span_end(address_space, va);
+            continue;
+        }
+        count += pte_is_swapped(*pte) ? 1u : 0u;
+        va += PAGE_SIZE;
+    }
+    return count;
+}
+
+int paging_page_is_held(uint64_t address_space, uint64_t va)
+{
+    const uint64_t *pte = address_space != 0u ? walk_l3(address_space, va, 0) : NULL;
+    return (pte != NULL && pte_is_swapped(*pte)) ||
+           paging_virt_to_phys(address_space, va) != 0u;
+}
+
+int paging_handle_access_flag(uint64_t address_space, uint64_t fault_addr)
+{
+    const uint64_t va = fault_addr & PAGE_MASK;
+    if (address_space == 0u || !va_in_user_window(va)) {
+        return 0;
+    }
+    uint64_t *pte = walk_l3(address_space, va, 0);
+    for (;;) {
+        const uint64_t desc = pte != NULL ? __atomic_load_n(pte, __ATOMIC_ACQUIRE) : 0u;
+        if (!desc_is_valid(desc)) {
+            return 0;
+        }
+        if ((desc & ARM64_DESC_AF) != 0u || pte_replace(pte, desc, desc | ARM64_DESC_AF)) {
+            __asm__ volatile("dsb ishst; isb" ::: "memory");
+            return 1;
+        }
+    }
+}
+
 int paging_handle_swap_fault(uint64_t address_space, uint64_t fault_addr)
 {
     if (address_space == 0) {
@@ -1520,6 +1766,10 @@ int paging_handle_swap_fault(uint64_t address_space, uint64_t fault_addr)
     uint64_t va = fault_addr & PAGE_MASK;
     if (!paging_addr_is_user(va)) {
         return 0;
+    }
+    const int swapped = paging_swap_in(address_space, va);
+    if (swapped != 0) {
+        return swapped > 0 ? 1 : 0;
     }
     int reclaimed = 0;
 
@@ -1678,6 +1928,12 @@ uint64_t paging_virt_to_phys(uint64_t address_space, uint64_t virt_addr)
 
     uint64_t *l3 = desc_to_table(l2_desc);
     uint64_t l3_desc = l3[level_index(virt_addr, ARM64_L3_SHIFT)];
+    if (pte_is_swapped(l3_desc)) {
+        if (paging_swap_in(address_space, virt_addr) < 0) {
+            return 0;
+        }
+        l3_desc = l3[level_index(virt_addr, ARM64_L3_SHIFT)];
+    }
     if (!desc_is_valid(l3_desc)) {
         return 0;
     }
@@ -1805,6 +2061,17 @@ int paging_cow_clone_user_range(uint64_t child_ttbr0, uint64_t parent_ttbr0,
                         }
                         continue;
                     }
+                    if (pte_is_swapped(d3)) {
+                        uint64_t *cpte = walk_l3(child_ttbr0, v, 1);
+                        if (cpte == NULL) {
+                            rc = -1;
+                        } else {
+                            swap_retain(swapped_slot(d3));
+                            forget_swapped(__atomic_exchange_n(cpte, d3, __ATOMIC_ACQ_REL));
+                            (void)kpti_sync_page(child_ttbr0, v);
+                        }
+                        continue;
+                    }
                     if (!desc_is_valid(d3)) continue;
                     if (!va_in_user_window(v) &&
                         (!paging_is_user_shadow_window(v) || !shadow_desc_is_process(d3, v))) {
@@ -1908,6 +2175,9 @@ int paging_user_range_break_cow(uint64_t address_space, uint64_t start, uint64_t
         return -1;
     }
     for (uint64_t va = start & PAGE_MASK; va < end; va += PAGE_SIZE) {
+        if (paging_swap_in(address_space, va) < 0) {
+            return -1;
+        }
         uint64_t *pte = walk_l3(address_space, va, 0);
         if (pte != NULL && desc_is_valid(*pte) && (*pte & ARM64_DESC_COW) != 0u) {
             if (paging_handle_cow_fault(address_space, va) <= 0) {
@@ -1932,6 +2202,9 @@ int paging_user_range_is_writable(uint64_t address_space, uint64_t start, uint64
             if (ap == ARM64_DESC_AP_EL0_RO || ap == ARM64_DESC_AP_EL1_RO) {
                 return 0;
             }
+        } else if (pte != NULL && pte_is_swapped(*pte) && (*pte & ARM64_DESC_COW) == 0u &&
+                   (*pte & (3ULL << 6)) != ARM64_DESC_AP_EL0_RW) {
+            return 0;
         }
         if (page == last) {
             break;
@@ -1967,6 +2240,7 @@ uint64_t paging_debug_leaf_pte(uint64_t address_space, uint64_t virt_addr)
                         (virt_addr & (ARM64_L2_BLOCK_SIZE - 1ULL) & PAGE_MASK);
             } else {
                 d = desc_to_table(d)[level_index(virt_addr, ARM64_L3_SHIFT)];
+                if (pte_is_swapped(d)) return PAGE_SWAPPED | PAGE_USER;
                 if (!desc_is_valid(d)) return 0;
                 desc = d;
                 frame = d & ARM64_DESC_ADDR_MASK;

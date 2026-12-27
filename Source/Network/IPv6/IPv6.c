@@ -391,8 +391,8 @@ void ipv6_on_duplicate(const uint8_t *address)
 
 void ipv6_link_up(void)
 {
-    uint8_t mac[ETHERNET_ADDR_LEN];
-    ethernet_get_local_mac(mac);
+    uint8_t mac[ETHERNET_ADDR_LEN] = { 0 };
+    (void)ethernet_get_mac(ethernet_main(), mac);
     const uint64_t flags = lock_ipv6();
     memset(g_own, 0, sizeof(g_own));
     new_private_id_locked();
@@ -616,11 +616,13 @@ static bool skip_extensions(ipv6_packet_t *p, const uint8_t **fragment)
     return false;
 }
 
-static void on_ethernet(const uint8_t source_mac[6], const uint8_t target_mac[6],
+static void on_ethernet(uint32_t interface, const uint8_t source_mac[6],
+                        const uint8_t target_mac[6],
                         const uint8_t *payload, uint16_t payload_length)
 {
     (void)target_mac;
-    if (payload == NULL || payload_length < IPV6_HEADER_BYTES || (payload[0] >> 4) != 6u) {
+    if (interface != ethernet_main() || payload == NULL ||
+        payload_length < IPV6_HEADER_BYTES || (payload[0] >> 4) != 6u) {
         return;
     }
     ipv6_packet_t p = {

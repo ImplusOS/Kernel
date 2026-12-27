@@ -1,0 +1,24 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "Drivers/Module/FS_VFS_Bridge.h"
+#include "Kernel/VolumeInfo.h"
+
+#define VOLUME_TYPE_LVM  "lvm2"
+#define VOLUME_TYPE_RAID "linux_raid"
+
+typedef struct {
+    uint32_t disk;
+    uint64_t first_sector;
+    uint64_t sector_count;
+    bool writable;
+} volume_member_t;
+
+typedef bool (*volume_slot_busy_t)(uint32_t slot);
+
+bool raid_probe(const fs_volume_source_t *source, char label[VOLUME_LABEL_MAX],
+                bool *whole);
+uint32_t raid_assemble(const volume_member_t *members, uint32_t count, volume_slot_busy_t busy);
+uint32_t lvm_assemble(const volume_member_t *members, uint32_t count, volume_slot_busy_t busy);

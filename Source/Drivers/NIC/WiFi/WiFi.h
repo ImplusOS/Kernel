@@ -34,15 +34,15 @@ typedef struct {
     wifi_security_t security;
 } wifi_scan_result_t;
 
-typedef void (*wifi_rx_callback_t)(const uint8_t *frame, uint16_t frame_len);
+typedef void (*wifi_rx_callback_t)(uint32_t card, const uint8_t *frame, uint16_t frame_len);
 
 bool wifi_init(void);
-bool wifi_is_ready(void);
-uint16_t wifi_mtu(void);
-void wifi_get_mac(uint8_t mac_out[6]);
-bool wifi_send(const uint8_t *frame, uint16_t frame_len);
+bool wifi_is_ready(uint32_t card);
+uint16_t wifi_mtu(uint32_t card);
+void wifi_get_mac(uint32_t card, uint8_t mac_out[6]);
+bool wifi_send(uint32_t card, const uint8_t *frame, uint16_t frame_len);
 void wifi_poll(void);
-void wifi_set_rx_callback(wifi_rx_callback_t cb);
+void wifi_set_rx_callback(wifi_rx_callback_t cb, uint32_t first_card);
 
 bool wifi_scan_start(void);
 bool wifi_scan_is_active(void);

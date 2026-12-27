@@ -15,7 +15,7 @@
 typedef struct {
     bool     (*init)(void);
     bool     (*is_ready)(void);
-    bool     (*send)(uint16_t ether_type, const uint8_t dst_mac[ETHERNET_ADDR_LEN],
+    bool     (*send)(uint32_t interface, uint16_t ether_type, const uint8_t dst_mac[ETHERNET_ADDR_LEN],
                      const void *payload, uint16_t payload_len);
     bool     (*register_handler)(uint16_t ether_type, ethernet_type_handler_t handler);
     const char *deps[4];
@@ -32,15 +32,13 @@ static const ethernet_builtin_driver_t g_ethernet_driver = {
 };
 
 typedef struct {
-    bool     (*lookup)(uint32_t ipv4_addr, uint8_t mac_out[6]);
-    bool     (*resolve)(uint32_t ipv4_addr, uint8_t mac_out[6], uint32_t timeout_ms);
-    bool     (*send_request)(uint32_t target_ipv4_addr);
+    bool     (*lookup)(uint32_t interface, uint32_t ipv4_addr, uint8_t mac_out[6]);
+    bool     (*send_request)(uint32_t interface, uint32_t target_ipv4_addr);
     const char *deps[4];
 } arp_builtin_driver_t;
 
 static const arp_builtin_driver_t g_arp_driver = {
     .lookup = arp_lookup,
-    .resolve = arp_resolve,
     .send_request = arp_send_request,
     .deps = { "Ethernet_Driver", NULL },
 };
@@ -117,9 +115,7 @@ static const tcp_builtin_driver_t g_tcp_driver = {
 static bool ethernet_init_adapter(void) { return ethernet_init(); }
 static bool arp_init_adapter(void)
 {
-    arp_init((uint32_t)OS_CONFIG_NET_IPV4_ADDR,
-             (uint32_t)OS_CONFIG_NET_IPV4_MASK,
-             (uint32_t)OS_CONFIG_NET_IPV4_GATEWAY);
+    arp_init();
     return true;
 }
 static bool ipv4_init_adapter(void)

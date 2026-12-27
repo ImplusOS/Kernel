@@ -4,10 +4,13 @@
 #include "Core/Timer/Timer.h"
 #include "Kernel/Status.h"
 #include "Network/IPv4.h"
+#include "Network/Interface.h"
 #include "Network/IPv6/IPv6.h"
 #include "Network/NetworkErrors.h"
 #include "Network/NetworkUtils.h"
 #include "Network/UDP/UDP.h"
+#include "Core/Process/Capability.h"
+#include "Core/Process/ProcessManager.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -38,6 +41,7 @@
 #define SO_SNDLOWAT_      19
 #define SO_RCVTIMEO_      20
 #define SO_SNDTIMEO_      21
+#define SO_BINDTODEVICE_  25
 #define SO_DETACH_FILTER_ 27
 #define SO_ACCEPTCONN_    30
 #define SO_SNDBUFFORCE_   32
@@ -45,6 +49,7 @@
 #define SO_MARK_          36
 #define SO_PROTOCOL_      38
 #define SO_DOMAIN_        39
+#define SO_BINDTOIFINDEX_ 62
 #define SO_RCVTIMEO_NEW_  66
 #define SO_SNDTIMEO_NEW_  67
 
@@ -184,6 +189,50 @@ static void socket_apply_tcp(int32_t connection_id, const tcp_options_t *options
     }
 }
 
+static int32_t socket_set_interface(kernel_socket_t *s, uint32_t index)
+{
+    interface_t about;
+    if (s->tcp.interface != 0u && !process_has_capability(CAPABILITY_NET_RAW)) {
+        return -NET_EPERM;
+    }
+    if (index > INTERFACE_LOOPBACK && !interface_get(index, &about)) {
+        return -NET_ENODEV;
+    }
+    s->tcp.interface = (uint8_t)index;
+    if (s->type == SOCKET_TYPE_DGRAM && s->bound_port != 0u) {
+        udp_user_set_interface(socket_udp_key(s), s->bound_port, s->tcp.interface);
+    }
+    return 0;
+}
+
+static int32_t socket_set_interface_name(kernel_socket_t *s, const void *value, uint32_t length)
+{
+    char name[INTERFACE_NAME_BYTES] = { 0 };
+    memcpy(name, value, length < sizeof(name) - 1u ? length : sizeof(name) - 1u);
+    const uint32_t index = strcmp(name, "lo") == 0 ? INTERFACE_LOOPBACK : interface_find(name);
+    return name[0] != '\0' && index == INTERFACE_NONE ? -NET_ENODEV
+                                                      : socket_set_interface(s, index);
+}
+
+static int32_t socket_get_interface_name(const kernel_socket_t *s, void *value,
+                                         uint32_t *length)
+{
+    interface_t about = { .name = "lo" };
+    if (s->tcp.interface == 0u) {
+        *length = 0u;
+        return 0;
+    }
+    if (*length < sizeof(about.name)) {
+        return -NET_EINVAL;
+    }
+    if (s->tcp.interface != INTERFACE_LOOPBACK && !interface_get(s->tcp.interface, &about)) {
+        return -NET_ENODEV;
+    }
+    *length = (uint32_t)strlen(about.name) + 1u;
+    memcpy(value, about.name, *length);
+    return 0;
+}
+
 static int32_t socket_set_base(kernel_socket_t *s, int32_t option,
                                const void *value, uint32_t length)
 {
@@ -200,6 +249,9 @@ static int32_t socket_set_base(kernel_socket_t *s, int32_t option,
     }
     if (option == SO_SNDTIMEO_ || option == SO_SNDTIMEO_NEW_) {
         return socket_read_timeout(value, length, &s->send_timeout_ms);
+    }
+    if (option == SO_BINDTODEVICE_) {
+        return socket_set_interface_name(s, value, length);
     }
     if (option == SO_DETACH_FILTER_ && s->type == SOCKET_TYPE_RAW) {
         return raw_set_program(socket_udp_key(s), NULL, 0u);
@@ -245,6 +297,8 @@ static int32_t socket_set_base(kernel_socket_t *s, int32_t option,
         if (number < 0 || number > 7) return -1;
         s->priority = number;
         return 0;
+    case SO_BINDTOIFINDEX_:
+        return number < 0 ? -NET_EINVAL : socket_set_interface(s, (uint32_t)number);
     case SO_MARK_:
         s->mark = (uint32_t)number;
         return 0;
@@ -575,6 +629,12 @@ int32_t syscall_socket_setsockopt(int32_t fd, int32_t level, int32_t option,
     return rc;
 }
 
+static uint32_t socket_peer(const kernel_socket_t *s)
+{
+    tcp_connection_info_t info;
+    return tcp_get_connection_info(s->connection_id, &info) == 0 ? info.remote_ip : 0u;
+}
+
 static int32_t socket_take_error(kernel_socket_t *s)
 {
     int32_t error = s->last_error;
@@ -596,7 +656,11 @@ static int32_t socket_get_base(kernel_socket_t *s, int32_t option,
 {
     int32_t pair[2] = { 0, 0 };
     uint32_t bytes = sizeof(pair[0]);
+    if (option == SO_BINDTODEVICE_) {
+        return socket_get_interface_name(s, value, length);
+    }
     switch (option) {
+    case SO_BINDTOIFINDEX_: pair[0] = s->tcp.interface; break;
     case SO_REUSEADDR_:  pair[0] = s->reuse_address; break;
     case SO_REUSEPORT_:  pair[0] = s->reuse_port; break;
     case SO_BROADCAST_:  pair[0] = s->broadcast; break;
@@ -779,7 +843,8 @@ static int32_t socket_get_ip(const kernel_socket_t *s, int32_t option,
         if (s->udp_connected == 0u && s->connection_id < 0) {
             return -NET_ENOTCONN;
         }
-        number = (int32_t)IPV4_MTU;
+        number = (int32_t)ipv4_mtu_to(s->connection_id < 0 ? s->udp_peer_ip : socket_peer(s),
+                                      s->tcp.interface);
         break;
     default:
         return -NET_ENOPROTOOPT;

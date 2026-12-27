@@ -177,7 +177,7 @@ static void icmp_on_ipv4(const ipv4_packet_info_t *info,
         uint16_t total = (uint16_t)(sizeof(icmp_header_t) + data_len);
         rhdr->checksum = net_htons(icmp_checksum(reply, total));
 
-        ipv4_send(src_ip, ICMP_PROTOCOL_NUMBER, reply, total);
+        (void)ipv4_send_from(info->dst, src_ip, ICMP_PROTOCOL_NUMBER, reply, total);
     }
 }
 

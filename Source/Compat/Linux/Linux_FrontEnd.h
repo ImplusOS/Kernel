@@ -80,6 +80,7 @@ enum {
     X64_unlinkat = 263, X64_renameat = 264, X64_linkat = 265,
     X64_symlinkat = 266, X64_readlinkat = 267, X64_fchmodat = 268,
     X64_faccessat = 269, X64_pselect6 = 270, X64_ppoll = 271,
+    X64_process_vm_readv = 310, X64_process_vm_writev = 311,
     X64_unshare = 272, X64_set_robust_list = 273, X64_get_robust_list = 274,
     X64_utimensat = 280, X64_epoll_pwait = 281, X64_timerfd_create = 283,
     X64_eventfd = 284, X64_fallocate = 285, X64_timerfd_settime = 286,
@@ -155,7 +156,7 @@ static inline int64_t lx_thread_clone_finish(int32_t tid, uint64_t flags,
     if (tid < 0) {
         return LX_EAGAIN;
     }
-    uint32_t tid32 = (uint32_t)tid;
+    const uint32_t tid32 = (uint32_t)process_pid_as_seen_by_current(tid);
     if ((flags & LX_CLONE_PARENT_SETTID) != 0u && ptid != 0u) {
         (void)copy_to_user((void *)(uintptr_t)ptid, &tid32, sizeof(tid32));
     }
@@ -165,7 +166,10 @@ static inline int64_t lx_thread_clone_finish(int32_t tid, uint64_t flags,
     if ((flags & LX_CLONE_CHILD_CLEARTID) != 0u && ctid != 0u) {
         (void)process_set_clear_child_tid_for(tid, ctid);
     }
-    return (int64_t)process_pid_as_seen_by_current(tid);
+    if (process_start_thread(tid) != 0) {
+        return LX_EAGAIN;
+    }
+    return (int64_t)tid32;
 }
 
 typedef struct {

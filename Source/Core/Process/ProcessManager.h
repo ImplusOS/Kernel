@@ -175,14 +175,6 @@ int32_t process_create_thread(uint64_t entry,
                               uint64_t arg3,
                               uint64_t arg4);
 
-int32_t process_create_thread_ex(uint64_t entry,
-                                 uint64_t arg1,
-                                 uint64_t arg2,
-                                 uint64_t arg3,
-                                 uint64_t arg4,
-                                 int has_tls,
-                                 uint64_t tls_fs_base,
-                                 uint64_t user_stack);
 int32_t process_spawn_user_elf(const char *path);
 int32_t process_spawn_user_elf_with_arg(const char *path,
                                         const char *launch_argument);
@@ -218,6 +210,20 @@ void process_retire_current_thread(void);
 
 int process_fork_hold_acquire(void);
 void process_fork_hold_release(void);
+
+typedef struct {
+    uint64_t space;
+    uint64_t *hand;
+    int32_t pid;
+    int32_t hold;
+    bool keep_hold;
+} process_swap_claim_t;
+
+bool process_swap_claim(process_swap_claim_t *claim, int32_t from, bool caller_is_clean,
+                        uint64_t *space_out);
+bool process_swap_claim_own(process_swap_claim_t *claim, uint64_t *space_out);
+void process_swap_unclaim(const process_swap_claim_t *claim);
+uint64_t process_swapped_pages(int32_t pid);
 int32_t process_execve(const char *path, const char *const *argv,
                        const char *const *envp);
 int32_t process_copy_launch_argument(char *out, uint32_t capacity);
@@ -305,6 +311,8 @@ typedef struct {
 #define PROCESS_CLD_EXITED       1
 #define PROCESS_CLD_KILLED       2
 #define PROCESS_CLD_DUMPED       3
+#define PROCESS_PERSONALITY_FIXED_ADDRESSES 0x00040000u
+#define PROCESS_CLD_TRAPPED      4
 #define PROCESS_CLD_STOPPED      5
 #define PROCESS_CLD_CONTINUED    6
 
@@ -328,6 +336,7 @@ int64_t process_signal_rt_sigreturn(uint64_t saved_rsp);
 int64_t process_signal_sigreturn_compat32(uint64_t saved_rsp, int rt);
 int64_t process_signal_rt_sigreturn_arm64(uint64_t saved_rsp);
 
+int process_start_thread(int32_t tid);
 int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
                                     int has_tls, uint64_t tls_value,
                                     const uint64_t *compat_tls);
@@ -478,6 +487,19 @@ int process_set_affinity(int32_t tid, uint64_t mask);
 int process_set_groups(const uint32_t *groups, uint32_t count);
 uint32_t process_get_groups(int32_t pid, uint32_t *groups, uint32_t capacity);
 bool process_in_group(uint32_t gid);
+#define PROCESS_MEMORY_KILL_BIAS_MAX 1000
+
+bool process_free_memory_by_kill(int32_t pid, uint64_t address, uint64_t error_code);
+uint32_t process_memory_kill_score(int32_t pid);
+int32_t process_get_memory_kill_bias(int32_t pid);
+bool process_get_dumpable(void);
+void process_set_dumpable(bool dumpable);
+bool process_core_takes_fault(int32_t signum, int32_t code, uint64_t address);
+uint32_t process_get_personality(void);
+void process_set_personality(uint32_t personality);
+uint32_t process_get_start_vector(int32_t pid, uint64_t *address_out);
+bool process_set_memory_kill_bias(int32_t pid, int32_t bias);
+
 uint32_t process_get_umask(int32_t pid);
 uint32_t process_set_umask(uint32_t mask);
 int process_is_stopped(int32_t pid);

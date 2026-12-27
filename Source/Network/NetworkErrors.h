@@ -1,10 +1,14 @@
 #pragma once
 
 #define NET_EPERM         1
+#define NET_ESRCH         3
+#define NET_EBUSY         16
+#define NET_EEXIST        17
 #define NET_ENODEV        19
 #define NET_EINVAL        22
 #define NET_EACCES        13
 #define NET_EPIPE         32
+#define NET_ENXIO         6
 #define NET_EAGAIN        11
 #define NET_EDESTADDRREQ  89
 #define NET_EMSGSIZE      90

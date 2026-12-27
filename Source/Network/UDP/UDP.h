@@ -63,6 +63,7 @@ typedef struct {
     uint32_t local_ip;
     uint8_t  reuse_address;
     uint8_t  reuse_port;
+    uint8_t  interface;
 } udp_bind_options_t;
 
 int32_t udp_user_bind(int32_t owner_pid, uint16_t port);
@@ -73,6 +74,7 @@ int32_t udp_user_unbind(int32_t owner_pid, uint16_t port);
 int32_t udp_user_connect(int32_t owner_pid, uint16_t port,
                          uint32_t peer_ip, uint16_t peer_port);
 int32_t udp_user_set_buffer(int32_t owner_pid, uint16_t port, uint32_t bytes);
+void udp_user_set_interface(int32_t owner_pid, uint16_t port, uint8_t interface);
 int32_t udp_user_membership(int32_t owner_pid, uint16_t port,
                             uint32_t group, int join);
 

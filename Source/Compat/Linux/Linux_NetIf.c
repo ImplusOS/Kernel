@@ -4,14 +4,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Process/Capability.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Usercopy/Usercopy.h"
 #include "IPC/UnixSocket.h"
 #include "Network/Ethernet/Ethernet.h"
 #include "Network/IPv4.h"
 #include "Network/IPv6/IPv6.h"
+#include "Network/Interface.h"
+#include "Network/NetworkErrors.h"
+#include "Network/Route.h"
 #include "Network/TCP/TCP.h"
+#include "Network/Tun.h"
 
+#define LX_EPERM           (-1)
 #define LX_EFAULT          (-14)
 #define LX_ENODEV          (-19)
 #define LX_EINVAL          (-22)
@@ -24,11 +30,14 @@
 
 #define ARPHRD_ETHER    1u
 #define ARPHRD_LOOPBACK 772u
+#define ARPHRD_NONE     65534u
 
 #define IFF_UP        0x1u
 #define IFF_BROADCAST 0x2u
 #define IFF_LOOPBACK  0x8u
+#define IFF_POINTOPOINT 0x10u
 #define IFF_RUNNING   0x40u
+#define IFF_NOARP     0x80u
 #define IFF_MULTICAST 0x1000u
 #define IFF_LOWER_UP  0x10000u
 
@@ -40,6 +49,11 @@
 #define RT_SCOPE_SITE     200u
 #define RT_SCOPE_LINK     253u
 #define RT_SCOPE_HOST     254u
+#define HOST_MASK         0xFFFFFFFFu
+#define RTF_UP            0x1u
+#define RTF_GATEWAY       0x2u
+#define RTF_HOST          0x4u
+#define ETHERNET_MTU_MAX  1500u
 #define NETIF_V6_MAX      (IPV6_ADDRESSES_MAX + 1u)
 
 typedef struct {
@@ -77,7 +91,7 @@ static uint32_t netif_v6_list(netif_v6_t *out)
         const bool site = a->bytes[0] == 0xFEu && (a->bytes[1] & 0xC0u) == 0xC0u;
         netif_v6_t *entry = &out[i + 1u];
         entry->address = *a;
-        entry->index = 2u;
+        entry->index = ethernet_main();
         entry->scope = a->link_local != 0u ? RT_SCOPE_LINK
                                            : site ? RT_SCOPE_SITE : RT_SCOPE_UNIVERSE;
         entry->proc_scope = a->link_local != 0u ? 0x20u : site ? 0x40u : 0u;
@@ -95,15 +109,47 @@ static uint32_t netif_proc_inet6(char *buf, uint32_t cap)
     uint32_t len = 0u;
     for (uint32_t i = 0; i < count && len < cap; ++i) {
         char hex[2u * NET_ADDRESS_BYTES + 1u];
+        interface_t about = { .name = "lo" };
+        const char *name = list[i].index == INTERFACE_LOOPBACK ||
+                                   interface_get(list[i].index, &about) ? about.name : "eth0";
         for (uint32_t k = 0; k < NET_ADDRESS_BYTES; ++k) {
             (void)snprintf(hex + 2u * k, 3u, "%02x", (unsigned)list[i].address.bytes[k]);
         }
         len += (uint32_t)snprintf(buf + len, cap - len, "%s %02x %02x %02x %02x %8s\n",
                                   hex, list[i].index, (unsigned)list[i].address.prefix,
                                   (unsigned)list[i].proc_scope, list[i].flags,
-                                  list[i].index == 1u ? "lo" : "eth0");
+                                  name);
     }
     return len < cap ? len : cap;
+}
+
+static void describe(const interface_t *own, linux_netif_t *e)
+{
+    const bool ether = ethernet_has(own->index);
+    const bool managed = own->index == ethernet_main();
+    const bool running = own->up && own->carrier && (!managed || own->address != 0u);
+    memset(e, 0, sizeof(*e));
+    e->index = own->index;
+    memcpy(e->name, own->name, sizeof(e->name));
+    e->arphrd = ether ? ARPHRD_ETHER : ARPHRD_NONE;
+    if (ether) {
+        (void)ethernet_get_mac(own->index, e->mac);
+        e->master = ethernet_master(own->index);
+    }
+    e->kind = ethernet_is_bridge(own->index) ? "bridge" : tun_has(own->index) ? "tun" : NULL;
+    e->ipv4 = own->address;
+    e->mask = own->mask;
+    e->peer = own->peer;
+    e->flags = IFF_MULTICAST | (ether ? IFF_BROADCAST : IFF_POINTOPOINT | IFF_NOARP) |
+               (own->up ? IFF_UP : 0u) | (running ? IFF_RUNNING | IFF_LOWER_UP : 0u);
+    e->mtu = own->mtu;
+    e->scope = RT_SCOPE_UNIVERSE;
+    e->operstate = !running ? IF_OPER_DOWN : ether ? IF_OPER_UP : IF_OPER_UNKNOWN;
+    e->counters = (linux_netif_counters_t){
+        .received_packets = own->received_packets, .received_bytes = own->received_bytes,
+        .sent_packets = own->sent_packets, .sent_bytes = own->sent_bytes,
+        .dropped = own->dropped,
+    };
 }
 
 uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
@@ -122,21 +168,13 @@ uint32_t linux_netif_list(linux_netif_t *out, uint32_t cap)
         lo->scope = RT_SCOPE_HOST;
         lo->operstate = IF_OPER_UNKNOWN;
     }
-    if (n < cap && ethernet_is_ready() && !has_own_network()) {
-        linux_netif_t *e = &out[n++];
-        memset(e, 0, sizeof(*e));
-        e->index = 2u;
-        memcpy(e->name, "eth0", 5);
-        e->arphrd = ARPHRD_ETHER;
-        ethernet_get_local_mac(e->mac);
-        e->ipv4 = ipv4_local_address();
-        e->mask = ipv4_subnet_mask();
-        const bool up = e->ipv4 != 0u;
-        e->flags = IFF_UP | IFF_BROADCAST | IFF_MULTICAST |
-                   (up ? (IFF_RUNNING | IFF_LOWER_UP) : 0u);
-        e->mtu = 1500u;
-        e->scope = RT_SCOPE_UNIVERSE;
-        e->operstate = up ? IF_OPER_UP : IF_OPER_DOWN;
+    if (has_own_network()) {
+        return n;
+    }
+    interface_t own[INTERFACE_MAX];
+    const uint32_t count = interface_list(own, INTERFACE_MAX);
+    for (uint32_t i = 0; i < count && n < cap; ++i) {
+        describe(&own[i], &out[n++]);
     }
     return n;
 }
@@ -161,32 +199,74 @@ static uint32_t bswap32(uint32_t v)
     return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
 }
 
+static const char *netif_name(const linux_netif_t *ifs, uint32_t count, uint32_t index)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        if (ifs[i].index == index) {
+            return ifs[i].name;
+        }
+    }
+    return NULL;
+}
+
+static uint32_t own_routes(route_t **out)
+{
+    *out = has_own_network() ? NULL : (route_t *)malloc(ROUTES_MAX * sizeof(route_t));
+    return *out != NULL ? route_list(*out, ROUTES_MAX) : 0u;
+}
+
 static uint32_t netif_proc_route(char *buf, uint32_t cap)
 {
     linux_netif_t ifs[LINUX_NETIF_MAX];
     const uint32_t n = linux_netif_list(ifs, LINUX_NETIF_MAX);
-    const uint32_t gw = ipv4_gateway();
+    route_t *routes;
+    const uint32_t count = own_routes(&routes);
     uint32_t len = (uint32_t)snprintf(buf, cap, "Iface\tDestination\tGateway \tFlags\tRefCnt\t"
                                                 "Use\tMetric\tMask\t\tMTU\tWindow\tIRTT\n");
+    for (uint32_t i = 0; i < count && len < cap; ++i) {
+        const route_t *r = &routes[i];
+        const char *name = netif_name(ifs, n, r->index);
+        if (name == NULL) {
+            continue;
+        }
+        const uint32_t flags = RTF_UP | (r->gateway != 0u ? RTF_GATEWAY : 0u) |
+                               (r->mask == HOST_MASK ? RTF_HOST : 0u);
+        len += (uint32_t)snprintf(buf + len, cap - len,
+                                  "%s\t%08X\t%08X\t%04X\t0\t0\t%u\t%08X\t0\t0\t0\n", name,
+                                  bswap32(r->target), bswap32(r->gateway), (unsigned)flags,
+                                  (unsigned)r->metric, bswap32(r->mask));
+    }
+    free(routes);
+    return len < cap ? len : cap;
+}
+
+static uint32_t netif_proc_dev(char *buf, uint32_t cap)
+{
+    linux_netif_t ifs[LINUX_NETIF_MAX];
+    const uint32_t n = linux_netif_list(ifs, LINUX_NETIF_MAX);
+    uint32_t len = (uint32_t)snprintf(
+        buf, cap, "Inter-|   Receive                                                |  Transmit\n"
+                  " face |bytes    packets errs drop fifo frame compressed multicast|bytes    "
+                  "packets errs drop fifo colls carrier compressed\n");
     for (uint32_t i = 0; i < n && len < cap; ++i) {
-        const linux_netif_t *e = &ifs[i];
-        if (e->arphrd != ARPHRD_ETHER || e->ipv4 == 0u) continue;
-        if (gw != 0u && len < cap) {
-            len += (uint32_t)snprintf(buf + len, cap - len,
-                                      "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
-                                      e->name, bswap32(gw));
-        }
-        if (len < cap) {
-            len += (uint32_t)snprintf(buf + len, cap - len,
-                                      "%s\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n",
-                                      e->name, bswap32(e->ipv4 & e->mask), bswap32(e->mask));
-        }
+        const linux_netif_counters_t *c = &ifs[i].counters;
+        len += (uint32_t)snprintf(buf + len, cap - len,
+                                  "%6s: %llu %llu 0 0 0 0 0 0 %llu %llu 0 %llu 0 0 0 0\n",
+                                  ifs[i].name, (unsigned long long)c->received_bytes,
+                                  (unsigned long long)c->received_packets,
+                                  (unsigned long long)c->sent_bytes,
+                                  (unsigned long long)c->sent_packets,
+                                  (unsigned long long)c->dropped);
     }
     return len < cap ? len : cap;
 }
 
 bool linux_netif_procfs(const char *name, char *buf, uint32_t cap, uint32_t *size_out)
 {
+    if (strcmp(name, "dev") == 0) {
+        *size_out = netif_proc_dev(buf, cap);
+        return true;
+    }
     if (strcmp(name, "route") == 0) {
         *size_out = netif_proc_route(buf, cap);
         return true;
@@ -238,6 +318,18 @@ static uint8_t prefix_len(uint32_t mask)
 #define SIOCGIFHWADDR  0x8927u
 #define SIOCGIFINDEX   0x8933u
 #define SIOCGIFTXQLEN  0x8942u
+
+#define SIOCADDRT      0x890Bu
+#define SIOCDELRT      0x890Cu
+#define SIOCSIFFLAGS   0x8914u
+#define SIOCSIFADDR    0x8916u
+#define SIOCGIFDSTADDR 0x8917u
+#define SIOCSIFDSTADDR 0x8918u
+#define SIOCSIFNETMASK 0x891Cu
+#define SIOCSIFMTU     0x8922u
+#define SIOCSIFHWADDR  0x8924u
+
+#define RTENTRY_BYTES  120u
 
 #define IFREQ_IO_SIZE 32u
 
@@ -295,12 +387,138 @@ static int64_t netif_ifconf(const linux_netif_t *ifs, uint32_t n, uint64_t arg)
     return copy_to_user((void *)(uintptr_t)arg, &used, sizeof(used)) == 0u ? 0 : LX_EFAULT;
 }
 
+static uint32_t get_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static int32_t may_configure(void)
+{
+    return process_has_capability(CAPABILITY_NET_ADMIN) && !has_own_network() ? 0 : LX_EPERM;
+}
+
+static int32_t set_address(uint32_t index, uint32_t address, uint32_t mask, uint32_t peer)
+{
+    return index == ethernet_main() || ethernet_master(index) != INTERFACE_NONE
+               ? LX_EOPNOTSUPP : interface_set_address(index, address, mask, peer);
+}
+
+static int32_t set_up(uint32_t index, bool up)
+{
+    if (index == INTERFACE_LOOPBACK || index == INTERFACE_ETHERNET || index == ethernet_main()) {
+        return up ? 0 : LX_EOPNOTSUPP;
+    }
+    return interface_set_up(index, up);
+}
+
+static int32_t set_mtu(uint32_t index, uint32_t mtu)
+{
+    return index == INTERFACE_LOOPBACK || mtu > ETHERNET_MTU_MAX ? LX_EINVAL
+                                                                 : interface_set_mtu(index, mtu);
+}
+
+static int32_t change_route(route_t *route, bool add, bool replace)
+{
+    route_t towards;
+    if (!add) {
+        return route_remove(route);
+    }
+    if (route->index == 0u) {
+        if (route->gateway == 0u || !route_find(route->gateway, 0u, &towards)) {
+            return route->gateway == 0u ? LX_ENODEV : LX_ENETUNREACH;
+        }
+        route->index = towards.index;
+    }
+    interface_t about;
+    if (!interface_get(route->index, &about)) {
+        return LX_ENODEV;
+    }
+    if (!about.up) {
+        return -100;
+    }
+    if (route->gateway != 0u && ethernet_has(route->index) &&
+        (!route_find(route->gateway, route->index, &towards) || towards.gateway != 0u)) {
+        return LX_ENETUNREACH;
+    }
+    if (route->source != 0u && !interface_owns(route->source)) {
+        return LX_EINVAL;
+    }
+    return route_add(route, replace);
+}
+
+static int32_t route_ioctl(uint64_t request, uint64_t arg)
+{
+    uint8_t entry[RTENTRY_BYTES];
+    char name[INTERFACE_NAME_BYTES] = { 0 };
+    uint64_t device;
+    uint16_t flags;
+    int16_t metric;
+    if (abi_i386()) {
+        return LX_EOPNOTSUPP;
+    }
+    if (copy_from_user(entry, (const void *)(uintptr_t)arg, sizeof(entry)) != 0u) {
+        return LX_EFAULT;
+    }
+    memcpy(&flags, entry + 56, sizeof(flags));
+    memcpy(&metric, entry + 80, sizeof(metric));
+    memcpy(&device, entry + 88, sizeof(device));
+    route_t route = {
+        .target = get_be32(entry + 12),
+        .mask = (flags & RTF_HOST) != 0u ? HOST_MASK : get_be32(entry + 44),
+        .gateway = (flags & RTF_GATEWAY) != 0u ? get_be32(entry + 28) : 0u,
+        .metric = metric > 0 ? (uint32_t)metric - 1u : 0u,
+        .origin = ROUTE_USER,
+    };
+    if (device != 0u) {
+        if (copy_from_user(name, (const void *)(uintptr_t)device, sizeof(name) - 1u) != 0u) {
+            return LX_EFAULT;
+        }
+        route.index = interface_find(name);
+        if (route.index == INTERFACE_NONE) {
+            return LX_ENODEV;
+        }
+    }
+    return change_route(&route, request == SIOCADDRT, false);
+}
+
+static int32_t set_from_ioctl(uint64_t request, const linux_netif_t *e, const uint8_t *value)
+{
+    uint32_t number;
+    const uint32_t address = get_be32(value + 4);
+    memcpy(&number, value, sizeof(number));
+    switch (request) {
+    case SIOCSIFFLAGS:
+        return set_up(e->index, (number & IFF_UP) != 0u);
+    case SIOCSIFMTU:
+        return set_mtu(e->index, number);
+    case SIOCSIFHWADDR:
+        return ethernet_set_mac(e->index, value + 2);
+    case SIOCSIFADDR:
+        return set_address(e->index, address, HOST_MASK, 0u);
+    case SIOCSIFNETMASK:
+        return set_address(e->index, e->ipv4, address, e->peer);
+    default:
+        return set_address(e->index, e->ipv4, e->mask, address);
+    }
+}
+
 bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
 {
     switch (request) {
     case SIOCGIFNAME: case SIOCGIFCONF: case SIOCGIFFLAGS: case SIOCGIFADDR:
     case SIOCGIFBRDADDR: case SIOCGIFNETMASK: case SIOCGIFMTU:
-    case SIOCGIFHWADDR: case SIOCGIFINDEX: case SIOCGIFTXQLEN:
+    case SIOCGIFHWADDR: case SIOCGIFINDEX: case SIOCGIFTXQLEN: case SIOCGIFDSTADDR:
+        break;
+    case SIOCSIFFLAGS: case SIOCSIFADDR: case SIOCSIFDSTADDR: case SIOCSIFNETMASK:
+    case SIOCSIFMTU: case SIOCSIFHWADDR: case SIOCADDRT: case SIOCDELRT:
+        *result = may_configure();
+        if (*result == 0 && (request == SIOCADDRT || request == SIOCDELRT)) {
+            *result = route_ioctl(request, arg);
+            return true;
+        }
+        if (*result != 0) {
+            return true;
+        }
         break;
     default:
         return false;
@@ -341,6 +559,12 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
             *result = LX_ENODEV;
             return true;
         }
+        if (request == SIOCSIFFLAGS || request == SIOCSIFADDR || request == SIOCSIFDSTADDR ||
+            request == SIOCSIFNETMASK || request == SIOCSIFMTU ||
+            request == SIOCSIFHWADDR) {
+            *result = set_from_ioctl(request, e, u);
+            return true;
+        }
         memset(u, 0, 16);
         int32_t v32;
         switch (request) {
@@ -374,6 +598,7 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
             }
             put_sockaddr_in(u, request == SIOCGIFADDR ? e->ipv4
                              : request == SIOCGIFNETMASK ? e->mask
+                             : request == SIOCGIFDSTADDR ? (e->peer != 0u ? e->peer : e->ipv4)
                              : broadcast_of(e));
             break;
         }
@@ -389,12 +614,19 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
 #define NLM_F_ACK     0x4u
 #define NLM_F_DUMP    0x300u
 #define NLM_F_CAPPED  0x100u
+#define NLM_F_REPLACE 0x100u
+#define NLM_F_EXCL    0x200u
+#define NLM_F_CREATE  0x400u
 
 #define RTM_NEWLINK 16u
+#define RTM_DELLINK 17u
 #define RTM_GETLINK 18u
+#define RTM_SETLINK 19u
 #define RTM_NEWADDR 20u
+#define RTM_DELADDR 21u
 #define RTM_GETADDR 22u
 #define RTM_NEWROUTE 24u
+#define RTM_DELROUTE 25u
 #define RTM_GETROUTE 26u
 
 #define IFLA_ADDRESS   1u
@@ -402,9 +634,18 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
 #define IFLA_IFNAME    3u
 #define IFLA_MTU       4u
 #define IFLA_STATS     7u
+#define IFLA_MASTER    10u
 #define IFLA_TXQLEN    13u
 #define IFLA_OPERSTATE 16u
 #define IFLA_LINKMODE  17u
+#define IFLA_LINKINFO  18u
+#define IFLA_STATS64   23u
+#define IFLA_INFO_KIND 1u
+#define NLA_TYPE_MASK  0x3FFFu
+#define STATS_FIELDS   24u
+#define IFLA_ALT_IFNAME 53u
+#define RTMGRP_LINK      0x1u
+#define RTMGRP_IPV4_ADDR 0x10u
 
 #define IFA_ADDRESS   1u
 #define IFA_LOCAL     2u
@@ -422,6 +663,7 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
 #define RTA_TABLE    15u
 #define RT_TABLE_MAIN     254u
 #define RT_PROTO_KERNEL   2u
+#define RT_PROTO_STATIC   4u
 #define RT_PROTO_ADVERT   9u
 #define RT_PROTO_DHCP     16u
 #define RTN_UNICAST       1u
@@ -430,12 +672,15 @@ bool linux_netif_ioctl(uint64_t request, uint64_t arg, int64_t *result)
 #define AF_INET6_         10u
 
 #define NL_REPLY_MAX 4096u
+#define NL_MESSAGE_MAX 768u
 #define NL_REQUEST_MAX 4096u
 
 typedef struct {
     uint8_t *buf;
     uint32_t len;
     bool overflow;
+    int32_t fd;
+    int64_t error;
 } nlbuf_t;
 
 static uint32_t nl_align(uint32_t n)
@@ -456,9 +701,20 @@ static uint8_t *nl_reserve(nlbuf_t *b, uint32_t n)
     return p;
 }
 
+static void nl_flush(nlbuf_t *b)
+{
+    if (b->len != 0u && b->error >= 0) {
+        b->error = unix_socket_netlink_deliver(b->fd, b->buf, b->len);
+    }
+    b->len = 0u;
+}
+
 static uint32_t nl_begin(nlbuf_t *b, uint16_t type, uint16_t flags,
                          uint32_t seq, uint32_t portid)
 {
+    if (b->len + NL_MESSAGE_MAX > NL_REPLY_MAX) {
+        nl_flush(b);
+    }
     const uint32_t at = b->len;
     uint8_t *h = nl_reserve(b, NLMSG_HDRLEN);
     if (h == NULL) {
@@ -511,15 +767,15 @@ static void nl_attr_be32(nlbuf_t *b, uint16_t type, uint32_t v)
     nl_attr(b, type, be, 4);
 }
 
-static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t flags,
+static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t type, uint16_t flags,
                     uint32_t seq, uint32_t portid)
 {
-    const uint32_t at = nl_begin(b, RTM_NEWLINK, flags, seq, portid);
+    const uint32_t at = nl_begin(b, type, flags, seq, portid);
     uint8_t *ifi = nl_reserve(b, 16);
     if (ifi != NULL) {
-        const uint16_t type = e->arphrd;
+        const uint16_t hardware = e->arphrd;
         const int32_t index = (int32_t)e->index;
-        memcpy(ifi + 2, &type, 2);
+        memcpy(ifi + 2, &hardware, 2);
         memcpy(ifi + 4, &index, 4);
         memcpy(ifi + 8, &e->flags, 4);
     }
@@ -528,19 +784,41 @@ static void nl_link(nlbuf_t *b, const linux_netif_t *e, uint16_t flags,
     nl_attr_u8(b, IFLA_OPERSTATE, e->operstate);
     nl_attr_u8(b, IFLA_LINKMODE, 0u);
     nl_attr_u32(b, IFLA_MTU, e->mtu);
-    nl_attr(b, IFLA_ADDRESS, e->mac, 6);
     static const uint8_t bcast_ether[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     static const uint8_t bcast_none[6] = { 0 };
-    nl_attr(b, IFLA_BROADCAST, e->arphrd == ARPHRD_ETHER ? bcast_ether : bcast_none, 6);
-
-    static const uint32_t stats[24] = { 0 };
+    if (e->arphrd != ARPHRD_NONE) {
+        nl_attr(b, IFLA_ADDRESS, e->mac, 6);
+        nl_attr(b, IFLA_BROADCAST, e->arphrd == ARPHRD_ETHER ? bcast_ether : bcast_none, 6);
+    }
+    if (e->master != INTERFACE_NONE) {
+        nl_attr_u32(b, IFLA_MASTER, e->master);
+    }
+    if (e->kind != NULL) {
+        uint8_t nested[24] = { 0 };
+        const uint16_t text = (uint16_t)(strlen(e->kind) + 1u);
+        const uint16_t header[2] = { (uint16_t)(4u + text), IFLA_INFO_KIND };
+        memcpy(nested, header, sizeof(header));
+        memcpy(nested + 4, e->kind, text);
+        nl_attr(b, IFLA_LINKINFO, nested, (uint16_t)nl_align(4u + text));
+    }
+    const uint64_t wide[STATS_FIELDS] = {
+        e->counters.received_packets, e->counters.sent_packets,
+        e->counters.received_bytes, e->counters.sent_bytes,
+        0u, 0u, 0u, e->counters.dropped,
+    };
+    uint32_t stats[STATS_FIELDS];
+    for (uint32_t i = 0; i < STATS_FIELDS; ++i) {
+        stats[i] = (uint32_t)wide[i];
+    }
     nl_attr(b, IFLA_STATS, stats, sizeof(stats));
+    nl_attr(b, IFLA_STATS64, wide, sizeof(wide));
     nl_end(b, at);
 }
 
-static void nl_addr(nlbuf_t *b, const linux_netif_t *e, uint32_t seq, uint32_t portid)
+static void nl_addr(nlbuf_t *b, const linux_netif_t *e, uint16_t type, uint16_t flags,
+                    uint32_t seq, uint32_t portid)
 {
-    const uint32_t at = nl_begin(b, RTM_NEWADDR, NLM_F_MULTI, seq, portid);
+    const uint32_t at = nl_begin(b, type, flags, seq, portid);
     uint8_t *ifa = nl_reserve(b, 8);
     if (ifa != NULL) {
         ifa[0] = 2;
@@ -549,7 +827,7 @@ static void nl_addr(nlbuf_t *b, const linux_netif_t *e, uint32_t seq, uint32_t p
         ifa[3] = e->scope;
         memcpy(ifa + 4, &e->index, 4);
     }
-    nl_attr_be32(b, IFA_ADDRESS, e->ipv4);
+    nl_attr_be32(b, IFA_ADDRESS, e->peer != 0u ? e->peer : e->ipv4);
     nl_attr_be32(b, IFA_LOCAL, e->ipv4);
     if ((e->flags & IFF_BROADCAST) != 0u) {
         nl_attr_be32(b, IFA_BROADCAST, broadcast_of(e));
@@ -583,6 +861,7 @@ typedef struct {
     uint32_t gateway;
     uint32_t source;
     uint32_t index;
+    uint32_t metric;
     uint8_t  protocol;
     uint8_t  scope;
     uint8_t  type;
@@ -622,6 +901,9 @@ static void nl_route(nlbuf_t *b, const nl_route_t *r, uint8_t family, uint16_t f
     if (r->source != 0u) {
         nl_attr_address(b, RTA_PREFSRC, r->source);
     }
+    if (r->metric != 0u) {
+        nl_attr_u32(b, RTA_PRIORITY, r->metric);
+    }
     nl_attr_u32(b, RTA_OIF, r->index);
     nl_end(b, at);
 }
@@ -634,24 +916,24 @@ static uint32_t router_v6(void)
 
 static void nl_routes_v4(nlbuf_t *b, uint32_t seq, uint32_t portid)
 {
-    const uint32_t local = ipv4_local_address();
-    const uint32_t mask = ipv4_subnet_mask();
-    const uint32_t gateway = ipv4_gateway();
-    if (local == 0u) {
-        return;
-    }
-    if (gateway != 0u) {
+    static const uint8_t protocols[] = {
+        [ROUTE_CONNECTED] = RT_PROTO_KERNEL,
+        [ROUTE_CONFIGURED] = RT_PROTO_DHCP,
+        [ROUTE_USER] = RT_PROTO_STATIC,
+    };
+    route_t *routes;
+    const uint32_t count = own_routes(&routes);
+    for (uint32_t i = 0; i < count; ++i) {
         const nl_route_t r = {
-            .gateway = gateway, .index = 2u, .protocol = RT_PROTO_DHCP,
-            .scope = RT_SCOPE_UNIVERSE, .type = RTN_UNICAST,
+            .target = routes[i].target, .prefix = prefix_len(routes[i].mask),
+            .gateway = routes[i].gateway, .source = routes[i].source, .index = routes[i].index,
+            .metric = routes[i].metric, .protocol = protocols[routes[i].origin],
+            .scope = routes[i].gateway != 0u ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK,
+            .type = RTN_UNICAST,
         };
         nl_route(b, &r, AF_INET_, NLM_F_MULTI, seq, portid);
     }
-    const nl_route_t r = {
-        .target = local & mask, .prefix = prefix_len(mask), .source = local, .index = 2u,
-        .protocol = RT_PROTO_KERNEL, .scope = RT_SCOPE_LINK, .type = RTN_UNICAST,
-    };
-    nl_route(b, &r, AF_INET_, NLM_F_MULTI, seq, portid);
+    free(routes);
 }
 
 static void nl_routes_v6(nlbuf_t *b, uint32_t seq, uint32_t portid)
@@ -664,7 +946,7 @@ static void nl_routes_v6(nlbuf_t *b, uint32_t seq, uint32_t portid)
         memset(bytes + 8, 0, 8u);
         const nl_route_t r = {
             .target = net_address_intern(bytes), .prefix = list[i].address.prefix,
-            .index = 2u, .protocol = RT_PROTO_KERNEL, .scope = RT_SCOPE_UNIVERSE,
+            .index = ethernet_main(), .protocol = RT_PROTO_KERNEL, .scope = RT_SCOPE_UNIVERSE,
             .type = RTN_UNICAST,
         };
         nl_route(b, &r, AF_INET6_, NLM_F_MULTI, seq, portid);
@@ -672,45 +954,239 @@ static void nl_routes_v6(nlbuf_t *b, uint32_t seq, uint32_t portid)
     const uint32_t gateway = router_v6();
     if (gateway != 0u) {
         const nl_route_t r = {
-            .gateway = gateway, .index = 2u, .protocol = RT_PROTO_ADVERT,
+            .gateway = gateway, .index = ethernet_main(), .protocol = RT_PROTO_ADVERT,
             .scope = RT_SCOPE_UNIVERSE, .type = RTN_UNICAST,
         };
         nl_route(b, &r, AF_INET6_, NLM_F_MULTI, seq, portid);
     }
 }
 
-static bool nl_route_target(const uint8_t *m, uint32_t mlen, uint8_t family, uint32_t *out)
+static const uint8_t *nl_find(const uint8_t *m, uint32_t mlen, uint32_t header, uint16_t wanted,
+                              uint32_t least)
 {
-    const uint16_t want = family == AF_INET6_ ? NET_ADDRESS_BYTES : 4u;
-    uint32_t at = NLMSG_HDRLEN + 12u;
+    uint32_t at = NLMSG_HDRLEN + header;
     while (at + 4u <= mlen) {
         uint16_t length;
         uint16_t type;
         memcpy(&length, m + at, 2);
         memcpy(&type, m + at + 2, 2);
         if (length < 4u || length > mlen - at) {
-            return false;
+            return NULL;
         }
-        if (type == RTA_DST && length == 4u + want) {
-            const uint8_t *p = m + at + 4;
-            *out = family == AF_INET6_ ? net_address_intern(p)
-                 : ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
-            return *out != 0u && net_address_is_v6(*out) == (family == AF_INET6_);
+        if ((type & NLA_TYPE_MASK) == wanted) {
+            return length >= 4u + least ? m + at + 4 : NULL;
         }
         at += nl_align(length);
     }
-    return false;
+    return NULL;
 }
 
-static bool on_link(uint32_t target)
+static uint32_t nl_find_u32(const uint8_t *m, uint32_t mlen, uint32_t header, uint16_t wanted)
 {
-    uint8_t bytes[NET_ADDRESS_BYTES];
-    if (net_address_is_v6(target)) {
-        (void)net_address_get(target, bytes);
-        return ipv6_is_on_link(bytes);
+    uint32_t value = 0u;
+    const uint8_t *p = nl_find(m, mlen, header, wanted, sizeof(value));
+    if (p != NULL) {
+        memcpy(&value, p, sizeof(value));
     }
-    const uint32_t mask = ipv4_subnet_mask();
-    return ((target ^ ipv4_local_address()) & mask) == 0u;
+    return value;
+}
+
+static uint32_t nl_find_ipv4(const uint8_t *m, uint32_t mlen, uint32_t header, uint16_t wanted)
+{
+    const uint8_t *p = nl_find(m, mlen, header, wanted, 4u);
+    return p != NULL ? get_be32(p) : 0u;
+}
+
+static bool nl_route_target(const uint8_t *m, uint32_t mlen, uint8_t family, uint32_t *out)
+{
+    const bool v6 = family == AF_INET6_;
+    const uint8_t *p = nl_find(m, mlen, 12u, RTA_DST, v6 ? NET_ADDRESS_BYTES : 4u);
+    *out = p == NULL ? 0u : v6 ? net_address_intern(p) : get_be32(p);
+    return *out != 0u && net_address_is_v6(*out) == v6;
+}
+
+static uint32_t mask_of(uint32_t prefix)
+{
+    return prefix == 0u ? 0u : HOST_MASK << (32u - prefix);
+}
+
+static bool nl_find_name(const uint8_t *m, uint32_t mlen, char name[INTERFACE_NAME_BYTES])
+{
+    uint16_t length;
+    memset(name, 0, INTERFACE_NAME_BYTES);
+    const uint8_t *given = nl_find(m, mlen, 16u, IFLA_IFNAME, 1u);
+    if (given == NULL) {
+        given = nl_find(m, mlen, 16u, IFLA_ALT_IFNAME, 1u);
+    }
+    if (given == NULL) {
+        return false;
+    }
+    memcpy(&length, given - 4, sizeof(length));
+    length = (uint16_t)(length - 4u);
+    memcpy(name, given, length < INTERFACE_NAME_BYTES - 1u ? length : INTERFACE_NAME_BYTES - 1u);
+    return true;
+}
+
+static uint32_t nl_find_named(const uint8_t *m, uint32_t mlen)
+{
+    char name[INTERFACE_NAME_BYTES];
+    if (!nl_find_name(m, mlen, name)) {
+        return INTERFACE_NONE;
+    }
+    return strcmp(name, "lo") == 0 ? INTERFACE_LOOPBACK : interface_find(name);
+}
+
+static int32_t nl_add_link(const uint8_t *m, uint32_t mlen)
+{
+    static const char kind[] = "bridge";
+    char name[INTERFACE_NAME_BYTES];
+    const uint8_t *info = nl_find(m, mlen, 16u, IFLA_LINKINFO, 4u + sizeof(kind) - 1u);
+    uint16_t header[2];
+    if (info == NULL) {
+        return LX_EOPNOTSUPP;
+    }
+    memcpy(header, info, sizeof(header));
+    if (header[1] != IFLA_INFO_KIND || header[0] < 4u + sizeof(kind) - 1u ||
+        memcmp(info + 4, kind, sizeof(kind) - 1u) != 0) {
+        return LX_EOPNOTSUPP;
+    }
+    const bool named = nl_find_name(m, mlen, name);
+    return ethernet_bridge_add(named ? name : "br%d", name);
+}
+
+static int32_t nl_delete_link(const uint8_t *m, uint32_t mlen)
+{
+    uint32_t index;
+    if (mlen < NLMSG_HDRLEN + 16u) {
+        return LX_EINVAL;
+    }
+    memcpy(&index, m + NLMSG_HDRLEN + 4, sizeof(index));
+    index = index != 0u ? index : nl_find_named(m, mlen);
+    if (index == INTERFACE_NONE) {
+        return LX_ENODEV;
+    }
+    if (!ethernet_is_bridge(index)) {
+        return tun_delete(index);
+    }
+    ethernet_detach(index);
+    return 0;
+}
+
+static int32_t nl_change_link(const uint8_t *m, uint32_t mlen, uint16_t type, uint16_t flags)
+{
+    uint32_t index;
+    uint32_t wanted;
+    uint32_t change;
+    if (mlen < NLMSG_HDRLEN + 16u) {
+        return LX_EINVAL;
+    }
+    memcpy(&index, m + NLMSG_HDRLEN + 4, sizeof(index));
+    memcpy(&wanted, m + NLMSG_HDRLEN + 8, sizeof(wanted));
+    memcpy(&change, m + NLMSG_HDRLEN + 12, sizeof(change));
+    if (index == 0u) {
+        index = nl_find_named(m, mlen);
+        const bool create = type == RTM_NEWLINK && (flags & NLM_F_CREATE) != 0u;
+        if (index != 0u && create && (flags & NLM_F_EXCL) != 0u) {
+            return -NET_EEXIST;
+        }
+        if (index == 0u && create) {
+            const int32_t made = nl_add_link(m, mlen);
+            if (made < 0) {
+                return made;
+            }
+            index = (uint32_t)made;
+        }
+    }
+    interface_t about;
+    if (index != INTERFACE_LOOPBACK && !interface_get(index, &about)) {
+        return LX_ENODEV;
+    }
+    const uint32_t mtu = nl_find_u32(m, mlen, 16u, IFLA_MTU);
+    const uint8_t *mac = nl_find(m, mlen, 16u, IFLA_ADDRESS, 6u);
+    int32_t error = mtu != 0u ? set_mtu(index, mtu) : 0;
+    if (error == 0 && mac != NULL) {
+        error = ethernet_set_mac(index, mac);
+    }
+    if (error == 0 && nl_find(m, mlen, 16u, IFLA_MASTER, 4u) != NULL) {
+        error = ethernet_set_master(index, nl_find_u32(m, mlen, 16u, IFLA_MASTER));
+    }
+    if (error == 0 && ((change & IFF_UP) != 0u || (change == 0u && (wanted & IFF_UP) != 0u))) {
+        error = set_up(index, (wanted & IFF_UP) != 0u);
+    }
+    return error;
+}
+
+static int32_t nl_change_address(const uint8_t *m, uint32_t mlen, bool add, uint16_t flags)
+{
+    interface_t about;
+    uint32_t index;
+    if (mlen < NLMSG_HDRLEN + 8u || m[NLMSG_HDRLEN] != AF_INET_) {
+        return LX_EOPNOTSUPP;
+    }
+    const uint32_t prefix = m[NLMSG_HDRLEN + 1u];
+    memcpy(&index, m + NLMSG_HDRLEN + 4, sizeof(index));
+    const uint32_t local = nl_find_ipv4(m, mlen, 8u, IFA_LOCAL);
+    const uint32_t other = nl_find_ipv4(m, mlen, 8u, IFA_ADDRESS);
+    const uint32_t address = local != 0u ? local : other;
+    if (prefix > 32u || address == 0u) {
+        return LX_EINVAL;
+    }
+    if (!interface_get(index, &about)) {
+        return LX_ENODEV;
+    }
+    if (!add) {
+        return about.address != address ? LX_EADDRNOTAVAIL : set_address(index, 0u, 0u, 0u);
+    }
+    if (about.address != 0u && (flags & NLM_F_REPLACE) == 0u) {
+        return about.address == address ? -NET_EEXIST : LX_EOPNOTSUPP;
+    }
+    return set_address(index, address, mask_of(prefix), other != address ? other : 0u);
+}
+
+static int32_t nl_change_route(const uint8_t *m, uint32_t mlen, bool add, uint16_t flags)
+{
+    if (mlen < NLMSG_HDRLEN + 12u || m[NLMSG_HDRLEN] != AF_INET_) {
+        return LX_EOPNOTSUPP;
+    }
+    const uint8_t *rtm = m + NLMSG_HDRLEN;
+    const uint32_t table = nl_find_u32(m, mlen, 12u, RTA_TABLE);
+    if (rtm[1] > 32u) {
+        return LX_EINVAL;
+    }
+    if ((table != 0u ? table : rtm[4]) % RT_TABLE_MAIN != 0u ||
+        (add && rtm[7] != RTN_UNICAST) || rtm[2] != 0u) {
+        return LX_EOPNOTSUPP;
+    }
+    route_t route = {
+        .target = nl_find_ipv4(m, mlen, 12u, RTA_DST),
+        .mask = mask_of(rtm[1]),
+        .gateway = nl_find_ipv4(m, mlen, 12u, RTA_GATEWAY),
+        .source = nl_find_ipv4(m, mlen, 12u, RTA_PREFSRC),
+        .index = nl_find_u32(m, mlen, 12u, RTA_OIF),
+        .metric = nl_find_u32(m, mlen, 12u, RTA_PRIORITY),
+        .origin = ROUTE_USER,
+    };
+    return change_route(&route, add, (flags & NLM_F_REPLACE) != 0u);
+}
+
+static bool nl_change(const uint8_t *m, uint32_t mlen, uint16_t type, uint16_t flags,
+                      int32_t *error)
+{
+    const bool known = type == RTM_NEWLINK || type == RTM_SETLINK || type == RTM_DELLINK ||
+                       type == RTM_NEWADDR ||
+                       type == RTM_DELADDR || type == RTM_NEWROUTE || type == RTM_DELROUTE;
+    if (!known) {
+        return false;
+    }
+    *error = may_configure();
+    if (*error == 0) {
+        *error = type == RTM_NEWLINK || type == RTM_SETLINK ? nl_change_link(m, mlen, type, flags)
+                 : type == RTM_DELLINK ? nl_delete_link(m, mlen)
+                 : type == RTM_NEWADDR || type == RTM_DELADDR
+                     ? nl_change_address(m, mlen, type == RTM_NEWADDR, flags)
+                     : nl_change_route(m, mlen, type == RTM_NEWROUTE, flags);
+    }
+    return true;
 }
 
 static int32_t nl_route_lookup(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint8_t family,
@@ -720,18 +1196,27 @@ static int32_t nl_route_lookup(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint
     if (mlen < NLMSG_HDRLEN + 12u || !nl_route_target(m, mlen, family, &target)) {
         return LX_EINVAL;
     }
+    const uint32_t only = nl_find_u32(m, mlen, 12u, RTA_OIF);
     nl_route_t r = {
         .target = target, .prefix = family == AF_INET6_ ? 128u : 32u,
-        .source = ipv4_source_for(target), .index = 2u, .type = RTN_UNICAST,
+        .source = ipv4_source_on(target, only), .index = ethernet_main(), .type = RTN_UNICAST,
     };
+    route_t route;
+    uint8_t bytes[NET_ADDRESS_BYTES];
     if (ipv4_is_loopback(target)) {
-        r.index = 1u;
+        r.index = INTERFACE_LOOPBACK;
         r.type = RTN_LOCAL;
-    } else if (!on_link(target)) {
-        r.gateway = family == AF_INET6_ ? router_v6() : ipv4_gateway();
-        if (r.gateway == 0u) {
+    } else if (family == AF_INET6_) {
+        (void)net_address_get(target, bytes);
+        r.gateway = ipv6_is_on_link(bytes) ? 0u : router_v6();
+        if (r.gateway == 0u && !ipv6_is_on_link(bytes)) {
             return LX_ENETUNREACH;
         }
+    } else if (route_find(target, only, &route)) {
+        r.gateway = route.gateway;
+        r.index = route.index;
+    } else {
+        return LX_ENETUNREACH;
     }
     if (r.source == 0u) {
         return LX_ENETUNREACH;
@@ -780,7 +1265,7 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
 
     if (type == RTM_GETLINK && dump) {
         for (uint32_t i = 0; i < n; ++i) {
-            nl_link(b, &ifs[i], NLM_F_MULTI, seq, portid);
+            nl_link(b, &ifs[i], RTM_NEWLINK, NLM_F_MULTI, seq, portid);
         }
         nl_done(b, seq, portid);
         return;
@@ -790,9 +1275,12 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
         if (mlen >= NLMSG_HDRLEN + 8u) {
             memcpy(&index, m + NLMSG_HDRLEN + 4, 4);
         }
+        if (index == 0) {
+            index = (int32_t)nl_find_named(m, mlen);
+        }
         for (uint32_t i = 0; i < n; ++i) {
             if ((int32_t)ifs[i].index == index) {
-                nl_link(b, &ifs[i], 0u, seq, portid);
+                nl_link(b, &ifs[i], RTM_NEWLINK, 0u, seq, portid);
                 if ((flags & NLM_F_ACK) != 0u) {
                     nl_error(b, 0, m, seq, portid);
                 }
@@ -807,7 +1295,7 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
         if (family == 0u   || family == 2u  ) {
             for (uint32_t i = 0; i < n; ++i) {
                 if (ifs[i].ipv4 != 0u) {
-                    nl_addr(b, &ifs[i], seq, portid);
+                    nl_addr(b, &ifs[i], RTM_NEWADDR, NLM_F_MULTI, seq, portid);
                 }
             }
         }
@@ -845,6 +1333,13 @@ static void nl_handle(nlbuf_t *b, const uint8_t *m, uint32_t mlen, uint32_t port
         nl_error(b, index == 1 ? 0 : LX_ENODEV, m, seq, portid);
         return;
     }
+    int32_t changed = 0;
+    if (nl_change(m, mlen, type, flags, &changed)) {
+        if (changed != 0 || (flags & NLM_F_ACK) != 0u) {
+            nl_error(b, changed, m, seq, portid);
+        }
+        return;
+    }
     if ((type & 3u) == 2u && dump) {
 
         nl_done(b, seq, portid);
@@ -861,7 +1356,7 @@ static int64_t netlink_route_request(int32_t fd, uint32_t portid,
     }
     const uint32_t take = len > NL_REQUEST_MAX ? NL_REQUEST_MAX : (uint32_t)len;
     uint8_t *req = (uint8_t *)malloc(take);
-    nlbuf_t reply = { (uint8_t *)malloc(NL_REPLY_MAX), 0u, false };
+    nlbuf_t reply = { .buf = (uint8_t *)malloc(NL_REPLY_MAX), .fd = fd };
     if (req == NULL || reply.buf == NULL) {
         free(req);
         free(reply.buf);
@@ -879,13 +1374,8 @@ static int64_t netlink_route_request(int32_t fd, uint32_t portid,
         nl_handle(&reply, req + off, mlen, portid);
         off += nl_align(mlen);
     }
-    int64_t rc = (int64_t)len;
-    if (reply.len != 0u) {
-        const int64_t d = unix_socket_netlink_deliver(fd, reply.buf, reply.len);
-        if (d < 0) {
-            rc = d;
-        }
-    }
+    nl_flush(&reply);
+    const int64_t rc = reply.error < 0 ? reply.error : (int64_t)len;
     free(req);
     free(reply.buf);
     return rc;
@@ -910,4 +1400,33 @@ int64_t linux_netlink_socket(uint64_t type, uint64_t protocol)
         (void)unix_socket_set_nonblock((int32_t)fd, 1);
     }
     return fd;
+}
+
+static void announce(interface_event_t event, const interface_t *about)
+{
+    const bool address = event == INTERFACE_ADDRESS_ADDED || event == INTERFACE_ADDRESS_REMOVED;
+    const uint32_t group = address ? RTMGRP_IPV4_ADDR : RTMGRP_LINK;
+    if (!unix_socket_netlink_has_listener(group)) {
+        return;
+    }
+    nlbuf_t news = { .buf = (uint8_t *)malloc(NL_REPLY_MAX) };
+    if (news.buf == NULL) {
+        return;
+    }
+    linux_netif_t shown;
+    describe(about, &shown);
+    if (address) {
+        nl_addr(&news, &shown, event == INTERFACE_ADDRESS_ADDED ? RTM_NEWADDR : RTM_DELADDR, 0u,
+                0u, 0u);
+    } else {
+        nl_link(&news, &shown, event == INTERFACE_REMOVED ? RTM_DELLINK : RTM_NEWLINK, 0u, 0u,
+                0u);
+    }
+    unix_socket_netlink_broadcast(group, news.buf, news.len);
+    free(news.buf);
+}
+
+void linux_netif_init(void)
+{
+    interface_set_observer(announce);
 }

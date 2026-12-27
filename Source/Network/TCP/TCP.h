@@ -65,6 +65,7 @@ typedef struct {
     uint8_t  ttl;
     uint8_t  tos;
     uint8_t  syn_retries;
+    uint8_t  interface;
     uint16_t mss;
     uint32_t keep_idle_s;
     uint32_t keep_interval_s;

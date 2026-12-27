@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "Kernel/Status.h"
 #include "VFS.h"
 
 #define VFS_MAY_EXECUTE 1u
@@ -18,6 +19,7 @@ typedef struct {
 bool vfs_identify(const char *path, vfs_identity_t *out);
 
 bool vfs_is_read_only(const char *path);
+os_status_t vfs_refusal(const char *path);
 bool vfs_may_reach(const char *path);
 bool vfs_may(const char *path, uint32_t want);
 bool vfs_may_change_entry(const char *path);

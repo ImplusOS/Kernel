@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 #define UNIX_SOCK_FD_BASE 768
@@ -31,12 +32,16 @@ int64_t unix_socket_accept(int32_t fd);
 int64_t unix_socket_connect(int32_t fd, const char *path);
 
 int unix_socket_path_bound(const char *path);
+bool unix_socket_name(int32_t fd, int peer, char *out, uint32_t capacity);
 int64_t unix_socket_send(int32_t fd, const void *buf, uint64_t len);
 int64_t unix_socket_recv(int32_t fd, void *buf, uint64_t len);
 int64_t unix_socket_send_user(int32_t fd, uint64_t buf, uint64_t len);
-int64_t unix_socket_recv_user(int32_t fd, uint64_t buf, uint64_t len);
+#define UNIX_SOCKET_PEEK  0x2u
+#define UNIX_SOCKET_TRUNC 0x20u
+
+int64_t unix_socket_recv_user(int32_t fd, uint64_t buf, uint64_t len, uint64_t flags);
 int64_t unix_socket_sendmsg(int32_t fd, uint64_t msg_ptr);
-int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr);
+int64_t unix_socket_recvmsg(int32_t fd, uint64_t msg_ptr, uint64_t flags);
 int64_t unix_socket_close(int32_t fd);
 
 int64_t unix_socket_create_netlink(uint32_t portid,
@@ -45,6 +50,8 @@ int64_t unix_socket_create_netlink(uint32_t portid,
                                                       uint64_t len));
 int64_t unix_socket_netlink_deliver(int32_t fd, const void *data, uint64_t len);
 int unix_socket_is_netlink(int32_t fd);
+void unix_socket_netlink_broadcast(uint32_t group, const void *data, uint64_t len);
+bool unix_socket_netlink_has_listener(uint32_t group);
 int unix_socket_netlink_get(int32_t fd, uint32_t *portid, uint32_t *groups);
 int unix_socket_netlink_bind(int32_t fd, uint32_t portid, uint32_t groups);
 void unix_socket_close_all_for_pid(int32_t pid);

@@ -41,6 +41,7 @@ typedef struct raw_endpoint {
     uint16_t     protocol;
     uint16_t     ident;
     int32_t      checksum_at;
+    uint32_t     interface;
     uint32_t     address;
     uint32_t     peer;
     uint32_t     room;
@@ -199,15 +200,25 @@ int32_t raw_bind_ident(int32_t key, uint16_t *ident)
     return rc;
 }
 
-int32_t raw_bind_link(int32_t key, uint16_t type)
+int32_t raw_bind_link(int32_t key, uint32_t interface, uint16_t type)
 {
     const uint64_t flags = raw_lock();
     raw_endpoint_t *e = find_locked(key);
-    if (e != NULL && type != 0u) {
-        e->protocol = type;
+    if (e != NULL) {
+        e->interface = interface;
+        e->protocol = type != 0u ? type : e->protocol;
     }
     raw_unlock(flags);
     return e != NULL ? 0 : -NET_EINVAL;
+}
+
+uint32_t raw_bound_interface(int32_t key)
+{
+    const uint64_t flags = raw_lock();
+    const raw_endpoint_t *e = find_locked(key);
+    const uint32_t interface = e != NULL ? e->interface : INTERFACE_NONE;
+    raw_unlock(flags);
+    return interface;
 }
 
 void raw_set_peer(int32_t key, uint32_t peer)
@@ -325,7 +336,7 @@ static bool load_packet(const void *context, uint32_t offset, uint32_t bytes, ui
         switch (offset - FILTER_ANCILLARY) {
         case FILTER_ANCILLARY_PROTOCOL:  *out = view->message->link.type; return true;
         case FILTER_ANCILLARY_DIRECTION: *out = view->message->link.direction; return true;
-        case FILTER_ANCILLARY_INTERFACE: *out = RAW_LINK_INTERFACE; return true;
+        case FILTER_ANCILLARY_INTERFACE: *out = view->message->link.interface; return true;
         default:                         return false;
         }
     }
@@ -452,12 +463,11 @@ void raw_deliver(const ipv4_packet_info_t *info, const uint8_t *payload, uint16_
     }
 }
 
-static uint8_t frame_direction(const uint8_t *target)
+static uint8_t frame_direction(uint32_t interface, const uint8_t *target)
 {
     static const uint8_t everyone[6] = { 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu };
     uint8_t own[6];
-    ethernet_get_local_mac(own);
-    if (memcmp(target, own, sizeof(own)) == 0) {
+    if (ethernet_get_mac(interface, own) && memcmp(target, own, sizeof(own)) == 0) {
         return RAW_TO_HOST;
     }
     if (memcmp(target, everyone, sizeof(everyone)) == 0) {
@@ -466,7 +476,8 @@ static uint8_t frame_direction(const uint8_t *target)
     return (target[0] & 1u) != 0u ? RAW_TO_GROUP : RAW_TO_OTHER;
 }
 
-static void deliver_frame(const uint8_t *frame, uint32_t length, bool outgoing, int32_t sender)
+static void deliver_frame(uint32_t interface, const uint8_t *frame, uint32_t length,
+                          bool outgoing, int32_t sender)
 {
     if (__atomic_load_n(&g_frame_endpoints, __ATOMIC_ACQUIRE) == 0u ||
         length < ETHERNET_HEADER_BYTES) {
@@ -475,7 +486,8 @@ static void deliver_frame(const uint8_t *frame, uint32_t length, bool outgoing, 
     raw_message_t message = {
         .link = {
             .type = (uint16_t)(((uint16_t)frame[12] << 8) | frame[13]),
-            .direction = outgoing ? RAW_OUTGOING : frame_direction(frame),
+            .direction = outgoing ? RAW_OUTGOING : frame_direction(interface, frame),
+            .interface = interface,
         },
     };
     memcpy(message.link.address, frame + 6, sizeof(message.link.address));
@@ -483,6 +495,7 @@ static void deliver_frame(const uint8_t *frame, uint32_t length, bool outgoing, 
     const uint64_t flags = raw_lock();
     for (raw_endpoint_t *e = g_endpoints; e != NULL; e = e->next) {
         if (!takes_frames(e) || e->key == sender ||
+            (e->interface != INTERFACE_NONE && e->interface != interface) ||
             (e->protocol != RAW_LINK_ALL && (outgoing || e->protocol != message.link.type))) {
             continue;
         }
@@ -499,9 +512,9 @@ static void deliver_frame(const uint8_t *frame, uint32_t length, bool outgoing, 
     }
 }
 
-void raw_deliver_frame(const uint8_t *frame, uint32_t length, bool outgoing)
+void raw_deliver_frame(uint32_t interface, const uint8_t *frame, uint32_t length, bool outgoing)
 {
-    deliver_frame(frame, length, outgoing, NOBODY);
+    deliver_frame(interface, frame, length, outgoing, NOBODY);
 }
 
 static int32_t send_frame(int32_t key, const raw_endpoint_t *e, const raw_link_t *link,
@@ -509,24 +522,29 @@ static int32_t send_frame(int32_t key, const raw_endpoint_t *e, const raw_link_t
 {
     uint8_t frame[RAW_FRAME_MAX];
     const uint32_t header = e->kind == RAW_FRAME_COOKED ? ETHERNET_HEADER_BYTES : 0u;
+    const uint32_t interface = link != NULL && link->interface != INTERFACE_NONE
+                                   ? link->interface : e->interface;
     if (length > RAW_FRAME_MAX - header) {
         return -NET_EMSGSIZE;
+    }
+    if (!ethernet_has(interface)) {
+        return -NET_ENXIO;
     }
     if (header != 0u) {
         if (link == NULL) {
             return -NET_EDESTADDRREQ;
         }
         memcpy(frame, link->address, sizeof(link->address));
-        ethernet_get_local_mac(frame + 6);
+        (void)ethernet_get_mac(interface, frame + 6);
         put_be16(frame + 12, link->type != 0u ? link->type : e->protocol);
     } else if (length < ETHERNET_HEADER_BYTES) {
         return -NET_EINVAL;
     }
     memcpy(frame + header, data, length);
-    if (!ethernet_send_frame(frame, (uint16_t)(header + length))) {
+    if (!ethernet_send_frame(interface, frame, (uint16_t)(header + length))) {
         return -NET_ENOBUFS;
     }
-    deliver_frame(frame, header + length, true, key);
+    deliver_frame(interface, frame, header + length, true, key);
     return 0;
 }
 

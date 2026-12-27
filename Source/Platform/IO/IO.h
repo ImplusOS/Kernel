@@ -75,6 +75,7 @@ bool disk_io_is_working(void);
 io_protocol_type_t disk_io_get_protocol(void);
 uint64_t disk_get_partition_lba(void);
 uint32_t disk_get_count(void);
+uint32_t disk_first_mapped(void);
 bool disk_get_info(uint32_t index, io_disk_info_t *out_info);
 
 bool disk_get_stats(uint32_t index, system_disk_stats_t *out_stats);

@@ -4,7 +4,10 @@
 #include "Core/Process/ProcessManager.h"
 #include "Core/Syscall/Poll_Wait.h"
 #include "Core/Sync/Spinlock.h"
+#include "Network/Ethernet/Ethernet.h"
 #include "Network/IPv4.h"
+#include "Network/Interface.h"
+#include "Network/NetworkUtils.h"
 #include "Network/Network.h"
 #include "Network/NetworkErrors.h"
 #include "Network/TCP/TCP.h"
@@ -258,6 +261,7 @@ static int32_t socket_udp_bind_locked(kernel_socket_t *socket, uint32_t ip,
         .local_ip = ip,
         .reuse_address = socket->reuse_address,
         .reuse_port = socket->reuse_port,
+        .interface = socket->tcp.interface,
     };
     const int32_t key = socket_udp_key(socket);
     if (udp_user_bind_with(key, port, &options) != 0) {
@@ -404,13 +408,13 @@ static int32_t socket_raw_bind_locked(kernel_socket_t *socket, uint32_t ip,
 {
     const int32_t key = socket_udp_key(socket);
     if (socket_takes_frames(socket)) {
-        if (ip != 0u && ip != RAW_LINK_INTERFACE) {
+        if (ip != 0u && !ethernet_has(ip)) {
             return -NET_ENODEV;
         }
         if (port != 0u) {
             socket->raw_protocol = port;
         }
-        return raw_bind_link(key, port);
+        return raw_bind_link(key, ip, port);
     }
     if (!net_address_is_any(ip) && !ipv4_is_own_address(ip) &&
         (socket->raw_kind == RAW_PING ||
@@ -472,7 +476,7 @@ int32_t syscall_socket_connect(int32_t fd, uint32_t ip, uint16_t port)
         ip = ip == 0u ? NET_LOOPBACK_V4 : NET_LOOPBACK_V6;
     }
     if (!socket_may_reach(socket, &ip) ||
-        (net_address_is_v6(ip) && ipv4_source_for(ip) == 0u)) {
+        (!ipv4_is_broadcast(ip) && ipv4_source_on(ip, socket->tcp.interface) == 0u)) {
         socket_leave();
         return -NET_ENETUNREACH;
     }
@@ -811,7 +815,12 @@ static ipv4_send_options_t socket_send_options(const kernel_socket_t *socket,
         .dont_fragment = socket->ip.mtu_discover >= 2u ? 1u : 0u,
         .multicast_silent = socket->ip.multicast_quiet,
         .host_only = (uint8_t)(multicast && socket->ip.multicast_ttl == 0u),
+        .interface = socket->tcp.interface,
     };
+    if (multicast && options.interface == 0u && !net_address_is_v6(ip)) {
+        options.interface = (uint8_t)interface_with_address(
+            net_ntohl(socket->ip.multicast_interface));
+    }
     if (message != NULL) {
         if (message->has_ttl != 0u) options.ttl = message->ttl;
         if (message->has_tos != 0u) options.tos = message->tos;
@@ -900,6 +909,10 @@ static int64_t socket_send_datagram(kernel_socket_t *socket, const void *data,
     const uint16_t local_port = socket->bound_port;
     const int32_t key = socket_udp_key(socket);
     uint64_t source = IPV4_SRC_LOCAL;
+    if (!net_address_is_v6(ip) && !net_address_is_any(socket->bound_ip) &&
+        interface_owns(socket->bound_ip)) {
+        source = socket->bound_ip;
+    }
     if (net_address_is_v6(ip)) {
         if (net_address_is_v6(socket->bound_ip) && !net_address_is_any(socket->bound_ip) &&
             !ipv4_is_multicast(socket->bound_ip)) {
@@ -1203,7 +1216,8 @@ int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out)
     }
     int32_t connection_id = socket->connection_id;
     memset(info_out, 0, sizeof(*info_out));
-    const uint32_t bound_ip = socket->bound_ip;
+    const uint32_t bound_ip = socket_takes_frames(socket)
+                                  ? raw_bound_interface(socket_udp_key(socket)) : socket->bound_ip;
     info_out->local_ip = bound_ip;
     info_out->local_port = socket->bound_port;
     info_out->error = socket->last_error;
@@ -1216,7 +1230,7 @@ int32_t syscall_socket_get_info(int32_t fd, syscall_socket_info_t *info_out)
     spinlock_unlock(&g_socket_lock);
 
     if (udp_connected && net_address_is_any(bound_ip)) {
-        info_out->local_ip = ipv4_source_for(info_out->remote_ip);
+        info_out->local_ip = ipv4_source_on(info_out->remote_ip, socket->tcp.interface);
     }
 
     if (connection_id >= 0) {

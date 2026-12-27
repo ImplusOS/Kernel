@@ -1,3 +1,5 @@
+#include "Core/Process/ProcessTrace.h"
+#include "Core/Memory/Swap.h"
 #include "Exception.h"
 #include "CPU.h"
 #include "EntryData.h"
@@ -62,6 +64,7 @@ int process_signal_deliver_trap_now_arm64(arm64_exception_frame_t *f,
 #define ESR_EC_SP_ALIGN     0x26U
 #define ESR_EC_FP_EXC64     0x2CU
 #define ESR_EC_SERROR       0x2FU
+#define ESR_EC_STEP      0x32u
 #define ESR_EC_BRK64        0x3CU
 
 #define ESR_ISS_WNR         (1ULL << 6)
@@ -162,6 +165,17 @@ static void dump_frame(const arm64_exception_frame_t *frame, uint64_t type)
     serial_write_string("\n");
 }
 
+static bool tracer_takes(int32_t signum, int32_t code, uint64_t address,
+                         arm64_exception_frame_t *frame)
+{
+    if (!process_trace_takes_fault(signum, code, address) &&
+        !process_core_takes_fault(signum, code, address)) {
+        return false;
+    }
+    process_preempt_from_user_irq_arm64(frame);
+    return true;
+}
+
 static void terminate_current_and_reschedule(int32_t signum)
 {
     if (process_get_current_pid() >= 0 || process_get_current_tid() >= 0) {
@@ -259,6 +273,11 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     const int guarded = !from_user && !is_instr && (fsc & 0x3CULL) == 0x0CULL &&
                         (frame->spsr_el1 & SPSR_PAN) != 0u && paging_addr_is_user(far);
 
+    if ((fsc & 0x3CULL) == 0x08ULL &&
+        paging_handle_access_flag(paging_get_active_cr3(), far) > 0) {
+        return;
+    }
+
     int32_t pid = process_get_current_pid();
 
     static volatile uint8_t g_abort_depth[OS_CONFIG_SMP_MAX_CPUS];
@@ -276,8 +295,16 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     }
     if (!serviced && !guarded && pid >= 0 && !reentrant && !align && paging_addr_is_user(far)) {
         uint64_t space = process_get_current_cr3();
+        if (from_user) {
+            swap_balance();
+        } else {
+            swap_rescue();
+        }
+        if ((error_code & PF_ERR_PRESENT) == 0 && paging_swap_in(space, far) > 0) {
+            serviced = 1;
+        }
 
-        if ((error_code & (PF_ERR_WRITE | PF_ERR_PRESENT)) ==
+        if (!serviced && (error_code & (PF_ERR_WRITE | PF_ERR_PRESENT)) ==
                 (PF_ERR_WRITE | PF_ERR_PRESENT) &&
             paging_handle_cow_fault(space, far) > 0) {
             serviced = 1;
@@ -300,6 +327,9 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
                                       (uint32_t)error_code, 0);
             serviced = 1;
         }
+        if (!serviced && from_user && process_free_memory_by_kill(pid, far, error_code)) {
+            serviced = 1;
+        }
     }
 
     if (cpu < (uint32_t)OS_CONFIG_SMP_MAX_CPUS && g_abort_depth[cpu] != 0) {
@@ -318,6 +348,13 @@ static void handle_abort(arm64_exception_frame_t *frame, uint64_t type,
     }
     if (reentrant) {
         serial_write_string("[OS] [PF] nested abort not serviced\n");
+    }
+
+    if (from_user && pid >= 0 &&
+        tracer_takes(align ? 7 : 11,
+                     align || (error_code & PF_ERR_PRESENT) != 0u || vma_covers(pid, far, 1u)
+                         ? align ? 1 : 2 : 1, far, frame)) {
+        return;
     }
 
     const int print_lock = fault_print_enter(cpu);
@@ -393,6 +430,7 @@ static void handle_user_trap(arm64_exception_frame_t *frame, uint64_t type,
     case ESR_EC_PC_ALIGN:
     case ESR_EC_SP_ALIGN:  signum = 7;  break;
     case ESR_EC_FP_EXC64:  signum = 8;  break;
+    case ESR_EC_STEP:
     case ESR_EC_BRK64:     signum = 5;  break;
     default:               signum = 11; break;
     }
@@ -402,6 +440,9 @@ static void handle_user_trap(arm64_exception_frame_t *frame, uint64_t type,
                           signum == 8 ? 7 : signum == 5 ? 1 : 1;
         uint64_t si_addr = (signum == 7 || signum == 11) ? frame->far_el1
                                                          : frame->elr_el1;
+        if (tracer_takes(signum, ec == ESR_EC_STEP ? TRACE_CODE_STEP : si_code, si_addr, frame)) {
+            return;
+        }
         if (process_signal_deliver_trap_now_arm64(frame, signum, si_code,
                                                   si_addr)) {
             return;

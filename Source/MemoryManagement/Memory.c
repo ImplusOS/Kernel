@@ -30,13 +30,18 @@ static uint32_t  g_user_pool_regions = 0;
 static uint8_t  *g_user_pool_bitmap  = NULL;
 static uint64_t  g_user_pool_free    = 0;
 static uint64_t  g_user_pool_hint    = 0;
+static const uint8_t *g_boot_map     = NULL;
+static size_t    g_boot_map_size     = 0;
+static size_t    g_boot_map_step     = 0;
+static uint64_t  g_general_free      = 0;
 
 enum {
     EFI_LOADER_CODE        = 1,
     EFI_LOADER_DATA        = 2,
     EFI_BOOT_SERVICES_CODE = 3,
     EFI_BOOT_SERVICES_DATA = 4,
-    EFI_CONVENTIONAL_MEMORY = 7
+    EFI_CONVENTIONAL_MEMORY = 7,
+    EFI_ACPI_MEMORY_NVS    = 10
 };
 
 #define HEAP_MAGIC      0x1BADB002
@@ -65,7 +70,8 @@ static uint64_t        used_memory      = 0;
 #define HEAP_PAGE_COUNT_MAX   262144U
 #define HEAP_INITIAL_PAGES    4096U
 #define HEAP_GROW_PAGES       2048U
-#define HEAP_MAX_REGIONS      64U
+#define HEAP_GROW_LEAST_PAGES 128U
+#define HEAP_MAX_REGIONS      128U
 #define HEAP_HEADROOM_BYTES   (4ULL * 1024ULL * 1024ULL)
 
 typedef struct {
@@ -83,11 +89,13 @@ static uint32_t          heap_page_limit   = HEAP_PAGE_COUNT_MIN;
 static spinlock_t heap_lock;
 static spinlock_t page_lock;
 static uint32_t   page_alloc_hint = 0;
+static uint64_t   g_movable_top   = UINT64_MAX;
 static uint32_t   g_oom_malloc    = 0;
 static uint32_t   g_oom_pages     = 0;
 static uint64_t   g_double_frees  = 0;
 
 #define MIN_ALLOC_ALIGN    16u
+#define MOVABLE_SCAN_PAGES 16384u
 #define MIN_SPLIT_REMAINDER 64u
 
 static inline uint64_t align_up(uint64_t value, uint64_t align)
@@ -124,7 +132,13 @@ static inline uint8_t page_bitmap_get(uint64_t page_index)
 
 static inline void page_bitmap_set(uint64_t page_index, uint8_t used)
 {
+    const uint8_t was = bitmap_get(g_page_bitmap, page_index);
     bitmap_set(g_page_bitmap, page_index, used);
+    if (was != 0u && used == 0u) {
+        ++g_general_free;
+    } else if (was == 0u && used != 0u) {
+        --g_general_free;
+    }
 }
 
 static int user_pool_contains(uint64_t page_index)
@@ -151,6 +165,12 @@ int pmm_page_is_allocated(uint64_t phys)
                       page_index) ? 1 : 0;
 }
 
+int pmm_page_is_user_only(uint64_t phys)
+{
+    const uint64_t page_index = phys / PAGE_SIZE;
+    return page_index < g_max_pages && user_pool_contains(page_index) ? 1 : 0;
+}
+
 int pmm_reserve_free_page(uint64_t phys)
 {
     if (g_page_bitmap == NULL) {
@@ -174,25 +194,15 @@ int pmm_reserve_free_page(uint64_t phys)
     return 0;
 }
 
+uint64_t memory_free_user_only_pages(void)
+{
+    return __atomic_load_n(&g_user_pool_free, __ATOMIC_RELAXED);
+}
+
 uint64_t memory_free_pages(void)
 {
-    if (g_page_bitmap == NULL || g_max_pages == 0) return 0;
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&page_lock);
-    uint64_t free_pages = 0;
-    uint64_t words = (g_max_pages + 63ULL) >> 6;
-    for (uint64_t w = 0; w < words; ++w) {
-
-        uint64_t v = ~((const uint64_t *)g_page_bitmap)[w];
-        v = v - ((v >> 1) & 0x5555555555555555ULL);
-        v = (v & 0x3333333333333333ULL) + ((v >> 2) & 0x3333333333333333ULL);
-        v = (v + (v >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-        free_pages += (v * 0x0101010101010101ULL) >> 56;
-    }
-    free_pages += g_user_pool_free;
-    spinlock_unlock(&page_lock);
-    irq_restore(irq_flags);
-    return free_pages > g_max_pages ? g_max_pages : free_pages;
+    return __atomic_load_n(&g_general_free, __ATOMIC_RELAXED) +
+           __atomic_load_n(&g_user_pool_free, __ATOMIC_RELAXED);
 }
 
 static memory_block_t *split_block_if_needed(memory_block_t *block, uint64_t size)
@@ -362,6 +372,9 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
                           uint64_t detected_pages)
 {
     uint64_t max_pages = detected_pages;
+    g_boot_map = (const uint8_t *)memory_map;
+    g_boot_map_size = map_size;
+    g_boot_map_step = desc_size;
 
     if ((max_pages == 0) && memory_map != NULL && desc_size != 0) {
         uint8_t *map = (uint8_t *)memory_map;
@@ -431,6 +444,40 @@ void init_physical_memory(void *memory_map, size_t map_size, size_t desc_size,
     }
 }
 
+static bool boot_map_page_leaves_kernel(uint64_t page)
+{
+    if (g_boot_map == NULL || g_boot_map_step == 0u) {
+        return false;
+    }
+    for (size_t offset = 0; offset + g_boot_map_step <= g_boot_map_size;
+         offset += g_boot_map_step) {
+        const efi_memory_desc_t *desc =
+            (const efi_memory_desc_t *)(g_boot_map + offset);
+        const uint64_t first = desc->PhysicalStart / PAGE_SIZE;
+        if (page < first || page - first >= desc->NumberOfPages) {
+            continue;
+        }
+        return desc->Type == EFI_ACPI_MEMORY_NVS ||
+               ((desc->Type == EFI_BOOT_SERVICES_CODE ||
+                 desc->Type == EFI_BOOT_SERVICES_DATA) &&
+                (desc->Attribute & EFI_MEMORY_RUNTIME_ATTR) == 0u);
+    }
+    return false;
+}
+
+uint64_t physical_memory_unused_by_kernel_until(uint64_t base, uint64_t limit)
+{
+    uint64_t page = base / PAGE_SIZE;
+    if (g_page_bitmap == NULL) {
+        return base;
+    }
+    while (page < limit / PAGE_SIZE && page < g_max_pages &&
+           (page_bitmap_get(page) == 0u || boot_map_page_leaves_kernel(page))) {
+        ++page;
+    }
+    return page * PAGE_SIZE;
+}
+
 int physical_memory_region_is_free(uint64_t base, uint64_t size)
 {
     if (g_page_bitmap == NULL || size == 0) {
@@ -495,19 +542,23 @@ void physical_memory_add_user_pool(uint64_t base, uint64_t size)
 
 static void release_page_locked(uint64_t page)
 {
-    uint8_t *bitmap = g_page_bitmap;
     const int pooled = user_pool_contains(page);
-    if (pooled) bitmap = g_user_pool_bitmap;
-    if (bitmap_get(bitmap, page) == 0u) {
+    if (bitmap_get(pooled ? g_user_pool_bitmap : g_page_bitmap, page) == 0u) {
         ++g_double_frees;
         return;
     }
-    bitmap_set(bitmap, page, 0u);
     if (pooled) {
+        bitmap_set(g_user_pool_bitmap, page, 0u);
         ++g_user_pool_free;
         if (page < g_user_pool_hint) g_user_pool_hint = page;
-    } else if (page < (uint64_t)page_alloc_hint) {
+        return;
+    }
+    page_bitmap_set(page, 0u);
+    if (page < (uint64_t)page_alloc_hint) {
         page_alloc_hint = (uint32_t)page;
+    }
+    if (g_movable_top == UINT64_MAX || page > g_movable_top) {
+        g_movable_top = page;
     }
 }
 
@@ -624,7 +675,21 @@ static void *heap_detach_region(memory_block_t *block, uint32_t *pages_out)
     return NULL;
 }
 
-static int heap_grow(uint64_t size, int must)
+int memory_heap_add(void *region, uint32_t pages)
+{
+    int added = 0;
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&heap_lock);
+    if (heap_has_region_slot() && heap_total_bytes / PAGE_SIZE + pages <= heap_page_limit) {
+        heap_add_region(region, pages);
+        added = 1;
+    }
+    spinlock_unlock(&heap_lock);
+    irq_restore(irq_flags);
+    return added;
+}
+
+static int heap_grow(uint64_t size, int must, uint64_t least)
 {
     const uint64_t need = (size + 2u * sizeof(memory_block_t) + PAGE_SIZE - 1u) / PAGE_SIZE;
     const uint64_t have = heap_total_bytes / PAGE_SIZE;
@@ -641,23 +706,15 @@ static int heap_grow(uint64_t size, int must)
     }
     __atomic_add_fetch(&heap_growing, 1u, __ATOMIC_ACQ_REL);
     void *region = alloc_contiguous_pages((uint32_t)pages, 1);
-    if (region == NULL && must && pages > need) {
-        pages  = need;
+    if (least < need) least = need;
+    while (region == NULL && must && pages > least) {
+        const uint64_t half = pages / 2u;
+        pages = half >= HEAP_GROW_LEAST_PAGES && half > least ? half : least;
         region = alloc_contiguous_pages((uint32_t)pages, 1);
     }
-    int grown = 0;
-    if (region != NULL) {
-        uint64_t irq_flags = irq_save_disable();
-        spinlock_lock(&heap_lock);
-        if (heap_has_region_slot()) {
-            heap_add_region(region, (uint32_t)pages);
-            grown = 1;
-        }
-        spinlock_unlock(&heap_lock);
-        irq_restore(irq_flags);
-        if (!grown) {
-            free_contiguous_pages(region, (uint32_t)pages);
-        }
+    const int grown = region != NULL && memory_heap_add(region, (uint32_t)pages);
+    if (region != NULL && !grown) {
+        free_contiguous_pages(region, (uint32_t)pages);
     }
     __atomic_sub_fetch(&heap_growing, 1u, __ATOMIC_ACQ_REL);
     return grown;
@@ -691,7 +748,7 @@ void memory_init(void)
     g_oom_pages       = 0;
 }
 
-void *malloc(uint64_t size)
+static void *heap_alloc(uint64_t size, uint64_t least_grow_pages)
 {
     if (!heap_initialized) return NULL;
     if (size == 0) return NULL;
@@ -701,7 +758,7 @@ void *malloc(uint64_t size)
     }
     size = align_up(size, MIN_ALLOC_ALIGN);
     if (used_memory + size + HEAP_HEADROOM_BYTES > heap_total_bytes) {
-        (void)heap_grow(size, 0);
+        (void)heap_grow(size, 0, 0u);
     }
     for (int tries = 0; tries < 2; ++tries) {
         uint64_t irq_flags = irq_save_disable();
@@ -710,10 +767,20 @@ void *malloc(uint64_t size)
         spinlock_unlock(&heap_lock);
         irq_restore(irq_flags);
         if (ptr != NULL) return ptr;
-        if (!heap_grow(size, 1)) break;
+        if (!heap_grow(size, 1, least_grow_pages)) break;
     }
     ++g_oom_malloc;
     return NULL;
+}
+
+void *malloc(uint64_t size)
+{
+    return heap_alloc(size, 0u);
+}
+
+void *malloc_unscattered(uint64_t size)
+{
+    return heap_alloc(size, HEAP_GROW_LEAST_PAGES);
 }
 
 void free(void *ptr)
@@ -926,6 +993,72 @@ void *alloc_page(void) {
     return page;
 }
 
+static uint64_t find_run_from_top_locked(uint32_t want, uint32_t *got)
+{
+    const uint64_t *words = (const uint64_t *)g_page_bitmap;
+    const uint64_t last = g_max_pages - 1u;
+    uint64_t page = g_movable_top < last ? g_movable_top : last;
+    uint64_t highest_free = UINT64_MAX;
+    uint64_t start = 0;
+    uint32_t best = 0;
+    uint32_t run = 0;
+    for (uint64_t next = page + 1u; next > 0u && best < want;) {
+        page = next - 1u;
+        if (highest_free != UINT64_MAX && highest_free - page > MOVABLE_SCAN_PAGES) {
+            break;
+        }
+        if ((page & 63u) == 63u && words[page >> 6] == UINT64_MAX) {
+            run = 0;
+            next = page - 63u;
+            continue;
+        }
+        next = page;
+        if (page_bitmap_get(page) != 0u) {
+            run = 0;
+            continue;
+        }
+        if (highest_free == UINT64_MAX) {
+            highest_free = page;
+        }
+        if (++run > best) {
+            best = run;
+            start = page;
+        }
+    }
+    if (best != 0u) {
+        g_movable_top = highest_free < start + best ? (start != 0u ? start - 1u : 0u) : highest_free;
+    }
+    *got = best;
+    return start;
+}
+
+static void *alloc_movable_once(uint32_t want, uint32_t *got)
+{
+    *got = 0u;
+    if (g_page_bitmap == NULL || g_max_pages == 0u || want == 0u) {
+        return NULL;
+    }
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&page_lock);
+    const uint64_t start = find_run_from_top_locked(want, got);
+    for (uint32_t i = 0; i < *got; ++i) {
+        page_bitmap_set(start + i, 1u);
+    }
+    spinlock_unlock(&page_lock);
+    irq_restore(irq_flags);
+    return *got != 0u ? (void *)(uintptr_t)(start * PAGE_SIZE) : NULL;
+}
+
+void *alloc_movable_pages(uint32_t want, uint32_t *got)
+{
+    void *pages = alloc_movable_once(want, got);
+    if (pages == NULL && page_alloc_reclaim()) {
+        pages = alloc_movable_once(want, got);
+    }
+    if (pages == NULL) ++g_oom_pages;
+    return pages;
+}
+
 void *alloc_user_page(void)
 {
     if (g_user_pool_free != 0u) {
@@ -944,7 +1077,8 @@ void *alloc_user_page(void)
             return (void *)(uintptr_t)(page * PAGE_SIZE);
         }
     }
-    return alloc_page();
+    uint32_t got = 0;
+    return alloc_movable_pages(1u, &got);
 }
 
 static void *alloc_contiguous_once(uint32_t page_count, uint32_t align_pages) {

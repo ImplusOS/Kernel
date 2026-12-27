@@ -10,6 +10,7 @@ typedef struct {
     uint8_t  ttl;
     uint8_t  tos;
     uint8_t  loopback;
+    uint8_t  interface;
 } ipv4_packet_info_t;
 
 typedef void (*ipv4_protocol_handler_t)(const ipv4_packet_info_t *info,
@@ -22,16 +23,19 @@ typedef struct {
     uint8_t dont_fragment;
     uint8_t multicast_silent;
     uint8_t host_only;
+    uint8_t interface;
 } ipv4_send_options_t;
 
 #define IPV4_MTU 1500u
+#define IPV4_EVERYONE 0xFFFFFFFFu
 #define IPV4_MAX_PAYLOAD 65515u
 
 void ipv4_init(uint32_t local_ipv4_addr,
                uint32_t subnet_mask,
                uint32_t gateway_ipv4_addr);
 
-void ipv4_set_address(uint32_t local_ipv4_addr,
+void ipv4_set_address(uint32_t interface,
+                      uint32_t local_ipv4_addr,
                       uint32_t subnet_mask,
                       uint32_t gateway_ipv4_addr);
 
@@ -44,6 +48,11 @@ uint32_t ipv4_gateway(void);
 bool ipv4_is_loopback(uint32_t dst_ipv4_addr);
 
 uint32_t ipv4_source_for(uint32_t dst_ipv4_addr);
+uint32_t ipv4_source_on(uint32_t dst_ipv4_addr, uint32_t interface);
+uint32_t ipv4_mtu_to(uint32_t dst_ipv4_addr, uint32_t interface);
+
+void ipv4_receive(uint32_t interface, const uint8_t *packet, uint32_t length);
+bool ipv4_receive_later(uint32_t interface, const uint8_t *packet, uint32_t length);
 
 void ipv4_loopback_deliver(void);
 bool ipv4_loopback_pending(void);

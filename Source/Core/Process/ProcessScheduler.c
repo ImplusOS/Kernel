@@ -379,6 +379,13 @@ void process_scheduler_idle_enter(void)
                      __ATOMIC_SEQ_CST);
 }
 
+int32_t process_scheduler_busy_pid(uint32_t cpu, int32_t *leaving_out)
+{
+    *leaving_out = g_leaving_pid_per_cpu[cpu];
+    return __atomic_load_n(&g_cpu_idle[cpu], __ATOMIC_SEQ_CST) == CPU_BUSY
+               ? g_current_pid_per_cpu[cpu] : -1;
+}
+
 #if defined(__aarch64__)
 static int idle_irq_pending(void)
 {

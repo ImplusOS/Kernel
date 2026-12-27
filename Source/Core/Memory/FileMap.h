@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 int  filemap_register(int32_t pid, uint64_t start, uint64_t length,
@@ -20,7 +21,10 @@ uint32_t filemap_debug_count(int32_t pid);
 uint32_t filemap_debug_capacity(void);
 
 uint64_t filemap_reclaim_shared_pages(void);
+uint64_t filemap_trim(uint64_t pages);
 uint64_t filemap_reclaimable_pages(void);
+bool     filemap_frame_is_cached(uint64_t phys);
+void     filemap_visit_cached(uint64_t (*visit)(void *, uint64_t), void *context);
 
 uint32_t filemap_debug_shared_pages(uint32_t *unmapped_out);
 

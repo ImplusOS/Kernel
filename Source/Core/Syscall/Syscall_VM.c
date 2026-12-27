@@ -1,3 +1,4 @@
+#include "Core/Memory/Swap.h"
 #include "Syscall.h"
 #include "Syscall_VM.h"
 #include "MMU/Paging.h"
@@ -108,6 +109,7 @@ int64_t syscall_vm_mremap5(uint64_t old_addr, uint64_t old_size,
             return EFAULT_;
         }
         uint64_t cr3 = process_get_current_cr3();
+        swap_make_room(new_size / PAGE_SIZE);
         if (cr3 == 0u ||
             paging_map_user_range_alloc(cr3, new_addr, new_size,
                                         PAGE_RW | PAGE_USER) < 0) {

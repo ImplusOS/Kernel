@@ -227,6 +227,7 @@ typedef struct {
     uint64_t connect_deadline;
 
     driver_nic_rx_callback_t rx_callback;
+    uint32_t first_card;
 } aic_state_t;
 
 extern aic_state_t g_aic;

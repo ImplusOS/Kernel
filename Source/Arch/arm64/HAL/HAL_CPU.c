@@ -1,5 +1,8 @@
 #include "Kernel/BootInfo.h"
 #include "Interfaces/HAL_CPU.h"
+#include "Kernel/Config.h"
+#include "SMP/SMP.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 #if defined(PLATFORM_X86_64)
@@ -343,6 +346,20 @@ void hal_cpu_save_fpu(uint8_t *state)
                      :
                      : "r"(state)
                      : "x9", "x10", "memory");
+}
+
+void hal_cpu_step_user(bool enabled)
+{
+    static uint8_t stepping[OS_CONFIG_SMP_MAX_CPUS];
+    uint8_t *mine = &stepping[smp_get_current_cpu_id()];
+    if (*mine == (enabled ? 1u : 0u)) {
+        return;
+    }
+    *mine = enabled ? 1u : 0u;
+    uint64_t control;
+    __asm__ volatile("msr oslar_el1, xzr; isb; mrs %0, mdscr_el1" : "=r"(control));
+    control = enabled ? control | 1u : control & ~1ull;
+    __asm__ volatile("msr mdscr_el1, %0; isb" :: "r"(control));
 }
 
 void hal_cpu_restore_fpu(uint8_t *state)

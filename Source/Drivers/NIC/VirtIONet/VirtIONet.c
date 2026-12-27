@@ -83,6 +83,7 @@ static inline bool dma_init(void) { return true; }
 #define VIRTIO_NET_MAX_FRAME_BYTES    1514u
 #define VIRTIO_NET_BUF_BYTES          2048u
 #define VIRTIO_NET_DEFAULT_MTU        1500u
+#define VIRTIO_NET_CARDS_MAX          8u
 
 #define COMMON_OFF_DEVICE_FEATURE_SELECT 0u
 #define COMMON_OFF_DEVICE_FEATURE        4u
@@ -169,20 +170,28 @@ typedef struct {
     uint32_t ring_size_bytes;
 } virtqueue_t;
 
-static spinlock_t g_virtio_net_lock = {0};
-static int g_virtio_net_ready = 0;
-static uint16_t g_virtio_net_mtu = VIRTIO_NET_DEFAULT_MTU;
-static uint8_t g_virtio_net_mac[6] = {0x52u, 0x54u, 0x00u, 0x12u, 0x34u, 0x56u};
+typedef struct {
+    spinlock_t lock;
+    int ready;
+    uint16_t mtu;
+    uint8_t mac[6];
+    virtio_transport_t transport;
+    virtqueue_t rx_queue;
+    virtqueue_t tx_queue;
+    dma_buffer_t *rx_buffers;
+    dma_buffer_t *tx_buffers;
+    uint8_t *tx_in_use;
+} virtio_net_card_t;
 
-static virtio_transport_t g_transport;
-static virtqueue_t g_rx_queue;
-static virtqueue_t g_tx_queue;
-
-static dma_buffer_t *g_rx_buffers = NULL;
-static dma_buffer_t *g_tx_buffers = NULL;
-static uint8_t *g_tx_in_use = NULL;
-
+static virtio_net_card_t g_cards[VIRTIO_NET_CARDS_MAX];
+static uint32_t g_card_count;
 static virtio_net_rx_callback_t g_rx_callback = NULL;
+static uint32_t g_first_card;
+
+static virtio_net_card_t *card_at(uint32_t card)
+{
+    return card < g_card_count ? &g_cards[card] : NULL;
+}
 
 static inline uint32_t align_up_u32(uint32_t value, uint32_t align)
 {
@@ -298,7 +307,7 @@ static void virtio_read_bar_addrs(uint8_t bus,
     }
 }
 
-static int find_virtio_net(virtio_net_pci_t *out_dev)
+static int find_virtio_net(uint32_t skip, virtio_net_pci_t *out_dev)
 {
     if (out_dev == NULL) {
         return 0;
@@ -330,6 +339,11 @@ static int find_virtio_net(virtio_net_pci_t *out_dev)
                     } else if (class_code == 0x02u && subclass == 0x00u) {
                         device_match = 1;
                     }
+                }
+
+                if (device_match != 0 && skip != 0u) {
+                    --skip;
+                    device_match = 0;
                 }
 
                 if (device_match != 0) {
@@ -564,18 +578,19 @@ static int virtio_net_device_init(const virtio_net_pci_t *dev,
     return 1;
 }
 
-static int virtio_net_setup_rx_buffers(virtqueue_t *rxq)
+static int virtio_net_setup_rx_buffers(virtio_net_card_t *c)
 {
-    if (rxq == NULL || rxq->queue_size == 0u || rxq->desc == NULL || rxq->avail == NULL) {
+    virtqueue_t *rxq = &c->rx_queue;
+    if (rxq->queue_size == 0u || rxq->desc == NULL || rxq->avail == NULL) {
         return 0;
     }
 
     uint16_t count = rxq->queue_size;
-    g_rx_buffers = (dma_buffer_t *)malloc((uint64_t)count * (uint64_t)sizeof(dma_buffer_t));
-    if (g_rx_buffers == NULL) {
+    c->rx_buffers = (dma_buffer_t *)malloc((uint64_t)count * (uint64_t)sizeof(dma_buffer_t));
+    if (c->rx_buffers == NULL) {
         return 0;
     }
-    memset(g_rx_buffers, 0, (size_t)count * sizeof(dma_buffer_t));
+    memset(c->rx_buffers, 0, (size_t)count * sizeof(dma_buffer_t));
 
     for (uint16_t i = 0; i < count; ++i) {
         uint64_t phys = 0;
@@ -584,8 +599,8 @@ static int virtio_net_setup_rx_buffers(virtqueue_t *rxq)
             return 0;
         }
 
-        g_rx_buffers[i].virt = buffer;
-        g_rx_buffers[i].phys = phys;
+        c->rx_buffers[i].virt = buffer;
+        c->rx_buffers[i].phys = phys;
 
         rxq->desc[i].addr = phys;
         rxq->desc[i].len = VIRTIO_NET_BUF_BYTES;
@@ -604,25 +619,26 @@ static int virtio_net_setup_rx_buffers(virtqueue_t *rxq)
     return 1;
 }
 
-static int virtio_net_setup_tx_buffers(virtqueue_t *txq)
+static int virtio_net_setup_tx_buffers(virtio_net_card_t *c)
 {
-    if (txq == NULL || txq->queue_size == 0u || txq->desc == NULL || txq->avail == NULL) {
+    virtqueue_t *txq = &c->tx_queue;
+    if (txq->queue_size == 0u || txq->desc == NULL || txq->avail == NULL) {
         return 0;
     }
 
     uint16_t count = txq->queue_size;
 
-    g_tx_buffers = (dma_buffer_t *)malloc((uint64_t)count * (uint64_t)sizeof(dma_buffer_t));
-    if (g_tx_buffers == NULL) {
+    c->tx_buffers = (dma_buffer_t *)malloc((uint64_t)count * (uint64_t)sizeof(dma_buffer_t));
+    if (c->tx_buffers == NULL) {
         return 0;
     }
-    memset(g_tx_buffers, 0, (size_t)count * sizeof(dma_buffer_t));
+    memset(c->tx_buffers, 0, (size_t)count * sizeof(dma_buffer_t));
 
-    g_tx_in_use = (uint8_t *)malloc((uint64_t)count);
-    if (g_tx_in_use == NULL) {
+    c->tx_in_use = (uint8_t *)malloc((uint64_t)count);
+    if (c->tx_in_use == NULL) {
         return 0;
     }
-    memset(g_tx_in_use, 0, (size_t)count);
+    memset(c->tx_in_use, 0, (size_t)count);
 
     for (uint16_t i = 0; i < count; ++i) {
         uint64_t phys = 0;
@@ -630,8 +646,8 @@ static int virtio_net_setup_tx_buffers(virtqueue_t *txq)
         if (buffer == NULL || phys == 0) {
             return 0;
         }
-        g_tx_buffers[i].virt = buffer;
-        g_tx_buffers[i].phys = phys;
+        c->tx_buffers[i].virt = buffer;
+        c->tx_buffers[i].phys = phys;
 
         txq->desc[i].addr = phys;
         txq->desc[i].len = 0u;
@@ -642,44 +658,44 @@ static int virtio_net_setup_tx_buffers(virtqueue_t *txq)
     return 1;
 }
 
-static void virtio_net_reap_tx_locked(void)
+static void virtio_net_reap_tx_locked(virtio_net_card_t *c)
 {
-    if (g_tx_in_use == NULL || g_tx_queue.queue_size == 0u || g_tx_queue.used == NULL) {
+    if (c->tx_in_use == NULL || c->tx_queue.queue_size == 0u || c->tx_queue.used == NULL) {
         return;
     }
 
-    while ((uint16_t)(g_tx_queue.used->idx - g_tx_queue.used_idx_seen) != 0u) {
-        uint16_t used_slot = (uint16_t)(g_tx_queue.used_idx_seen % g_tx_queue.queue_size);
-        virtq_used_elem_t used_elem = g_tx_queue.used->ring[used_slot];
+    while ((uint16_t)(c->tx_queue.used->idx - c->tx_queue.used_idx_seen) != 0u) {
+        uint16_t used_slot = (uint16_t)(c->tx_queue.used_idx_seen % c->tx_queue.queue_size);
+        virtq_used_elem_t used_elem = c->tx_queue.used->ring[used_slot];
         uint16_t desc_id = (uint16_t)(used_elem.id & 0xFFFFu);
-        if (desc_id < g_tx_queue.queue_size) {
-            g_tx_in_use[desc_id] = 0u;
+        if (desc_id < c->tx_queue.queue_size) {
+            c->tx_in_use[desc_id] = 0u;
         }
-        g_tx_queue.used_idx_seen = (uint16_t)(g_tx_queue.used_idx_seen + 1u);
+        c->tx_queue.used_idx_seen = (uint16_t)(c->tx_queue.used_idx_seen + 1u);
     }
 }
 
-static int virtio_net_pop_rx_locked(uint8_t *out_frame, uint16_t *out_len)
+static int virtio_net_pop_rx_locked(virtio_net_card_t *c, uint8_t *out_frame, uint16_t *out_len)
 {
     if (out_frame == NULL || out_len == NULL) {
         return 0;
     }
-    if (g_rx_buffers == NULL || g_rx_queue.queue_size == 0u || g_rx_queue.used == NULL) {
+    if (c->rx_buffers == NULL || c->rx_queue.queue_size == 0u || c->rx_queue.used == NULL) {
         return 0;
     }
-    if ((uint16_t)(g_rx_queue.used->idx - g_rx_queue.used_idx_seen) == 0u) {
+    if ((uint16_t)(c->rx_queue.used->idx - c->rx_queue.used_idx_seen) == 0u) {
         return 0;
     }
 
-    uint16_t used_slot = (uint16_t)(g_rx_queue.used_idx_seen % g_rx_queue.queue_size);
-    virtq_used_elem_t used_elem = g_rx_queue.used->ring[used_slot];
+    uint16_t used_slot = (uint16_t)(c->rx_queue.used_idx_seen % c->rx_queue.queue_size);
+    virtq_used_elem_t used_elem = c->rx_queue.used->ring[used_slot];
     uint16_t desc_id = (uint16_t)(used_elem.id & 0xFFFFu);
     uint32_t used_len = used_elem.len;
 
-    g_rx_queue.used_idx_seen = (uint16_t)(g_rx_queue.used_idx_seen + 1u);
+    c->rx_queue.used_idx_seen = (uint16_t)(c->rx_queue.used_idx_seen + 1u);
 
     uint16_t frame_len = 0u;
-    if (desc_id < g_rx_queue.queue_size && used_len > VIRTIO_NET_HDR_BYTES) {
+    if (desc_id < c->rx_queue.queue_size && used_len > VIRTIO_NET_HDR_BYTES) {
         uint32_t payload_len = used_len - VIRTIO_NET_HDR_BYTES;
         if (payload_len > VIRTIO_NET_MAX_FRAME_BYTES) {
             payload_len = VIRTIO_NET_MAX_FRAME_BYTES;
@@ -687,15 +703,15 @@ static int virtio_net_pop_rx_locked(uint8_t *out_frame, uint16_t *out_len)
 
         if (payload_len > 0u) {
             memcpy(out_frame,
-                   g_rx_buffers[desc_id].virt + VIRTIO_NET_HDR_BYTES,
+                   c->rx_buffers[desc_id].virt + VIRTIO_NET_HDR_BYTES,
                    (size_t)payload_len);
             frame_len = (uint16_t)payload_len;
         }
 
-        g_rx_queue.avail->ring[g_rx_queue.avail_idx % g_rx_queue.queue_size] = desc_id;
+        c->rx_queue.avail->ring[c->rx_queue.avail_idx % c->rx_queue.queue_size] = desc_id;
         memory_barrier();
-        g_rx_queue.avail_idx = (uint16_t)(g_rx_queue.avail_idx + 1u);
-        g_rx_queue.avail->idx = g_rx_queue.avail_idx;
+        c->rx_queue.avail_idx = (uint16_t)(c->rx_queue.avail_idx + 1u);
+        c->rx_queue.avail->idx = c->rx_queue.avail_idx;
         memory_barrier();
     }
 
@@ -703,175 +719,138 @@ static int virtio_net_pop_rx_locked(uint8_t *out_frame, uint16_t *out_len)
     return 1;
 }
 
-bool virtio_net_init(void)
+static bool virtio_net_start_card(virtio_net_card_t *c, const virtio_net_pci_t *dev)
 {
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_virtio_net_lock);
-
-    if (g_virtio_net_ready != 0) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return true;
+    virtio_transport_t transport;
+    uint64_t features = 0;
+    if (!virtio_find_transport_caps(dev, &transport) ||
+        !virtio_net_device_init(dev, &transport, &features)) {
+        return false;
     }
 
+    if (common_read16(transport.common_cfg, COMMON_OFF_NUM_QUEUES) < 2u) {
+        common_write8(transport.common_cfg, COMMON_OFF_DEVICE_STATUS,
+                      (uint8_t)(common_read8(transport.common_cfg, COMMON_OFF_DEVICE_STATUS) |
+                                VIRTIO_STATUS_FAILED));
+        return false;
+    }
+
+    if (!virtqueue_setup(&transport, &c->rx_queue, VIRTIO_NET_RX_QUEUE_INDEX) ||
+        !virtqueue_setup(&transport, &c->tx_queue, VIRTIO_NET_TX_QUEUE_INDEX) ||
+        !virtio_net_setup_rx_buffers(c) || !virtio_net_setup_tx_buffers(c)) {
+        return false;
+    }
+
+    static const uint8_t fallback_mac[6] = {0x52u, 0x54u, 0x00u, 0x12u, 0x34u, 0x56u};
+    memcpy(c->mac, fallback_mac, sizeof(c->mac));
+    c->mac[5] = (uint8_t)(c->mac[5] + g_card_count);
+    c->mtu = VIRTIO_NET_DEFAULT_MTU;
+    if ((features & VIRTIO_NET_F_MAC) != 0u && transport.device_cfg != NULL) {
+        for (uint8_t i = 0; i < 6u; ++i) {
+            c->mac[i] = *(volatile uint8_t *)(transport.device_cfg + i);
+        }
+    }
+
+    if ((features & VIRTIO_NET_F_MTU) != 0u && transport.device_cfg != NULL) {
+        uint16_t mtu = *(volatile uint16_t *)(transport.device_cfg + 10u);
+        if (mtu >= 576u && mtu <= VIRTIO_NET_MAX_FRAME_BYTES) {
+            c->mtu = mtu;
+        }
+    }
+
+    c->transport = transport;
+    common_write8(transport.common_cfg, COMMON_OFF_DEVICE_STATUS,
+                  (uint8_t)(common_read8(transport.common_cfg, COMMON_OFF_DEVICE_STATUS) |
+                            VIRTIO_STATUS_DRIVER_OK));
+    c->ready = 1;
+    return true;
+}
+
+bool virtio_net_init(void)
+{
+    if (g_card_count != 0u) {
+        return true;
+    }
     if (!dma_init()) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
         return false;
     }
 
     virtio_net_pci_t dev;
-    if (!find_virtio_net(&dev)) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return false;
-    }
-
-    virtio_transport_t transport;
-    if (!virtio_find_transport_caps(&dev, &transport)) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return false;
-    }
-
-    uint64_t negotiated_features = 0;
-    if (!virtio_net_device_init(&dev, &transport, &negotiated_features)) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return false;
-    }
-
-    uint16_t queue_count = common_read16(transport.common_cfg, COMMON_OFF_NUM_QUEUES);
-    if (queue_count < 2u) {
-        common_write8(transport.common_cfg,
-                      COMMON_OFF_DEVICE_STATUS,
-                      (uint8_t)(common_read8(transport.common_cfg, COMMON_OFF_DEVICE_STATUS) |
-                                VIRTIO_STATUS_FAILED));
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return false;
-    }
-
-    memset(&g_rx_queue, 0, sizeof(g_rx_queue));
-    memset(&g_tx_queue, 0, sizeof(g_tx_queue));
-
-    if (!virtqueue_setup(&transport, &g_rx_queue, VIRTIO_NET_RX_QUEUE_INDEX)) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return false;
-    }
-
-    if (!virtqueue_setup(&transport, &g_tx_queue, VIRTIO_NET_TX_QUEUE_INDEX)) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return false;
-    }
-
-    if (!virtio_net_setup_rx_buffers(&g_rx_queue)) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return false;
-    }
-
-    if (!virtio_net_setup_tx_buffers(&g_tx_queue)) {
-        spinlock_unlock(&g_virtio_net_lock);
-        irq_restore(irq_flags);
-        return false;
-    }
-
-    if ((negotiated_features & VIRTIO_NET_F_MAC) != 0u && transport.device_cfg != NULL) {
-        for (uint8_t i = 0; i < 6u; ++i) {
-            g_virtio_net_mac[i] = *(volatile uint8_t *)(transport.device_cfg + i);
+    for (uint32_t i = 0; g_card_count < VIRTIO_NET_CARDS_MAX && find_virtio_net(i, &dev); ++i) {
+        virtio_net_card_t *c = &g_cards[g_card_count];
+        memset(c, 0, sizeof(*c));
+        if (virtio_net_start_card(c, &dev)) {
+            ++g_card_count;
         }
     }
+    return g_card_count != 0u;
+}
 
-    if ((negotiated_features & VIRTIO_NET_F_MTU) != 0u && transport.device_cfg != NULL) {
-        uint16_t mtu = *(volatile uint16_t *)(transport.device_cfg + 10u);
-        if (mtu >= 576u && mtu <= VIRTIO_NET_MAX_FRAME_BYTES) {
-            g_virtio_net_mtu = mtu;
-        }
+uint32_t virtio_net_card_count(void)
+{
+    return g_card_count;
+}
+
+bool virtio_net_is_ready(uint32_t card)
+{
+    const virtio_net_card_t *c = card_at(card);
+    return c != NULL && c->ready != 0;
+}
+
+uint16_t virtio_net_mtu(uint32_t card)
+{
+    const virtio_net_card_t *c = card_at(card);
+    return c != NULL ? c->mtu : 0u;
+}
+
+void virtio_net_get_mac(uint32_t card, uint8_t mac_out[6])
+{
+    const virtio_net_card_t *c = card_at(card);
+    if (c != NULL && mac_out != NULL) {
+        memcpy(mac_out, c->mac, sizeof(c->mac));
     }
-
-    g_transport = transport;
-
-    uint8_t status = common_read8(g_transport.common_cfg, COMMON_OFF_DEVICE_STATUS);
-    common_write8(g_transport.common_cfg,
-                  COMMON_OFF_DEVICE_STATUS,
-                  (uint8_t)(status | VIRTIO_STATUS_DRIVER_OK));
-
-    g_virtio_net_ready = 1;
-
-    spinlock_unlock(&g_virtio_net_lock);
-    irq_restore(irq_flags);
-    return true;
 }
 
-bool virtio_net_is_ready(void)
+bool virtio_net_send(uint32_t card, const uint8_t *frame, uint16_t frame_len)
 {
-    return g_virtio_net_ready != 0;
-}
-
-uint16_t virtio_net_mtu(void)
-{
-    return g_virtio_net_mtu;
-}
-
-void virtio_net_get_mac(uint8_t mac_out[6])
-{
-    if (mac_out == NULL) {
-        return;
-    }
-
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_virtio_net_lock);
-
-    for (uint8_t i = 0; i < 6u; ++i) {
-        mac_out[i] = g_virtio_net_mac[i];
-    }
-
-    spinlock_unlock(&g_virtio_net_lock);
-    irq_restore(irq_flags);
-}
-
-bool virtio_net_send(const uint8_t *frame, uint16_t frame_len)
-{
-    if (frame == NULL || frame_len == 0u || frame_len > g_virtio_net_mtu + 14u) {
+    virtio_net_card_t *c = card_at(card);
+    if (c == NULL || frame == NULL || frame_len == 0u || frame_len > c->mtu + 14u) {
         return false;
     }
 
     int should_notify = 0;
 
     uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_virtio_net_lock);
+    spinlock_lock(&c->lock);
 
-    if (g_virtio_net_ready == 0 ||
-        g_tx_buffers == NULL ||
-        g_tx_in_use == NULL ||
-        g_tx_queue.queue_size == 0u) {
-        spinlock_unlock(&g_virtio_net_lock);
+    if (c->ready == 0 ||
+        c->tx_buffers == NULL ||
+        c->tx_in_use == NULL ||
+        c->tx_queue.queue_size == 0u) {
+        spinlock_unlock(&c->lock);
         irq_restore(irq_flags);
         return false;
     }
 
-    virtio_net_reap_tx_locked();
+    virtio_net_reap_tx_locked(c);
 
-    uint16_t desc_id = g_tx_queue.queue_size;
-    for (uint16_t i = 0; i < g_tx_queue.queue_size; ++i) {
-        if (g_tx_in_use[i] == 0u) {
+    uint16_t desc_id = c->tx_queue.queue_size;
+    for (uint16_t i = 0; i < c->tx_queue.queue_size; ++i) {
+        if (c->tx_in_use[i] == 0u) {
             desc_id = i;
             break;
         }
     }
 
-    if (desc_id >= g_tx_queue.queue_size) {
-        spinlock_unlock(&g_virtio_net_lock);
+    if (desc_id >= c->tx_queue.queue_size) {
+        spinlock_unlock(&c->lock);
         irq_restore(irq_flags);
         return false;
     }
 
-    uint8_t *tx_buffer = g_tx_buffers[desc_id].virt;
+    uint8_t *tx_buffer = c->tx_buffers[desc_id].virt;
     if (tx_buffer == NULL) {
-        spinlock_unlock(&g_virtio_net_lock);
+        spinlock_unlock(&c->lock);
         irq_restore(irq_flags);
         return false;
     }
@@ -879,32 +858,33 @@ bool virtio_net_send(const uint8_t *frame, uint16_t frame_len)
     memset(tx_buffer, 0, VIRTIO_NET_HDR_BYTES);
     memcpy(tx_buffer + VIRTIO_NET_HDR_BYTES, frame, (size_t)frame_len);
 
-    g_tx_queue.desc[desc_id].addr = g_tx_buffers[desc_id].phys;
-    g_tx_queue.desc[desc_id].len = (uint32_t)VIRTIO_NET_HDR_BYTES + (uint32_t)frame_len;
-    g_tx_queue.desc[desc_id].flags = 0u;
-    g_tx_queue.desc[desc_id].next = 0u;
+    c->tx_queue.desc[desc_id].addr = c->tx_buffers[desc_id].phys;
+    c->tx_queue.desc[desc_id].len = (uint32_t)VIRTIO_NET_HDR_BYTES + (uint32_t)frame_len;
+    c->tx_queue.desc[desc_id].flags = 0u;
+    c->tx_queue.desc[desc_id].next = 0u;
 
-    g_tx_in_use[desc_id] = 1u;
+    c->tx_in_use[desc_id] = 1u;
 
-    g_tx_queue.avail->ring[g_tx_queue.avail_idx % g_tx_queue.queue_size] = desc_id;
+    c->tx_queue.avail->ring[c->tx_queue.avail_idx % c->tx_queue.queue_size] = desc_id;
     memory_barrier();
-    g_tx_queue.avail_idx = (uint16_t)(g_tx_queue.avail_idx + 1u);
-    g_tx_queue.avail->idx = g_tx_queue.avail_idx;
+    c->tx_queue.avail_idx = (uint16_t)(c->tx_queue.avail_idx + 1u);
+    c->tx_queue.avail->idx = c->tx_queue.avail_idx;
 
-    should_notify = virtqueue_needs_kick(&g_tx_queue);
+    should_notify = virtqueue_needs_kick(&c->tx_queue);
 
-    spinlock_unlock(&g_virtio_net_lock);
+    spinlock_unlock(&c->lock);
     irq_restore(irq_flags);
 
     if (should_notify != 0) {
-        virtqueue_notify(&g_tx_queue);
+        virtqueue_notify(&c->tx_queue);
     }
 
     return true;
 }
 
-void virtio_net_poll(void)
+static void virtio_net_poll_card(uint32_t card)
 {
+    virtio_net_card_t *c = &g_cards[card];
     uint8_t frame_buffer[VIRTIO_NET_MAX_FRAME_BYTES];
     uint32_t processed = 0u;
 
@@ -914,19 +894,19 @@ void virtio_net_poll(void)
         int got_packet = 0;
 
         uint64_t irq_flags = irq_save_disable();
-        spinlock_lock(&g_virtio_net_lock);
+        spinlock_lock(&c->lock);
 
-        if (g_virtio_net_ready == 0) {
-            spinlock_unlock(&g_virtio_net_lock);
+        if (c->ready == 0) {
+            spinlock_unlock(&c->lock);
             irq_restore(irq_flags);
             return;
         }
 
-        virtio_net_reap_tx_locked();
-        got_packet = virtio_net_pop_rx_locked(frame_buffer, &frame_len);
+        virtio_net_reap_tx_locked(c);
+        got_packet = virtio_net_pop_rx_locked(c, frame_buffer, &frame_len);
         cb = g_rx_callback;
 
-        spinlock_unlock(&g_virtio_net_lock);
+        spinlock_unlock(&c->lock);
         irq_restore(irq_flags);
 
         if (got_packet == 0) {
@@ -934,7 +914,7 @@ void virtio_net_poll(void)
         }
 
         if (frame_len > 0u && cb != NULL) {
-            cb(frame_buffer, frame_len);
+            cb(g_first_card + card, frame_buffer, frame_len);
         }
         processed++;
     }
@@ -943,29 +923,32 @@ void virtio_net_poll(void)
         return;
     }
     uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_virtio_net_lock);
-    int kick = virtqueue_needs_kick(&g_rx_queue);
-    spinlock_unlock(&g_virtio_net_lock);
+    spinlock_lock(&c->lock);
+    int kick = virtqueue_needs_kick(&c->rx_queue);
+    spinlock_unlock(&c->lock);
     irq_restore(irq_flags);
     if (kick != 0) {
-        virtqueue_notify(&g_rx_queue);
+        virtqueue_notify(&c->rx_queue);
     }
 }
 
-void virtio_net_set_rx_callback(virtio_net_rx_callback_t cb)
+void virtio_net_poll(void)
 {
-    uint64_t irq_flags = irq_save_disable();
-    spinlock_lock(&g_virtio_net_lock);
+    for (uint32_t card = 0; card < g_card_count; ++card) {
+        virtio_net_poll_card(card);
+    }
+}
 
-    g_rx_callback = cb;
-
-    spinlock_unlock(&g_virtio_net_lock);
-    irq_restore(irq_flags);
+void virtio_net_set_rx_callback(virtio_net_rx_callback_t cb, uint32_t first_card)
+{
+    g_first_card = first_card;
+    __atomic_store_n(&g_rx_callback, cb, __ATOMIC_RELEASE);
 }
 
 #ifdef IMPLUS_DRIVER_MODULE
 static const driver_nic_t g_virtio_net_driver = {
     .init = virtio_net_init,
+    .card_count = virtio_net_card_count,
     .is_ready = virtio_net_is_ready,
     .mtu = virtio_net_mtu,
     .get_mac = virtio_net_get_mac,
@@ -976,7 +959,7 @@ static const driver_nic_t g_virtio_net_driver = {
 
 static void virtio_net_shutdown(void)
 {
-    g_virtio_net_ready = 0;
+    g_card_count = 0u;
     g_api = NULL;
 }
 

@@ -58,43 +58,15 @@ int64_t syscall_arch_prctl(uint64_t code, uint64_t addr)
 
 int64_t linux_x64_clone_thread(uint64_t saved_rsp, uint64_t flags,
                                uint64_t stack, uint64_t parent_tid,
-                               uint64_t child_tid, uint64_t tls,
-                               uint64_t child_arg3, uint64_t child_arg4)
+                               uint64_t child_tid, uint64_t tls)
 {
     if (stack == 0u) {
         return LX_EINVAL;
     }
-    const uint64_t *frame = (const uint64_t *)(uintptr_t)saved_rsp;
-    uint64_t return_rip = frame[SYSCALL_FRAME_RCX];
-    if (return_rip < 0x1000u) {
-        return LX_EFAULT;
-    }
-    int has_tls = (flags & LX_CLONE_SETTLS) != 0u;
-
-    int32_t tid = process_create_thread_ex(return_rip, flags, stack,
-                                           child_arg3, child_arg4,
-                                           has_tls, tls, stack);
-    if (tid < 0) {
-        return LX_EAGAIN;
-    }
-    if ((flags & LX_CLONE_PARENT_SETTID) != 0u && parent_tid != 0u) {
-        if (copy_to_user_trusted((void *)(uintptr_t)parent_tid,
-                                 &tid, sizeof(tid)) != 0u) {
-            (void)process_terminate(tid);
-            return LX_EFAULT;
-        }
-    }
-    if ((flags & LX_CLONE_CHILD_SETTID) != 0u && child_tid != 0u) {
-        if (copy_to_user_trusted((void *)(uintptr_t)child_tid,
-                                 &tid, sizeof(tid)) != 0u) {
-            (void)process_terminate(tid);
-            return LX_EFAULT;
-        }
-    }
-    if ((flags & LX_CLONE_CHILD_CLEARTID) != 0u && child_tid != 0u) {
-        (void)process_set_clear_child_tid_for(tid, child_tid);
-    }
-    return (int64_t)tid;
+    int32_t tid = process_create_thread_clone(saved_rsp, stack,
+                                              (flags & LX_CLONE_SETTLS) != 0u,
+                                              tls, NULL);
+    return lx_thread_clone_finish(tid, flags, parent_tid, child_tid);
 }
 
 static uint64_t linux_x64_syscall_dispatch(uint64_t saved_rsp, uint64_t num,
@@ -136,8 +108,7 @@ int64_t syscall_arch_prctl(uint64_t code, uint64_t addr)
 
 int64_t linux_x64_clone_thread(uint64_t saved_rsp, uint64_t flags,
                                uint64_t stack, uint64_t parent_tid,
-                               uint64_t child_tid, uint64_t tls,
-                               uint64_t child_arg3, uint64_t child_arg4)
+                               uint64_t child_tid, uint64_t tls)
 {
     (void)saved_rsp;
     (void)flags;
@@ -145,8 +116,6 @@ int64_t linux_x64_clone_thread(uint64_t saved_rsp, uint64_t flags,
     (void)parent_tid;
     (void)child_tid;
     (void)tls;
-    (void)child_arg3;
-    (void)child_arg4;
     return LX_EINVAL;
 }
 

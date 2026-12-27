@@ -22,13 +22,15 @@ typedef struct {
     uint32_t generation;
     uint8_t  up;
     uint8_t  mac[6];
-    uint8_t  reserved;
+    uint8_t  wireless;
     uint32_t ipv4;
     uint32_t netmask;
     uint32_t gateway;
+    uint32_t interface;
+    char     name[16];
 } network_link_info_t;
 
-void network_stack_get_link(network_link_info_t *out);
+bool network_stack_get_link(uint32_t card, network_link_info_t *out);
 
-bool network_stack_set_ipv4(uint32_t address, uint32_t netmask,
+bool network_stack_set_ipv4(uint32_t interface, uint32_t address, uint32_t netmask,
                             uint32_t gateway);

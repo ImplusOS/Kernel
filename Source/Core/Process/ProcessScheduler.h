@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Core/Process/ProcessTrace.h"
 #include <stdint.h>
 #include "Core/Process/Capability.h"
 #include "Kernel/Config.h"
@@ -46,7 +47,10 @@ typedef struct {
     uint64_t size;
 } user_alloc_t;
 
-typedef struct __attribute__((aligned(16))) {
+#define PROCESS_STOPPED_GROUP 1u
+#define PROCESS_STOPPED_TRACE 2u
+
+typedef struct __attribute__((aligned(16))) process {
     uint8_t state;
     uint8_t is_thread;
     uint8_t thread_detached;
@@ -145,6 +149,7 @@ typedef struct __attribute__((aligned(16))) {
     int32_t  pidns_init;
 
     int32_t  fork_hold_tid;
+    uint64_t swap_hand;
 
     uint32_t uid;
     uint32_t gid;
@@ -155,6 +160,13 @@ typedef struct __attribute__((aligned(16))) {
     uint32_t groups[PROCESS_GROUPS_MAX];
     uint32_t group_count;
     uint32_t umask;
+    int32_t memory_kill_bias;
+    uint64_t memory_wait_address;
+    uint64_t memory_wait_since_ns;
+    uint64_t memory_wait_last_ns;
+    uint32_t personality;
+    uint64_t start_vector_at;
+    uint32_t start_vector_size;
     process_limits_t limits;
 
     uint8_t  userns;
@@ -182,6 +194,10 @@ typedef struct __attribute__((aligned(16))) {
 
     uint8_t  exit_by_signal;
     uint8_t  exit_term_signal;
+    uint8_t  exit_left_core;
+    uint8_t  undumpable;
+    int32_t  core_thread;
+    process_siginfo_t core_info;
 
     uint8_t  pdeath_signal;
     uint64_t thread_stack_region_base;
@@ -207,6 +223,7 @@ typedef struct __attribute__((aligned(16))) {
     int32_t  shared_queue;
 
     uint8_t  stopped;
+    process_trace_t trace;
     uint8_t  stop_signal;
     uint8_t  stop_report;
     uint64_t clear_child_tid;
@@ -263,6 +280,8 @@ void process_scheduler_add_idle_ns(uint64_t ns);
 uint64_t process_scheduler_get_idle_ns(uint32_t cpu);
 uint32_t process_scheduler_max_cpus(void);
 void process_scheduler_debug_dump_cpus(void);
+
+int32_t process_scheduler_busy_pid(uint32_t cpu, int32_t *leaving_out);
 
 int scheduler_pid_held_for_fork(const process_t *processes, int32_t capacity,
                                 int32_t pid);

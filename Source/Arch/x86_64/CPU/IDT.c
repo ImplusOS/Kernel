@@ -1,3 +1,6 @@
+#include "Core/Process/ProcessTrace.h"
+#include <string.h>
+#include "Core/Memory/Swap.h"
 #include "IDT.h"
 #include "EntryData.h"
 
@@ -295,6 +298,23 @@ void nmi_handler(uint64_t rip, uint64_t rsp, uint64_t rbp)
     panic_exception("nmi", 2, 0, rip, rsp, rbp, 0);
 }
 
+#define SAVED_REGISTERS 15u
+#define INTERRUPT_WORDS 5u
+
+static bool tracer_takes(int32_t signum, int32_t code, uint64_t address,
+                         const uint64_t *gpregs, const uint64_t *frame)
+{
+    if (!process_trace_takes_fault(signum, code, address) &&
+        !process_core_takes_fault(signum, code, address)) {
+        return false;
+    }
+    uint64_t registers[SAVED_REGISTERS + INTERRUPT_WORDS];
+    memcpy(registers, gpregs, SAVED_REGISTERS * sizeof(uint64_t));
+    memcpy(registers + SAVED_REGISTERS, frame + 1, INTERRUPT_WORDS * sizeof(uint64_t));
+    process_preempt_from_user_irq(registers);
+    return true;
+}
+
 void general_protection_fault_handler(const uint64_t *gpregs,
                                       uint64_t error_code,
                                       uint64_t rip,
@@ -308,6 +328,9 @@ void general_protection_fault_handler(const uint64_t *gpregs,
 
     int32_t tid = process_get_current_tid();
 
+    if (from_user && pid >= 0 && tracer_takes(11, 0x80, 0u, gpregs, frame)) {
+        return;
+    }
     if (from_user && pid >= 0 &&
         process_signal_deliver_trap_now(pid, 11  ,
                                         0x80  , 0, 13u,
@@ -472,6 +495,9 @@ void cpu_exception_handler(uint64_t *gpregs, uint64_t vector, uint64_t *frame)
     }
 
     int32_t pid = process_get_current_pid();
+    if (pid >= 0 && tracer_takes(signum, si_code, si_addr, gpregs, frame)) {
+        return;
+    }
     if (pid >= 0 &&
         process_signal_deliver_trap_now(pid, signum, si_code, si_addr, vector,
                                         gpregs, frame)) {
@@ -669,9 +695,17 @@ int32_t page_fault_handler(uint64_t error_code,
     int pf_serviced = 0;
     if (pid >= 0 && !pf_reentrant && !guarded) {
         uint64_t cr3 = process_get_current_cr3();
+        if ((error_code & PF_USER) != 0) {
+            swap_balance();
+        } else {
+            swap_rescue();
+        }
         (void)paging_fault_sync(cr3, cr2);
+        if ((error_code & 1u) == 0u && paging_swap_in(cr3, cr2) > 0) {
+            pf_serviced = 1;
+        }
 #if KERNEL_COW_FORK
-        if ((error_code & PF_WRITE) != 0) {
+        if (!pf_serviced && (error_code & PF_WRITE) != 0) {
             extern int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr);
             if (paging_handle_cow_fault(cr3, cr2) > 0) {
                 pf_serviced = 1;
@@ -705,6 +739,11 @@ int32_t page_fault_handler(uint64_t error_code,
         }
     }
 
+    if (!pf_serviced && !pf_reentrant && (error_code & PF_USER) != 0 &&
+        process_free_memory_by_kill(pid, cr2, error_code)) {
+        pf_serviced = 1;
+    }
+
     if (pf_cpu < (uint32_t)OS_CONFIG_SMP_MAX_CPUS && g_pf_depth[pf_cpu] != 0) {
         g_pf_depth[pf_cpu]--;
     }
@@ -717,6 +756,13 @@ int32_t page_fault_handler(uint64_t error_code,
             ((uint64_t *)(uintptr_t)frame_rsp)[1] = resume;
             return 0;
         }
+    }
+
+    if ((error_code & PF_USER) != 0 && pid >= 0 &&
+        tracer_takes(11, (error_code & 1u) != 0u || vma_covers(pid, cr2, 1u) ? 2 : 1, cr2,
+                     (const uint64_t *)(uintptr_t)(kernel_rsp + 8u),
+                     (const uint64_t *)(uintptr_t)frame_rsp)) {
+        return 0;
     }
 
     serial_write_string("[OS] [PF] Page fault pid=");

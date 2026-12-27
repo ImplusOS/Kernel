@@ -47,6 +47,7 @@
 
 typedef struct {
     int      fd;
+    int32_t  name;
     uint32_t events;
     uint64_t data;
 
@@ -259,7 +260,7 @@ static int32_t epoll_grow(int32_t epfd, uint32_t full_capacity)
     return 0;
 }
 
-int32_t syscall_epoll_ctl(int32_t epfd, int32_t op, int32_t fd,
+int32_t syscall_epoll_ctl(int32_t epfd, int32_t op, int32_t fd, int32_t name,
                           const epoll_event_t *event)
 {
     epoll_ensure_init();
@@ -287,7 +288,7 @@ again:
 
     uint32_t found = inst->count;
     for (uint32_t i = 0; i < inst->count; ++i) {
-        if (inst->entries[i].fd == fd) {
+        if (inst->entries[i].fd == fd && inst->entries[i].name == name) {
             found = i;
             break;
         }
@@ -309,6 +310,7 @@ again:
         }
         epoll_entry_t *e = &inst->entries[inst->count++];
         e->fd     = fd;
+        e->name   = name;
         e->events = wanted.events;
         e->data   = wanted.data;
         e->last_ready = 0u;
