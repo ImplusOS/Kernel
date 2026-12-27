@@ -8,6 +8,7 @@
 
 #define VOLUME_TYPE_LVM  "lvm2"
 #define VOLUME_TYPE_RAID "linux_raid"
+#define VOLUME_TYPE_LUKS "luks"
 
 typedef struct {
     uint32_t disk;

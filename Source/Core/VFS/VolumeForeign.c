@@ -31,7 +31,7 @@ static const signature_t g_signatures[] = {
     { "hfsplus", "HX", 2u, 1024u, 0u, 0u, true },
     { "f2fs", "\x10\x20\xF5\xF2", 4u, 1024u, 0u, 0u, true },
     { "bitlocker", "-FVE-FS-", 8u, 3u, 0u, 0u, false },
-    { "luks", "LUKS\xBA\xBE", 6u, 0u, 0u, 0u, false },
+    { "luks", "LUKS\xBA\xBE", 6u, 0u, 24u, 48u, false },
     { "lvm2", "LABELONE", 8u, 512u, 0u, 0u, false },
     { "lvm2", "LABELONE", 8u, 0u, 0u, 0u, false },
 };

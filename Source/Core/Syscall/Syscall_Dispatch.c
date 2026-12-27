@@ -1984,6 +1984,21 @@ uint64_t syscall_dispatch(uint64_t saved_rsp,
                                  ? OS_STATUS_FAULT
                                  : volume_format((uint32_t)arg2, fs_type, label);
                     break;
+                case VOLUME_CONTROL_UNLOCK: {
+                    volume_key_t key;
+                    status = copy_from_user(&key, (const void *)(uintptr_t)arg3, sizeof(key)) != 0u
+                                 ? OS_STATUS_FAULT
+                                 : volume_unlock_encrypted((uint32_t)arg2, &key);
+                    memset(&key, 0, sizeof(key));
+                    __asm__ volatile("" : : "r"(&key) : "memory");
+                    break;
+                }
+                case VOLUME_CONTROL_LOCK:
+                    status = volume_lock_encrypted((uint32_t)arg2);
+                    break;
+                case VOLUME_CONTROL_ENCLOSING:
+                    status = volume_enclosing_encrypted((uint32_t)arg2);
+                    break;
                 case VOLUME_CONTROL_RESCAN:
                     status = volume_rescan(arg2 != 0u);
                     break;

@@ -15,6 +15,8 @@
 #define VOLUME_FLAG_WHOLE_DISK    (1u << 5)
 #define VOLUME_FLAG_CAN_MOUNT     (1u << 6)
 #define VOLUME_FLAG_FOREIGN       (1u << 7)
+#define VOLUME_FLAG_UNLOCKED      (1u << 8)
+#define VOLUME_FLAG_ENCRYPTED     (1u << 9)
 
 #define VOLUME_MOUNT_READ_ONLY    (1u << 0)
 
@@ -22,6 +24,20 @@
 #define VOLUME_CONTROL_UNMOUNT    2u
 #define VOLUME_CONTROL_FORMAT     3u
 #define VOLUME_CONTROL_RESCAN     4u
+#define VOLUME_CONTROL_UNLOCK     5u
+#define VOLUME_CONTROL_LOCK       6u
+#define VOLUME_CONTROL_ENCLOSING  7u
+
+#define VOLUME_KEY_MAX 64u
+
+typedef struct {
+    uint64_t offset_bytes;
+    uint64_t length_bytes;
+    uint32_t unit_bytes;
+    uint32_t key_bytes;
+    uint8_t  key[VOLUME_KEY_MAX];
+} volume_key_t;
+_Static_assert(sizeof(volume_key_t) == 88u, "volume_key_t must match the applications'");
 
 typedef struct {
     uint32_t id;

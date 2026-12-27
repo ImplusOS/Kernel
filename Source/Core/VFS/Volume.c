@@ -217,7 +217,9 @@ static bool mapped_slot_has_writer(uint32_t slot)
     return blockfs_has_writer(disk_first_mapped() + slot, 0u, UINT64_MAX);
 }
 
-static bool volume_slot_in_use(uint32_t slot)
+static bool volume_slot_in_use(uint32_t slot);
+
+static bool volume_slot_is_covered(uint32_t slot)
 {
     const uint32_t disk = disk_first_mapped() + slot;
     bool used = mapped_slot_has_writer(slot);
@@ -230,6 +232,11 @@ static bool volume_slot_in_use(uint32_t slot)
                volume_slot_in_use(upper);
     }
     return used;
+}
+
+static bool volume_slot_in_use(uint32_t slot)
+{
+    return (mapped_disk_encrypted() & 1u << slot) != 0u || volume_slot_is_covered(slot);
 }
 
 static bool volume_range_is_mapped(uint32_t disk, uint64_t first_sector, uint64_t sector_count)
@@ -549,7 +556,12 @@ static uint32_t collect_members(const char *type, volume_member_t *out)
 static void scan_mapped(uint8_t *sector)
 {
     volume_member_t *members = (volume_member_t *)malloc(VOLUME_MAX * sizeof(*members));
-    uint32_t scanned = 0;
+    uint32_t scanned = mapped_disk_encrypted();
+    for (uint32_t slot = 0; slot < MAPPED_DISKS_MAX; ++slot) {
+        if ((scanned & 1u << slot) != 0u) {
+            scan_disk(disk_first_mapped() + slot, sector);
+        }
+    }
     for (uint32_t layer = 0; members != NULL && layer < VOLUME_LAYERS_MAX; ++layer) {
         uint32_t slots = raid_assemble(members, collect_members(VOLUME_TYPE_RAID, members),
                                        volume_slot_in_use);
@@ -652,6 +664,40 @@ static bool volume_is_covered(const volume_info_t *info, bool *read_only)
     return mount_is_target(path, read_only);
 }
 
+static int32_t volume_encrypted_slot(const volume_info_t *info)
+{
+    const uint32_t slots = strcmp(info->fs_type, VOLUME_TYPE_LUKS) == 0 ? mapped_disk_encrypted()
+                                                                        : 0u;
+    for (uint32_t slot = 0; slot < mapped_disk_slots(); ++slot) {
+        if ((slots & 1u << slot) != 0u &&
+            mapped_disk_touches(slot, info->disk, info->first_sector, info->sector_count)) {
+            return (int32_t)slot;
+        }
+    }
+    return -1;
+}
+
+static int32_t volume_encrypted_below(uint32_t disk)
+{
+    const uint32_t first_mapped = disk_first_mapped();
+    if (disk < first_mapped) {
+        return -1;
+    }
+    const uint32_t slot = disk - first_mapped;
+    if ((mapped_disk_encrypted() & 1u << slot) != 0u) {
+        return (int32_t)slot;
+    }
+    int32_t found = -1;
+    for (uint32_t i = 0; i < g_volume_count && found < 0; ++i) {
+        const volume_info_t *info = &g_volumes[i].info;
+        if (info->disk < disk && mapped_disk_touches(slot, info->disk, info->first_sector,
+                                                     info->sector_count)) {
+            found = volume_encrypted_below(info->disk);
+        }
+    }
+    return found;
+}
+
 bool volume_get(uint32_t index, volume_info_t *out)
 {
     volume_ensure_scanned();
@@ -665,6 +711,8 @@ bool volume_get(uint32_t index, volume_info_t *out)
             volume_choose_name(v);
         }
         *out = g_volumes[index].info;
+        out->flags |= volume_encrypted_slot(out) >= 0 ? VOLUME_FLAG_UNLOCKED : 0u;
+        out->flags |= volume_encrypted_below(out->disk) >= 0 ? VOLUME_FLAG_ENCRYPTED : 0u;
         bool read_only = false;
         if ((out->flags & VOLUME_FLAG_FOREIGN) != 0u && volume_is_covered(out, &read_only)) {
             out->flags |= VOLUME_FLAG_MOUNTED | (read_only ? VOLUME_FLAG_READ_ONLY : 0u);
@@ -808,6 +856,122 @@ os_status_t volume_format(uint32_t id, const char *fs_type, const char *label)
             volume_identify(v);
             volume_choose_name(v);
         }
+    }
+    volume_unlock();
+    return status;
+}
+
+static bool key_fits(const volume_info_t *info, const volume_key_t *key, uint64_t *sectors)
+{
+    const uint64_t bytes = info->sector_count * VOLUME_SECTOR;
+    const uint32_t unit = key->unit_bytes;
+    if (unit < VOLUME_SECTOR || unit > AES_XTS_UNIT_MAX || (unit & (unit - 1u)) != 0u ||
+        key->offset_bytes % unit != 0u || key->offset_bytes >= bytes ||
+        key->length_bytes > bytes - key->offset_bytes) {
+        return false;
+    }
+    const uint64_t length = key->length_bytes != 0u ? key->length_bytes
+                                                    : bytes - key->offset_bytes;
+    *sectors = length / unit * (unit / VOLUME_SECTOR);
+    return *sectors != 0u;
+}
+
+static os_status_t volume_add_encrypted(const volume_entry_t *v, const volume_key_t *key)
+{
+    mapped_plan_t plan = {
+        .model = "LUKS", .piece_count = 1u,
+        .writable = (v->info.flags & VOLUME_FLAG_DISK_WRITABLE) != 0u,
+    };
+    if (!key_fits(&v->info, key, &plan.sectors)) {
+        return OS_STATUS_INVALID_ARG;
+    }
+    append_text(plan.key, sizeof(plan.key), "luks-");
+    append_number(plan.key, sizeof(plan.key), v->info.id);
+    append_text(plan.name, sizeof(plan.name) - sizeof("-open") + 1u, v->info.name);
+    append_text(plan.name, sizeof(plan.name), "-open");
+    plan.pieces = (mapped_piece_t *)calloc(1u, sizeof(*plan.pieces));
+    plan.cipher = (mapped_cipher_t *)calloc(1u, sizeof(*plan.cipher));
+    if (plan.pieces == NULL || plan.cipher == NULL) {
+        free(plan.pieces);
+        free(plan.cipher);
+        return OS_STATUS_LIMIT_REACHED;
+    }
+    plan.pieces[0] = (mapped_piece_t){
+        .count = plan.sectors, .legs = 1u,
+        .leg = { { v->info.disk, v->info.first_sector + key->offset_bytes / VOLUME_SECTOR } },
+    };
+    plan.cipher->unit_sectors = key->unit_bytes / VOLUME_SECTOR;
+    const bool prepared = aes_xts_prepare(&plan.cipher->key, key->key, key->key_bytes);
+    const int32_t slot = prepared ? mapped_disk_put(&plan, true) : -1;
+    if (slot < 0) {
+        memset(plan.cipher, 0, sizeof(*plan.cipher));
+        free(plan.pieces);
+        free(plan.cipher);
+        return prepared ? OS_STATUS_LIMIT_REACHED : OS_STATUS_NOT_SUPPORTED;
+    }
+    return (os_status_t)(disk_first_mapped() + (uint32_t)slot);
+}
+
+os_status_t volume_unlock_encrypted(uint32_t id, const volume_key_t *key)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    volume_entry_t *v = volume_by_id(id);
+    os_status_t status = OS_STATUS_NOT_FOUND;
+    if (v != NULL && v->rewritten) {
+        volume_identify(v);
+        volume_choose_name(v);
+    }
+    if (v != NULL && strcmp(v->info.fs_type, VOLUME_TYPE_LUKS) != 0) {
+        status = OS_STATUS_INVALID_ARG;
+    } else if (v != NULL && volume_encrypted_slot(&v->info) >= 0) {
+        status = OS_STATUS_ALREADY_EXISTS;
+    } else if (v != NULL && (blockfs_has_writer(v->info.disk, v->info.first_sector,
+                                                v->info.sector_count) ||
+                             volume_base_has_writer(v->info.disk))) {
+        status = OS_STATUS_BUSY;
+    } else if (v != NULL) {
+        status = volume_add_encrypted(v, key);
+        if (status >= 0) {
+            volume_scan_locked(true);
+        }
+    }
+    volume_unlock();
+    return status;
+}
+
+os_status_t volume_enclosing_encrypted(uint32_t id)
+{
+    volume_ensure_scanned();
+    volume_lock();
+    const volume_entry_t *v = volume_by_id(id);
+    const int32_t slot = v != NULL ? volume_encrypted_below(v->info.disk) : -1;
+    os_status_t status = OS_STATUS_NOT_FOUND;
+    for (uint32_t i = 0; slot >= 0 && i < g_volume_count; ++i) {
+        if (volume_encrypted_slot(&g_volumes[i].info) == slot) {
+            status = (os_status_t)g_volumes[i].info.id;
+        }
+    }
+    volume_unlock();
+    return status;
+}
+
+os_status_t volume_lock_encrypted(uint32_t id)
+{
+    volume_ensure_scanned();
+    vfs_sync();
+    volume_lock();
+    const volume_entry_t *v = volume_by_id(id);
+    int32_t slot = v != NULL ? volume_encrypted_slot(&v->info) : -1;
+    if (v != NULL && slot < 0) {
+        slot = volume_encrypted_below(v->info.disk);
+    }
+    os_status_t status = slot < 0 ? OS_STATUS_NOT_FOUND : OS_STATUS_OK;
+    if (slot >= 0 && volume_slot_is_covered((uint32_t)slot)) {
+        status = OS_STATUS_BUSY;
+    } else if (slot >= 0) {
+        mapped_disk_drop((uint32_t)slot);
+        volume_scan_locked(true);
     }
     volume_unlock();
     return status;

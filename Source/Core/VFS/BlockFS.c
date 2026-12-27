@@ -389,10 +389,15 @@ bool blockfs_name(uint32_t index, char *out, uint32_t cap)
 {
     static const char base[] = "disk";
     const uint32_t disks = disk_get_count();
-    uint32_t disk = index;
+    io_disk_info_t info;
+    uint32_t skip = index;
+    uint32_t disk = 0;
     uint32_t partition = 0;
-    if (index >= disks) {
-        uint32_t skip = index - disks;
+    while (disk < disks && ((disk >= disk_first_mapped() && !disk_get_info(disk, &info)) ||
+                            skip-- != 0u)) {
+        ++disk;
+    }
+    if (disk == disks) {
         volume_info_t volume;
         bool found = false;
         for (uint32_t i = 0; !found && volume_get(i, &volume); ++i) {

@@ -111,6 +111,7 @@ typedef struct __attribute__((aligned(16))) process {
     uint64_t total_ticks;
     uint64_t runtime_ns;
     uint64_t dead_threads_ns;
+    uint64_t children_ns;
     uint64_t ready_wait_ns;
     uint64_t max_ready_wait_ns;
     uint64_t context_switches;

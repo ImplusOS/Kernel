@@ -505,6 +505,7 @@ uint32_t process_set_umask(uint32_t mask);
 int process_is_stopped(int32_t pid);
 void process_on_timer_tick(void);
 uint64_t process_group_cpu_ns(int32_t pid);
+uint64_t process_children_cpu_ns(int32_t pid);
 uint64_t process_thread_cpu_ns(int32_t tid);
 int  process_timeslice_expired(void);
 int process_run_next_on_current_cpu(void);

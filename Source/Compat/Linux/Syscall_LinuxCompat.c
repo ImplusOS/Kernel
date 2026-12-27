@@ -1208,6 +1208,7 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_FLOCK         73u
 #define LINUX_SYS_FADVISE64     221u
 #define LINUX_SYS_GETRUSAGE     98u
+#define LINUX_SYS_TIMES         100u
 #define LINUX_SYS_UMASK         95u
 #define LINUX_SYS_GETPGID       121u
 #define LINUX_SYS_SETPGID       109u
@@ -6882,17 +6883,42 @@ static int64_t linux_waitid(uint64_t idtype, uint64_t id_arg, uint64_t infop_ptr
     return linux_rusage_to_user(rusage_ptr, child.runtime_ns);
 }
 
+#define LINUX_RUSAGE_SELF     0
+#define LINUX_RUSAGE_CHILDREN (-1)
+#define LINUX_RUSAGE_THREAD   1
+#define LINUX_TICK_NS         10000000ull
+
 static int64_t linux_getrusage(uint64_t who, uint64_t usage_ptr)
 {
-    (void)who;
-    if (usage_ptr == 0u ||
-        !process_user_buffer_is_valid((void *)(uintptr_t)usage_ptr, 144u)) {
+    uint64_t used_ns;
+    switch ((int32_t)who) {
+        case LINUX_RUSAGE_SELF:
+            used_ns = process_group_cpu_ns(process_get_current_pid());
+            break;
+        case LINUX_RUSAGE_CHILDREN:
+            used_ns = process_children_cpu_ns(process_get_current_pid());
+            break;
+        case LINUX_RUSAGE_THREAD:
+            used_ns = process_thread_cpu_ns(process_get_current_tid());
+            break;
+        default:
+            return LINUX_EINVAL;
+    }
+    return usage_ptr == 0u ? LINUX_EFAULT : linux_rusage_to_user(usage_ptr, used_ns);
+}
+
+static int64_t linux_times(uint64_t times_ptr)
+{
+    const int32_t pid = process_get_current_pid();
+    const int64_t used[4] = {
+        (int64_t)(process_group_cpu_ns(pid) / LINUX_TICK_NS), 0,
+        (int64_t)(process_children_cpu_ns(pid) / LINUX_TICK_NS), 0,
+    };
+    if (times_ptr != 0u &&
+        copy_to_user((void *)(uintptr_t)times_ptr, used, sizeof(used)) != 0u) {
         return LINUX_EFAULT;
     }
-    uint8_t zero[144];
-    memset(zero, 0, sizeof(zero));
-    return copy_to_user_trusted((void *)(uintptr_t)usage_ptr, zero,
-                                sizeof(zero)) != 0u ? LINUX_EFAULT : 0;
+    return (int64_t)(timer_monotonic_ns() / LINUX_TICK_NS);
 }
 
 #define LINUX_MSGHDR_SIZE   56u
@@ -9543,6 +9569,10 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_GETRUSAGE:
             result = linux_getrusage(arg1, arg2);
+            break;
+
+        case LINUX_SYS_TIMES:
+            result = linux_times(arg1);
             break;
 
         case LINUX_SYS_SENDMMSG:

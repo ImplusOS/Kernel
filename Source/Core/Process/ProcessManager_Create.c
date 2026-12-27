@@ -827,6 +827,7 @@ static void reset_process_slot(process_t *proc)
         g_processes[proc->memory_owner_pid].dead_threads_ns += proc->runtime_ns;
     }
     proc->dead_threads_ns = 0u;
+    proc->children_ns = 0u;
     proc->limits.chosen = 0u;
     memset(&proc->trace, 0, sizeof(proc->trace));
     proc->state = PROCESS_STATE_UNUSED;
@@ -8614,6 +8615,12 @@ uint64_t process_swapped_pages(int32_t pid)
     return count;
 }
 
+uint64_t process_children_cpu_ns(int32_t pid)
+{
+    return is_valid_pid(pid) ? __atomic_load_n(&g_processes[pid].children_ns, __ATOMIC_RELAXED)
+                             : 0u;
+}
+
 uint64_t process_group_cpu_ns(int32_t pid)
 {
     if (!is_valid_pid(pid)) {
@@ -11069,7 +11076,7 @@ int32_t process_wait_child(int kind, int32_t id, uint32_t what,
         }
         out->pid = i;
         out->uid = child->uid;
-        out->runtime_ns = child->runtime_ns;
+        out->runtime_ns = child->runtime_ns + child->dead_threads_ns + child->children_ns;
         if (child->state == PROCESS_STATE_ZOMBIE) {
             if ((what & PROCESS_WAIT_EXITED) == 0u || child->teardown_pending ||
                 (child->trace.tracer != 0 && child->trace.tracer != my_pid) ||
@@ -11080,6 +11087,7 @@ int32_t process_wait_child(int kind, int32_t id, uint32_t what,
             out->status = child->exit_by_signal ? (int32_t)child->exit_term_signal
                                                 : child->exit_status;
             if ((what & PROCESS_WAIT_KEEP) == 0u) {
+                g_processes[my_pid].children_ns += out->runtime_ns;
                 release_process_resources(child);
                 reset_process_slot(child);
                 child->slot_freed_ns = process_perf_now_ns();

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "Core/Crypto/AES_XTS.h"
 #include "Platform/IO/IO.h"
 
 #define MAPPED_DISKS_MAX 32u
@@ -24,6 +25,12 @@ typedef struct {
 } mapped_piece_t;
 
 typedef struct {
+    uint32_t unit_sectors;
+    uint32_t writing;
+    aes_xts_key_t key;
+} mapped_cipher_t;
+
+typedef struct {
     char key[MAPPED_KEY_BYTES];
     char name[MAPPED_NAME_BYTES];
     const char *model;
@@ -31,6 +38,7 @@ typedef struct {
     uint32_t piece_count;
     bool writable;
     mapped_piece_t *pieces;
+    mapped_cipher_t *cipher;
 } mapped_plan_t;
 
 typedef bool (*mapped_io_t)(uint32_t disk, uint64_t lba, uint8_t *read_buffer,
@@ -40,6 +48,7 @@ int32_t mapped_disk_put(const mapped_plan_t *plan, bool may_change);
 int32_t mapped_disk_find(const char *key);
 void mapped_disk_drop(uint32_t slot);
 uint32_t mapped_disk_slots(void);
+uint32_t mapped_disk_encrypted(void);
 bool mapped_disk_get_info(uint32_t slot, io_disk_info_t *out_info);
 bool mapped_disk_get_name(uint32_t slot, char out[MAPPED_NAME_BYTES]);
 bool mapped_disk_io(uint32_t slot, uint64_t lba, uint8_t *read_buffer,

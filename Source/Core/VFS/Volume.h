@@ -19,6 +19,9 @@ bool volume_find_name(const char *name, volume_info_t *out);
 
 os_status_t volume_mount(uint32_t id, uint32_t mount_flags);
 os_status_t volume_unmount(uint32_t id);
+os_status_t volume_unlock_encrypted(uint32_t id, const volume_key_t *key);
+os_status_t volume_lock_encrypted(uint32_t id);
+os_status_t volume_enclosing_encrypted(uint32_t id);
 os_status_t volume_format(uint32_t id, const char *fs_type, const char *label);
 
 bool volume_begin_raw_write(uint32_t disk, uint64_t first_sector, uint64_t sector_count);
