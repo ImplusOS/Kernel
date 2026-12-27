@@ -1,5 +1,7 @@
 #include "Memory.h"
+#include "Core/Memory/Numa.h"
 #include "Core/Process/Cgroup.h"
+#include "Kernel/Bits.h"
 #include "KernelImage.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Sync/Spinlock.h"
@@ -31,6 +33,19 @@ static uint32_t  g_user_pool_regions = 0;
 static uint8_t  *g_user_pool_bitmap  = NULL;
 static uint64_t  g_user_pool_free    = 0;
 static uint64_t  g_user_pool_hint    = 0;
+
+#define NODE_RANGES_MAX 32U
+typedef struct {
+    uint64_t first;
+    uint64_t end;
+    uint64_t top;
+    uint64_t pool_from;
+    uint64_t usable;
+    uint32_t node;
+} node_range_t;
+static node_range_t g_node_ranges[NODE_RANGES_MAX];
+static uint32_t  g_node_range_count = 0;
+
 static const uint8_t *g_boot_map     = NULL;
 static size_t    g_boot_map_size     = 0;
 static size_t    g_boot_map_step     = 0;
@@ -282,6 +297,21 @@ static void mark_pages(uint64_t start_page, uint64_t page_count, uint8_t used)
     }
 }
 
+static uint64_t bitmap_find_free_between(const uint8_t *bitmap, uint64_t from, uint64_t end)
+{
+    for (uint64_t page = from; page < end;) {
+        const uint64_t word = ((const uint64_t *)bitmap)[page >> 6] |
+                              ((1ULL << (page & 63ULL)) - 1ULL);
+        if (word != UINT64_MAX) {
+            const uint32_t bit = (uint32_t)__builtin_ctzll(~word);
+            const uint64_t found = (page & ~63ULL) + bit;
+            return found < end ? found : UINT64_MAX;
+        }
+        page = (page | 63ULL) + 1ULL;
+    }
+    return UINT64_MAX;
+}
+
 static uint64_t bitmap_find_free(const uint8_t *bitmap, uint64_t hint)
 {
     if (bitmap == NULL || g_max_pages == 0) {
@@ -522,6 +552,9 @@ void physical_memory_add_user_pool(uint64_t base, uint64_t size)
     if (end > g_max_pages) end = g_max_pages;
     const uint64_t irq_flags = irq_save_disable();
     spinlock_lock(&page_lock);
+    for (uint32_t i = 0; i < g_node_range_count; ++i) {
+        g_node_ranges[i].pool_from = g_node_ranges[i].first;
+    }
     if (g_user_pool_regions < USER_POOL_MAX_REGIONS) {
         for (uint64_t page = first; page < end; ++page) {
             if (page_bitmap_get(page) == 0u) {
@@ -541,6 +574,16 @@ void physical_memory_add_user_pool(uint64_t base, uint64_t size)
     irq_restore(irq_flags);
 }
 
+static node_range_t *node_range_of(uint64_t page)
+{
+    for (uint32_t i = 0; i < g_node_range_count; ++i) {
+        if (page >= g_node_ranges[i].first && page < g_node_ranges[i].end) {
+            return &g_node_ranges[i];
+        }
+    }
+    return NULL;
+}
+
 static void release_page_locked(uint64_t page)
 {
     const int pooled = user_pool_contains(page);
@@ -549,6 +592,13 @@ static void release_page_locked(uint64_t page)
         return;
     }
     cgroup_uncharge_frame(page * PAGE_SIZE);
+    node_range_t *range = node_range_of(page);
+    if (range != NULL && pooled && page < range->pool_from) {
+        range->pool_from = page;
+    }
+    if (range != NULL && !pooled && page >= range->top) {
+        range->top = page + 1u;
+    }
     if (pooled) {
         bitmap_set(g_user_pool_bitmap, page, 0u);
         ++g_user_pool_free;
@@ -995,17 +1045,15 @@ void *alloc_page(void) {
     return page;
 }
 
-static uint64_t find_run_from_top_locked(uint32_t want, uint32_t *got)
+static uint64_t find_run_below(uint64_t low, uint64_t *top, uint32_t want, uint32_t *got)
 {
     const uint64_t *words = (const uint64_t *)g_page_bitmap;
-    const uint64_t last = g_max_pages - 1u;
-    uint64_t page = g_movable_top < last ? g_movable_top : last;
     uint64_t highest_free = UINT64_MAX;
     uint64_t start = 0;
     uint32_t best = 0;
     uint32_t run = 0;
-    for (uint64_t next = page + 1u; next > 0u && best < want;) {
-        page = next - 1u;
+    for (uint64_t next = *top; next > low && best < want;) {
+        const uint64_t page = next - 1u;
         if (highest_free != UINT64_MAX && highest_free - page > MOVABLE_SCAN_PAGES) {
             break;
         }
@@ -1027,11 +1075,138 @@ static uint64_t find_run_from_top_locked(uint32_t want, uint32_t *got)
             start = page;
         }
     }
-    if (best != 0u) {
-        g_movable_top = highest_free < start + best ? (start != 0u ? start - 1u : 0u) : highest_free;
-    }
+    *top = best == 0u ? low : highest_free < start + best ? start : highest_free + 1u;
     *got = best;
     return start;
+}
+
+static uint64_t find_run_from_top_locked(uint32_t want, uint32_t *got)
+{
+    uint64_t top = g_movable_top < g_max_pages ? g_movable_top + 1u : g_max_pages;
+    const uint64_t start = find_run_below(0u, &top, want, got);
+    if (*got != 0u) {
+        g_movable_top = top != 0u ? top - 1u : 0u;
+    }
+    return start;
+}
+
+static uint64_t take_pooled_locked(node_range_t *range)
+{
+    const uint64_t page = bitmap_find_free_between(g_user_pool_bitmap, range->pool_from, range->end);
+    range->pool_from = page != UINT64_MAX ? page + 1u : range->end;
+    if (page != UINT64_MAX) {
+        bitmap_set(g_user_pool_bitmap, page, 1u);
+        --g_user_pool_free;
+    }
+    return page;
+}
+
+static uint64_t take_run_locked(node_range_t *range, uint32_t want, uint32_t *got)
+{
+    const uint64_t start = find_run_below(range->first, &range->top, want, got);
+    for (uint32_t i = 0; i < *got; ++i) {
+        page_bitmap_set(start + i, 1u);
+    }
+    return *got != 0u ? start : UINT64_MAX;
+}
+
+void *memory_take_on_node(uint32_t node, uint32_t want, uint32_t *got, int user_only_too)
+{
+    uint64_t page = UINT64_MAX;
+    *got = 0u;
+    if (g_page_bitmap == NULL || want == 0u) {
+        return NULL;
+    }
+    const uint64_t irq_flags = irq_save_disable();
+    spinlock_lock(&page_lock);
+    for (uint32_t i = 0; user_only_too && page == UINT64_MAX && i < g_node_range_count; ++i) {
+        if (g_node_ranges[i].node == node) {
+            page = take_pooled_locked(&g_node_ranges[i]);
+            *got = page != UINT64_MAX ? 1u : 0u;
+        }
+    }
+    for (uint32_t i = g_node_range_count; page == UINT64_MAX && i > 0u; --i) {
+        if (g_node_ranges[i - 1u].node == node) {
+            page = take_run_locked(&g_node_ranges[i - 1u], want, got);
+        }
+    }
+    spinlock_unlock(&page_lock);
+    irq_restore(irq_flags);
+    return page != UINT64_MAX ? (void *)(uintptr_t)(page * PAGE_SIZE) : NULL;
+}
+
+static uint64_t boot_map_usable_between(uint64_t first, uint64_t end)
+{
+    uint64_t pages = 0;
+    for (size_t at = 0; g_boot_map != NULL && g_boot_map_step != 0u &&
+                        at + g_boot_map_step <= g_boot_map_size; at += g_boot_map_step) {
+        const efi_memory_desc_t *desc = (const efi_memory_desc_t *)(g_boot_map + at);
+        const uint64_t low = desc->PhysicalStart / PAGE_SIZE;
+        const uint64_t high = low + desc->NumberOfPages;
+        const uint64_t from = low > first ? low : first;
+        const uint64_t to = high < end ? high : end;
+        if (from < to && (desc->Type == EFI_CONVENTIONAL_MEMORY ||
+                          desc->Type == EFI_BOOT_SERVICES_CODE ||
+                          desc->Type == EFI_BOOT_SERVICES_DATA)) {
+            pages += to - from;
+        }
+    }
+    return pages;
+}
+
+void memory_add_node_range(uint32_t node, uint64_t base, uint64_t size)
+{
+    const uint64_t first = base / PAGE_SIZE;
+    uint64_t end = (base + size) / PAGE_SIZE;
+    if (end > g_max_pages) end = g_max_pages;
+    if (first >= end || g_node_range_count >= NODE_RANGES_MAX || node_range_of(first) != NULL) {
+        return;
+    }
+    uint32_t at = g_node_range_count;
+    for (; at != 0u && g_node_ranges[at - 1u].first > first; --at) {
+        g_node_ranges[at] = g_node_ranges[at - 1u];
+    }
+    g_node_ranges[at] = (node_range_t){ .first = first, .end = end, .top = end, .pool_from = first,
+                                        .usable = boot_map_usable_between(first, end), .node = node };
+    ++g_node_range_count;
+}
+
+uint32_t memory_node_of(uint64_t phys)
+{
+    const node_range_t *range = node_range_of(phys / PAGE_SIZE);
+    return range != NULL ? range->node : 0u;
+}
+
+static uint64_t free_between(const uint8_t *bitmap, uint64_t first, uint64_t end)
+{
+    uint64_t pages = 0;
+    for (uint64_t page = first; page < end;) {
+        const uint64_t next = (page | 63u) + 1u;
+        uint64_t word = ~((const uint64_t *)bitmap)[page >> 6] & ~((1ULL << (page & 63u)) - 1ULL);
+        if (next > end) word &= (1ULL << (end & 63u)) - 1ULL;
+        pages += bits_set(word);
+        page = next;
+    }
+    return pages;
+}
+
+void memory_node_pages(uint32_t node, uint64_t *total, uint64_t *unused)
+{
+    *total = 0;
+    *unused = 0;
+    if (g_node_range_count == 0u) {
+        *total = node == 0u ? g_usable_pages : 0u;
+        *unused = node == 0u ? memory_free_pages() : 0u;
+        return;
+    }
+    for (uint32_t i = 0; i < g_node_range_count; ++i) {
+        const node_range_t *range = &g_node_ranges[i];
+        if (range->node == node) {
+            *total += range->usable;
+            *unused += free_between(g_page_bitmap, range->first, range->end) +
+                       free_between(g_user_pool_bitmap, range->first, range->end);
+        }
+    }
 }
 
 static void *alloc_movable_once(uint32_t want, uint32_t *got)
@@ -1053,7 +1228,8 @@ static void *alloc_movable_once(uint32_t want, uint32_t *got)
 
 void *alloc_movable_pages(uint32_t want, uint32_t *got)
 {
-    void *pages = alloc_movable_once(want, got);
+    void *pages = numa_is_active() ? numa_take_pages(want, got, false) : NULL;
+    if (pages == NULL) pages = alloc_movable_once(want, got);
     if (pages == NULL && page_alloc_reclaim()) {
         pages = alloc_movable_once(want, got);
     }
@@ -1061,7 +1237,7 @@ void *alloc_movable_pages(uint32_t want, uint32_t *got)
     return pages;
 }
 
-void *alloc_user_frame(void)
+static void *alloc_any_user_frame(void)
 {
     if (g_user_pool_free != 0u) {
         const uint64_t irq_flags = irq_save_disable();
@@ -1083,9 +1259,19 @@ void *alloc_user_frame(void)
     return alloc_movable_pages(1u, &got);
 }
 
-void *alloc_user_page(void)
+void *alloc_user_frame(void)
 {
-    void *frame = alloc_user_frame();
+    uint32_t got = 0;
+    void *frame = numa_is_active() ? numa_take_pages(1u, &got, true) : NULL;
+    return frame != NULL ? frame : alloc_any_user_frame();
+}
+
+void *alloc_user_page(uint64_t address)
+{
+    void *frame = numa_is_active() ? numa_take_user_page(address) : NULL;
+    if (frame == NULL) {
+        frame = alloc_any_user_frame();
+    }
     if (frame != NULL) {
         cgroup_charge_frame((uint64_t)(uintptr_t)frame, false);
     }

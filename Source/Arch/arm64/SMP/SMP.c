@@ -1,4 +1,5 @@
 #include "SMP.h"
+#include "Core/Memory/Numa.h"
 #include "PSCI.h"
 
 #include "Kernel/Config.h"
@@ -143,6 +144,7 @@ void smp_init(void)
             uint64_t aff = mpidr_affinity(info->cpu_mpidr[i]);
             if (aff == self) {
                 g_cpu_iface[0] = info->cpu_apic_ids[i];
+                numa_place_cpu(0u, info->cpu_node[i]);
                 continue;
             }
             if (possible >= (uint32_t)OS_CONFIG_SMP_MAX_CPUS) {
@@ -150,6 +152,7 @@ void smp_init(void)
             }
             g_cpu_mpidr[possible] = aff;
             g_cpu_iface[possible] = info->cpu_apic_ids[i];
+            numa_place_cpu(possible, info->cpu_node[i]);
             ++possible;
         }
     }

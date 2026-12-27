@@ -2,7 +2,10 @@
 #include "Core/Process/ProcessHandle.h"
 #include "Core/Process/Cgroup.h"
 #include "Core/VFS/BpfFS.h"
+#include "Core/Memory/Numa.h"
 #include "Core/VFS/MountTable.h"
+#include "Core/VFS/NumberSet.h"
+#include "Core/VFS/ProcNuma.h"
 #include "Core/VFS/Volume.h"
 #include "ProcFS.h"
 
@@ -22,6 +25,8 @@
 #include "Core/Random/Random.h"
 #include "Core/Sync/Spinlock.h"
 #include "MemoryManagement/Memory.h"
+#include "SMP/SMP.h"
+#include "Interfaces/CPU_Topology.h"
 #include "MMU/Paging.h"
 #include "Kernel/Config.h"
 #include "Core/Process/Capability.h"
@@ -464,6 +469,11 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
     }
     uint64_t cpus = 0u;
     (void)process_get_affinity(pid, &cpus);
+    const uint8_t nodes = process_numa_nodes_of(pid);
+    char cpu_list[NUMBER_SET_TEXT_MAX];
+    char node_list[NUMBER_SET_TEXT_MAX];
+    (void)number_set_text(cpus, cpu_list, sizeof(cpu_list));
+    (void)number_set_text(nodes, node_list, sizeof(node_list));
     uint8_t seccomp_mode = 0u;
     bool no_new_privs = false;
     process_seccomp_describe(pid, &seccomp_mode, &no_new_privs);
@@ -530,8 +540,9 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         "Speculation_Store_Bypass:\tthread vulnerable\n"
         "SpeculationIndirectBranch:\tconditional enabled\n"
         "Cpus_allowed:\t%llx\n"
-        "Mems_allowed:\t1\n"
-        "Mems_allowed_list:\t0\n"
+        "Cpus_allowed_list:\t%s\n"
+        "Mems_allowed:\t%x\n"
+        "Mems_allowed_list:\t%s\n"
         "voluntary_ctxt_switches:\t0\n"
         "nonvoluntary_ctxt_switches:\t0\n",
         name, process_get_umask(pid), procfs_state_text(procfs_state(pid)),
@@ -547,7 +558,7 @@ static uint32_t procfs_build_status(int32_t pid, char *buf, uint32_t cap)
         (unsigned long long)signals.caught, (unsigned long long)caps.inheritable,
         (unsigned long long)caps.permitted, (unsigned long long)caps.effective,
         (unsigned long long)caps.bounding, (unsigned long long)caps.ambient, no_new_privs ? 1 : 0, (int)seccomp_mode,
-        (unsigned long long)cpus);
+        (unsigned long long)cpus, cpu_list, (unsigned)nodes, node_list);
 }
 
 static uint32_t procfs_build_stat(int32_t pid, char *buf, uint32_t cap)
@@ -765,15 +776,23 @@ static uint32_t procfs_build_vmstat(char *buf, uint32_t cap)
 
 static uint32_t procfs_build_cpuinfo(char *buf, uint32_t cap)
 {
-    int n = 0;
-    n += snprintf(buf + n, cap - (uint32_t)n,
-                  "processor\t: 0\n"
-                  "vendor_id\t: GenuineIntel\n"
-                  "model name\t: ImplusOS Virtual CPU\n"
-                  "cpu MHz\t\t: 2000.000\n"
-                  "cache size\t: 8192 KB\n"
-                  "flags\t\t: fpu sse sse2\n\n");
-    return (uint32_t)n;
+    uint32_t used = 0u;
+    const uint32_t cpus = smp_get_cpu_count();
+    for (uint32_t cpu = 0u; cpu < cpus && used + 512u < cap; ++cpu) {
+        cpu_place_t place;
+        cpu_topology_place(cpu, &place);
+        used += (uint32_t)snprintf(buf + used, cap - used,
+                                   "processor\t: %u\n"
+                                   "vendor_id\t: GenuineIntel\n"
+                                   "model name\t: ImplusOS Virtual CPU\n"
+                                   "cpu MHz\t\t: 2000.000\n"
+                                   "cache size\t: 8192 KB\n"
+                                   "physical id\t: %u\n"
+                                   "core id\t\t: %u\n"
+                                   "flags\t\t: fpu sse sse2\n\n",
+                                   cpu, place.package, place.core);
+    }
+    return used;
 }
 
 static uint32_t procfs_build_stat_system(char *buf, uint32_t cap)
@@ -1003,6 +1022,13 @@ static bool procfs_generate(const char *path, char *buf, uint32_t cap,
             *size_out = procfs_build_maps(pid, buf, cap);
             return true;
         }
+        if (strcmp(suffix, "numa_maps") == 0) {
+            if (!process_may_inspect(pid)) {
+                return false;
+            }
+            *size_out = proc_numa_maps(pid, buf, cap);
+            return true;
+        }
         if (strcmp(suffix, "status") == 0) {
             *size_out = procfs_build_status(pid, buf, cap);
             return true;
@@ -1190,7 +1216,7 @@ static const procfs_name_t g_procfs_pid_names[] = {
     { "cwd", false },     { "exe", false },       { "fd", true },
     { "fdinfo", true },   { "gid_map", false },   { "limits", false },
     { "maps", false },    { "mountinfo", false }, { "mounts", false },
-    { "ns", true },       { "oom_score", false }, { "oom_score_adj", false }, { "root", false },
+    { "ns", true },       { "numa_maps", false }, { "oom_score", false }, { "oom_score_adj", false }, { "root", false },
     { "setgroups", false }, { "stat", false },    { "statm", false },
     { "mem", false },     { "status", false },  { "task", true },       { "uid_map", false },
     { NULL, false },
@@ -1312,7 +1338,7 @@ static bool procfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     const char *suffix = NULL;
     const int32_t owner = procfs_resolve_pid(path, &suffix);
     uint32_t cap = strstr(path, "/net/") != NULL ? PROCFS_NET_BUFFER_CAP : PROCFS_BUFFER_CAP;
-    if (owner >= 0 && strcmp(suffix, "maps") == 0) {
+    if (owner >= 0 && (strcmp(suffix, "maps") == 0 || strcmp(suffix, "numa_maps") == 0)) {
         cap += (vma_count(owner) + 64u) * PROCFS_MAPS_LINE;
     }
     const char *task_suffix = NULL;

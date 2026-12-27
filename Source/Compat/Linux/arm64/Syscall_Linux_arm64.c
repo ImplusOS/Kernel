@@ -38,7 +38,7 @@ enum {
     A64_rt_sigreturn = 139, A64_clone = 220, A64_mmap = 222,
     A64_mprotect = 226, A64_rseq = 293, A64_clone3 = 435,
     A64_openat2 = 437, A64_fanotify_init = 262, A64_open_by_handle_at = 265,
-    A64_NR_MAX = 448,
+    A64_NR_MAX = 451,
 };
 
 static const uint16_t g_a64_direct[][2] = {
@@ -120,6 +120,8 @@ static const uint16_t g_a64_direct[][2] = {
     {425, X64_io_uring_setup}, {426, X64_io_uring_enter}, {427, X64_io_uring_register},
     {424, X64_pidfd_send_signal}, {434, X64_pidfd_open}, {438, X64_pidfd_getfd},
     {439, X64_faccessat2},
+    {235, X64_mbind}, {236, X64_get_mempolicy}, {237, X64_set_mempolicy},
+    {238, X64_migrate_pages}, {239, X64_move_pages}, {450, X64_set_mempolicy_home_node},
 };
 
 #define A64_UNMAPPED 0xFFFFu

@@ -1,4 +1,5 @@
 #include "SMP.h"
+#include "Core/Memory/Numa.h"
 #include "CPU/GDT.h"
 #include "CPU/IDT.h"
 #include "MMU/Paging.h"
@@ -246,6 +247,7 @@ void smp_init(void)
         g_cpu_apic_count = info->cpu_count;
         for (uint32_t i = 0; i < info->cpu_count && i < ACPI_MAX_CPUS; ++i) {
             g_cpu_apic_ids[i] = info->cpu_apic_ids[i];
+            numa_place_cpu(i, info->cpu_node[i]);
         }
     } else {
         g_cpu_possible = smp_detect_possible_cpus();
@@ -334,6 +336,11 @@ void smp_init(void)
 uint32_t smp_get_cpu_count(void)
 {
     return __atomic_load_n(&g_cpu_online, __ATOMIC_ACQUIRE);
+}
+
+uint32_t smp_get_hardware_id(uint32_t cpu)
+{
+    return cpu < g_cpu_apic_count && cpu < ACPI_MAX_CPUS ? g_cpu_apic_ids[cpu] : cpu;
 }
 
 uint32_t smp_get_possible_cpu_count(void)

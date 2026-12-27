@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "Core/Memory/Numa.h"
 #include "Kernel/Config.h"
 #include "Core/Process/Capability.h"
 #include "Core/Process/Namespace.h"
@@ -512,6 +513,11 @@ int process_set_nice(int kind, uint32_t id, int nice);
 
 int process_get_affinity(int32_t tid, uint64_t *mask_out);
 int process_set_affinity(int32_t tid, uint64_t mask);
+
+numa_task_t process_current_numa(bool take_turn);
+void process_set_current_numa(numa_policy_t policy);
+uint8_t process_numa_nodes_of(int32_t pid);
+numa_policy_t process_numa_policy_of(int32_t pid);
 
 int process_set_groups(const uint32_t *groups, uint32_t count);
 uint32_t process_get_groups(int32_t pid, uint32_t *groups, uint32_t capacity);

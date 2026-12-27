@@ -34,6 +34,7 @@ bool swap_last_effort(void);
 bool swap_exclusive_begin(void);
 void swap_exclusive_end(void);
 void swap_visit_movable(uint64_t (*visit)(void *, uint64_t), void *context);
+bool swap_visit_process(int32_t pid, uint64_t (*visit)(void *, uint64_t), void *context);
 bool swap_cpu_is_waiting(uint32_t cpu);
 void swap_wait_for_space(uint64_t space);
 

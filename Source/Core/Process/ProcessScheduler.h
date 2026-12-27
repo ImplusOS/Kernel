@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Core/Memory/Numa.h"
 #include "Core/Process/ProcessTrace.h"
 #include <stdint.h>
 #include "Core/Process/Capability.h"
@@ -109,6 +110,11 @@ typedef struct __attribute__((aligned(16))) process {
     uint8_t  priority;
     int8_t   nice;
     uint64_t cpu_mask;
+    numa_policy_t numa_policy;
+    uint32_t numa_turn;
+    uint8_t  cgroup_nodes;
+    uint8_t  ran_on_node;
+    uint8_t  passed_over;
 
     uint16_t cgroup;
     uint16_t child_cgroup;

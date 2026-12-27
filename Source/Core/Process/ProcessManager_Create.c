@@ -830,6 +830,7 @@ static void process_inherit_identity(process_t *proc, const process_t *from)
     }
     proc->nice = from->nice;
     proc->cpu_mask = from->cpu_mask;
+    proc->numa_policy = from->numa_policy;
     proc->outer_uid = from->userns != 0u ? from->outer_uid : from->uid;
     proc->outer_gid = from->userns != 0u ? from->outer_gid : from->gid;
 }
@@ -940,6 +941,11 @@ static void reset_process_slot(process_t *proc)
     proc->start_vector_size = 0;
     proc->nice = 0;
     proc->cpu_mask = 0u;
+    memset(&proc->numa_policy, 0, sizeof(proc->numa_policy));
+    proc->numa_turn = 0u;
+    proc->cgroup_nodes = 0u;
+    proc->ran_on_node = 0u;
+    proc->passed_over = 0u;
     proc->cgroup = CGROUP_ROOT;
     proc->child_cgroup = 0u;
     proc->cgroup_cpus = 0u;
@@ -5550,6 +5556,7 @@ int32_t process_create_thread(uint64_t entry,
     thread->signal_mask = current->signal_mask;
     thread->nice = current->nice;
     thread->cpu_mask = current->cpu_mask;
+    thread->numa_policy = current->numa_policy;
     inherit_seccomp(thread, current);
     thread->abi_mode = owner->abi_mode;
     thread->priority = owner->priority;
@@ -5721,6 +5728,7 @@ int32_t process_create_thread_clone(uint64_t parent_frame, uint64_t user_sp,
     thread->signal_mask = current->signal_mask;
     thread->nice = current->nice;
     thread->cpu_mask = current->cpu_mask;
+    thread->numa_policy = current->numa_policy;
     inherit_seccomp(thread, current);
     thread->abi_mode = owner->abi_mode;
     thread->priority = owner->priority;
@@ -6225,7 +6233,7 @@ int32_t process_spawn_user_elf(const char *path)
 static int process_copy_user_page(uint64_t child_cr3, uint64_t vaddr,
                                    uint64_t parent_phys)
 {
-    void *child_page = alloc_user_page();
+    void *child_page = alloc_user_page(vaddr);
     if (!child_page) return -1;
     memcpy(user_page_ptr((uint64_t)(uintptr_t)child_page), user_page_ptr(parent_phys), PAGE_SIZE);
     int ret = paging_map_user_page(child_cr3, vaddr,
@@ -6818,6 +6826,7 @@ static int32_t process_fork_impl(uint64_t child_user_rsp, uint32_t opts,
     process_inherit_identity(child, parent);
     child->nice = caller->nice;
     child->cpu_mask = caller->cpu_mask;
+    child->numa_policy = caller->numa_policy;
     child->userns = (opts & PROCESS_FORK_NEWUSER) ? 1u : parent->userns;
     if ((opts & PROCESS_FORK_NEWUSER) != 0u) {
         capability_set_fill(&child->linux_capabilities);
@@ -10437,6 +10446,45 @@ int process_get_affinity(int32_t tid, uint64_t *mask_out)
     spinlock_unlock(&g_process_table_lock);
     irq_restore(irq_flags);
     return rc;
+}
+
+static uint8_t nodes_offered_to(const process_t *proc)
+{
+    const uint8_t all = numa_nodes_with_memory();
+    const uint8_t kept = proc != NULL ? proc->cgroup_nodes & all : 0u;
+    return kept != 0u ? kept : all;
+}
+
+numa_task_t process_current_numa(bool take_turn)
+{
+    const int32_t tid = current_pid_get();
+    process_t *proc = is_valid_pid(tid) ? &g_processes[tid] : NULL;
+    numa_task_t task = { .allowed = nodes_offered_to(proc) };
+    if (proc != NULL) {
+        task.policy = proc->numa_policy;
+        task.turn = proc->numa_turn;
+        proc->numa_turn += take_turn ? 1u : 0u;
+    }
+    return task;
+}
+
+void process_set_current_numa(numa_policy_t policy)
+{
+    const int32_t tid = current_pid_get();
+    if (is_valid_pid(tid)) {
+        g_processes[tid].numa_policy = policy;
+        g_processes[tid].numa_turn = 0u;
+    }
+}
+
+uint8_t process_numa_nodes_of(int32_t pid)
+{
+    return nodes_offered_to(is_valid_pid(pid) ? &g_processes[pid] : NULL);
+}
+
+numa_policy_t process_numa_policy_of(int32_t pid)
+{
+    return is_valid_pid(pid) ? g_processes[pid].numa_policy : (numa_policy_t){ 0 };
 }
 
 int process_set_affinity(int32_t tid, uint64_t mask)

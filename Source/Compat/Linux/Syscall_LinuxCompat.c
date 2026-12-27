@@ -61,6 +61,7 @@
 #include "Compat/Linux/Linux_Limits.h"
 #include "Compat/Linux/Linux_Bpf.h"
 #include "Core/Ebpf/EbpfCgroup.h"
+#include "Compat/Linux/Linux_Numa.h"
 #include "Compat/Linux/Linux_Perf.h"
 #include "Compat/Linux/Linux_Uring.h"
 #include "Core/Perf/PerfEvents.h"
@@ -1231,6 +1232,12 @@ int64_t write(int fd, const void *buf, uint64_t count)
 #define LINUX_SYS_PWRITEV2      328u
 #define LINUX_SYS_PERF_EVENT_OPEN   298u
 #define LINUX_SYS_BPF               321u
+#define LINUX_SYS_MBIND             237u
+#define LINUX_SYS_SET_MEMPOLICY     238u
+#define LINUX_SYS_GET_MEMPOLICY     239u
+#define LINUX_SYS_MIGRATE_PAGES     256u
+#define LINUX_SYS_MOVE_PAGES        279u
+#define LINUX_SYS_SET_HOME_NODE     450u
 #define LINUX_SYS_IO_URING_SETUP    425u
 #define LINUX_SYS_IO_URING_ENTER    426u
 #define LINUX_SYS_IO_URING_REGISTER 427u
@@ -2536,7 +2543,7 @@ static int64_t linux_uname(uint64_t uts_ptr)
 static int64_t linux_getcpu(uint64_t cpu_ptr, uint64_t node_ptr)
 {
     const uint32_t cpu = smp_get_current_cpu_id();
-    const uint32_t node = 0u;
+    const uint32_t node = numa_node_of_cpu(cpu);
     if ((cpu_ptr != 0u &&
          copy_to_user((void *)(uintptr_t)cpu_ptr, &cpu, sizeof(cpu)) != 0u) ||
         (node_ptr != 0u &&
@@ -2957,7 +2964,7 @@ static int linux_path_may_hold_links(const char *p)
     static const char *const plain[] = { "/proc", "/dev", "/sys" };
     static const char *const linked[] = { "/dev/shm",   "/sys/class",  "/sys/dev/block",
                                           "/dev/fd",    "/dev/stdin",  "/dev/stdout",
-                                          "/dev/stderr" };
+                                          "/dev/stderr", "/sys/devices/system" };
     for (uint32_t i = 0u; i < sizeof(linked) / sizeof(linked[0]); ++i) {
         if (path_is_below(p, linked[i])) {
             return 1;
@@ -10922,6 +10929,24 @@ uint64_t linux_syscall_core(uint64_t saved_rsp,
 
         case LINUX_SYS_BPF:
             result = linux_bpf(arg1, arg2, arg3);
+            break;
+        case LINUX_SYS_MBIND:
+            result = linux_mbind(arg1, arg2, arg3, arg4, arg5, arg6);
+            break;
+        case LINUX_SYS_SET_MEMPOLICY:
+            result = linux_set_mempolicy(arg1, arg2, arg3);
+            break;
+        case LINUX_SYS_GET_MEMPOLICY:
+            result = linux_get_mempolicy(arg1, arg2, arg3, arg4, arg5);
+            break;
+        case LINUX_SYS_MIGRATE_PAGES:
+            result = linux_migrate_pages(arg1, arg2, arg3, arg4);
+            break;
+        case LINUX_SYS_MOVE_PAGES:
+            result = linux_move_pages(arg1, arg2, arg3, arg4, arg5, arg6);
+            break;
+        case LINUX_SYS_SET_HOME_NODE:
+            result = linux_set_home_node(arg1, arg2, arg3, arg4);
             break;
         case LINUX_SYS_PERF_EVENT_OPEN:
             result = linux_perf_event_open(arg1, arg2, arg3, arg4, arg5);

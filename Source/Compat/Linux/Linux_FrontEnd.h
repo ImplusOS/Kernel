@@ -101,6 +101,8 @@ enum {
     X64_pidfd_send_signal = 424, X64_pidfd_open = 434, X64_pidfd_getfd = 438,
     X64_perf_event_open = 298,
     X64_bpf = 321,
+    X64_mbind = 237, X64_set_mempolicy = 238, X64_get_mempolicy = 239,
+    X64_migrate_pages = 256, X64_move_pages = 279, X64_set_mempolicy_home_node = 450,
     X64_io_uring_setup = 425, X64_io_uring_enter = 426, X64_io_uring_register = 427,
 };
 

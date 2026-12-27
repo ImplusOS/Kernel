@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/Memory/Numa.h"
 #include "Core/Ebpf/EbpfCgroup.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessTable.h"
@@ -281,6 +282,7 @@ void cgroup_adopt_locked(process_t *proc, uint32_t group)
     note_member_locked(group);
     proc->cgroup = (uint16_t)group;
     proc->cgroup_cpus = cgroup_at(group)->cpus_allowed;
+    proc->cgroup_nodes = cgroup_at(group)->nodes_allowed;
     if (proc->cgroup_cpus != 0u && (proc->cpu_mask & proc->cgroup_cpus) == 0u) {
         proc->cpu_mask = 0u;
     }
@@ -439,6 +441,7 @@ static void prepare_locked(cgroup_t *at, uint32_t parent, const char *name, uint
     at->descendants_max = UINT32_MAX;
     at->pids_max = CGROUP_UNLIMITED;
     at->cpus_allowed = cgroup_at(parent)->cpus_allowed;
+    at->nodes_allowed = cgroup_at(parent)->nodes_allowed;
     cgroup_cpu_reset(&at->cpu);
     cgroup_memory_reset(&at->memory);
     memcpy(at->name, name, strlen(name) + 1u);
@@ -565,6 +568,7 @@ int32_t cgroup_enable(uint32_t group, uint8_t on, uint8_t off)
         for (uint32_t i = 1u; i < cgroup_limit(); ++i) {
             if (cgroup_is_live(i) && cgroup_at(i)->parent == group) {
                 (void)cgroup_set_cpus(i, 0u);
+                (void)cgroup_set_nodes(i, 0u);
             }
         }
     }
@@ -765,7 +769,7 @@ static uint64_t online_cpus(void)
     return count >= 64u ? UINT64_MAX : (1ull << count) - 1ull;
 }
 
-static void spread_cpus_locked(uint32_t depth)
+static void spread_sets_locked(uint32_t depth)
 {
     bool deeper = false;
     for (uint32_t i = 1u; i < g_limit; ++i) {
@@ -778,9 +782,25 @@ static void spread_cpus_locked(uint32_t depth)
         const uint64_t from = above != 0u ? above : online_cpus();
         const uint64_t own = at->cpus & from;
         at->cpus_allowed = own != 0u && own != online_cpus() ? own : above;
+        const uint8_t all_nodes = numa_nodes_with_memory();
+        const uint8_t nodes_above = cgroup_at(at->parent)->nodes_allowed;
+        const uint8_t own_nodes = at->nodes & (nodes_above != 0u ? nodes_above : all_nodes);
+        at->nodes_allowed = own_nodes != 0u && own_nodes != all_nodes ? own_nodes : nodes_above;
     }
     if (deeper) {
-        spread_cpus_locked(depth + 1u);
+        spread_sets_locked(depth + 1u);
+    }
+}
+
+static void apply_sets_locked(uint32_t group)
+{
+    spread_sets_locked(1u);
+    for (int32_t i = 1; i < process_table_size(); ++i) {
+        process_t *proc = process_table_at(i);
+        if (is_task(proc) && proc->cgroup != CGROUP_ROOT && cgroup_holds(group, proc->cgroup)) {
+            cgroup_adopt_locked(proc, proc->cgroup);
+            settle_locked(i);
+        }
     }
 }
 
@@ -791,14 +811,19 @@ bool cgroup_set_cpus(uint32_t group, uint64_t cpus)
     }
     const uint64_t irq = process_table_enter();
     cgroup_at(group)->cpus = cpus;
-    spread_cpus_locked(1u);
-    for (int32_t i = 1; i < process_table_size(); ++i) {
-        process_t *proc = process_table_at(i);
-        if (is_task(proc) && proc->cgroup != CGROUP_ROOT && cgroup_holds(group, proc->cgroup)) {
-            cgroup_adopt_locked(proc, proc->cgroup);
-            settle_locked(i);
-        }
+    apply_sets_locked(group);
+    process_table_leave(irq);
+    return true;
+}
+
+bool cgroup_set_nodes(uint32_t group, uint64_t nodes)
+{
+    if ((nodes & ~(uint64_t)numa_nodes_with_memory()) != 0u) {
+        return false;
     }
+    const uint64_t irq = process_table_enter();
+    cgroup_at(group)->nodes = (uint8_t)nodes;
+    apply_sets_locked(group);
     process_table_leave(irq);
     return true;
 }

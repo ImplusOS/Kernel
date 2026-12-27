@@ -18,6 +18,7 @@
 #define VMA_MAX 65530u
 #define VMA_SPARE 2u
 #define IMAGE_AREAS_MAX 24u
+#define OTHER_POLICIES_MAX 16u
 
 #define FAULT_WRITE (1ULL << 1)
 #define FAULT_FETCH (1ULL << 4)
@@ -30,8 +31,16 @@ typedef struct {
 } vma_table_t;
 
 typedef struct {
+    uint64_t start;
+    uint64_t end;
+    numa_policy_t policy;
+} other_policy_t;
+
+typedef struct {
     uint32_t count;
     vma_t    items[IMAGE_AREAS_MAX];
+    uint32_t policy_count;
+    other_policy_t policies[OTHER_POLICIES_MAX];
 } image_table_t;
 
 static vma_table_t *g_tables[PROCESS_MAX_COUNT_CONFIG];
@@ -174,6 +183,7 @@ static void split_at(vma_table_t *table, uint64_t address)
 static bool continues(const vma_t *here, const vma_t *next)
 {
     return here->end == next->start && here->flags == next->flags && here->file == next->file &&
+           numa_same_policy(here->policy, next->policy) &&
            (here->file == NULL || here->offset + (here->end - here->start) == next->offset);
 }
 
@@ -219,7 +229,7 @@ int vma_set_file(int32_t pid, uint64_t start, uint64_t length, uint32_t flags,
         vma_file_drop(table->items[at].file);
     }
     vma_file_hold(file);
-    table->items[at] = (vma_t){first, end, flags, offset, file};
+    table->items[at] = (vma_t){first, end, flags, {0}, offset, file};
     ++table->changes;
     merge_around(table, at, at);
     table_unlock(irq);
@@ -246,7 +256,8 @@ void vma_clear(int32_t pid, uint64_t start, uint64_t length)
     vma_file_collect();
 }
 
-int vma_mark(int32_t pid, uint64_t start, uint64_t length, uint32_t set, uint32_t drop)
+static int change_items(int32_t pid, uint64_t start, uint64_t length, uint32_t set, uint32_t drop,
+                        const numa_policy_t *policy)
 {
     uint64_t first, end, irq = 0u;
     vma_table_t *table = NULL;
@@ -264,12 +275,102 @@ int vma_mark(int32_t pid, uint64_t start, uint64_t length, uint32_t set, uint32_
         gap |= item->start != reached;
         reached = item->end;
         item->flags = (item->flags & ~drop) | set;
+        item->policy = policy != NULL ? *policy : item->policy;
     }
     gap |= reached != end;
     ++table->changes;
     merge_around(table, at, last);
     table_unlock(irq);
     return gap ? -12 : 0;
+}
+
+int vma_mark(int32_t pid, uint64_t start, uint64_t length, uint32_t set, uint32_t drop)
+{
+    return change_items(pid, start, length, set, drop, NULL);
+}
+
+static bool in_mapped_arena(uint64_t address)
+{
+    return address >= USER_MMAP_BASE && address < USER_MMAP_FIXED_LIMIT;
+}
+
+static int set_other_policy_locked(image_table_t *table, other_policy_t fresh)
+{
+    other_policy_t kept[2u * OTHER_POLICIES_MAX + 1u];
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < table->policy_count; ++i) {
+        const other_policy_t *old = &table->policies[i];
+        if (old->start < fresh.start) {
+            kept[count++] = (other_policy_t){ old->start, old->end < fresh.start ? old->end : fresh.start,
+                                              old->policy };
+        }
+        if (old->end > fresh.end) {
+            kept[count++] = (other_policy_t){ old->start > fresh.end ? old->start : fresh.end, old->end,
+                                              old->policy };
+        }
+    }
+    if (fresh.policy.mode != NUMA_DEFAULT) {
+        kept[count++] = fresh;
+    }
+    if (count > OTHER_POLICIES_MAX) {
+        return -12;
+    }
+    memcpy(table->policies, kept, count * sizeof(kept[0]));
+    table->policy_count = count;
+    return 0;
+}
+
+int vma_set_policy(int32_t pid, uint64_t start, uint64_t length, numa_policy_t policy)
+{
+    if (in_mapped_arena(start)) {
+        return change_items(pid, start, length, 0u, 0u, &policy) < 0 ? -14 : 0;
+    }
+    if (!pid_in_range(pid)) {
+        return -14;
+    }
+    image_table_t *spare = malloc(sizeof(*spare));
+    if (spare == NULL) {
+        return -12;
+    }
+    memset(spare, 0, sizeof(*spare));
+    const uint64_t irq = table_lock();
+    if (g_images[pid] == NULL) {
+        g_images[pid] = spare;
+        spare = NULL;
+    }
+    const int rc = set_other_policy_locked(g_images[pid],
+                                           (other_policy_t){ start, start + length, policy });
+    table_unlock(irq);
+    free(spare);
+    return rc;
+}
+
+bool vma_policy_at(int32_t pid, uint64_t address, numa_policy_t *policy, uint64_t *index)
+{
+    policy->mode = NUMA_DEFAULT;
+    if (!pid_in_range(pid)) {
+        return false;
+    }
+    const uint64_t irq = table_lock();
+    if (in_mapped_arena(address)) {
+        const vma_table_t *table = g_tables[pid];
+        const uint32_t at = table != NULL ? first_ending_after(table, address) : 0u;
+        if (table != NULL && at < table->count && table->items[at].start <= address) {
+            const vma_t *item = &table->items[at];
+            *policy = item->policy;
+            *index = item->file != NULL ? (item->offset + (address - item->start)) / PAGE_SIZE
+                                        : address / PAGE_SIZE;
+        }
+    } else {
+        const image_table_t *images = g_images[pid];
+        for (uint32_t i = 0u; images != NULL && i < images->policy_count; ++i) {
+            if (address >= images->policies[i].start && address < images->policies[i].end) {
+                *policy = images->policies[i].policy;
+            }
+        }
+    }
+    table_unlock(irq);
+    return policy->mode != NUMA_DEFAULT;
 }
 
 int vma_protect(int32_t pid, uint64_t start, uint64_t length, uint32_t prot)
@@ -322,7 +423,7 @@ int vma_add_image(int32_t pid, uint64_t start, uint64_t end, uint32_t flags,
             images->items[at] = images->items[at - 1u];
         }
         vma_file_hold(file);
-        images->items[at] = (vma_t){start, end, flags, offset, file};
+        images->items[at] = (vma_t){start, end, flags, {0}, offset, file};
     }
     table_unlock(irq);
     free(fresh);
@@ -423,11 +524,6 @@ uint64_t vma_page_flags(uint32_t flags)
     return page;
 }
 
-static bool in_mapped_arena(uint64_t address)
-{
-    return address >= USER_MMAP_BASE && address < USER_MMAP_FIXED_LIMIT;
-}
-
 static void report_untracked(int32_t pid, uint64_t address)
 {
     static uint32_t reports;
@@ -483,6 +579,9 @@ int vma_clone(int32_t parent, int32_t child)
     while (rc == 0 && next_held(parent, from, &item)) {
         rc = vma_set_file(child, item.start, item.end - item.start, item.flags & ~VMA_LOCKED,
                           item.file, item.offset);
+        if (rc == 0 && item.policy.mode != NUMA_DEFAULT) {
+            rc = vma_set_policy(child, item.start, item.end - item.start, item.policy);
+        }
         vma_file_drop(item.file);
         from = item.end;
     }

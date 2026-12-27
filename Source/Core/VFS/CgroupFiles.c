@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Core/VFS/NumberSet.h"
+#include "Core/Memory/Numa.h"
 #include "Core/Process/ProcessManager.h"
 #include "Core/Process/ProcessScheduler.h"
 #include "Core/VFS/VFS_Access.h"
@@ -444,28 +446,22 @@ static int32_t store_burst(uint32_t group, uint32_t which, const char *text)
     return 0;
 }
 
+static void put_set(cgroup_text_t *out, uint64_t mask)
+{
+    char text[NUMBER_SET_TEXT_MAX];
+    (void)number_set_text(mask, text, sizeof(text));
+    put(out, "%s\n", text);
+}
+
 static void show_cpus(uint32_t group, uint32_t effective, cgroup_text_t *out)
 {
     const uint32_t count = smp_get_cpu_count();
     const uint64_t online = count >= 64u ? UINT64_MAX : (1ull << count) - 1ull;
-    uint64_t mask = effective != 0u ? cgroup_at(group)->cpus_allowed : cgroup_at(group)->cpus;
-    const char *gap = "";
-    if (effective != 0u && mask == 0u) {
-        mask = online;
-    }
-    for (uint32_t cpu = 0u; cpu < 64u; ++cpu) {
-        if ((mask & (1ull << cpu)) == 0u) {
-            continue;
-        }
-        const uint32_t first = cpu;
-        while (cpu + 1u < 64u && (mask & (1ull << (cpu + 1u))) != 0u) ++cpu;
-        put(out, first == cpu ? "%s%u" : "%s%u-%u", gap, first, cpu);
-        gap = ",";
-    }
-    put(out, "\n");
+    const uint64_t mask = effective != 0u ? cgroup_at(group)->cpus_allowed : cgroup_at(group)->cpus;
+    put_set(out, effective != 0u && mask == 0u ? online : mask);
 }
 
-static bool read_cpu_list(const char *text, uint64_t *mask)
+static bool read_set(const char *text, uint64_t *mask)
 {
     *mask = 0u;
     if (is_end(text)) {
@@ -500,22 +496,20 @@ static int32_t store_cpus(uint32_t group, uint32_t which, const char *text)
 {
     uint64_t mask;
     (void)which;
-    return read_cpu_list(text, &mask) && cgroup_set_cpus(group, mask) ? 0 : CGROUP_ERROR_INVALID;
+    return read_set(text, &mask) && cgroup_set_cpus(group, mask) ? 0 : CGROUP_ERROR_INVALID;
 }
 
 static void show_nodes(uint32_t group, uint32_t effective, cgroup_text_t *out)
 {
-    (void)group;
-    put(out, effective != 0u ? "0\n" : "\n");
+    const uint8_t mask = effective != 0u ? cgroup_at(group)->nodes_allowed : cgroup_at(group)->nodes;
+    put_set(out, effective != 0u && mask == 0u ? numa_nodes_with_memory() : mask);
 }
 
 static int32_t store_nodes(uint32_t group, uint32_t which, const char *text)
 {
-    uint64_t node;
-    (void)group;
+    uint64_t mask;
     (void)which;
-    return is_end(text) || (read_number(&text, &node) && node == 0u && is_end(text))
-               ? 0 : CGROUP_ERROR_INVALID;
+    return read_set(text, &mask) && cgroup_set_nodes(group, mask) ? 0 : CGROUP_ERROR_INVALID;
 }
 
 static uint64_t *memory_place(cgroup_memory_t *memory, uint32_t which)

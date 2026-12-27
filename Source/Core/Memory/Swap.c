@@ -13,6 +13,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#define SWAP_CLAIM_WAIT_NS (20ull * 1000ull * 1000ull)
+#define SWAP_CLAIM_PAUSES 1000u
 #define SWAP_NO_INDEX UINT32_MAX
 #define SWAP_CLASS_COUNT 12u
 #define SWAP_LARGEST_CHUNK 2048u
@@ -775,6 +777,38 @@ void swap_visit_movable(uint64_t (*visit)(void *, uint64_t), void *context)
     visit_pool_pages(visit, context);
     visit_reserve(visit, context);
     filemap_visit_cached(visit, context);
+}
+
+static bool claim_process(process_swap_claim_t *claim, int32_t pid)
+{
+    if (pid == process_get_current_pid()) {
+        return process_swap_claim_own(claim, &g_evicted_space);
+    }
+    const uint64_t deadline = timer_monotonic_ns() + SWAP_CLAIM_WAIT_NS;
+    do {
+        if (process_swap_claim(claim, pid, true, NULL, &g_evicted_space)) {
+            if (claim->pid == pid) {
+                return true;
+            }
+            __atomic_store_n(&g_evicted_space, 0u, __ATOMIC_SEQ_CST);
+            process_swap_unclaim(claim);
+        }
+        for (uint32_t i = 0; i < SWAP_CLAIM_PAUSES; ++i) {
+            smp_tlb_poll();
+            hal_cpu_pause();
+        }
+    } while (timer_monotonic_ns() < deadline);
+    return false;
+}
+
+bool swap_visit_process(int32_t pid, uint64_t (*visit)(void *, uint64_t), void *context)
+{
+    process_swap_claim_t claim;
+    if (!claim_process(&claim, pid)) {
+        return false;
+    }
+    visit_claimed(&claim, visit, context);
+    return true;
 }
 
 bool swap_cpu_is_waiting(uint32_t cpu)

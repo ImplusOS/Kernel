@@ -9,6 +9,7 @@ void     smp_init(void);
 uint32_t smp_get_cpu_count(void);
 uint32_t smp_get_possible_cpu_count(void);
 uint32_t smp_get_current_cpu_id(void);
+uint32_t smp_get_hardware_id(uint32_t cpu);
 
 void     smp_tlb_shootdown_cr3(uint64_t cr3, uint64_t vaddr, uint64_t pages);
 

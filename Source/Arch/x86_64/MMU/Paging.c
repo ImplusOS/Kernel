@@ -382,7 +382,7 @@ static int is_user_cow_address(uint64_t virt_addr)
 static int copy_present_page(uint64_t child_cr3, uint64_t vaddr,
                              uint64_t parent_phys)
 {
-    void *child_page = alloc_user_page();
+    void *child_page = alloc_user_page(vaddr);
     if (!child_page) return -1;
     memcpy(user_page_ptr((uint64_t)(uintptr_t)child_page), user_page_ptr(parent_phys), PAGE_SIZE);
     int ret = paging_map_user_page(child_cr3, vaddr,
@@ -775,7 +775,7 @@ int paging_handle_cow_fault(uint64_t cr3, uint64_t fault_addr)
         return 1;
     }
 
-    void *fresh = alloc_user_page();
+    void *fresh = alloc_user_page(v);
     if (fresh == NULL) {
         spinlock_unlock(&g_cow_fault_lock);
         irq_restore(irq);
@@ -2080,7 +2080,7 @@ int paging_map_user_range_alloc(uint64_t cr3,
             }
         }
         if (phys_page == NULL) {
-            phys_page = alloc_user_page();
+            phys_page = alloc_user_page(addr);
         }
         if (phys_page == NULL) {
             return -1;
@@ -2203,7 +2203,7 @@ static int compat32_window_fault(uint64_t cr3, uint64_t virt_addr)
         }
     }
 
-    void *phys_page = alloc_user_page();
+    void *phys_page = alloc_user_page(virt_addr);
     if (phys_page == NULL) {
         spinlock_unlock(&g_demand_fault_lock);
         irq_restore(irq);
@@ -2236,7 +2236,7 @@ int paging_swap_in(uint64_t cr3, uint64_t va)
     if (!pte_is_swapped(entry)) {
         return 0;
     }
-    void *page = alloc_user_page();
+    void *page = alloc_user_page(va);
     if (page == NULL) {
         return -1;
     }
@@ -2421,7 +2421,7 @@ int paging_handle_swap_fault(uint64_t cr3, uint64_t fault_addr)
         return 0;
     }
 
-    void *phys_page = alloc_user_page();
+    void *phys_page = alloc_user_page(virt_addr);
     if (phys_page != NULL) {
         memset(user_page_ptr((uint64_t)(uintptr_t)phys_page), 0, PAGE_SIZE_BYTES);
         if (paging_map_user_page(cr3, virt_addr, (uint64_t)(uintptr_t)phys_page,

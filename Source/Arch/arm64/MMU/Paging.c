@@ -1350,7 +1350,7 @@ int paging_map_user_range_alloc(uint64_t address_space, uint64_t start, uint64_t
     }
 
     for (uint64_t va = start & ~(PAGE_SIZE - 1ULL); va < end; va += PAGE_SIZE) {
-        void *page = alloc_user_page();
+        void *page = alloc_user_page(va);
         if (page == NULL) {
             return -1;
         }
@@ -1367,7 +1367,7 @@ int paging_map_user_range_alloc(uint64_t address_space, uint64_t start, uint64_t
 static int copy_present_page(uint64_t child_ttbr0, uint64_t vaddr,
                              uint64_t parent_phys)
 {
-    void *child_page = alloc_user_page();
+    void *child_page = alloc_user_page(vaddr);
     if (child_page == NULL) {
         return -1;
     }
@@ -1575,7 +1575,7 @@ int paging_swap_in(uint64_t address_space, uint64_t va)
     if (!pte_is_swapped(entry)) {
         return 0;
     }
-    void *page = alloc_user_page();
+    void *page = alloc_user_page(va);
     if (page == NULL) {
         return -1;
     }
@@ -1799,7 +1799,7 @@ again:;
         return 1;
     }
 
-    void *page = alloc_user_page();
+    void *page = alloc_user_page(va);
     if (page == NULL) {
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);
@@ -2140,7 +2140,7 @@ again:;
         hal_mmu_invalidate_tlb(va);
         return 1;
     }
-    void *fresh = alloc_user_page();
+    void *fresh = alloc_user_page(va);
     if (fresh == NULL) {
         spinlock_unlock(&g_demand_fault_lock);
         hal_cpu_restore_interrupts(irq_flags);

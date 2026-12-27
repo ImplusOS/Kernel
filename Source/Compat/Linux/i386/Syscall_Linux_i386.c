@@ -53,7 +53,7 @@ enum {
     I386_shmctl = 396, I386_shmat = 397, I386_shmdt = 398,
     I386_pselect6_time64 = 413, I386_rt_sigtimedwait_time64 = 421,
     I386_clone3 = 435,
-    I386_NR_MAX = 448,
+    I386_NR_MAX = 451,
 };
 
 typedef struct {
@@ -159,6 +159,8 @@ static const i386_direct_t g_i386_direct[] = {
     {414, X64_ppoll, 0},          {422, X64_futex, 0},
     {434, X64_pidfd_open, 0x01},  {438, X64_pidfd_getfd, 0x03},
     {436, X64_close_range, 0},    {437, X64_openat2, 0x01},
+    {274, X64_mbind, 0}, {275, X64_get_mempolicy, 0}, {276, X64_set_mempolicy, 0},
+    {294, X64_migrate_pages, 0x01}, {450, X64_set_mempolicy_home_node, 0},
     {439, X64_faccessat2, 0x01},  {441, X64_epoll_pwait2, 0x01},
 };
 

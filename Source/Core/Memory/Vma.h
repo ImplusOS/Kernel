@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "Core/Memory/Numa.h"
 #include "Core/Memory/VmaFile.h"
 
 #define VMA_READ   1u
@@ -16,6 +17,7 @@ typedef struct {
     uint64_t start;
     uint64_t end;
     uint32_t flags;
+    numa_policy_t policy;
     uint64_t offset;
     vma_file_t *file;
 } vma_t;
@@ -41,6 +43,9 @@ bool vma_describe(int32_t pid, uint64_t from, vma_view_t *out);
 void vma_clear(int32_t pid, uint64_t start, uint64_t length);
 int  vma_protect(int32_t pid, uint64_t start, uint64_t length, uint32_t prot);
 int  vma_mark(int32_t pid, uint64_t start, uint64_t length, uint32_t set, uint32_t drop);
+
+int  vma_set_policy(int32_t pid, uint64_t start, uint64_t length, numa_policy_t policy);
+bool vma_policy_at(int32_t pid, uint64_t address, numa_policy_t *policy, uint64_t *index);
 
 bool vma_find(int32_t pid, uint64_t address, vma_t *out);
 bool vma_next(int32_t pid, uint64_t from, vma_t *out);

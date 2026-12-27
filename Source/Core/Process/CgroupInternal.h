@@ -102,6 +102,8 @@ typedef struct {
     uint64_t pids_events;
     uint64_t cpus;
     uint64_t cpus_allowed;
+    uint8_t nodes;
+    uint8_t nodes_allowed;
     cgroup_cpu_t cpu;
     cgroup_memory_t memory;
     char name[CGROUP_NAME_MAX];
@@ -130,6 +132,7 @@ uint64_t cgroup_count_tasks(uint32_t group);
 uint32_t cgroup_list(uint32_t group, bool threads, int32_t *out, uint32_t cap);
 void cgroup_count_descendants(uint32_t group, uint32_t *live, uint32_t *dying);
 bool cgroup_set_cpus(uint32_t group, uint64_t cpus);
+bool cgroup_set_nodes(uint32_t group, uint64_t nodes);
 void cgroup_weights_changed_locked(void);
 
 void cgroup_cpu_reset(cgroup_cpu_t *cpu);

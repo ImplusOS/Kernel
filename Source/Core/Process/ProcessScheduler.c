@@ -203,6 +203,14 @@ static bool may_stay(const process_t *processes, int32_t capacity, int32_t pid, 
            !scheduler_pid_running_on_other_cpu(processes, capacity, pid, cpu);
 }
 
+#define PASSED_OVER_MAX 8u
+
+static bool belongs_elsewhere(const process_t *proc, uint32_t cpu)
+{
+    return numa_is_active() && proc->ran_on_node != 0u && proc->passed_over < PASSED_OVER_MAX &&
+           proc->ran_on_node != numa_node_of_cpu(cpu) + 1u;
+}
+
 static int32_t g_last_of_group[CGROUP_MAX];
 
 static bool comes_first(const process_t *processes, int32_t scan, int32_t last, int32_t idx,
@@ -292,6 +300,8 @@ int32_t process_scheduler_pick_next(process_t *processes,
 
     int32_t first_woken = -1;
     int32_t first_any = -1;
+    int32_t far_woken = -1;
+    int32_t far_any = -1;
     for (int32_t step = 1; step <= scan; ++step) {
         int32_t idx = (start + step) % scan;
         const process_t *c = &processes[idx];
@@ -310,6 +320,11 @@ int32_t process_scheduler_pick_next(process_t *processes,
         if (rt) {
             return idx;
         }
+        if (belongs_elsewhere(c, cpu)) {
+            far_woken = woken && far_woken < 0 ? idx : far_woken;
+            far_any = far_any < 0 ? idx : far_any;
+            continue;
+        }
         if (woken && first_woken < 0) {
             first_woken = idx;
         }
@@ -320,8 +335,17 @@ int32_t process_scheduler_pick_next(process_t *processes,
     if (first_woken >= 0) {
         return first_woken;
     }
+    if (far_woken >= 0) {
+        return far_woken;
+    }
     if (first_any >= 0) {
+        if (far_any >= 0) {
+            ++processes[far_any].passed_over;
+        }
         return first_any;
+    }
+    if (far_any >= 0) {
+        return far_any;
     }
 
     if (current_pid >= 0 && current_pid < capacity &&
@@ -399,6 +423,8 @@ void process_scheduler_prepare_run(process_t *proc)
     __atomic_store_n(&g_cpu_has_no_task[scheduler_cpu_id()], false, __ATOMIC_RELEASE);
     proc->state = PROCESS_STATE_RUNNING;
     proc->wake_boost = 0u;
+    proc->ran_on_node = (uint8_t)(numa_node_of_cpu(scheduler_cpu_id()) + 1u);
+    proc->passed_over = 0u;
     proc->timeslice = scheduler_timeslice_for_process(proc);
     g_slice_left_per_cpu[scheduler_cpu_id()] = proc->timeslice;
     g_resched_per_cpu[scheduler_cpu_id()] = 0u;
@@ -599,6 +625,13 @@ void process_scheduler_kick_for_task(int32_t pid)
             }
         }
         return;
+    }
+    if (numa_is_active() && processes != NULL && pid >= 0) {
+        for (uint32_t c = 0; c < n; ++c) {
+            if (!belongs_elsewhere(&processes[pid], c) && scheduler_claim_idle_cpu(c, 1)) {
+                return;
+            }
+        }
     }
 #endif
     process_scheduler_kick_idle_cpu();

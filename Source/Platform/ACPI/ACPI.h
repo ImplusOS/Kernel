@@ -25,6 +25,8 @@ typedef struct {
     uint32_t ioapic_gsi_base;
     uint8_t  cpu_count;
     uint8_t  cpu_apic_ids[ACPI_MAX_CPUS];
+    uint32_t cpu_uid[ACPI_MAX_CPUS];
+    uint8_t  cpu_node[ACPI_MAX_CPUS];
     uint32_t pit_gsi;
     uint8_t  pit_level_trigger;
     uint8_t  pit_active_low;

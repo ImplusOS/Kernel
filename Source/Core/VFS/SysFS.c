@@ -7,6 +7,7 @@
 #include "Core/Process/Cgroup.h"
 #include "Core/VFS/BpfFS.h"
 #include "DevFS.h"
+#include "Core/VFS/SysMachine.h"
 #include "SysBlock.h"
 #include "SysPower.h"
 #include "Drivers/Module/PCI.h"
@@ -280,6 +281,8 @@ void sysfs_init(void)
     sysfs_add_file("/sys/bus/event_source/devices/software/type", "1\n");
     sysfs_add_dir("/sys/fs");
     sysfs_add_dir("/sys/power");
+    sysfs_add_dir("/sys/devices");
+    sysfs_add_dir(SYS_MACHINE_ROOT);
     sysfs_add_dir(CGROUP_MOUNT);
     sysfs_add_dir(BPF_FS_MOUNT);
     sysfs_add_dir("/sys/kernel");
@@ -327,11 +330,35 @@ static bool sysfs_text_is_static(const char *text)
     return text >= (const char *)g_sysfs_nodes && text < (const char *)(g_sysfs_nodes + SYSFS_NODE_MAX);
 }
 
+static bool is_live(const char *path)
+{
+    return sys_block_owns(path) || sys_power_owns(path) || sys_machine_owns(path);
+}
+
+static bool is_live_directory(const char *path)
+{
+    return sys_block_is_directory(path) || sys_power_is_directory(path) ||
+           sys_machine_is_directory(path);
+}
+
+static bool live_text(const char *path, char *text, uint32_t cap)
+{
+    return sys_power_owns(path)     ? sys_power_text(path, text, cap)
+           : sys_machine_owns(path) ? sys_machine_text(path, text, cap)
+                                    : sys_block_text(path, text, cap);
+}
+
+static bool live_entry(const char *path, uint32_t index, vfs_dirent_t *out)
+{
+    return sys_power_owns(path)     ? sys_power_entry(path, index, out)
+           : sys_machine_owns(path) ? sys_machine_entry(path, index, out)
+                                    : sys_block_entry(path, index, out);
+}
+
 static bool sysfs_find_live_file(const char *path, vfs_file_t *out_file)
 {
     char text[SYSFS_LIVE_MAX];
-    if (!(sys_power_owns(path) ? sys_power_text(path, text, sizeof(text))
-                               : sys_block_text(path, text, sizeof(text)))) {
+    if (!live_text(path, text, sizeof(text))) {
         return false;
     }
     const size_t length = strlen(text);
@@ -358,7 +385,7 @@ static bool sysfs_vfs_find_file(const char *path, vfs_file_t *out_file)
     if (out_file == NULL || !sysfs_norm(path, norm, sizeof(norm))) {
         return false;
     }
-    if (sys_block_owns(norm) || sys_power_owns(norm)) {
+    if (is_live(norm)) {
         return sysfs_find_live_file(norm, out_file);
     }
     sysfs_node_t *node = sysfs_find(norm);
@@ -434,7 +461,7 @@ static int32_t sysfs_vfs_get_mode(const char *path, vfs_file_t *file)
         return 0644;
     }
     const sysfs_node_t *node = sysfs_find(norm);
-    const bool directory = sys_power_is_directory(norm) || sys_block_is_directory(norm) ||
+    const bool directory = is_live_directory(norm) ||
                            (node != NULL && node->kind == SYSFS_DIR);
     return directory ? 0755 : 0444;
 }
@@ -495,9 +522,9 @@ static int32_t sysfs_vfs_opendir(const char *path)
     if (!sysfs_norm(path, norm, sizeof(norm))) {
         return -1;
     }
-    const bool block = sys_block_owns(norm) || sys_power_owns(norm);
+    const bool block = is_live(norm);
     sysfs_node_t *node = block ? NULL : sysfs_find(norm);
-    if (block ? !sys_block_is_directory(norm) && !sys_power_is_directory(norm)
+    if (block ? !is_live_directory(norm)
               : node == NULL || node->kind != SYSFS_DIR) {
         return -1;
     }
@@ -526,8 +553,7 @@ static int32_t sysfs_vfs_readdir(int32_t handle, vfs_dirent_t *out_entry)
     sysfs_dir_t *dir = &g_sysfs_dirs[handle];
     if (dir->path[0] != '\0') {
         const uint32_t at = dir->cursor++;
-        return (sys_power_owns(dir->path) ? sys_power_entry(dir->path, at, out_entry)
-                                          : sys_block_entry(dir->path, at, out_entry)) ? 1 : 0;
+        return live_entry(dir->path, at, out_entry) ? 1 : 0;
     }
     const char *prefix = g_sysfs_nodes[dir->dir_index].path;
     uint32_t prefix_len = (uint32_t)strlen(prefix);
@@ -578,7 +604,9 @@ static int32_t sysfs_vfs_readlink(const char *path, char *buf, uint32_t size)
     }
     char moving[SYSFS_PATH_MAX];
     const char *target = NULL;
-    if (sys_block_owns(norm)) {
+    if (sys_machine_owns(norm)) {
+        target = sys_machine_link(norm, moving, sizeof(moving)) ? moving : NULL;
+    } else if (sys_block_owns(norm)) {
         target = sys_block_link(norm, moving, sizeof(moving)) ? moving : NULL;
     } else {
         const sysfs_node_t *node = sysfs_find(norm);

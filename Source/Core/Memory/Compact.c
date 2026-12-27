@@ -182,6 +182,14 @@ void memory_compact_get_stats(uint64_t *succeeded, uint64_t *failed)
     *failed = g_failed;
 }
 
+uint8_t *memory_compact_scratch(void)
+{
+    if (g_page_maps != NULL) {
+        memset(g_page_maps, 0, (size_t)page_map_bytes());
+    }
+    return g_page_maps;
+}
+
 static void *make_region(uint64_t pages)
 {
     static compact_job_t job;

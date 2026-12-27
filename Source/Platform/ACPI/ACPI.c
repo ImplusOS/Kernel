@@ -4,6 +4,7 @@
 #include "MMU/Paging.h"
 #include "Debug/Serial/Serial.h"
 #include "Drivers/Module/DriverManager.h"
+#include "Platform/ACPI/NumaTables.h"
 #include "../../../../BootManager/Source/ACPI/BGRT.h"
 
 typedef struct {
@@ -329,6 +330,7 @@ static void parse_madt(const madt_t *madt)
                     g_info.cpu_count < ACPI_MAX_CPUS) {
                     const madt_local_apic_t *lapic = (const madt_local_apic_t *)hdr;
                     if (lapic->flags & 0x1u) {
+                        g_info.cpu_uid[g_info.cpu_count] = lapic->apic_id;
                         g_info.cpu_apic_ids[g_info.cpu_count++] = lapic->apic_id;
                     }
                 }
@@ -377,6 +379,7 @@ static void parse_madt(const madt_t *madt)
                     if ((gicc->flags & 0x1u) != 0u &&
                         g_info.cpu_count < ACPI_MAX_CPUS) {
                         g_info.cpu_mpidr[g_info.cpu_count] = gicc->mpidr;
+                        g_info.cpu_uid[g_info.cpu_count] = gicc->acpi_processor_uid;
                         g_info.cpu_apic_ids[g_info.cpu_count] =
                             (uint8_t)gicc->cpu_interface_number;
                         g_info.cpu_count++;
@@ -495,6 +498,11 @@ int acpi_init(const BOOT_INFO *boot_info)
     if (fadt_hdr != NULL) {
         parse_fadt((const fadt_t *)fadt_hdr);
     }
+
+    const sdt_header_t *affinity = find_sdt_entry(root, use_xsdt, "SRAT");
+    const sdt_header_t *distances = find_sdt_entry(root, use_xsdt, "SLIT");
+    acpi_read_numa(&g_info, (const uint8_t *)affinity, affinity != NULL ? affinity->length : 0u,
+                   (const uint8_t *)distances, distances != NULL ? distances->length : 0u);
 
     const hpet_table_t *hpet =
         (const hpet_table_t *)find_sdt_entry(root, use_xsdt, "HPET");
