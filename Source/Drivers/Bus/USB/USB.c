@@ -51,6 +51,7 @@ static usb_hc_type_t g_hc_type = USB_HC_NONE;
 static bool g_ohci_ready = false;
 static usb_hc_type_t g_dev_hc[256];
 static uint16_t g_dev_ep0_mps[256] = {0};
+static bool g_dev_slow[256];
 static usb_hc_type_t g_default_hc = USB_HC_NONE;
 static bool g_uhci_ready = false;
 static bool g_usb_initialized = false;
@@ -89,6 +90,12 @@ typedef struct {
 #define USB_ENUM_CTRL_TIMEOUT_MS   500u
 #define USB_ENUM_DESCRIPTOR_MS     400u
 #define USB_BOOT_ENUM_BUDGET_MS   2500u
+#define USB_RESET_RECOVERY_MS     10u
+#define USB_SPEED_LOW             2u
+#define USB_SPEED_HIGH            3u
+#define USB_LAST_ADDRESS          127u
+#define USB_FIRST_READ_BYTES      8u
+#define USB_HIGH_SPEED_PACKET     64u
 
 static uint32_t usb_now_ms(void)
 {
@@ -129,6 +136,7 @@ static uint8_t g_usb_hub_count = 0;
 
 usb_hc_type_t usb_get_hc_type(void) { return g_hc_type; }
 usb_hc_type_t usb_get_device_hc_type(uint8_t addr) { return g_dev_hc[addr]; }
+bool usb_device_is_slow(uint8_t addr) { return g_dev_slow[addr]; }
 
 static void usb_publish_hid_event(uint32_t device_class,
                                   uint16_t action,
@@ -149,7 +157,7 @@ static void usb_publish_hid_event(uint32_t device_class,
                    action,
                    PNP_BUS_USB,
                    device_class,
-                   "USB_Driver.ELF",
+                   "USB_Driver.elf",
                    device_name,
                    detail);
     event.vendor_id = vendor_id;
@@ -356,12 +364,54 @@ static bool usb_hub_reset_port(uint8_t addr, uint8_t port, uint16_t max_packet_s
     }
     usb_hub_clear_port_feature(addr, port, USB_FEATURE_C_PORT_RESET, max_packet_size);
     usb_hub_clear_port_feature(addr, port, USB_FEATURE_C_PORT_CONNECTION, max_packet_size);
+    usb_wait_ms(g_dev_hc[addr], USB_RESET_RECOVERY_MS);
     return (status & USB_PORT_STATUS_CONNECTION) != 0;
 }
 
 static bool usb_enumerate_hub(uint8_t hub_addr, uint16_t max_packet_size, uint8_t *next_addr);
 static void usb_track_hub(uint8_t hub_addr);
 static void usb_rescan_known_hubs(uint8_t *next_addr);
+static uint8_t usb_alloc_address(void);
+
+static const char *usb_hc_name(usb_hc_type_t hc)
+{
+    switch (hc) {
+    case USB_HC_XHCI: return "xHCI";
+    case USB_HC_EHCI: return "EHCI";
+    case USB_HC_OHCI: return "OHCI";
+    case USB_HC_UHCI: return "UHCI";
+    default: return "no controller";
+    }
+}
+
+static bool usb_port_failed(usb_hc_type_t hc, uint32_t port, const char *reason)
+{
+    driver_log(g_api, "usb", "%s port %u: %s", usb_hc_name(hc), port + 1u, reason);
+    return false;
+}
+
+static bool usb_learn_packet_size(uint8_t addr, usb_hc_type_t hc)
+{
+    if (hc == USB_HC_EHCI) {
+        g_dev_ep0_mps[addr] = USB_HIGH_SPEED_PACKET;
+        return true;
+    }
+    if (hc != USB_HC_OHCI && hc != USB_HC_UHCI) {
+        return true;
+    }
+    usb_device_descriptor_t desc = {0};
+    g_dev_ep0_mps[addr] = USB_FIRST_READ_BYTES;
+    if (!usb_submit_control_timeout(addr, USB_REQ_DIR_IN, USB_REQ_GET_DESCRIPTOR,
+                                    USB_DESC_DEVICE << 8, 0u, USB_FIRST_READ_BYTES, &desc,
+                                    USB_ENUM_CTRL_TIMEOUT_MS)) {
+        return false;
+    }
+    const uint8_t size = desc.bMaxPacketSize0;
+    if (size == 16u || size == 32u || size == 64u) {
+        g_dev_ep0_mps[addr] = size;
+    }
+    return true;
+}
 
 static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
                                  uint16_t max_packet_size, uint8_t *next_addr)
@@ -371,7 +421,8 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
     uint32_t desc_start_ms = usb_now_ms();
 
     for (int retry_count = 8; retry_count-- > 0;) {
-        if (usb_get_device_descriptor(current_addr, &desc)) {
+        if (usb_learn_packet_size(current_addr, port_hc) &&
+            usb_get_device_descriptor(current_addr, &desc)) {
             desc_ok = true;
             break;
         }
@@ -615,6 +666,14 @@ static bool usb_enumerate_device(uint8_t current_addr, usb_hc_type_t port_hc,
         }
     }
 
+    driver_log(g_api, "usb", "device %u: %04x:%04x class %02x, on %s port %u, USB %x.%02x%s%s%s%s%s%s",
+               current_addr, desc.idVendor, desc.idProduct, desc.bDeviceClass, usb_hc_name(port_hc),
+               g_dev_root_port[current_addr], desc.bcdUSB >> 8u, desc.bcdUSB & 0xFFu,
+               is_hub ? ", hub" : "", kbd_ep_in != 0u ? ", keyboard" : "",
+               mouse_ep_in != 0u ? ", pointer" : "", mass_iface != 0xFFu ? ", disk" : "",
+               vendor_iface_count != 0u ? ", needs its own driver" : "",
+               configured ? "" : ", does not take its configuration");
+
     if (mass_bot_scsi && mass_iface != 0xFF &&
         mass_ep_in != 0 && mass_ep_out != 0) {
         bot_add_device(current_addr, mass_iface, mass_ep_in, mass_ep_out, mass_ep_in_mps, mass_ep_out_mps);
@@ -767,9 +826,15 @@ static bool usb_enumerate_hub_port(uint8_t hub_addr, uint8_t hub_port, uint16_t 
     g_enum_parent_port = hub_port;
 
     uint8_t speed = 1;
-    if (status & (1u << 9)) speed = 2;
-    else if (status & (1u << 10)) speed = 3;
+    if (status & (1u << 9)) speed = USB_SPEED_LOW;
+    else if (status & (1u << 10)) speed = USB_SPEED_HIGH;
+    if (g_dev_hc[hub_addr] == USB_HC_EHCI && speed != USB_SPEED_HIGH) {
+        driver_log(g_api, "usb", "hub %u port %u: slower devices behind a hub do not work on EHCI",
+                   hub_addr, hub_port);
+        return false;
+    }
     g_enum_speed = speed;
+    g_dev_slow[0] = speed == USB_SPEED_LOW;
 
     uint32_t route = g_dev_route_string[hub_addr];
     for (int i = 0; i < 20; i += 4) {
@@ -780,16 +845,18 @@ static bool usb_enumerate_hub_port(uint8_t hub_addr, uint8_t hub_port, uint16_t 
     }
     g_dev_route_string[0] = route;
 
-    uint8_t current_addr = *next_addr;
+    uint8_t current_addr = usb_alloc_address();
 
     if (!usb_set_address(0, current_addr)) {
         g_enum_parent_hub_addr = 0;
+        driver_log(g_api, "usb", "hub %u port %u: the device does not take an address", hub_addr,
+                   hub_port);
+        usb_hub_clear_port_feature(hub_addr, hub_port, USB_FEATURE_PORT_ENABLE, max_packet_size);
         return false;
     }
 
     g_enum_parent_hub_addr = 0;
 
-    (*next_addr)++;
     usb_wait_ms(g_dev_hc[hub_addr], 10);
     g_dev_hc[current_addr] = g_dev_hc[hub_addr];
     g_dev_root_port[current_addr] = g_dev_root_port[hub_addr];
@@ -860,10 +927,16 @@ static void usb_rescan_known_hubs(uint8_t *next_addr)
 
 static uint8_t usb_alloc_address(void)
 {
-    if (g_usb_next_addr == 0u || g_usb_next_addr >= 255u) {
-        g_usb_next_addr = 1u;
+    for (uint32_t i = 0u; i < USB_LAST_ADDRESS; ++i) {
+        if (g_usb_next_addr == 0u || g_usb_next_addr > USB_LAST_ADDRESS) {
+            g_usb_next_addr = 1u;
+        }
+        const uint8_t address = g_usb_next_addr++;
+        if (g_dev_hc[address] == USB_HC_NONE) {
+            return address;
+        }
     }
-    return g_usb_next_addr++;
+    return 0u;
 }
 
 static uint32_t usb_hc_port_count(usb_hc_type_t hc)
@@ -942,6 +1015,25 @@ static bool usb_hc_reset_port(usb_hc_type_t hc, uint32_t port)
     return false;
 }
 
+static bool usb_hc_port_slow(usb_hc_type_t hc, uint32_t port)
+{
+    if (hc == USB_HC_OHCI) {
+        return ohci_port_slow(port);
+    }
+    return hc == USB_HC_UHCI && uhci_port_slow(port);
+}
+
+static void usb_hc_disable_port(usb_hc_type_t hc, uint32_t port)
+{
+    if (hc == USB_HC_EHCI) {
+        ehci_disable_port(port);
+    } else if (hc == USB_HC_OHCI) {
+        ohci_disable_port(port);
+    } else if (hc == USB_HC_UHCI) {
+        uhci_disable_port(port);
+    }
+}
+
 static usb_root_port_state_t *usb_root_port_state(usb_hc_type_t hc, uint32_t port)
 {
     if ((uint32_t)hc >= USB_HC_TABLE_SIZE ||
@@ -994,6 +1086,9 @@ static void usb_disconnect_root_device(usb_root_port_state_t *state)
     if (state == NULL || !state->connected) {
         return;
     }
+
+    driver_log(g_api, "usb", "device %u was removed from %s port %u", state->addr,
+               usb_hc_name(state->hc), state->port + 1u);
 
     if (state->has_keyboard != 0u) {
         usb_publish_hid_event(PNP_CLASS_KEYBOARD,
@@ -1166,12 +1261,16 @@ static bool usb_enumerate_root_port_once(usb_hc_type_t hc, uint32_t port)
     }
 
     if (!usb_hc_reset_port(hc, port)) {
-        return false;
+        if (hc == USB_HC_EHCI && ehci_port_handed_over(port)) {
+            driver_log(g_api, "usb", "EHCI port %u: left to the companion controller", port + 1u);
+            return false;
+        }
+        return usb_port_failed(hc, port, "it cannot be reset");
     }
 
     usb_wait_ms(hc, usb_settle_ms(hc, 20u, 50u));
     if (!usb_hc_port_connected(hc, port)) {
-        return false;
+        return usb_port_failed(hc, port, "the device went away");
     }
 
     uint8_t current_addr = usb_alloc_address();
@@ -1182,9 +1281,11 @@ static bool usb_enumerate_root_port_once(usb_hc_type_t hc, uint32_t port)
     g_enum_parent_port = 0u;
     g_enum_speed = 0u;
     g_dev_route_string[0] = 0u;
+    g_dev_slow[0] = usb_hc_port_slow(hc, port);
 
     if (!usb_set_address(0, current_addr)) {
-        return false;
+        usb_hc_disable_port(hc, port);
+        return usb_port_failed(hc, port, "the device does not take an address");
     }
 
     usb_wait_ms(hc, usb_settle_ms(hc, 10u, 50u));
@@ -1198,7 +1299,8 @@ static bool usb_enumerate_root_port_once(usb_hc_type_t hc, uint32_t port)
         if (hc == USB_HC_XHCI) {
             xhci_disable_slot(current_addr);
         }
-        return false;
+        usb_hc_disable_port(hc, port);
+        return usb_port_failed(hc, port, "the device does not describe itself");
     }
 
     usb_record_root_device(state, hc, port, current_addr, NULL);
@@ -1445,8 +1547,12 @@ bool usb_set_address(uint8_t old_addr, uint8_t new_addr) {
     uint16_t mps = (old_addr == 0) ? ((hc == USB_HC_EHCI || hc == USB_HC_XHCI) ? 64 : 8) : g_dev_ep0_mps[old_addr];
     if (mps == 0) mps = 8;
 
-    return usb_control_transfer_timeout(old_addr, 0, mps, &req, NULL,
-                                        USB_ENUM_CTRL_TIMEOUT_MS);
+    if (new_addr == 0u || !usb_control_transfer_timeout(old_addr, 0, mps, &req, NULL,
+                                                        USB_ENUM_CTRL_TIMEOUT_MS)) {
+        return false;
+    }
+    g_dev_slow[new_addr] = g_dev_slow[old_addr];
+    return true;
 }
 
 bool usb_submit_interrupt_in_async(uint8_t addr, uint8_t ep_num,
@@ -1552,6 +1658,10 @@ static void usb_master_init(void)
         usb_set_hc_type(USB_HC_UHCI);
     }
 
+    driver_log(g_api, "usb", "ports: xHCI %u, EHCI %u, OHCI %u, UHCI %u",
+               usb_hc_port_count(USB_HC_XHCI), usb_hc_port_count(USB_HC_EHCI),
+               usb_hc_port_count(USB_HC_OHCI), usb_hc_port_count(USB_HC_UHCI));
+
     usb_hid_init();
     usb_core_init();
 }
@@ -1602,11 +1712,16 @@ static bool usb_storage_get_info(uint32_t device_index,
         out_info->flags |= DRIVER_BLOCK_FLAG_WRITABLE;
     }
     out_info->transport = DRIVER_BLOCK_TRANSPORT_USB;
-    if (xhci_is_ready()) {
+    const usb_hc_type_t hc = usb_get_device_hc_type(g_mass_storage_addr);
+    if (hc == USB_HC_XHCI) {
         out_info->identity_flags = DRIVER_BLOCK_IDENTITY_PCI_VALID;
         out_info->pci_bus = g_xhci_pci_bus;
         out_info->pci_device = g_xhci_pci_dev;
         out_info->pci_function = g_xhci_pci_func;
+    } else if (hc == USB_HC_EHCI &&
+               ehci_device_location(g_mass_storage_addr, &out_info->pci_bus,
+                                    &out_info->pci_device, &out_info->pci_function)) {
+        out_info->identity_flags = DRIVER_BLOCK_IDENTITY_PCI_VALID;
     }
     const char model[] = "USB Mass Storage";
     g_api->memcpy(out_info->model, model, sizeof(model));
@@ -1745,7 +1860,7 @@ static const driver_module_descriptor_t g_usb_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_USB,
     .load_priority = 30u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_usb_vtable,
     .shutdown = usb_driver_shutdown,
 };

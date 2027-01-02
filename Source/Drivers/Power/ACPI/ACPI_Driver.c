@@ -41,8 +41,11 @@ static bool start(void)
     supplies_start();
     zones_start();
     event_devices_start();
+    i2c_devices_start();
     (void)uacpi_finalize_gpe_initialization();
     refresh();
+    driver_log(g_api, "acpi", "devices are set up: %u power supplies, %u temperature zones",
+               supplies_count(), zones_count());
     return true;
 }
 
@@ -84,6 +87,7 @@ static const driver_power_t g_power = {
     .get_lid = buttons_lid,
     .leave = leave,
     .device_memory = memory_of_device,
+    .i2c_hid_device = i2c_devices_get,
 };
 
 static const driver_module_descriptor_t g_module = {
@@ -91,7 +95,7 @@ static const driver_module_descriptor_t g_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_POWER,
     .load_priority = 120u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_power,
 };
 

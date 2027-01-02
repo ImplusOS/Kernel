@@ -1,6 +1,7 @@
 #include "AudioManager.h"
 
 #include "DeviceRegistry.h"
+#include "Debug/Log/KernelLog.h"
 
 #include <stddef.h>
 
@@ -37,7 +38,12 @@ bool audio_manager_init(void)
         g_audio->is_ready()) {
         return true;
     }
+    static bool reported;
     g_audio = audio_manager_select();
+    if (!reported) {
+        reported = true;
+        klog("sound", "output through %s", g_audio != NULL ? g_audio->name : "nothing, no card is ready");
+    }
     return g_audio != NULL;
 }
 

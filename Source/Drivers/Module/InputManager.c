@@ -3,8 +3,12 @@
 #include "DeviceRegistry.h"
 
 #include "Core/Sync/Spinlock.h"
+#include "Core/Timer/Timer.h"
+#include "Debug/Log/KernelLog.h"
+#include "Kernel/KeyCodes.h"
 
 #define INPUT_MAX_DRIVERS 8u
+#define PALM_AFTER_KEY_NS 300000000ull
 
 static const driver_input_t *g_drivers[INPUT_MAX_DRIVERS];
 static uint32_t g_driver_count = 0;
@@ -18,8 +22,10 @@ static uint16_t g_pressed_keys[PRESSED_KEYS_MAX];
 static uint32_t g_pressed_first;
 static uint32_t g_pressed_next;
 static spinlock_t g_pressed_lock;
+static uint64_t g_typed_ns;
+static bool g_touchpad_pressed;
 
-static void input_manager_add_driver(const driver_input_t *drv)
+static void input_manager_add_driver(const driver_input_t *drv, const char *name)
 {
     if (drv == 0) {
         return;
@@ -34,6 +40,7 @@ static void input_manager_add_driver(const driver_input_t *drv)
     }
 
     g_drivers[g_driver_count++] = drv;
+    klog("input", "%s is asked for keys and pointer movement", name);
 }
 
 void input_manager_init(void)
@@ -53,7 +60,7 @@ void input_manager_init(void)
             break;
         }
 
-        input_manager_add_driver((const driver_input_t *)dev->ops);
+        input_manager_add_driver((const driver_input_t *)dev->ops, dev->name);
     }
 
     for (uint32_t i = 0;; ++i) {
@@ -65,7 +72,7 @@ void input_manager_init(void)
         }
 
         usb = (const usb_master_vtable_t *)dev->ops;
-        input_manager_add_driver(&usb->input);
+        input_manager_add_driver(&usb->input, dev->name);
     }
 }
 
@@ -118,6 +125,44 @@ static bool take_pressed_key(driver_keyboard_event_t *out)
     return found;
 }
 
+static bool is_modifier(uint16_t code)
+{
+    switch (code) {
+    case KEY_LEFTSHIFT:
+    case KEY_RIGHTSHIFT:
+    case KEY_LEFTCTRL:
+    case KEY_RIGHTCTRL:
+    case KEY_LEFTALT:
+    case KEY_RIGHTALT:
+    case KEY_LEFTMETA:
+    case KEY_RIGHTMETA:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void note_typing(const driver_keyboard_event_t *event)
+{
+    if (event->pressed != 0u && !is_modifier(event->keycode)) {
+        __atomic_store_n(&g_typed_ns, timer_monotonic_ns(), __ATOMIC_RELEASE);
+    }
+}
+
+static bool is_palm(const driver_mouse_event_t *event)
+{
+    if ((event->flags & DRIVER_MOUSE_FLAG_TOUCHPAD) == 0u) {
+        return false;
+    }
+    const uint64_t typed = __atomic_load_n(&g_typed_ns, __ATOMIC_ACQUIRE);
+    if (!g_touchpad_pressed && typed != 0u &&
+        timer_monotonic_ns() - typed < PALM_AFTER_KEY_NS) {
+        return true;
+    }
+    g_touchpad_pressed = event->buttons != 0u;
+    return false;
+}
+
 int32_t input_manager_read_keyboard(driver_keyboard_event_t *out_event)
 {
     if (out_event == 0) {
@@ -131,6 +176,7 @@ int32_t input_manager_read_keyboard(driver_keyboard_event_t *out_event)
         if (g_drivers[i] != 0 && g_drivers[i]->read_keyboard != 0) {
             int32_t rc = g_drivers[i]->read_keyboard(out_event);
             if (rc > 0) {
+                note_typing(out_event);
                 return rc;
             }
         }
@@ -147,6 +193,9 @@ int32_t input_manager_read_mouse(driver_mouse_event_t *out_event)
     for (uint32_t i = 0; i < g_driver_count; ++i) {
         if (g_drivers[i] != 0 && g_drivers[i]->read_mouse != 0) {
             int32_t rc = g_drivers[i]->read_mouse(out_event);
+            while (rc > 0 && is_palm(out_event)) {
+                rc = g_drivers[i]->read_mouse(out_event);
+            }
             if (rc > 0) {
                 return rc;
             }

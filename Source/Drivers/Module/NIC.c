@@ -2,6 +2,7 @@
 
 #include "Drivers/Module/DriverManager.h"
 #include "Drivers/Module/DeviceRegistry.h"
+#include "Debug/Log/KernelLog.h"
 
 static volatile uint32_t g_poll_pending = 0;
 
@@ -46,6 +47,15 @@ static void nic_take_cards(const driver_nic_t *driver)
     }
 }
 
+static void nic_report_card(uint32_t card)
+{
+    uint8_t mac[6] = { 0 };
+    nic_get_mac(card, mac);
+    klog("net", "card %u: %s, address %02x:%02x:%02x:%02x:%02x:%02x, largest packet %u, %s", card,
+         nic_is_wireless(card) ? "wireless" : "wired", mac[0], mac[1], mac[2], mac[3], mac[4],
+         mac[5], nic_mtu(card), nic_is_ready(card) ? "ready" : "not connected");
+}
+
 bool nic_init(void)
 {
     if (g_card_count != 0u) {
@@ -69,6 +79,9 @@ bool nic_init(void)
         }
     }
 
+    for (uint32_t i = 0; i < g_card_count; ++i) {
+        nic_report_card(i);
+    }
     return g_card_count != 0u;
 }
 

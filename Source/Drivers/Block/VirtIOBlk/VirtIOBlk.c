@@ -371,17 +371,23 @@ static bool blk_get_info(uint32_t index, driver_block_info_t *out)
     return true;
 }
 
+static bool start_failed(const char *reason)
+{
+    driver_log(g_api, "virtio-blk", "not started: %s", reason);
+    return false;
+}
+
 static bool blk_init(void)
 {
     if (g_ready) {
         return true;
     }
     if (!virtio_find_device() || !virtio_find_caps()) {
-        return false;
+        return start_failed("no virtio disk is present");
     }
     common_write8(COMMON_DEVICE_STATUS, 0u);
     if (!g_api->pci.enable_bus_master(g_pci.bus, g_pci.device, g_pci.function)) {
-        return false;
+        return start_failed("the device cannot use memory");
     }
     common_write8(COMMON_DEVICE_STATUS,
                   VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER);
@@ -390,7 +396,7 @@ static bool blk_init(void)
                                (FEATURE_VERSION_1 | FEATURE_PLATFORM_ACCESS);
     if ((transport & FEATURE_VERSION_1) == 0u) {
         common_write8(COMMON_DEVICE_STATUS, VIRTIO_STATUS_FAILED);
-        return false;
+        return start_failed("the device is older than virtio 1.0");
     }
     common_write32(COMMON_DEVICE_FEATURE_SELECT, 0u);
     uint32_t offered = common_read32(COMMON_DEVICE_FEATURE);
@@ -404,14 +410,14 @@ static bool blk_init(void)
         VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER | VIRTIO_STATUS_FEATURES);
     if ((*(volatile uint8_t *)(g_common + COMMON_DEVICE_STATUS) &
          VIRTIO_STATUS_FEATURES) == 0u) {
-        return false;
+        return start_failed("the device refuses the features");
     }
     g_capacity_512 = device_read64(0u);
     g_block_size = (g_features & VIRTIO_BLK_F_BLK_SIZE) != 0u ?
         *(volatile uint32_t *)(g_device + 20u) : 512u;
     if (g_capacity_512 == 0u || g_block_size < 512u ||
         (g_block_size % 512u) != 0u || !virtio_setup_queue()) {
-        return false;
+        return start_failed("the size is not usable or the queue cannot be set up");
     }
     g_request = g_api->mem.dma_alloc_ex(sizeof(*g_request), 16u, 0u,
                                          &g_request_phys);
@@ -419,12 +425,16 @@ static bool blk_init(void)
     g_buffer = g_api->mem.dma_alloc_ex(BLK_IO_BYTES, 4096u, 0u,
                                         &g_buffer_phys);
     if (g_request == NULL || g_status == NULL || g_buffer == NULL) {
-        return false;
+        return start_failed("no memory for the buffers");
     }
     common_write8(COMMON_DEVICE_STATUS,
         VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER |
         VIRTIO_STATUS_FEATURES | VIRTIO_STATUS_DRIVER_OK);
     g_ready = true;
+    driver_log(g_api, "virtio-blk", "disk at PCI %02x:%02x.%u, %llu MiB, blocks of %u bytes%s%s",
+               g_pci.bus, g_pci.device, g_pci.function, (unsigned long long)(g_capacity_512 >> 11),
+               g_block_size, (g_features & VIRTIO_BLK_F_RO) != 0u ? ", read-only" : "",
+               (g_features & VIRTIO_BLK_F_FLUSH) != 0u ? ", has a write cache" : "");
     return true;
 }
 
@@ -457,7 +467,7 @@ static const driver_module_descriptor_t g_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_BLOCK,
     .load_priority = 40u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_storage,
     .shutdown = blk_shutdown,
 };

@@ -432,7 +432,7 @@ static void pci_publish_device_event(const pci_device_t *dev,
                    action,
                    PNP_BUS_PCI,
                    PNP_CLASS_PCI_DEVICE,
-                   "PCI_Driver.ELF",
+                   "PCI_Driver.elf",
                    "PCI device",
                    detail);
     event.vendor_id = dev->vendor_id;
@@ -451,12 +451,42 @@ static void pci_publish_device_event(const pci_device_t *dev,
 #endif
 }
 
+static void pci_log_device(const pci_device_t *dev)
+{
+#ifdef IMPLUS_DRIVER_MODULE
+    driver_log(g_driver_api, "pci", "%02x:%02x.%u %04x:%04x class %02x.%02x.%02x revision %02x, line %u pin %u",
+               dev->bus, dev->device, dev->func, dev->vendor_id, dev->device_id, dev->class_code,
+               dev->subclass, dev->prog_if, dev->revision, dev->interrupt_line, dev->interrupt_pin);
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        const uint32_t low = dev->bar[i];
+        if (low == 0u || low == 0xFFFFFFFFu) {
+            continue;
+        }
+        if ((low & 1u) != 0u) {
+            driver_log(g_driver_api, "pci", "  area %u: ports from 0x%x", i, low & ~0x3u);
+            continue;
+        }
+        const uint32_t area = i;
+        uint64_t address = low & ~0xFu;
+        if ((low & 0x6u) == 0x4u && i < 5u) {
+            ++i;
+            address |= (uint64_t)dev->bar[i] << 32;
+        }
+        driver_log(g_driver_api, "pci", "  area %u: memory at 0x%llx%s", area,
+                   (unsigned long long)address, (low & 0x8u) != 0u ? ", prefetchable" : "");
+    }
+#else
+    (void)dev;
+#endif
+}
+
 static void pci_store_device(const pci_device_t *dev)
 {
     if (dev == NULL || g_pci_device_count >= PCI_MAX_SCANNED_DEVICES) {
         return;
     }
     g_pci_devices[g_pci_device_count++] = *dev;
+    pci_log_device(dev);
     pci_publish_device_event(dev,
                              PNP_EVENT_DEVICE_ADDED,
                              "PCI function enumerated");
@@ -668,6 +698,9 @@ void pci_scan_bus(void)
             pci_store_device(&scanned[i]);
         }
         g_pci_scan_done = 1u;
+#ifdef IMPLUS_DRIVER_MODULE
+        driver_log(g_driver_api, "pci", "%u devices", g_pci_device_count);
+#endif
         return;
     }
 

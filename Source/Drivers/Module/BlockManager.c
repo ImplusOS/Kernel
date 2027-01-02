@@ -3,6 +3,7 @@
 #include "DeviceRegistry.h"
 #include "MemoryManagement/DMA_Memory.h"
 #include "Debug/Serial/Serial.h"
+#include "Debug/Log/KernelLog.h"
 #include "Core/Sync/Spinlock.h"
 
 #include <stddef.h>
@@ -45,55 +46,25 @@ void block_manager_set_boot_identity(const BOOT_INFO *boot_info)
     g_initialized = false;
 }
 
-static bool boot_media_transport_fallback(void)
-{
-    return g_boot_info.BootDriveType == BOOT_DRIVE_TYPE_USB &&
-           g_boot_info.BootStorageTransport != BOOT_DRIVE_TYPE_USB;
-}
-
-static bool block_transport_matches_boot(const block_device_entry_t *entry)
-{
-    driver_block_transport_t boot_transport =
-        (driver_block_transport_t)g_boot_info.BootStorageTransport;
-
-    if (entry->info.transport == boot_transport) {
-        return true;
-    }
-
-    if (boot_media_transport_fallback() &&
-        entry->info.transport == DRIVER_BLOCK_TRANSPORT_USB) {
-        return true;
-    }
-
-    return false;
-}
-
 static bool block_device_matches_boot(const block_device_entry_t *entry)
 {
     if (!g_have_boot_identity || entry == NULL) {
         return false;
     }
 
-    bool usb_boot_hint = boot_media_transport_fallback() &&
-                         entry->info.transport == DRIVER_BLOCK_TRANSPORT_USB;
-
-    if (!block_transport_matches_boot(entry)) {
+    if ((g_boot_info.BootStorageIdentityFlags &
+         BOOT_STORAGE_FLAG_PCI_VALID) == 0u) {
         return false;
     }
-
-    if (!usb_boot_hint &&
-        (g_boot_info.BootStorageIdentityFlags &
-         BOOT_STORAGE_FLAG_PCI_VALID) != 0u) {
-        if ((entry->info.identity_flags &
-             DRIVER_BLOCK_IDENTITY_PCI_VALID) == 0u) {
-            return false;
-        }
-        if (entry->info.pci_segment != g_boot_info.BootStoragePciSegment ||
-            entry->info.pci_bus != g_boot_info.BootStoragePciBus ||
-            entry->info.pci_device != g_boot_info.BootStoragePciDevice ||
-            entry->info.pci_function != g_boot_info.BootStoragePciFunction) {
-            return false;
-        }
+    if ((entry->info.identity_flags &
+         DRIVER_BLOCK_IDENTITY_PCI_VALID) == 0u) {
+        return false;
+    }
+    if (entry->info.pci_segment != g_boot_info.BootStoragePciSegment ||
+        entry->info.pci_bus != g_boot_info.BootStoragePciBus ||
+        entry->info.pci_device != g_boot_info.BootStoragePciDevice ||
+        entry->info.pci_function != g_boot_info.BootStoragePciFunction) {
+        return false;
     }
 
     if (entry->info.transport == DRIVER_BLOCK_TRANSPORT_NVME &&
@@ -123,54 +94,18 @@ static void block_provider_add(const driver_storage_t *storage,
     ++g_provider_count;
 }
 
-static driver_block_transport_t g_preferred_transport;
-static bool g_have_preferred_transport;
-
 static uint32_t g_deferred_providers[BLOCK_MANAGER_MAX_PROVIDERS];
 static uint32_t g_deferred_count;
 static bool g_deferred_done;
-
-static void block_preferred_transport_from_boot(void)
-{
-    g_have_preferred_transport = false;
-
-    if (!g_have_boot_identity) {
-        return;
-    }
-
-    driver_block_transport_t transport =
-        (driver_block_transport_t)g_boot_info.BootDriveType;
-    if (transport == DRIVER_BLOCK_TRANSPORT_UNKNOWN) {
-        transport = (driver_block_transport_t)g_boot_info.BootStorageTransport;
-    }
-    if (transport != DRIVER_BLOCK_TRANSPORT_UNKNOWN) {
-        g_preferred_transport = transport;
-        g_have_preferred_transport = true;
-    }
-}
-
-static uint32_t block_provider_rank(const block_provider_t *provider)
-{
-    if (!g_have_preferred_transport) {
-        return 0u;
-    }
-    return provider->storage->transport == g_preferred_transport ? 0u : 1u;
-}
 
 static void block_provider_sort(void)
 {
     for (uint32_t i = 1u; i < g_provider_count; ++i) {
         block_provider_t key = g_providers[i];
-        uint32_t key_rank = block_provider_rank(&key);
         uint32_t j = i;
         while (j > 0u) {
-            uint32_t prev_rank = block_provider_rank(&g_providers[j - 1u]);
-            if (prev_rank < key_rank) {
-                break;
-            }
-            if (prev_rank == key_rank &&
-                g_providers[j - 1u].storage->priority <=
-                    key.storage->priority) {
+            if (g_providers[j - 1u].storage->priority <=
+                key.storage->priority) {
                 break;
             }
             g_providers[j] = g_providers[j - 1u];
@@ -178,6 +113,37 @@ static void block_provider_sort(void)
         }
         g_providers[j] = key;
     }
+}
+
+static const char *block_provider_name(const block_provider_t *provider)
+{
+    return provider->storage->name != NULL ? provider->storage->name : provider->module_name;
+}
+
+static bool block_provider_start(const block_provider_t *provider)
+{
+    const driver_storage_t *storage = provider->storage;
+    if ((storage->init != NULL && !storage->init()) ||
+        (storage->is_ready != NULL && !storage->is_ready())) {
+        klog("disk", "%s: no usable disk", block_provider_name(provider));
+        return false;
+    }
+    klog("disk", "%s: %u disks", block_provider_name(provider), storage->get_device_count());
+    return true;
+}
+
+static void block_report_device(uint32_t index)
+{
+    const block_device_entry_t *entry = &g_devices[index];
+    const driver_block_info_t *info = &entry->info;
+    const uint64_t bytes = info->block_count * info->logical_block_size;
+    klog("disk", "disk %u: %.64s, %llu MiB, %llu blocks of %u bytes (physical %u), %s%s%s", index,
+         info->model, (unsigned long long)(bytes / (1024u * 1024u)),
+         (unsigned long long)info->block_count, info->logical_block_size,
+         info->physical_block_size,
+         (info->flags & DRIVER_BLOCK_FLAG_WRITABLE) != 0u ? "writable" : "read-only",
+         (info->flags & DRIVER_BLOCK_FLAG_REMOVABLE) != 0u ? ", removable" : "",
+         (info->flags & DRIVER_BLOCK_FLAG_BOOT) != 0u ? ", started from this disk" : "");
 }
 
 bool block_manager_init(void)
@@ -210,14 +176,10 @@ bool block_manager_init(void)
         block_provider_add(&vtable->storage, usb->name);
     }
 
-    block_preferred_transport_from_boot();
     block_provider_sort();
     for (uint32_t p = 0u; p < g_provider_count; ++p) {
         const driver_storage_t *storage = g_providers[p].storage;
-        if (storage->init != NULL && !storage->init()) {
-            continue;
-        }
-        if (storage->is_ready != NULL && !storage->is_ready()) {
+        if (!block_provider_start(&g_providers[p])) {
             continue;
         }
         uint32_t count = storage->get_device_count();
@@ -248,6 +210,8 @@ bool block_manager_init(void)
         if (boot_found) {
             for (uint32_t rest = p + 1u; rest < g_provider_count; ++rest) {
                 g_deferred_providers[g_deferred_count++] = rest;
+                klog("disk", "%s: looked at later, the boot disk is found",
+                     block_provider_name(&g_providers[rest]));
             }
             break;
         }
@@ -262,6 +226,9 @@ bool block_manager_init(void)
         }
     }
     g_initialized = true;
+    for (uint32_t i = 0u; i < g_device_count; ++i) {
+        block_report_device(i);
+    }
     return g_device_count != 0u;
 }
 
@@ -278,10 +245,7 @@ void block_manager_scan_deferred(void)
             &g_providers[g_deferred_providers[d]];
         const driver_storage_t *storage = provider->storage;
 
-        if (storage->init != NULL && !storage->init()) {
-            continue;
-        }
-        if (storage->is_ready != NULL && !storage->is_ready()) {
+        if (!block_provider_start(provider)) {
             continue;
         }
 
@@ -292,6 +256,7 @@ void block_manager_scan_deferred(void)
                 info.logical_block_size == 0u || info.block_count == 0u) {
                 continue;
             }
+            bool added = false;
             spinlock_lock(&g_block_lock);
             if (g_device_count < BLOCK_MANAGER_MAX_DEVICES) {
                 block_device_entry_t *entry = &g_devices[g_device_count];
@@ -302,8 +267,12 @@ void block_manager_scan_deferred(void)
                 entry->module_name = provider->module_name;
                 entry->local_index = i;
                 ++g_device_count;
+                added = true;
             }
             spinlock_unlock(&g_block_lock);
+            if (added) {
+                block_report_device(g_device_count - 1u);
+            }
         }
     }
 }

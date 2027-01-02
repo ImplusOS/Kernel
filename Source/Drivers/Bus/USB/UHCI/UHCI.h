@@ -39,6 +39,8 @@ uint32_t uhci_get_num_ports(void);
 bool uhci_reset_port(uint32_t port);
 bool uhci_port_connected(uint32_t port);
 bool uhci_port_valid(uint32_t port);
+void uhci_disable_port(uint32_t port);
+bool uhci_port_slow(uint32_t port);
 
 bool uhci_submit_control(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                          struct usb_device_request *req, void *data);

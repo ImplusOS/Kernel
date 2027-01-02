@@ -1,5 +1,6 @@
 #include <string.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include <assert.h>
@@ -257,6 +258,7 @@ static bool runtime_range_ok(uint64_t image_start,
 }
 
 static const char *g_last_elf_error = NULL;
+static char g_missing_symbol_error[128];
 
 const char *elf_loader_last_error(void)
 {
@@ -467,6 +469,9 @@ static bool sym_value_for_reloc(const Elf64_Sym *symbols,
             return true;
         }
         if (must_have_symbol) {
+            (void)snprintf(g_missing_symbol_error, sizeof(g_missing_symbol_error),
+                           "the kernel does not offer the symbol %s", name != NULL ? name : "(no name)");
+            ELF_SET_ERROR(g_missing_symbol_error);
             return false;
         }
         *sym_addr_out = 0;
@@ -1886,6 +1891,7 @@ bool elf_loader_load_module_image_from_memory(const void *file_data,
                                               const elf_module_load_policy_t *policy,
                                               elf_loaded_module_t *module_out)
 {
+    g_last_elf_error = NULL;
     if (file_data == NULL || policy == NULL || module_out == NULL) {
         return false;
     }

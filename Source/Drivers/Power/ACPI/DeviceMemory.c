@@ -30,6 +30,15 @@ static uacpi_iteration_decision take_range(void *user, uacpi_resource *resource)
     return UACPI_ITERATION_DECISION_BREAK;
 }
 
+bool memory_of_node(uacpi_namespace_node *node, uint64_t *base, uint64_t *size)
+{
+    range_t range = { 0u, 0u };
+    (void)uacpi_for_each_device_resource(node, "_CRS", take_range, &range);
+    *base = range.base;
+    *size = range.size;
+    return range.size != 0u;
+}
+
 static uacpi_iteration_decision found_device(void *user, uacpi_namespace_node *node,
                                              uacpi_u32 depth)
 {

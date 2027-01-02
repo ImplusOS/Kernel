@@ -718,12 +718,16 @@ static bool aic_probe(const bus_device_t *dev)
     aic_bring_reset();
 
     aic_unlock();
+    driver_log(g_aic_api, "aic8800", "USB adapter %04x:%04x at address %u, %s", dev->vendor_id,
+               dev->device_id, ctx->addr,
+               stage == AIC_STAGE_LOADER ? "waits for its firmware" : "its firmware runs");
     return true;
 }
 
 static void aic_remove(const bus_device_t *dev)
 {
     (void)dev;
+    driver_log(g_aic_api, "aic8800", "the adapter was removed");
     while (!aic_lock_try()) {
         aic_msleep(1u);
     }
@@ -1032,7 +1036,7 @@ static const driver_module_descriptor_t g_aic_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_NIC,
     .load_priority = 55u,
-    .deps = { "USB_Driver.ELF", NULL },
+    .deps = { "USB_Driver.elf", NULL },
     .driver_api = &g_aic_nic_driver,
     .shutdown = aic_shutdown,
     .bus_matches = g_aic_bus_matches,

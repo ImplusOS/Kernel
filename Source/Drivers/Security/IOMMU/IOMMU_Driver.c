@@ -147,6 +147,7 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
     for (uint32_t i = 0u; i < sizeof(ports) / sizeof(ports[0]); ++i) {
         if (ports[i]->find()) {
             g_port = ports[i];
+            driver_log(api, "iommu", "%s unit found", g_port->name);
             return &g_module;
         }
     }

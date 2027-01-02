@@ -3359,7 +3359,7 @@ static bool process_foreign_translator(const char *path, char *out,
     memcpy(out, dir, dl);
     out[dl] = '/';
     memcpy(out + dl + 1u, isa, il);
-    memcpy(out + dl + 1u + il, ".ELF", 5u);
+    memcpy(out + dl + 1u + il, ".elf", 5u);
     vfs_file_t tf;
     memset(&tf, 0, sizeof(tf));
     if (!vfs_find_file(out, &tf)) {

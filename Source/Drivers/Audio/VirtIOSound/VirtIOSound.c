@@ -387,17 +387,23 @@ static bool sound_find_stream(void)
     return false;
 }
 
+static bool start_failed(const char *reason)
+{
+    driver_log(g_api, "virtio-sound", "not started: %s", reason);
+    return false;
+}
+
 static bool sound_init(void)
 {
     if (g_ready) {
         return true;
     }
     if (!sound_find_device() || !sound_find_caps()) {
-        return false;
+        return start_failed("no virtio sound card is present");
     }
     common_write8(COMMON_DEVICE_STATUS, 0u);
     if (!g_api->pci.enable_bus_master(g_pci.bus, g_pci.device, g_pci.function)) {
-        return false;
+        return start_failed("the device cannot use memory");
     }
     common_write8(COMMON_DEVICE_STATUS,
                   VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER);
@@ -406,7 +412,7 @@ static bool sound_init(void)
                                (FEATURE_VERSION_1 | FEATURE_PLATFORM_ACCESS);
     if ((transport & FEATURE_VERSION_1) == 0u) {
         common_write8(COMMON_DEVICE_STATUS, VIRTIO_STATUS_FAILED);
-        return false;
+        return start_failed("the device is older than virtio 1.0");
     }
     common_write32(COMMON_DRIVER_FEATURE_SELECT, 0u);
     common_write32(COMMON_DRIVER_FEATURE, 0u);
@@ -417,12 +423,12 @@ static bool sound_init(void)
         VIRTIO_STATUS_FEATURES_OK);
     if ((*(volatile uint8_t *)(g_common + COMMON_DEVICE_STATUS) &
          VIRTIO_STATUS_FEATURES_OK) == 0u) {
-        return false;
+        return start_failed("the device refuses the features");
     }
     for (uint16_t i = 0u; i < SOUND_QUEUE_COUNT; ++i) {
         if (!sound_setup_queue(i)) {
             common_write8(COMMON_DEVICE_STATUS, VIRTIO_STATUS_FAILED);
-            return false;
+            return start_failed("a queue cannot be set up");
         }
     }
     g_control_request = g_api->mem.dma_alloc_ex(
@@ -439,7 +445,7 @@ static bool sound_init(void)
     if (g_control_request == NULL || g_control_response == NULL ||
         g_pcm == NULL || g_xfer == NULL || g_pcm_status == NULL ||
         g_event == NULL) {
-        return false;
+        return start_failed("no memory for the buffers");
     }
     common_write8(COMMON_DEVICE_STATUS,
         VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER |
@@ -452,9 +458,11 @@ static bool sound_init(void)
     eventq->desc[0].next = 0u;
     sound_submit(eventq, 0u);
     if (!sound_find_stream()) {
-        return false;
+        return start_failed("no output takes 48 kHz stereo");
     }
     g_ready = true;
+    driver_log(g_api, "virtio-sound", "card at PCI %02x:%02x.%u, output stream %u, 48000 Hz stereo",
+               g_pci.bus, g_pci.device, g_pci.function, g_stream_id);
     return true;
 }
 
@@ -587,7 +595,7 @@ static const driver_module_descriptor_t g_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_AUDIO,
     .load_priority = 43u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_audio,
     .shutdown = sound_shutdown,
 };

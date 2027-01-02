@@ -1021,6 +1021,7 @@ static int32_t op_volume_mount(const fs_volume_source_t *source, bool *read_only
             memcpy(v->name, source->name, fatv_min64(strlen(source->name) + 1u, sizeof(v->name)));
             v->name[sizeof(v->name) - 1u] = '\0';
             *read_only_out = v->read_only;
+            fatv_plat_report(v);
         }
         break;
     }

@@ -9,7 +9,7 @@
 #include "Kernel/Interfaces/VFS_File.h"
 
 #define DRIVER_API_VERSION_MAJOR 4u
-#define DRIVER_API_VERSION_MINOR 6u
+#define DRIVER_API_VERSION_MINOR 8u
 
 #define DRIVER_DESCRIPTOR_MAGIC 0x44525641u
 #define DRIVER_DESCRIPTOR_VERSION 2u
@@ -33,6 +33,7 @@ typedef struct __attribute__((packed)) {
 } driver_mouse_event_t;
 
 #define DRIVER_MOUSE_FLAG_ABSOLUTE 0x01u
+#define DRIVER_MOUSE_FLAG_TOUCHPAD 0x02u
 #define DRIVER_MOUSE_ABS_MAX       32767u
 
 typedef struct {
@@ -261,6 +262,37 @@ typedef struct {
 } driver_api_platform_t;
 
 typedef struct {
+    bool known;
+    uint16_t high;
+    uint16_t low;
+    uint16_t hold;
+} driver_i2c_timing_t;
+
+typedef struct {
+    char name[8];
+    uint16_t address;
+    uint16_t description;
+    uint32_t speed_hz;
+    bool controller_on_pci;
+    uint8_t pci_bus;
+    uint8_t pci_device;
+    uint8_t pci_function;
+    char controller_id[12];
+    uint64_t controller_base;
+    uint64_t controller_size;
+    driver_i2c_timing_t standard;
+    driver_i2c_timing_t fast;
+} driver_i2c_hid_t;
+
+typedef struct {
+    bool (*start_worker)(void (*entry)(void *argument), void *argument, const char *name);
+    bool (*i2c_hid_device)(uint32_t index, driver_i2c_hid_t *out);
+} driver_api_service_t;
+
+typedef void (*driver_api_log_t)(const char *tag, const char *format, ...)
+    __attribute__((format(printf, 2, 3)));
+
+typedef struct {
     uint16_t version_major;
     uint16_t version_minor;
     uint32_t reserved;
@@ -304,7 +336,19 @@ typedef struct {
 
     driver_api_disk_t disk;
     driver_api_platform_t platform;
+    driver_api_log_t log;
+    driver_api_service_t service;
 } driver_binary_t;
+
+#define DRIVER_API_MINOR_WITH_LOG 7u
+#define DRIVER_API_MINOR_WITH_SERVICE 8u
+
+#define driver_log(api, ...)                                                   \
+    do {                                                                       \
+        if ((api) != NULL && (api)->version_minor >= DRIVER_API_MINOR_WITH_LOG) { \
+            (api)->log(__VA_ARGS__);                                           \
+        }                                                                      \
+    } while (0)
 
 static inline bool driver_pci_find_class(const driver_binary_t *api,
                                          uint8_t class_code,
@@ -402,6 +446,7 @@ typedef struct {
     bool (*get_lid)(bool *open);
     bool (*leave)(bool restart);
     bool (*device_memory)(const char *device_id, uint64_t *base, uint64_t *size);
+    bool (*i2c_hid_device)(uint32_t index, driver_i2c_hid_t *out);
 } driver_power_t;
 
 typedef struct {

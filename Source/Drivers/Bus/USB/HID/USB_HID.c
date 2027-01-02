@@ -463,6 +463,7 @@ void usb_hid_add_keyboard(uint8_t dev_addr, uint8_t interface,
                                USB_HID_CTRL_TIMEOUT_MS);
 
     if (!hid_alloc_dma(&g_usd_kbd)) {
+        driver_log(g_api, "usb-hid", "no memory for the keyboard");
         return;
     }
 
@@ -471,6 +472,7 @@ void usb_hid_add_keyboard(uint8_t dev_addr, uint8_t interface,
     g_usd_kbd.pending_polls = 0u;
     g_usd_kbd.pending_started_ns = 0u;
     g_usd_kbd.recover_armed = false;
+    driver_log(g_api, "usb-hid", "keyboard is device %u, endpoint %u", dev_addr, ep_in);
 }
 
 void usb_hid_add_mouse(uint8_t dev_addr, uint8_t interface,
@@ -491,6 +493,7 @@ void usb_hid_add_mouse(uint8_t dev_addr, uint8_t interface,
                                         rdesc, USB_HID_CTRL_TIMEOUT_MS) ||
             !hid_parse_pointer_layout(rdesc, (uint32_t)sizeof(rdesc),
                                       &layout)) {
+            driver_log(g_api, "usb-hid", "device %u is no pointer that can be used", dev_addr);
             return;
         }
         if (mps != 0u && layout.report_bytes > mps) {
@@ -516,6 +519,7 @@ void usb_hid_add_mouse(uint8_t dev_addr, uint8_t interface,
     irq_restore(flags);
 
     if (!hid_alloc_dma(&g_usd_mouse)) {
+        driver_log(g_api, "usb-hid", "no memory for the pointer");
         return;
     }
 
@@ -524,6 +528,8 @@ void usb_hid_add_mouse(uint8_t dev_addr, uint8_t interface,
     g_usd_mouse.pending_polls = 0u;
     g_usd_mouse.pending_started_ns = 0u;
     g_usd_mouse.recover_armed = false;
+    driver_log(g_api, "usb-hid", "pointer is device %u, endpoint %u, %s", dev_addr, ep_in,
+               boot_protocol ? "simple mouse" : "described by itself");
     hid_reset_mouse_recover_interval();
 }
 

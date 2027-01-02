@@ -775,20 +775,27 @@ static void connect_interrupt(virtio_net_card_t *c, const virtio_net_pci_t *dev)
 }
 #endif
 
+static bool start_failed(const virtio_net_pci_t *dev, const char *reason)
+{
+    driver_log(g_api, "virtio-net", "card at PCI %02x:%02x.%u not started: %s", dev->bus, dev->device,
+               dev->func, reason);
+    return false;
+}
+
 static bool virtio_net_start_card(virtio_net_card_t *c, const virtio_net_pci_t *dev)
 {
     virtio_transport_t transport;
     uint64_t features = 0;
     if (!virtio_find_transport_caps(dev, &transport) ||
         !virtio_net_device_init(dev, &transport, &features)) {
-        return false;
+        return start_failed(dev, "the device cannot be set up");
     }
 
     if (common_read16(transport.common_cfg, COMMON_OFF_NUM_QUEUES) < 2u) {
         common_write8(transport.common_cfg, COMMON_OFF_DEVICE_STATUS,
                       (uint8_t)(common_read8(transport.common_cfg, COMMON_OFF_DEVICE_STATUS) |
                                 VIRTIO_STATUS_FAILED));
-        return false;
+        return start_failed(dev, "it has fewer than two queues");
     }
 
     connect_interrupt(c, dev);
@@ -796,7 +803,7 @@ static bool virtio_net_start_card(virtio_net_card_t *c, const virtio_net_pci_t *
                          c->interrupts_on != 0u ? 0u : NO_VECTOR) ||
         !virtqueue_setup(&transport, &c->tx_queue, VIRTIO_NET_TX_QUEUE_INDEX, NO_VECTOR) ||
         !virtio_net_setup_rx_buffers(c) || !virtio_net_setup_tx_buffers(c)) {
-        return false;
+        return start_failed(dev, "the queues cannot be set up");
     }
 
     static const uint8_t fallback_mac[6] = {0x52u, 0x54u, 0x00u, 0x12u, 0x34u, 0x56u};
@@ -821,6 +828,8 @@ static bool virtio_net_start_card(virtio_net_card_t *c, const virtio_net_pci_t *
                   (uint8_t)(common_read8(transport.common_cfg, COMMON_OFF_DEVICE_STATUS) |
                             VIRTIO_STATUS_DRIVER_OK));
     c->ready = 1;
+    driver_log(g_api, "virtio-net", "card at PCI %02x:%02x.%u, largest packet %u, %s", dev->bus,
+               dev->device, dev->func, c->mtu, c->interrupts_on != 0u ? "interrupts" : "polling");
     return true;
 }
 
@@ -830,6 +839,7 @@ bool virtio_net_init(void)
         return true;
     }
     if (!dma_init()) {
+        driver_log(g_api, "virtio-net", "not started: no memory for the buffers");
         return false;
     }
 
@@ -840,6 +850,9 @@ bool virtio_net_init(void)
         if (virtio_net_start_card(c, &dev)) {
             ++g_card_count;
         }
+    }
+    if (g_card_count == 0u) {
+        driver_log(g_api, "virtio-net", "not started: no usable virtio network card");
     }
     return g_card_count != 0u;
 }
@@ -1055,7 +1068,7 @@ static const driver_module_descriptor_t g_virtio_net_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_NIC,
     .load_priority = 50u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_virtio_net_driver,
     .shutdown = virtio_net_shutdown,
     .bus_matches = g_virtio_net_bus_matches,

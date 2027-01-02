@@ -1,6 +1,7 @@
 #include "InterruptManager.h"
 
 #include "Core/Sync/Spinlock.h"
+#include "Debug/Log/KernelLog.h"
 #include "Interfaces/InterruptOps.h"
 
 #include <stddef.h>
@@ -144,6 +145,8 @@ bool interrupt_manager_connect_line(uint32_t line, bool level, bool active_low,
     slot->number = (uint32_t)number;
     __atomic_store_n(&slot->connected, 1u, __ATOMIC_RELEASE);
     ops->unmask_irq(line);
+    klog("irq", "line %u (%s, active %s) is connected to vector %d", line,
+         level ? "level" : "edge", active_low ? "low" : "high", vector);
     return true;
 }
 

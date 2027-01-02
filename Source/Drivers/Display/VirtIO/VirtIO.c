@@ -1672,7 +1672,7 @@ static void virtio_gpu_publish_monitor_event(const virtio_gpu_monitor_t *monitor
                    action,
                    PNP_BUS_DISPLAY,
                    PNP_CLASS_MONITOR,
-                   "VirtIO_Driver.ELF",
+                   "VirtIO_Driver.elf",
                    "VirtIO GPU Scanout",
                    detail);
     event.location0 = ((monitor->scanout_id & 0xFFFFu) << 16u) |
@@ -2269,6 +2269,12 @@ void virtio_gpu_set_fence_callback(void (*callback)(void))
     g_gpu_fence_cb = callback;
 }
 
+static bool start_failed(const char *reason)
+{
+    driver_log(g_driver_api, "virtio-gpu", "not started: %s", reason);
+    return false;
+}
+
 bool virtio_gpu_init(void) {
     virtio_gpu_pci_t gpu;
     virtio_pci_transport_t t;
@@ -2301,22 +2307,22 @@ bool virtio_gpu_init(void) {
     }
 
     if (!find_virtio_gpu(&gpu)) {
-        return false;
+        return start_failed("no virtio GPU is present");
     }
     g_gpu_pci = gpu;
     g_gpu_pci_valid = true;
 
     if (!virtio_pci_find_caps(&gpu, &t)) {
-        return false;
+        return start_failed("the register areas are missing");
     }
 
     if (!virtio_pci_device_init(&gpu, &t)) {
-        return false;
+        return start_failed("the device refuses the features");
     }
 
     vgpu_setup_msix(&gpu);
     if (!virtqueue_init_ctrl(&t, &controlq, 0)) {
-        return false;
+        return start_failed("the control queue cannot be set up");
     }
 
     uint8_t status = common_read8(t.common_cfg, 20);
@@ -2342,10 +2348,17 @@ bool virtio_gpu_init(void) {
         gpu_dma_free(g_gpu_controlq.raw_ring, g_gpu_controlq.raw_ring_bytes);
         memset(&g_gpu_controlq, 0, sizeof(g_gpu_controlq));
         g_gpu_fb_capacity = 0u;
-        return false;
+        return start_failed("no screen can be set up");
     }
 
     g_gpu_ready = 1;
+    driver_log(g_driver_api, "virtio-gpu",
+               "card at PCI %02x:%02x.%u, 3D %s, shared memory objects %s, %s, %u screens, %ux%u%s",
+               gpu.bus, gpu.device, gpu.func,
+               (g_gpu_features0 & VIRTIO_GPU_F_VIRGL) != 0u ? "yes" : "no",
+               (g_gpu_features0 & VIRTIO_GPU_F_RESOURCE_BLOB) != 0u ? "yes" : "no",
+               g_gpu_msix_ok != 0u ? "interrupts" : "polling", g_gpu_monitor_count, g_gpu_width,
+               g_gpu_height, layout_ok ? "" : " (the card names no size)");
     return true;
 }
 
@@ -3173,7 +3186,7 @@ static const driver_module_descriptor_t g_virtio_display_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_DISPLAY,
     .load_priority = 20u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_virtio_display_driver,
     .shutdown = virtio_gpu_driver_shutdown,
 };

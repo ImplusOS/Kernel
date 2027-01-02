@@ -55,13 +55,19 @@ static bool ac97_find(void)
 #endif
 }
 
+static bool start_failed(const char *reason)
+{
+    driver_log(g_api, "ac97", "not started: %s", reason);
+    return false;
+}
+
 static bool ac97_init(void)
 {
     if (g_ready) {
         return true;
     }
     if (!ac97_find()) {
-        return false;
+        return start_failed("no AC97 controller is present");
     }
     g_bdl = g_api->mem.dma_alloc_ex(
         sizeof(ac97_bdl_entry_t) * 32u, 16u, UINT32_MAX, &g_bdl_phys);
@@ -69,7 +75,7 @@ static bool ac97_init(void)
         AC97_PERIOD_BYTES * AC97_PERIOD_COUNT, 16u, UINT32_MAX,
         &g_periods_phys);
     if (g_bdl == NULL || g_periods == NULL) {
-        return false;
+        return start_failed("no memory for the buffers");
     }
     for (uint32_t i = 0u; i < AC97_PERIOD_COUNT; ++i) {
         g_bdl[i].address =
@@ -86,6 +92,8 @@ static bool ac97_init(void)
                          (uint32_t)g_bdl_phys);
     g_bdl_write_idx = 0;
     g_ready = true;
+    driver_log(g_api, "ac97", "mixer at port 0x%x, bus master at port 0x%x, 48000 Hz stereo", g_nam,
+               g_nabm);
     return true;
 }
 
@@ -228,7 +236,7 @@ static const driver_module_descriptor_t g_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_AUDIO,
     .load_priority = 45u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_audio,
     .shutdown = ac97_shutdown,
 };

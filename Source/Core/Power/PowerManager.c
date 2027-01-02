@@ -300,7 +300,7 @@ static void power_main(void *argument)
     }
 }
 
-bool power_device_memory(const char *device_id, uint64_t *base, uint64_t *size)
+static bool wait_until_started(void)
 {
     for (uint32_t waited = 0u; __atomic_load_n(&g_started, __ATOMIC_ACQUIRE) == 0u;
          waited += START_POLL_MS) {
@@ -309,7 +309,17 @@ bool power_device_memory(const char *device_id, uint64_t *base, uint64_t *size)
         }
         power_sleep_in_place(START_POLL_MS);
     }
-    return g_driver != NULL && g_driver->device_memory(device_id, base, size);
+    return g_driver != NULL;
+}
+
+bool power_device_memory(const char *device_id, uint64_t *base, uint64_t *size)
+{
+    return wait_until_started() && g_driver->device_memory(device_id, base, size);
+}
+
+bool power_i2c_hid_device(uint32_t index, driver_i2c_hid_t *out)
+{
+    return wait_until_started() && g_driver->i2c_hid_device(index, out);
 }
 
 void power_manager_start(void)

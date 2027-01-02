@@ -90,7 +90,24 @@ void serial_register_backend(const serial_backend_t *backend)
 
 void serial_set_screen_mirror(serial_mirror_char_t writer)
 {
+    uint64_t irq_flags;
+    int held = serial_lock_acquire(&irq_flags);
     g_screen_mirror = writer;
+    serial_lock_release(held, irq_flags);
+}
+
+void serial_replay_to_screen(serial_mirror_char_t writer, void (*finished)(void))
+{
+    uint64_t irq_flags;
+    int held = serial_lock_acquire(&irq_flags);
+    const uint32_t length = g_log_buf_wrapped ? LOG_BUF_SIZE : g_log_buf_pos;
+    const uint32_t start = g_log_buf_wrapped ? g_log_buf_pos : 0u;
+    for (uint32_t i = 0u; i < length; ++i) {
+        writer(g_log_buf[(start + i) % LOG_BUF_SIZE]);
+    }
+    finished();
+    g_screen_mirror = writer;
+    serial_lock_release(held, irq_flags);
 }
 
 static void serial_mirror_char(char c)
@@ -276,6 +293,24 @@ void serial_write_buffer(const char *data, uint32_t length)
     serial_log_file_pump(memchr(data, '\n', length) != NULL);
 }
 
+void serial_write_log(const char *line)
+{
+    uint64_t irq_flags;
+    int held = serial_lock_acquire(&irq_flags);
+
+    for (const char *p = line; *p != '\0'; ++p) {
+        serial_ring_char(*p);
+    }
+
+    if (g_backend && g_backend->write_string) {
+        g_backend->write_string(line);
+    } else {
+        serial_write_string_to_uart(line);
+        serial_mirror_string(line);
+    }
+    serial_lock_release(held, irq_flags);
+}
+
 void serial_write_string(const char *str)
 {
     if (!str) {
@@ -335,6 +370,11 @@ void serial_close_file_logging(void)
     g_log_file_open = false;
     (void)vfs_close_file(&g_log_file);
     __atomic_store_n(&g_log_file_writing, 0u, __ATOMIC_RELEASE);
+}
+
+void serial_flush_log_file(void)
+{
+    serial_log_file_pump(true);
 }
 
 uint64_t serial_log_total(void)

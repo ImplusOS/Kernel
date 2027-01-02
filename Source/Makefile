@@ -5,7 +5,7 @@ KERNEL_ROOT := $(CURDIR)
 ROOT_DIR := $(abspath ../..)
 BUILD_DIR ?= $(ROOT_DIR)/Build
 KERNEL_BUILD := $(BUILD_DIR)/Kernel
-KERNEL_ELF := $(KERNEL_BUILD)/Kernel_Main.ELF
+KERNEL_ELF := $(KERNEL_BUILD)/Kernel.elf
 
 include Config/Arch.mk
 

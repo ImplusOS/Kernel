@@ -497,6 +497,7 @@ bool wifi_init(void)
     if (!find_wifi_controller(&dev)) {
         spinlock_unlock(&g_wifi.lock);
         irq_restore(irq_flags);
+        driver_log(g_api, "wifi", "not started: no PCI wireless adapter is present");
         return false;
     }
 
@@ -541,7 +542,7 @@ bool wifi_init(void)
 
     spinlock_unlock(&g_wifi.lock);
     irq_restore(irq_flags);
-
+    driver_log(g_api, "wifi", "adapter at PCI %02x:%02x.%u", dev.bus, dev.device, dev.func);
     return true;
 }
 
@@ -826,7 +827,7 @@ static const driver_module_descriptor_t g_wifi_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_NIC,
     .load_priority = 55u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_wifi_nic_driver,
     .shutdown = wifi_shutdown,
 };

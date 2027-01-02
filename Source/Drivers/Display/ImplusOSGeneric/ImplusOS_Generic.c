@@ -244,7 +244,7 @@ static void generic_publish_display_event(uint16_t action, const char *detail) {
                    action,
                    PNP_BUS_DISPLAY,
                    PNP_CLASS_DISPLAY,
-                   "ImplusOS_Generic_Display_Driver.ELF",
+                   "ImplusOS_Generic_Display_Driver.elf",
                    "ImplusOS Generic Display",
                    detail);
     event.location0 = g_fb.width;
@@ -367,6 +367,7 @@ bool generic_fb_set(const driver_boot_framebuffer_t *framebuffer) {
     }
 
     if (!map_framebuffer_chunks((uint64_t)(uintptr_t)framebuffer->addr, required_bytes)) {
+        driver_log(g_driver_api, "framebuffer", "not started: the picture memory cannot be mapped");
         return false;
     }
 
@@ -404,6 +405,11 @@ bool generic_fb_set(const driver_boot_framebuffer_t *framebuffer) {
     }
 
     g_ready = 1;
+    driver_log(g_driver_api, "framebuffer", "%ux%u, %u pixels per line, %llu KiB at 0x%llx, %s",
+               g_fb.width, g_fb.height, g_fb.pixels_per_scan_line,
+               (unsigned long long)(required_bytes / 1024u),
+               (unsigned long long)(uintptr_t)framebuffer->addr,
+               g_double_buffer.shadow != NULL ? "only changed parts are copied" : "always copied whole");
     generic_publish_display_event(was_ready ?
                                   PNP_EVENT_DEVICE_CHANGED :
                                   PNP_EVENT_DEVICE_ADDED,

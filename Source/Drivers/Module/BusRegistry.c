@@ -1,6 +1,7 @@
 #include "BusRegistry.h"
 #include "DriverModule.h"
 #include "DriverDB.h"
+#include "Debug/Log/KernelLog.h"
 
 #include "Kernel/PnP.h"
 #include "IPC/PnP_Notifications.h"
@@ -170,6 +171,11 @@ static void bus_registry_publish(uint16_t action, const bus_device_t *dev)
     pnp_notifications_publish(&event);
 }
 
+static const char *bus_name(device_type_t bus_type)
+{
+    return bus_type == DEVICE_TYPE_USB ? "USB" : "PCI";
+}
+
 static bool bus_registry_try_loaded_modules(const bus_device_t *dev)
 {
     uint32_t count = driver_module_manager_count();
@@ -184,7 +190,11 @@ static bool bus_registry_try_loaded_modules(const bus_device_t *dev)
             if (!bus_match_hits(&desc->bus_matches[m], dev)) {
                 continue;
             }
-            if (desc->probe(dev)) {
+            const bool taken = desc->probe(dev);
+            klog("bus", "%s device %04x:%04x %s %s", bus_name(dev->bus_type), dev->vendor_id,
+                 dev->device_id, taken ? "is used by" : "was not accepted by",
+                 driver_module_manager_name_at(i));
+            if (taken) {
                 return true;
             }
         }
@@ -210,7 +220,11 @@ static bool bus_registry_dispatch(const bus_device_t *dev)
     size_t name_len = strlen(module_name);
     memcpy(path + dir_len, module_name, name_len + 1u);
 
+    klog("bus", "%s device %04x:%04x needs %s", bus_name(dev->bus_type), dev->vendor_id,
+         dev->device_id, path);
     if (!driver_module_manager_load_from_vfs(path)) {
+        klog("bus", "%s cannot be loaded%s", module_name,
+             g_vfs_ready ? "" : " yet, it is tried again when the disk is ready");
         return false;
     }
 

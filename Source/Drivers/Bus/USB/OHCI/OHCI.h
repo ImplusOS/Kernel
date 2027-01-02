@@ -44,6 +44,8 @@ uint32_t ohci_get_num_ports(void);
 bool ohci_reset_port(uint32_t port);
 bool ohci_port_connected(uint32_t port);
 bool ohci_port_valid(uint32_t port);
+void ohci_disable_port(uint32_t port);
+bool ohci_port_slow(uint32_t port);
 
 bool ohci_submit_control(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                          struct usb_device_request *req, void *data);

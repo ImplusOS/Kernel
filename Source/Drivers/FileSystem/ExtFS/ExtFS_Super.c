@@ -867,6 +867,9 @@ int extfs_mount(extfs_volume_t *v, uint32_t disk, uint64_t part_lba,
             return EXTFS_EUCLEAN;
         }
     }
+    extfs_logf("%s: %llu blocks of %u bytes, %u inodes, %u groups, %s", v->name,
+               (unsigned long long)v->blocks_count, v->block_size, v->inodes_count, v->group_count,
+               v->read_only ? "read-only" : "writable");
     return EXTFS_OK;
 }
 

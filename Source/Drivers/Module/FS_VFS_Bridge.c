@@ -7,6 +7,7 @@
 #include "Core/VFS/Volume.h"
 #include "Kernel/Interfaces/FS_ModuleOps.h"
 #include "Debug/Serial/Serial.h"
+#include "Debug/Log/KernelLog.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -576,6 +577,9 @@ bool fs_bridge_mount_all(void)
             bool ready = fs_bridge_ensure(st);
             fs_bridge_install_vfs(i);
             if (!ready) {
+                if (pass == 0) {
+                    klog("fs", "%s: not on the system disk", st->name);
+                }
                 continue;
             }
 
@@ -587,20 +591,16 @@ bool fs_bridge_mount_all(void)
             const char *prefix = (st->ops->mount_prefix != NULL)
                                      ? st->ops->mount_prefix : "";
 
-            serial_write_string("[fs] ");
-            serial_write_string(st->ops->fs_type != NULL ? st->ops->fs_type : st->name);
-            serial_write_string(" at ");
-            serial_write_string(prefix[0] != '\0' ? prefix : "/ (root candidate)");
             const bool placed = st->ops->volumes != NULL
                                     ? vfs_mount_overlay(prefix, &st->vfs)
                                     : vfs_mount(prefix, &st->vfs);
             if (placed) {
                 st->mounted = true;
                 any = true;
-                serial_write_string("\n");
-            } else {
-                serial_write_string(": not mounted, the VFS mount table is full\n");
             }
+            klog("fs", "%s at %s%s", st->ops->fs_type != NULL ? st->ops->fs_type : st->name,
+                 prefix[0] != '\0' ? prefix : "/ (root candidate)",
+                 placed ? "" : ": not mounted, the VFS mount table is full");
         }
     }
 

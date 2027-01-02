@@ -325,6 +325,10 @@ bool udf_init(void) {
     spinlock_lock(&g_udf_lock);
     bool ret = _udf_init();
     spinlock_unlock(&g_udf_lock);
+    if (ret) {
+        driver_log(g_driver_api, "udf", "volume at sector %llu, blocks of %u bytes",
+                   (unsigned long long)g_udf_partition_lba, g_udf.block_size);
+    }
     return ret;
 }
 

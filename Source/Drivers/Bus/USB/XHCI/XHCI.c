@@ -890,6 +890,11 @@ bool xhci_reset_port(uint32_t port)
     return ped;
 }
 
+static void start_failed(const char *reason)
+{
+    driver_log(g_api, "xhci", "not started: %s", reason);
+}
+
 void xhci_init(void)
 {
     if (!g_api) {
@@ -942,11 +947,13 @@ void xhci_init(void)
     uint64_t bar0 = pci_read_bar_fixed(xhci_bus, xhci_dev, xhci_func, 0x10);
 
     if (bar0 == 0 || bar0 >= 0x10000000000ULL) {
+        start_failed("the register address is not usable");
         return;
     }
 
     g_cap = (xhci_cap_regs_t *)g_api->map_mmio_virt(bar0);
     if (!g_cap) {
+        start_failed("the registers cannot be mapped");
         return;
     }
 
@@ -961,19 +968,23 @@ void xhci_init(void)
     xhci_take_ownership();
 
     if (!xhci_wait_for_usbsts(XHCI_STS_CNR, 0u, 5000u)) {
+        start_failed("the controller is not ready");
         return;
     }
 
     g_op->usbcmd &= ~(1u << 0);
     if (!xhci_wait_for_usbsts(XHCI_STS_HCH, XHCI_STS_HCH, 5000u)) {
+        start_failed("the controller does not stop");
         return;
     }
 
     g_op->usbcmd |= (1u << 1);
     if (!xhci_wait_for_usbcmd(XHCI_CMD_HCRST, 0u, 5000u)) {
+        start_failed("the controller does not reset");
         return;
     }
     if (!xhci_wait_for_usbsts(XHCI_STS_CNR, 0u, 5000u)) {
+        start_failed("the controller is not ready after its reset");
         return;
     }
 
@@ -992,6 +1003,7 @@ void xhci_init(void)
 
     g_dcbaa = (volatile uint64_t *)xhci_dma_alloc(4096u, 4096u, &g_dcbaa_phys);
     if (!g_dcbaa) {
+        start_failed("no memory for the device table");
         return;
     }
     g_api->memset((void *)g_dcbaa, 0, 4096);
@@ -1004,6 +1016,7 @@ void xhci_init(void)
 
     if (num_sp > 0) {
         if (!xhci_setup_scratchpads(num_sp, pg_byte)) {
+            start_failed("no memory for the controller");
             return;
         }
     }
@@ -1015,6 +1028,7 @@ void xhci_init(void)
     g_cmd_ring = (volatile xhci_trb_t *)
                      xhci_dma_alloc(4096u, 4096u, &g_cmd_ring_phys);
     if (!g_cmd_ring) {
+        start_failed("no memory for the command queue");
         return;
     }
     g_api->memset((void *)g_cmd_ring, 0, 4096);
@@ -1038,6 +1052,7 @@ void xhci_init(void)
                      xhci_dma_alloc(4096u, 4096u, &g_erst_phys);
 
     if (!g_evt_ring || !g_erst) {
+        start_failed("no memory for the event queue");
         return;
     }
     g_api->memset((void *)g_evt_ring, 0,
@@ -1071,6 +1086,7 @@ void xhci_init(void)
 
     g_op->usbcmd |= (1u << 0);
     if (!xhci_wait_for_usbsts(XHCI_STS_HCH, 0u, 1000u)) {
+        start_failed("the controller does not run");
         return;
     }
 
@@ -1081,6 +1097,12 @@ void xhci_init(void)
                   sizeof(g_completion_error_count));
     g_api->memset(g_completion_cc, 0, sizeof(g_completion_cc));
     g_ready = true;
+    const uint32_t version = *(volatile uint32_t *)g_cap >> 16u;
+    driver_log(g_api, "xhci", "controller at PCI %02x:%02x.%u, registers 0x%llx, version %x.%02x, "
+               "%u devices, %u ports, %s-bit addresses",
+               xhci_bus, xhci_dev, xhci_func, (unsigned long long)bar0, version >> 8u,
+               version & 0xFFu, slots, g_cap->hcsparams1 >> 24u,
+               g_dma_max_address == 0u ? "64" : "32");
 }
 
 static bool xhci_enable_slot(uint8_t *slot_id_out)
@@ -1141,6 +1163,8 @@ static bool xhci_address_device(uint8_t port, uint8_t speed, uint8_t dev_addr)
 
     uint8_t slot_id = 0;
     if (!xhci_enable_slot(&slot_id)) {
+        driver_log(g_api, "xhci", "no slot for a new device, result %u, controller status 0x%x",
+                   g_last_cmd_cc, g_op->usbsts);
         return false;
     }
     uint8_t si = (uint8_t)(slot_id - 1);
@@ -1239,19 +1263,23 @@ static bool xhci_address_device(uint8_t port, uint8_t speed, uint8_t dev_addr)
     hal_cpu_memory_barrier();
 
     bool ok = false;
+    uint32_t cc2 = 0;
     for (int retry = 0; retry < 3; retry++) {
         xhci_trb_t cmd2 = {0};
         cmd2.parameter = g_inp_ctx_phys[si];
         cmd2.status    = 0;
         cmd2.control   = (11u << 10) | ((uint32_t)slot_id << 24);
 
-        uint32_t cc2 = 0;
+        cc2 = 0;
         if (xhci_issue_command(&cmd2, slot_id, &cc2)) { ok = true; break; }
 
         xhci_delay_ms(10);
     }
 
     if (!ok) {
+        driver_log(g_api, "xhci", "no answer at address 0, result %u, slot %u, speed %u, port "
+                   "status 0x%x, controller status 0x%x", cc2, slot_id, actual_speed,
+                   g_op->ports[root_port - 1u].portsc, g_op->usbsts);
         g_slot_map[0] = 0;
         xhci_disable_slot_command(slot_id);
         return false;

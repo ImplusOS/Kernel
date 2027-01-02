@@ -438,10 +438,13 @@ static void ig9_hw_bringup(void)
     }
     g_hw_attempted = true;
 
+    driver_log(g_ig9_api, "intel-gpu", "%s found", g_ig9_match.name);
     if (!ig9_uncore_init() || !ig9_ggtt_init()) {
+        driver_log(g_ig9_api, "intel-gpu", "the registers cannot be used, only the boot picture is");
         return;
     }
     if (!ig9_forcewake_get(IG9_FW_GT)) {
+        driver_log(g_ig9_api, "intel-gpu", "the GPU does not wake up");
         return;
     }
 
@@ -455,6 +458,9 @@ static void ig9_hw_bringup(void)
         (void)ig9_back_buffer_map();
     }
     ig9_forcewake_put(IG9_FW_GT);
+    driver_log(g_ig9_api, "intel-gpu", "output %s, %u.%03u Hz, copies by the %s",
+               g_scanout.found ? g_scanout.output_name : "unknown", g_scanout.refresh_millihz / 1000u,
+               g_scanout.refresh_millihz % 1000u, g_fb.back_mapped ? "GPU" : "processor");
 }
 
 static void ig9_back_buffer_release(void)
@@ -859,7 +865,7 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
         .kind = DEVICE_TYPE_DISPLAY,
 
         .load_priority = 60u,
-        .deps = { "PCI_Driver.ELF", NULL },
+        .deps = { "PCI_Driver.elf", NULL },
         .driver_api = &g_ig9_display,
         .shutdown = ig9_shutdown,
     };

@@ -13,9 +13,11 @@ const driver_binary_t *driver_module_manager_kernel_api(void);
 
 uint32_t driver_module_manager_count(void);
 const driver_module_descriptor_t *driver_module_manager_descriptor_at(uint32_t index);
+const char *driver_module_manager_name_at(uint32_t index);
 
 bool driver_module_manager_load_from_vfs(const char *path);
 void *driver_module_manager_get_driver(const char *name);
 bool driver_module_init_all(void);
 bool driver_module_init_critical(void);
 bool driver_module_init_deferred(void);
+void driver_module_start_workers(void);

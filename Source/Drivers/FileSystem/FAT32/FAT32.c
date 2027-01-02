@@ -2473,6 +2473,11 @@ bool fat32_init() {
     }
     spinlock_unlock(&g_fat32_lock);
     hal_cpu_restore_interrupts(flags);
+    if (ret) {
+        driver_log(g_driver_api, "fat32", "volume at sector %u, %u sectors, clusters of %u bytes, %u tables",
+                   g_fat32_partition_lba, bpb.total_sectors,
+                   (uint32_t)bpb.sectors_per_cluster * bpb.bytes_per_sector, bpb.num_fats);
+    }
     return ret;
 }
 

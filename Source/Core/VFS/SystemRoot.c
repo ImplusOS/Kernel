@@ -15,11 +15,16 @@ void system_root_open_logs(void)
     crash_log_open(CRASH_LOG_PATH);
 }
 
+void system_root_close_logs(void)
+{
+    serial_close_file_logging();
+    crash_log_close();
+}
+
 os_status_t system_root_move(uint32_t disk, uint64_t first_sector)
 {
     const disk_root_t before = disk_get_root();
-    serial_close_file_logging();
-    crash_log_close();
+    system_root_close_logs();
     disk_set_root(&(disk_root_t){ .moved = true, .disk = disk, .first_sector = first_sector });
     const bool moved = fs_bridge_restart_root();
     if (moved) {

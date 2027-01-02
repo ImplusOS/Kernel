@@ -7,6 +7,7 @@
 #include "Drivers/Module/DriverManager.h"
 #include "Core/Sync/Spinlock.h"
 #include "Debug/Serial/Serial.h"
+#include "Debug/Log/KernelLog.h"
 #include "Core/Timer/Timer.h"
 #include "Kernel/Interfaces/FS_ModuleOps.h"
 #include <stddef.h>
@@ -122,14 +123,6 @@ static io_protocol_type_t block_transport_to_io(
     }
 }
 
-static const block_device_t *block_device_find_by_protocol(io_protocol_type_t protocol) {
-    for (size_t i = 0; i < sizeof(g_block_devices) / sizeof(g_block_devices[0]); ++i) {
-        if (g_block_devices[i].protocol == protocol)
-            return &g_block_devices[i];
-    }
-    return NULL;
-}
-
 static uint32_t io_read_u32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
@@ -161,16 +154,9 @@ static bool check_iso_signature_at_lba(const block_device_t *device,
 
 static bool check_iso_signature(const block_device_t *device,
                                 uint64_t              partition_lba,
-                                bool                  prefer_whole_disk,
                                 uint64_t             *out_partition_lba)
 {
     if (!device || !device->read) return false;
-
-    if (prefer_whole_disk &&
-        check_iso_signature_at_lba(device, 0u)) {
-        if (out_partition_lba != NULL) *out_partition_lba = 0u;
-        return true;
-    }
 
     if (check_iso_signature_at_lba(device, partition_lba)) {
         if (out_partition_lba != NULL) *out_partition_lba = partition_lba;
@@ -316,21 +302,10 @@ static bool probe_media_via_fs_modules(const block_device_t *device,
 
 static bool check_bootable_signature(const block_device_t *device,
                                      uint64_t              partition_lba,
-                                     io_protocol_type_t    requested_protocol,
                                      uint64_t             *out_partition_lba)
 {
     uint64_t effective_lba = partition_lba;
-    bool prefer_whole_disk_iso =
-        requested_protocol == IO_PROTOCOL_TYPE_USB_MASS_STORAGE;
     bool found = false;
-
-    if (prefer_whole_disk_iso &&
-        check_iso_signature(device, 0u, true, &effective_lba)) {
-        if (out_partition_lba != NULL) {
-            *out_partition_lba = effective_lba;
-        }
-        found = true;
-    }
 
     if (!found && probe_media_via_fs_modules(device, partition_lba, &effective_lba)) {
         if (out_partition_lba != NULL) {
@@ -340,7 +315,7 @@ static bool check_bootable_signature(const block_device_t *device,
     }
 
     if (!found &&
-        check_iso_signature(device, partition_lba, false, &effective_lba)) {
+        check_iso_signature(device, partition_lba, &effective_lba)) {
         if (out_partition_lba != NULL) {
             *out_partition_lba = effective_lba;
         }
@@ -353,7 +328,6 @@ static bool check_bootable_signature(const block_device_t *device,
 static const block_device_t *block_device_probe_one(
         const block_device_t *device,
         uint64_t              partition_lba,
-        io_protocol_type_t    requested_protocol,
         uint32_t             *out_device_index,
         uint64_t             *out_partition_lba)
 {
@@ -378,8 +352,7 @@ static const block_device_t *block_device_probe_one(
             device->select_device(d);
 
         uint64_t effective_lba = partition_lba;
-        if (check_bootable_signature(device, partition_lba,
-                                     requested_protocol, &effective_lba)) {
+        if (check_bootable_signature(device, partition_lba, &effective_lba)) {
             if (out_device_index) *out_device_index = d;
             if (out_partition_lba) *out_partition_lba = effective_lba;
             if (saved_device) {
@@ -407,21 +380,13 @@ static const block_device_t *block_device_probe_one(
 
 static const block_device_t *block_device_select_probe(
         uint64_t  partition_lba,
-        io_protocol_type_t requested_protocol,
         uint32_t *out_device_index,
         uint64_t *out_partition_lba)
 {
     for (size_t i = 0; i < sizeof(g_block_devices) / sizeof(g_block_devices[0]); ++i) {
-        if (requested_protocol != IO_PROTOCOL_TYPE_NONE) {
-            if (g_block_devices[i].protocol == IO_PROTOCOL_TYPE_NONE ||
-                g_block_devices[i].protocol != requested_protocol) {
-                continue;
-            }
-        }
         const block_device_t *found =
             block_device_probe_one(&g_block_devices[i], partition_lba,
-                                   requested_protocol, out_device_index,
-                                   out_partition_lba);
+                                   out_device_index, out_partition_lba);
         if (found) return found;
     }
     return NULL;
@@ -443,68 +408,21 @@ static bool module_block_find_boot(uint32_t *out_device_index)
     return false;
 }
 
-static bool module_block_probe_transport(
-        io_protocol_type_t requested_protocol,
-        uint64_t           partition_lba,
-        uint32_t          *out_device_index,
-        uint64_t          *out_partition_lba)
-{
-    uint32_t count = block_manager_get_device_count();
-    for (uint32_t i = 0u; i < count; ++i) {
-        driver_block_info_t info;
-        if (!block_manager_get_info(i, &info) ||
-            block_transport_to_io(info.transport) != requested_protocol ||
-            !block_manager_select_device(i)) {
-            continue;
-        }
-        uint64_t effective_lba = partition_lba;
-        if (check_bootable_signature(&g_block_devices[0], partition_lba,
-                                     requested_protocol, &effective_lba)) {
-            if (out_device_index != NULL) {
-                *out_device_index = i;
-            }
-            if (out_partition_lba != NULL) {
-                *out_partition_lba = effective_lba;
-            }
-            return true;
-        }
-        if (requested_protocol == IO_PROTOCOL_TYPE_USB_MASS_STORAGE) {
-            if (out_device_index != NULL) {
-                *out_device_index = i;
-            }
-            if (out_partition_lba != NULL) {
-                *out_partition_lba = 0u;
-            }
-            return true;
-        }
-    }
-    return false;
-}
-
 static const block_device_t *block_device_select(
-        io_protocol_type_t requested_protocol,
-        uint64_t           partition_lba,
-        uint32_t          *out_device_index,
-        uint64_t          *out_partition_lba)
+        uint64_t  partition_lba,
+        uint32_t *out_device_index,
+        uint64_t *out_partition_lba)
 {
     const block_device_t *module_device = &g_block_devices[0];
-    if (module_device->init != NULL && module_device->init(0u)) {
-        uint32_t boot_index = 0u;
-        if (module_block_find_boot(&boot_index)) {
-            uint64_t effective_lba = partition_lba;
-            if (!block_manager_select_device(boot_index)) {
-                return NULL;
-            }
-
-            if (!check_bootable_signature(module_device, partition_lba,
-                                          requested_protocol,
-                                          &effective_lba)) {
-                if (requested_protocol == IO_PROTOCOL_TYPE_USB_MASS_STORAGE) {
-                    effective_lba = 0u;
-                } else {
-                    return NULL;
-                }
-            }
+    uint32_t boot_index = 0u;
+    bool have_boot_device = false;
+    if (module_device->init != NULL && module_device->init(0u) &&
+        module_block_find_boot(&boot_index)) {
+        uint64_t effective_lba = partition_lba;
+        have_boot_device = true;
+        if (block_manager_select_device(boot_index) &&
+            check_bootable_signature(module_device, partition_lba,
+                                     &effective_lba)) {
             if (out_device_index != NULL) {
                 *out_device_index = boot_index;
             }
@@ -513,32 +431,25 @@ static const block_device_t *block_device_select(
             }
             return module_device;
         }
-
-        if (requested_protocol != IO_PROTOCOL_TYPE_NONE &&
-            module_block_probe_transport(requested_protocol, partition_lba,
-                                         out_device_index,
-                                         out_partition_lba)) {
-            return module_device;
-        }
-    }
-
-    if (requested_protocol != IO_PROTOCOL_TYPE_NONE) {
-        const block_device_t *device = block_device_find_by_protocol(requested_protocol);
-        if (device != NULL && device != module_device) {
-            const block_device_t *found =
-                block_device_probe_one(device, partition_lba,
-                                       requested_protocol, out_device_index,
-                                       out_partition_lba);
-            if (found) {
-                return found;
-            }
-        }
     }
 
     const block_device_t *result =
-        block_device_select_probe(partition_lba, requested_protocol,
-                                  out_device_index, out_partition_lba);
-    return result;
+        block_device_select_probe(partition_lba, out_device_index,
+                                  out_partition_lba);
+    if (result != NULL) {
+        return result;
+    }
+
+    if (have_boot_device && block_manager_select_device(boot_index)) {
+        if (out_device_index != NULL) {
+            *out_device_index = boot_index;
+        }
+        if (out_partition_lba != NULL) {
+            *out_partition_lba = partition_lba;
+        }
+        return module_device;
+    }
+    return NULL;
 }
 
 static void apply_boot_device(const block_device_t *device,
@@ -553,7 +464,7 @@ static void apply_boot_device(const block_device_t *device,
         device->select_device(dev_idx);
 }
 
-bool disk_io_init(uint64_t partition_lba, uint32_t boot_drive_type) {
+bool disk_io_init(uint64_t partition_lba) {
     g_current_protocol     = IO_PROTOCOL_TYPE_NONE;
     g_partition_lba        = partition_lba;
     g_current_block_device = NULL;
@@ -562,32 +473,22 @@ bool disk_io_init(uint64_t partition_lba, uint32_t boot_drive_type) {
     spinlock_init(&g_disk_lock);
     block_cache_init();
 
-    io_protocol_type_t requested_protocol = IO_PROTOCOL_TYPE_NONE;
-    if      (boot_drive_type == BOOT_DRIVE_TYPE_IDE)
-        requested_protocol = IO_PROTOCOL_TYPE_ATA;
-    else if (boot_drive_type == BOOT_DRIVE_TYPE_USB)
-        requested_protocol = IO_PROTOCOL_TYPE_USB_MASS_STORAGE;
-    else if (boot_drive_type == BOOT_DRIVE_TYPE_AHCI)
-        requested_protocol = IO_PROTOCOL_TYPE_AHCI;
-    else if (boot_drive_type == BOOT_DRIVE_TYPE_NVME)
-        requested_protocol = IO_PROTOCOL_TYPE_NVME;
-    else if (boot_drive_type == BOOT_DRIVE_TYPE_VIRTIO)
-        requested_protocol = IO_PROTOCOL_TYPE_VIRTIO_BLOCK;
-
     uint32_t found_index = 0;
     uint64_t effective_lba = partition_lba;
     const block_device_t *device =
-        block_device_select(requested_protocol, partition_lba, &found_index,
-                            &effective_lba);
+        block_device_select(partition_lba, &found_index, &effective_lba);
 
     if (device) {
         apply_boot_device(device, found_index, effective_lba);
 
         if (device->select_device)
             device->select_device(found_index);
+        klog("disk", "the system is on disk %u, partition at sector %llu", found_index,
+             (unsigned long long)effective_lba);
         return true;
     }
 
+    klog("disk", "no disk holds the system");
     return false;
 }
 

@@ -162,10 +162,11 @@ static int64_t drm_ioctl_page_flip(uint64_t arg) {
     if (!dumb.used || hw_fb == NULL) return 0;
     const uint32_t hw_w = display_width();
     const uint32_t hw_h = display_height();
+    const uint32_t hw_pitch = display_stride() * 4u;
     const uint32_t copy_h = dumb.height < hw_h ? dumb.height : hw_h;
     const uint32_t row = dumb.pitch < hw_w * 4u ? dumb.pitch : hw_w * 4u;
     for (uint32_t y = 0; y < copy_h; y++) {
-        if (copy_from_user(hw_fb + (uint64_t)y * hw_w * 4u,
+        if (copy_from_user(hw_fb + (uint64_t)y * hw_pitch,
                            (const uint8_t *)dumb.buffer + (uint64_t)y * dumb.pitch,
                            row) != 0u) {
             return -14;

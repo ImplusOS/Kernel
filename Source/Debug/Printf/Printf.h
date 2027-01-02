@@ -1,11 +1,11 @@
 #pragma once
 
-#include <stdint.h>
 #include <stdbool.h>
-#include <stdarg.h>
+#include <stdint.h>
+
 #include "Kernel/BootInfo.h"
 
-void debugger_init(BOOT_INFO *boot_info);
+void debugger_init(const BOOT_INFO *boot_info);
+bool debugger_start(void);
 bool debugger_display_init(void);
-void debug_putchar(char c);
-void debug_clear_screen(void);
+void debugger_stop(void);

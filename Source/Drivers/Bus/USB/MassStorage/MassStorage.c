@@ -8,6 +8,9 @@ extern const driver_binary_t *g_api;
 
 #define CBW_SIGNATURE 0x43425355
 #define CSW_SIGNATURE 0x53425355
+#define CSW_PHASE_ERROR 2u
+#define SCSI_REQUEST_SENSE 0x03u
+#define SENSE_BYTES 18u
 
 typedef struct {
     uint32_t dCBWSignature;
@@ -420,21 +423,25 @@ bool bot_init(void)
         bot_clear_endpoint_halts();
 
         if (!bot_retry_simple_command(bot_inquiry, 4, 50, start_ms)) {
+            driver_log(g_api, "usb-disk", "disk %u does not answer", i);
             continue;
         }
 
         if (!bot_wait_ready(10, 20, 100, start_ms)) {
             if (BOT_BUDGET_EXCEEDED(start_ms)) {
+                driver_log(g_api, "usb-disk", "disk %u is not ready in time", i);
                 continue;
             }
 
             bot_recover_transport("drive not ready");
             if (!bot_wait_ready(10, 50, 200, start_ms)) {
+                driver_log(g_api, "usb-disk", "disk %u is not ready, it may have no medium", i);
                 continue;
             }
         }
 
         if (!bot_retry_simple_command(bot_read_capacity, 4, 50, start_ms)) {
+            driver_log(g_api, "usb-disk", "disk %u does not tell its size", i);
             continue;
         }
 
@@ -447,6 +454,7 @@ bool bot_init(void)
             g_bot_devices[ready_count] = g_bot_devices[i];
         }
         ready_count++;
+        driver_log(g_api, "usb-disk", "disk %u is ready", i);
     }
 
     g_bot_device_count = ready_count;
@@ -462,8 +470,6 @@ static bool bot_execute_command_ex(void *cbw_cb, uint8_t cb_len, uint8_t dir_in,
                                    uint32_t data_len, void *data_buf,
                                    bool request_sense_on_failure)
 {
-    (void)request_sense_on_failure;
-
     usb_bot_cbw_t cbw = {0};
     uint32_t tag = bot_tag++;
 
@@ -522,7 +528,18 @@ static bool bot_execute_command_ex(void *cbw_cb, uint8_t cb_len, uint8_t dir_in,
         return false;
     }
 
+    if (csw.bCSWStatus == CSW_PHASE_ERROR) {
+        bot_recover_transport("phase error");
+        return false;
+    }
     if (csw.bCSWStatus != 0) {
+        if (request_sense_on_failure) {
+            uint8_t cb[16] = {0};
+            uint8_t sense[SENSE_BYTES] = {0};
+            cb[0] = SCSI_REQUEST_SENSE;
+            cb[4] = sizeof(sense);
+            (void)bot_execute_command_ex(cb, 6, 1, sizeof(sense), sense, false);
+        }
         return false;
     }
 

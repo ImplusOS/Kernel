@@ -1947,7 +1947,7 @@ static void kms_copy_bo_locked(drm_session_t *s, const drm_dumb_t *bo,
     if (!hw) return;
     uint32_t hw_w = display_width();
     uint32_t hw_h = display_height();
-    uint32_t hw_pitch = hw_w * 4u;
+    uint32_t hw_pitch = display_stride() * 4u;
     uint32_t cw = (width  < hw_w) ? width  : hw_w;
     uint32_t ch = (height < hw_h) ? height : hw_h;
     for (uint32_t y = 0; y < ch; y++) {

@@ -329,6 +329,8 @@ static void bring_fail(const char *what)
     g_aic.bring_last_error = what;
 
     ++g_aic.bring_attempts;
+    driver_log(g_aic_api, "aic8800", "start step failed: %s, attempt %u of %u", what,
+               (uint32_t)g_aic.bring_attempts, (uint32_t)AIC_MAX_ATTEMPTS);
     if (g_aic.bring_attempts >= AIC_MAX_ATTEMPTS) {
         g_aic.bring_phase = AIC_BRING_FAILED;
     } else {
@@ -461,6 +463,7 @@ void aic_bring_step(void)
         }
         g_aic.bring_phase = AIC_BRING_DONE;
         g_aic.ready = true;
+        driver_log(g_aic_api, "aic8800", "ready to look for networks");
         g_aic.conn = AIC_CONN_NONE;
         break;
 

@@ -131,19 +131,20 @@ static uint64_t lapic_get_ticks(void) {
 static void lapic_msleep(uint32_t ms) {
     if (ms == 0) return;
 
-    uint64_t wait_ticks = ((uint64_t)ms * g_timer_hz + 999) / 1000;
-    uint64_t end = g_ticks + wait_ticks;
-
     uint64_t rflags;
     __asm__ volatile("pushfq; popq %0" : "=r"(rflags) :: "memory");
-    int irqs_enabled = (rflags & (1ull << 9)) != 0;
-
-    while (g_ticks < end) {
-        if (irqs_enabled) {
-            __asm__ volatile("hlt");
-        } else {
-            __asm__ volatile("pause" ::: "memory");
+    if ((rflags & (1ull << 9)) == 0) {
+        uint64_t end_ns = timer_monotonic_ns() + (uint64_t)ms * 1000000ull;
+        while (timer_monotonic_ns() < end_ns) {
+            hal_cpu_pause();
         }
+        return;
+    }
+
+    uint64_t wait_ticks = ((uint64_t)ms * g_timer_hz + 999) / 1000;
+    uint64_t end = g_ticks + wait_ticks;
+    while (g_ticks < end) {
+        __asm__ volatile("hlt");
     }
 }
 

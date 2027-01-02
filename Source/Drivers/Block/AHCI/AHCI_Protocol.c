@@ -591,6 +591,7 @@ bool ahci_init(uint64_t partition_lba) {
     memset(g_devices, 0, sizeof(g_devices));
 
     if (!ahci_ensure_dma_buffers()) {
+        driver_log(g_module_api, "ahci", "not started: no memory for the buffers");
         return false;
     }
 
@@ -627,11 +628,16 @@ bool ahci_init(uint64_t partition_lba) {
                 hba_wr(AHCI_GHC, hba_rd(AHCI_GHC) | (1u << 31));
 
                 uint32_t pi = hba_rd(AHCI_PI);
+                driver_log(g_module_api, "ahci",
+                           "controller at PCI %02x:%02x.%u, registers 0x%x, ports 0x%08x",
+                           (uint32_t)bus, dev, func, bar5, pi);
                 for (int p = 0; p < 32; ++p) {
                     if (!(pi & (1u << p))) continue;
 
                     uint32_t ssts = port_rd(p, P_SSTS);
                     if ((ssts & 0xFu) != 3u || ((ssts >> 8) & 0xFu) != 1u) continue;
+                    driver_log(g_module_api, "ahci", "port %d: link up, speed generation %u", p,
+                               (ssts >> 4) & 0xFu);
 
                     g_port = p;
                     port_setup(p);
@@ -649,15 +655,20 @@ bool ahci_init(uint64_t partition_lba) {
                         uint64_t total_bytes = 0;
                         (void)sata_identify_device(&total_bytes);
                         if (!sata_dma_rw(0u, 1u, false)) {
+                            driver_log(g_module_api, "ahci", "port %d: the disk cannot be read", p);
                             port_stop(p);
                             g_port = -1;
                             continue;
                         }
                         ahci_add_device(p, false, total_bytes);
+                        driver_log(g_module_api, "ahci", "port %d: SATA disk, %llu MiB", p,
+                                   (unsigned long long)(total_bytes >> 20));
                         continue;
                     }
 
                     if (sig != ATAPI_SIG) {
+                        driver_log(g_module_api, "ahci", "port %d: unknown device, signature 0x%08x",
+                                   p, sig);
                         port_stop(p);
                         g_port = -1;
                         continue;
@@ -667,12 +678,16 @@ bool ahci_init(uint64_t partition_lba) {
                     uint64_t total_bytes = 0;
                     (void)atapi_read_capacity(&total_bytes);
                     if (!atapi_read_blocks(0u, 1u)) {
+                        driver_log(g_module_api, "ahci", "port %d: optical drive without a readable disc",
+                                   p);
                         port_stop(p);
                         g_port = -1;
                         g_atapi = false;
                         continue;
                     }
                     ahci_add_device(p, true, total_bytes);
+                    driver_log(g_module_api, "ahci", "port %d: optical drive, disc of %llu MiB", p,
+                               (unsigned long long)(total_bytes >> 20));
                     continue;
                 }
 
@@ -686,5 +701,6 @@ bool ahci_init(uint64_t partition_lba) {
             }
         }
     }
+    driver_log(g_module_api, "ahci", "not started: no controller with a usable disk");
     return false;
 }

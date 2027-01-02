@@ -86,6 +86,7 @@ static bool start(void)
         return false;
     }
     const uint64_t base = find_registers(table, method);
+    driver_log(g_api, "tpm", "start method %u, registers at 0x%llx", method, (unsigned long long)base);
     volatile uint8_t *registers =
         base != 0u ? g_api->hw.map_mmio_range(base, port == &g_tis_port ? TIS_BYTES : CRB_BYTES)
                    : NULL;

@@ -3,6 +3,7 @@
 #include <string.h>
 #include "MMU/Paging.h"
 #include "Debug/Serial/Serial.h"
+#include "Debug/Log/KernelLog.h"
 #include "Drivers/Module/DriverManager.h"
 #include "Platform/ACPI/NumaTables.h"
 #include "../../../../BootManager/Source/ACPI/BGRT.h"
@@ -444,6 +445,46 @@ static void parse_madt(const madt_t *madt)
     }
 }
 
+static void report_tables(const sdt_header_t *root, int use_xsdt)
+{
+    const uint8_t *entries = (const uint8_t *)root + sizeof(sdt_header_t);
+    const uint32_t step = use_xsdt ? 8u : 4u;
+    const uint32_t count = (root->length - (uint32_t)sizeof(sdt_header_t)) / step;
+    klog("acpi", "%s with %u tables", use_xsdt ? "XSDT" : "RSDT", count);
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint64_t address = 0u;
+        memcpy(&address, entries + (size_t)i * step, step);
+        const sdt_header_t *table = (const sdt_header_t *)map_mmio_virt(address);
+        if (table != NULL) {
+            klog("acpi", "  %.4s at 0x%llx, %u bytes, revision %u, made by %.6s", table->signature,
+                 (unsigned long long)address, table->length, table->revision, table->oem_id);
+        }
+    }
+}
+
+static void report_hardware(void)
+{
+    klog("acpi", "%u processors", g_info.cpu_count);
+    if (g_info.ioapic_base != 0u) {
+        klog("acpi", "local APIC at 0x%llx, I/O APIC at 0x%llx, first line %u",
+             (unsigned long long)g_info.lapic_base, (unsigned long long)g_info.ioapic_base,
+             g_info.ioapic_gsi_base);
+    }
+    if (g_info.gicd_base != 0u) {
+        klog("acpi", "GIC version %u, distributor at 0x%llx, redistributors at 0x%llx",
+             g_info.gic_version, (unsigned long long)g_info.gicd_base,
+             (unsigned long long)g_info.gicr_base);
+    }
+    if (g_info.gic_message_base != 0u) {
+        klog("acpi", "message interrupts at 0x%llx, %u from line %u",
+             (unsigned long long)g_info.gic_message_base, g_info.gic_message_count,
+             g_info.gic_message_first);
+    }
+    if (g_info.hpet_base != 0u) {
+        klog("acpi", "HPET timer at 0x%llx", (unsigned long long)g_info.hpet_base);
+    }
+}
+
 int acpi_init(const BOOT_INFO *boot_info)
 {
     g_info.pit_gsi = 0;
@@ -553,6 +594,8 @@ int acpi_init(const BOOT_INFO *boot_info)
 
     g_info.root = boot_info->AcpiRsdpAddress;
     g_ready = 1;
+    report_tables(root, use_xsdt);
+    report_hardware();
     return 0;
 }
 

@@ -533,6 +533,11 @@ bool iso9660_init(void) {
     spinlock_lock(&g_iso_lock);
     bool ret = _iso9660_init();
     spinlock_unlock(&g_iso_lock);
+    if (ret) {
+        driver_log(g_driver_api, "iso9660", "volume at sector %llu, long names: Joliet %s, Rock Ridge %s",
+                   (unsigned long long)g_iso_partition_lba, g_iso_context.has_joliet ? "yes" : "no",
+                   g_iso_context.has_rock_ridge ? "yes" : "no");
+    }
     return ret;
 }
 

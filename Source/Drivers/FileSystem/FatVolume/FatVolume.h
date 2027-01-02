@@ -138,6 +138,7 @@ typedef struct {
     fatv_cache_block_t *cache;
 } fatv_volume_t;
 
+void fatv_plat_report(const fatv_volume_t *v);
 bool fatv_plat_read(uint32_t disk, uint64_t sector, void *buffer, uint32_t sectors);
 bool fatv_plat_write(uint32_t disk, uint64_t sector, const void *buffer, uint32_t sectors);
 void *fatv_plat_malloc(size_t size);

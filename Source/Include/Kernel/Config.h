@@ -129,6 +129,14 @@
 #define OS_CONFIG_LOG_FILE_MAX_BYTES (512 * 1024)
 #endif
 
+#ifndef OS_CONFIG_VERBOSE_LOG
+#define OS_CONFIG_VERBOSE_LOG 1
+#endif
+
+#ifndef OS_CONFIG_LOG_ON_SCREEN
+#define OS_CONFIG_LOG_ON_SCREEN 1
+#endif
+
 #ifndef OS_CONFIG_BOOT_FADE
 #define OS_CONFIG_BOOT_FADE 1
 #endif
@@ -201,11 +209,11 @@
 #endif
 
 #ifndef OS_CONFIG_USERLAND_INIT_PATH
-#define OS_CONFIG_USERLAND_INIT_PATH "/Userland/Userland.ELF"
+#define OS_CONFIG_USERLAND_INIT_PATH "/Userland/Userland.elf"
 #endif
 
 #ifndef OS_CONFIG_USERLAND_INIT_NAME
-#define OS_CONFIG_USERLAND_INIT_NAME "Userland.ELF"
+#define OS_CONFIG_USERLAND_INIT_NAME "Userland.elf"
 #endif
 
 #ifndef OS_CONFIG_LINUX_RUNTIME_LIB_PATH

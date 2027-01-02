@@ -70,6 +70,15 @@ int strcmp(const char *a, const char *b)
     return strncmp(a, b, SIZE_MAX);
 }
 
+void fatv_plat_report(const fatv_volume_t *v)
+{
+    const char *kind = v->kind == FATV_EXFAT   ? "exFAT"
+                       : v->kind == FATV_FAT32 ? "FAT32"
+                       : v->kind == FATV_FAT16 ? "FAT16" : "FAT12";
+    driver_log(g_api, "fat-volume", "%s: %s, %u clusters of %u bytes, %s", v->name, kind,
+               v->cluster_total, v->cluster_bytes, v->read_only ? "read-only" : "writable");
+}
+
 bool fatv_plat_read(uint32_t disk, uint64_t sector, void *buffer, uint32_t sectors)
 {
     return g_api->disk.read(disk, sector, (uint8_t *)buffer, sectors);

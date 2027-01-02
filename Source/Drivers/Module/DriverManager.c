@@ -135,6 +135,7 @@ void driver_manager_hotplug_poll(void)
     }
 
     (void)display_manager_poll_config();
+    serial_flush_log_file();
 }
 
 bool driver_manager_attach(const char *module_name,

@@ -9,7 +9,8 @@ typedef struct ehci_qtd {
     volatile uint32_t alt_next_qtd;
     volatile uint32_t token;
     volatile uint32_t buffer[5];
-    volatile uint32_t padding[8];
+    volatile uint32_t buffer_high[5];
+    volatile uint32_t padding[3];
 } __attribute__((packed, aligned(32))) ehci_qtd_t;
 
 typedef struct ehci_qh {
@@ -21,8 +22,12 @@ typedef struct ehci_qh {
     volatile uint32_t alt_next_qtd;
     volatile uint32_t token;
     volatile uint32_t buffer[5];
-    volatile uint32_t padding[4];
+    volatile uint32_t buffer_high[5];
+    volatile uint32_t padding[7];
 } __attribute__((packed, aligned(32))) ehci_qh_t;
+
+_Static_assert(sizeof(ehci_qtd_t) == 64u, "EHCI transfer descriptor size");
+_Static_assert(sizeof(ehci_qh_t) == 96u, "EHCI queue head size");
 
 typedef struct {
     volatile uint32_t usbcmd;
@@ -63,6 +68,9 @@ bool ehci_reset_port(uint32_t port);
 void ehci_delay_ms(uint32_t ms);
 bool ehci_port_connected(uint32_t port);
 bool ehci_port_valid(uint32_t port);
+void ehci_disable_port(uint32_t port);
+bool ehci_port_handed_over(uint32_t port);
+bool ehci_device_location(uint8_t addr, uint8_t *bus, uint8_t *device, uint8_t *function);
 
 bool ehci_submit_interrupt_in(uint8_t addr, uint8_t endpoint, uint16_t max_packet_size,
                               void *data, uint16_t length);

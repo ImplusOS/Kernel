@@ -20,6 +20,7 @@
 #include "MemoryManagement/Memory.h"
 #include "MMU/Paging.h"
 #include "Debug/Serial/Serial.h"
+#include "Debug/Log/KernelLog.h"
 #include "Core/Timer/Timer.h"
 #include "Core/Syscall/Syscall_Clock.h"
 #include "Network/Network.h"
@@ -269,6 +270,8 @@ static int32_t driver_pci_enable_msix(uint8_t bus, uint8_t device,
     header &= ~(1u << 30u);
     header |= (1u << 31u);
     pci_write_config(bus, device, function, (uint8_t)cap, header);
+    klog("irq", "PCI %02x:%02x.%u uses %u of %u message interrupts, first vector %u", bus, device,
+         function, allocated, available, out_vectors[0]);
     return (int32_t)allocated;
 }
 
@@ -350,7 +353,7 @@ typedef struct {
     uint8_t present;
     uint8_t loaded;
     uint8_t activating;
-    uint8_t declined_logged;
+    uint8_t failure_logged;
     char name[LOADED_FILE_NAME_MAX];
     const void *file_data;
     uint64_t file_size;
@@ -372,6 +375,38 @@ static uint8_t g_critical_init_done = 0u;
 static uint8_t g_deferred_init_done = 0u;
 
 static spinlock_t g_modules_lock;
+
+#define WORKERS_MAX 8u
+
+typedef struct {
+    void (*entry)(void *argument);
+    void *argument;
+    const char *name;
+} worker_request_t;
+
+static worker_request_t g_workers[WORKERS_MAX];
+static uint32_t g_worker_count;
+static bool g_workers_started;
+
+static bool driver_ask_for_worker(void (*entry)(void *argument), void *argument, const char *name)
+{
+    if (g_workers_started || g_worker_count == WORKERS_MAX) {
+        return false;
+    }
+    g_workers[g_worker_count++] = (worker_request_t){ entry, argument, name };
+    return true;
+}
+
+void driver_module_start_workers(void)
+{
+    g_workers_started = true;
+    for (uint32_t i = 0u; i < g_worker_count; ++i) {
+        const worker_request_t *worker = &g_workers[i];
+        if (process_start_worker(worker->entry, worker->argument, worker->name) < 0) {
+            klog("driver", "the worker %s cannot be started", worker->name);
+        }
+    }
+}
 
 static bool driver_disk_info(uint32_t index, uint32_t *sector_size,
                              uint64_t *total_bytes, uint32_t *flags)
@@ -543,7 +578,43 @@ static const driver_binary_t g_driver_api = {
         .frames_waiting = frames_waiting,
         .random_bytes = kernel_random_bytes,
     },
+    .log = klog,
+    .service = {
+        .start_worker = driver_ask_for_worker,
+        .i2c_hid_device = power_i2c_hid_device,
+    },
 };
+
+static const char *driver_kind_name(device_type_t kind)
+{
+    static const char *const names[] = {
+        [DEVICE_TYPE_UNKNOWN] = "unknown",
+        [DEVICE_TYPE_PCI] = "PCI bus",
+        [DEVICE_TYPE_DISPLAY] = "display",
+        [DEVICE_TYPE_INPUT] = "input",
+        [DEVICE_TYPE_USB] = "USB bus",
+        [DEVICE_TYPE_NIC] = "network card",
+        [DEVICE_TYPE_BLOCK] = "disk",
+        [DEVICE_TYPE_AUDIO] = "sound",
+        [DEVICE_TYPE_FILESYSTEM] = "file system",
+        [DEVICE_TYPE_SERIAL] = "serial port",
+        [DEVICE_TYPE_PLATFORM] = "platform",
+        [DEVICE_TYPE_NET_PROTOCOL] = "network protocol",
+        [DEVICE_TYPE_RTC] = "clock",
+        [DEVICE_TYPE_POWER] = "power",
+        [DEVICE_TYPE_TPM] = "TPM",
+        [DEVICE_TYPE_IOMMU] = "IOMMU",
+    };
+    return (uint32_t)kind < sizeof(names) / sizeof(names[0]) ? names[kind] : names[0];
+}
+
+static void driver_module_report_failure(module_state_t *state, const char *reason)
+{
+    if (state->failure_logged == 0u) {
+        state->failure_logged = 1u;
+        klog("driver", "%s: not started, %s", state->name, reason);
+    }
+}
 
 static module_state_t *driver_module_find_state(const char *name)
 {
@@ -597,6 +668,7 @@ bool driver_module_manager_register_from_memory(const char *name, const void *da
     ++g_module_count;
 
     spinlock_unlock(&g_modules_lock);
+    klog("driver", "%s: %u KiB in memory", name, size / 1024u);
     return true;
 }
 
@@ -630,6 +702,8 @@ void driver_module_manager_init(const BOOT_INFO *boot_info)
         return;
     }
 
+    klog("driver", "driver interface %u.%u, room for %u modules", DRIVER_API_VERSION_MAJOR,
+         DRIVER_API_VERSION_MINOR, OS_CONFIG_DRIVER_MODULE_MAX_COUNT);
     uint64_t nfiles = (uint64_t)boot_info->LoadedFileCount;
     if (nfiles > (uint64_t)MAX_LOADED_FILES) {
         nfiles = (uint64_t)MAX_LOADED_FILES;
@@ -748,6 +822,8 @@ static bool driver_module_prepare(module_state_t *state)
                                             DRIVER_MODULE_MAX_FILE_SIZE,
                                             DRIVER_MODULE_MAX_IMAGE_SIZE,
                                             &entry)) {
+        const char *reason = elf_loader_last_error();
+        driver_module_report_failure(state, reason != NULL ? reason : "the file cannot be loaded");
         return false;
     }
 
@@ -759,19 +835,15 @@ static bool driver_module_prepare(module_state_t *state)
         descriptor->version < DRIVER_DESCRIPTOR_VERSION ||
         descriptor->driver_api == NULL ||
         descriptor->kind == DEVICE_TYPE_UNKNOWN) {
-
-        if (state->declined_logged == 0u) {
-            state->declined_logged = 1u;
-            serial_write_string("[driver] ");
-            serial_write_string(state->name);
-            serial_write_string(": not started (driver_module_init declined)\n");
-        }
+        driver_module_report_failure(state, "it found no device or needs another kernel");
         return false;
     }
 
     state->descriptor = descriptor;
     state->vtable = (void *)descriptor->driver_api;
     state->kind = descriptor->kind;
+    klog("driver", "%s: %s driver, %u pages, start order %u", state->name,
+         driver_kind_name(state->kind), state->load_page_count, descriptor->load_priority);
     return true;
 }
 
@@ -795,6 +867,7 @@ static bool driver_module_activate(module_state_t *state)
         if (dependency == NULL ||
             (driver_manager_get_by_module_name(dependency->name) == NULL &&
              !driver_module_activate(dependency))) {
+            klog("driver", "%s: needs %s, which did not start", state->name, descriptor->deps[i]);
             state->activating = 0u;
             return false;
         }
@@ -802,6 +875,7 @@ static bool driver_module_activate(module_state_t *state)
     bool attached = driver_manager_attach(state->name, state->kind,
                                           descriptor->driver_api);
     state->activating = 0u;
+    klog("driver", "%s: %s", state->name, attached ? "registered" : "no room in the device list");
     return attached;
 }
 
@@ -905,6 +979,11 @@ const driver_module_descriptor_t *driver_module_manager_descriptor_at(uint32_t i
         return NULL;
     }
     return g_modules[index].descriptor;
+}
+
+const char *driver_module_manager_name_at(uint32_t index)
+{
+    return index < g_module_count ? g_modules[index].name : "";
 }
 
 bool driver_module_manager_load_from_vfs(const char *path)

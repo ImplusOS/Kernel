@@ -45,6 +45,8 @@
 #include "Core/VFS/SystemRoot.h"
 #include "Network/Network.h"
 #include "Debug/Serial/Serial.h"
+#include "Debug/Log/KernelLog.h"
+#include "Debug/Log/BootReport.h"
 #include <stdio.h>
 #include "Interfaces/ArchOps.h"
 #include "Interfaces/Timer_HAL.h"
@@ -64,25 +66,6 @@ __attribute__((aligned(16))) static uint8_t kernel_stack[0x20000];
 
 static uint64_t user_entry = 0;
 extern const arch_ops_t *arch_ops_get(void);
-
-static const char *kernel_boot_drive_type_name(uint32_t type)
-{
-    switch (type) {
-        case BOOT_DRIVE_TYPE_IDE:
-            return "IDE";
-        case BOOT_DRIVE_TYPE_USB:
-            return "USB";
-        case BOOT_DRIVE_TYPE_AHCI:
-            return "AHCI";
-        case BOOT_DRIVE_TYPE_NVME:
-            return "NVMe";
-        case BOOT_DRIVE_TYPE_VIRTIO:
-            return "VirtIO";
-        case BOOT_DRIVE_TYPE_UNKNOWN:
-        default:
-            return "unknown";
-    }
-}
 
 const BOOT_INFO *kernel_get_boot_info(void)
 {
@@ -115,6 +98,9 @@ static void boot_profile_end(const char *name, uint64_t start_ns)
     strncpy(entry->name, name, sizeof(entry->name) - 1u);
     entry->start_ns = start_ns;
     entry->duration_ns = end_ns >= start_ns ? end_ns - start_ns : 0u;
+    klog("boot", "%s finished in %llu us", entry->name,
+         (unsigned long long)(entry->duration_ns / 1000u));
+    serial_flush_log_file();
 }
 
 int32_t kernel_boot_profile_count(void)
@@ -201,9 +187,9 @@ static void kernel_rebind_boot_framebuffer_after_paging(BOOT_INFO *boot_info)
     g_boot_info_copy.FrameBufferBase = virt_base;
 
     debugger_init(boot_info);
-    kernel_panic_init(boot_info);
-    load_bar_init(boot_info);
-    serial_set_screen_mirror(debug_putchar);
+    if (!OS_CONFIG_LOG_ON_SCREEN) {
+        load_bar_init(boot_info);
+    }
 }
 
 bool all_fs_initialize(void)
@@ -233,8 +219,11 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 
     stack_protector_reseed((uint64_t)(uintptr_t)boot_info);
 
-    load_bar_init(boot_info);
-    timer_set_callback(load_spinner_timer);
+    if (!OS_CONFIG_LOG_ON_SCREEN) {
+        load_bar_init(boot_info);
+        timer_set_callback(load_spinner_timer);
+    }
+    boot_report_firmware(boot_info);
 
     phase_ns = boot_profile_begin();
     {
@@ -268,7 +257,6 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     }
     boot_profile_end("pmm", phase_ns);
 
-    serial_set_screen_mirror(debug_putchar);
     phase_ns = boot_profile_begin();
     init_paging();
     kernel_rebind_boot_framebuffer_after_paging(boot_info);
@@ -283,6 +271,8 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     memory_compact_init();
 #endif
     boot_profile_end("heap", phase_ns);
+    (void)debugger_start();
+    boot_report_memory();
 
     phase_ns = boot_profile_begin();
     acpi_init(boot_info);
@@ -296,6 +286,7 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     phase_ns = boot_profile_begin();
     timer_init(timer);
     boot_profile_end("timer", phase_ns);
+    klog("timer", "%u ticks per second", timer_hz());
 
     kernel_random_init();
     stack_protector_reseed(timer_ticks());
@@ -307,6 +298,7 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     phase_ns = boot_profile_begin();
     smp_init();
     boot_profile_end("smp", phase_ns);
+    boot_report_processors();
 
     {
         const arch_ops_t *ops = arch_ops_get();
@@ -345,7 +337,7 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
 
     block_manager_set_boot_identity(boot_info);
     phase_ns = boot_profile_begin();
-    bool disk_ok = disk_io_init(boot_info->PartitionStartLBA, boot_info->BootDriveType);
+    bool disk_ok = disk_io_init(boot_info->PartitionStartLBA);
     boot_profile_end("disk_io_init", phase_ns);
     if (!disk_ok) {
         kernel_panic("Disk Protocol initialization failed", "kernel_main");
@@ -365,10 +357,10 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     system_root_open_logs();
     phase_ns = boot_profile_begin();
     bool display_ready = driver_manager_display_init();
-    bool debug_display_ready = debugger_display_init();
-    serial_set_screen_mirror(debug_putchar);
+    (void)debugger_display_init();
     boot_profile_end("display_init", phase_ns);
-    if (display_ready) {
+    boot_report_display();
+    if (display_ready && !OS_CONFIG_LOG_ON_SCREEN) {
         (void)bgrt_logo_draw();
     }
     physical_memory_reclaim_boot((const void *)boot_info->MemoryMap,
@@ -392,7 +384,7 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     boot_profile_end("kernel_services", phase_ns);
 
     phase_ns = boot_profile_begin();
-#if OS_CONFIG_BOOT_FADE
+#if OS_CONFIG_BOOT_FADE && !OS_CONFIG_LOG_ON_SCREEN
     load_bar_stop();
     (void)boot_anim_play_handoff(boot_info);
 #endif
@@ -406,8 +398,13 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
                                          64u,
                                          userland_elf_magic,
                                          sizeof(userland_elf_magic))) {
+            system_root_close_logs();
             vfs_init();
-            if (!all_fs_initialize() ||
+            const bool mounted = all_fs_initialize();
+            if (mounted) {
+                system_root_open_logs();
+            }
+            if (!mounted ||
                 !vfs_set_default_fs_for_file(OS_CONFIG_USERLAND_INIT_PATH,
                                             64u,
                                             userland_elf_magic,
@@ -451,9 +448,9 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
     network_stack_init();
     boot_profile_end("audio_network_init", phase_ns);
     power_manager_start();
+    driver_module_start_workers();
 
     timer_start_services();
-    serial_set_screen_mirror(NULL);
 
     uint64_t user_rsp = process_get_current_user_rsp();
     uint64_t saved_rsp = process_get_current_saved_rsp();
@@ -466,6 +463,11 @@ static void kernel_main_after_stack_switch(BOOT_INFO *boot_info)
         }
         kernel_panic("Failed get RSP and CR3", "kernel_main");
     }
+
+    boot_report_memory();
+    klog("boot", "the kernel is ready, starting %s", OS_CONFIG_USERLAND_INIT_PATH);
+    debugger_stop();
+    serial_flush_log_file();
 
     (void)irq_save_disable();
     process_activate_boot_process();
@@ -506,8 +508,6 @@ void kernel_main(BOOT_INFO *boot_info)
         g_boot_framebuffer_phys_base = boot_info->FrameBufferBase;
         g_boot_framebuffer_phys_size = boot_info->FrameBufferSize;
     }
-
-    kernel_panic_init(boot_info);
 
     uintptr_t sp = (uintptr_t)(kernel_stack + sizeof(kernel_stack));
     sp &= ~0xFULL;

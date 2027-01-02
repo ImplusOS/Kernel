@@ -138,6 +138,9 @@ static bool hda_find(void)
             bar.is_io || bar.size < 0x1000u) {
             continue;
         }
+        driver_log(g_api, "hda", "controller %04x:%04x at PCI %02x:%02x.%u, registers 0x%llx",
+                   device.vendor_id, device.device_id, device.bus, device.device, device.function,
+                   (unsigned long long)bar.address);
         g_api->pci.enable_bus_master(device.bus, device.device,
                                      device.function);
         g_regs = g_api->hw.map_mmio_range(bar.address, (size_t)bar.size);
@@ -172,28 +175,36 @@ static bool hda_configure_codec(void)
     return true;
 }
 
+static bool start_failed(const char *reason)
+{
+    driver_log(g_api, "hda", "not started: %s", reason);
+    return false;
+}
+
 static bool hda_init(void)
 {
     if (g_ready) return true;
-    if (!hda_find()) return false;
+    if (!hda_find()) return start_failed("no HD Audio controller is present");
     wr32(0x08u, rd32(0x08u) & ~1u);
-    if (!wait32(0x08u, 1u, 0u)) return false;
+    if (!wait32(0x08u, 1u, 0u)) return start_failed("the controller does not reset");
     wr32(0x08u, rd32(0x08u) | 1u);
-    if (!wait32(0x08u, 1u, 1u)) return false;
+    if (!wait32(0x08u, 1u, 1u)) return start_failed("the controller does not leave reset");
     g_api->timer.msleep(10u);
-    if (!hda_configure_codec()) return false;
+    if (!hda_configure_codec()) return start_failed("no codec answers");
 
     uint16_t gcap = rd16(0x00u);
     uint8_t input_streams = (uint8_t)((gcap >> 8u) & 0x0Fu);
     uint8_t output_streams = (uint8_t)((gcap >> 12u) & 0x0Fu);
-    if (output_streams == 0u) return false;
+    if (output_streams == 0u) return start_failed("the controller has no output stream");
     g_stream = g_regs + 0x80u + (uint32_t)input_streams * 0x20u;
     g_bdl = g_api->mem.dma_alloc_ex(
         sizeof(hda_bdl_entry_t) * HDA_RING_ENTRIES, 128u, 0u, &g_bdl_phys);
     g_buffer = g_api->mem.dma_alloc_ex(
         HDA_RING_BYTES, 128u, 0u, &g_buffer_phys);
-    if (g_bdl == NULL || g_buffer == NULL) return false;
+    if (g_bdl == NULL || g_buffer == NULL) return start_failed("no memory for the buffers");
     g_ready = true;
+    driver_log(g_api, "hda", "version %u.%u, codec %u, %u input and %u output streams, 48000 Hz stereo",
+               mmio_read8(g_regs + 0x03u), mmio_read8(g_regs + 0x02u), g_codec, input_streams, output_streams);
     return true;
 }
 
@@ -405,7 +416,7 @@ static const driver_audio_t g_audio = {
 static const driver_module_descriptor_t g_module = {
     .magic = DRIVER_DESCRIPTOR_MAGIC, .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_AUDIO, .load_priority = 44u,
-    .deps = { "PCI_Driver.ELF", NULL }, .driver_api = &g_audio,
+    .deps = { "PCI_Driver.elf", NULL }, .driver_api = &g_audio,
     .shutdown = hda_close,
 };
 

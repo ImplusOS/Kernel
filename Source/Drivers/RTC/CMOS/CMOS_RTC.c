@@ -177,9 +177,11 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
     g_api = api;
 
     if (cmos_read(CMOS_REG_B) == 0xFFu || !cmos_wait_update_done()) {
+        driver_log(api, "cmos", "the clock chip does not answer");
         g_api = NULL;
         return NULL;
     }
+    driver_log(api, "cmos", "clock chip found, status 0x%02x", cmos_read(CMOS_REG_B));
     return &g_cmos_module;
 #else
     (void)api;

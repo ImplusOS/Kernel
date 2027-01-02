@@ -325,6 +325,12 @@ static bool nvme_get_info(uint32_t index, driver_block_info_t *out)
     return true;
 }
 
+static bool start_failed(const char *reason)
+{
+    driver_log(g_api, "nvme", "not started: %s", reason);
+    return false;
+}
+
 static bool nvme_init(void)
 {
     if (g_ready) {
@@ -346,25 +352,31 @@ static bool nvme_init(void)
     if (!found || !g_api->pci.get_bar(g_pci.bus, g_pci.device,
                                       g_pci.function, 0u, &bar) ||
         bar.is_io || bar.size < 0x2000u) {
-        return false;
+        return start_failed("no NVMe controller is present");
     }
     g_api->pci.enable_bus_master(g_pci.bus, g_pci.device, g_pci.function);
     g_regs = g_api->hw.map_mmio_range(bar.address, (size_t)bar.size);
     if (g_regs == NULL) {
-        return false;
+        return start_failed("the registers cannot be mapped");
     }
     uint64_t cap = mmio_read64(0x00u);
     uint32_t mqes = (uint32_t)(cap & 0xFFFFu) + 1u;
+    const uint32_t version = mmio_read32(0x08u);
+    driver_log(g_api, "nvme", "controller %04x:%04x at PCI %02x:%02x.%u, registers 0x%llx, "
+               "NVMe %u.%u, up to %u entries per queue, %u are used",
+               g_pci.vendor_id, g_pci.device_id, g_pci.bus, g_pci.device, g_pci.function,
+               (unsigned long long)bar.address, version >> 16u, (version >> 8u) & 0xFFu, mqes,
+               NVME_QUEUE_DEPTH);
     if (mqes < NVME_QUEUE_DEPTH || ((cap >> 37u) & 1u) == 0u) {
-        return false;
+        return start_failed("the controller does not offer the needed queues or commands");
     }
     g_doorbell_stride = 4u << ((cap >> 32u) & 0xFu);
     mmio_write32(0x14u, 0u);
     if (!nvme_wait_ready(false)) {
-        return false;
+        return start_failed("the controller does not stop");
     }
     if (!nvme_queue_alloc(&g_admin, 0u, g_doorbell_stride)) {
-        return false;
+        return start_failed("no memory for the admin queue");
     }
     g_identify = g_api->mem.dma_alloc_ex(NVME_PAGE_SIZE, NVME_PAGE_SIZE,
                                           0u, &g_identify_phys);
@@ -373,7 +385,7 @@ static bool nvme_init(void)
     g_prp_list = g_api->mem.dma_alloc_ex(NVME_PAGE_SIZE, NVME_PAGE_SIZE,
                                           0u, &g_prp_list_phys);
     if (g_identify == NULL || g_io_buffer == NULL || g_prp_list == NULL) {
-        return false;
+        return start_failed("no memory for the buffers");
     }
     mmio_write32(0x24u, ((NVME_QUEUE_DEPTH - 1u) << 16u) |
                          (NVME_QUEUE_DEPTH - 1u));
@@ -383,12 +395,12 @@ static bool nvme_init(void)
     if (!nvme_wait_ready(true) ||
         !nvme_queue_alloc(&g_io, 1u, g_doorbell_stride) ||
         !nvme_create_io_queue()) {
-        return false;
+        return start_failed("the controller does not start its queues");
     }
 
     g_namespace_count = 0u;
     if (!nvme_admin_identify(0u, 2u)) {
-        return false;
+        return start_failed("the namespace list cannot be read");
     }
     uint32_t nsids[NVME_MAX_NAMESPACES];
     g_api->memcpy(nsids, g_identify, sizeof(nsids));
@@ -410,9 +422,11 @@ static bool nvme_init(void)
         ns->nsid = nsid;
         ns->block_count = blocks;
         ns->block_size = 1u << lbads;
+        driver_log(g_api, "nvme", "namespace %u: %llu blocks of %u bytes", nsid,
+                   (unsigned long long)blocks, ns->block_size);
     }
     g_ready = g_namespace_count != 0u;
-    return g_ready;
+    return g_ready || start_failed("no usable namespace");
 }
 
 static bool nvme_is_ready(void) { return g_ready; }
@@ -445,7 +459,7 @@ static const driver_module_descriptor_t g_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_BLOCK,
     .load_priority = 41u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_storage,
     .shutdown = nvme_shutdown,
 };

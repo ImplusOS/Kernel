@@ -597,6 +597,8 @@ static void fw_fail(const char *what)
 
     g_aic.fw_phase = AIC_FW_IDLE;
     ++g_aic.fw_attempts;
+    driver_log(g_aic_api, "aic8800", "firmware step failed: %s, attempt %u of %u", what,
+               (uint32_t)g_aic.fw_attempts, (uint32_t)AIC_MAX_ATTEMPTS);
     if (g_aic.fw_attempts >= AIC_MAX_ATTEMPTS) {
         g_aic.fw_phase = AIC_FW_FAILED;
     }
@@ -728,6 +730,7 @@ void aic_fw_step(void)
         }
         g_fw_loaded_this_boot = true;
         g_aic.fw_done = true;
+        driver_log(g_aic_api, "aic8800", "firmware loaded, the adapter starts again");
         g_aic.fw_phase = AIC_FW_DONE;
         break;
 

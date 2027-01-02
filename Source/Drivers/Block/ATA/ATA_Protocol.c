@@ -447,6 +447,10 @@ bool ata_init(uint64_t partition_lba) {
             g_ata_devices[g_ata_device_count].is_atapi    = g_atapi;
             g_ata_devices[g_ata_device_count].total_bytes = size;
             g_ata_device_count++;
+            driver_log(g_module_api, "ata", "%s channel, %s device: %s, %llu MiB",
+                       slots[i].ch == &g_primary ? "first" : "second",
+                       slots[i].devsel == 0xA0u ? "first" : "second",
+                       g_atapi ? "optical drive" : "disk", (unsigned long long)(size >> 20));
         }
     }
 
@@ -456,6 +460,7 @@ bool ata_init(uint64_t partition_lba) {
         return true;
     }
 
+    driver_log(g_module_api, "ata", "not started: no disk answers");
     return false;
 }
 

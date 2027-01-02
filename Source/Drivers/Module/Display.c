@@ -171,6 +171,17 @@ uint32_t display_height(void) {
     return g_active_display_driver->height();
 }
 
+uint32_t display_stride(void) {
+    const uint32_t width = display_width();
+    display_mode_info_t mode = {0};
+    if (width != 0u && g_active_display_driver->get_mode_info != NULL &&
+        g_active_display_driver->get_mode_info(0u, 0u, &mode) &&
+        mode.width == width && mode.stride > width) {
+        return mode.stride;
+    }
+    return width;
+}
+
 void display_draw_pixel(uint32_t x, uint32_t y, uint32_t color) {
     if (!display_is_ready() || g_active_display_driver->draw_pixel == NULL) {
         return;
